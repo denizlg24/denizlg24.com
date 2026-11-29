@@ -665,3 +665,37 @@
 .book-cash .book-min-trade {
   width: 4rem;
 }
+
+/* Morning summary agenda */
+.desk-agenda .desk-line {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.desk-agenda-tag {
+  min-width: 4.6rem;
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.desk-line[data-tag="Earnings"] .desk-agenda-tag,
+.desk-line[data-tag="Drift"] .desk-agenda-tag {
+  color: var(--term-header);
+}
+.desk-line[data-tag="Ex-div"] .desk-agenda-tag,
+.desk-line[data-tag="Bet"] .desk-agenda-tag {
+  color: var(--chart-2);
+}
+.desk-line[data-tag="Low"] .desk-agenda-tag {
+  color: var(--loss);
+}
+.desk-agenda .desk-line > .desk-agenda-text {
+  flex: 1;
+  margin-left: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
