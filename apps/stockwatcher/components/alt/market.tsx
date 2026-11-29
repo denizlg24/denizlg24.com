@@ -43,7 +43,7 @@ import { compact, number } from "@/lib/utils";
 
 const MINUTE = 60_000;
 
-function useAlt<T>(
+export function useAlt<T>(
   dataset: string,
   params: Record<string, string | number> = {},
   refreshMs = 0,
@@ -78,7 +78,7 @@ const shortDate = new Intl.DateTimeFormat("en-GB", {
 });
 const parse = (iso: string) =>
   new Date(iso.length === 10 ? `${iso}T12:00:00Z` : iso);
-const dateLabel = (iso: string | null | undefined) => {
+export const dateLabel = (iso: string | null | undefined) => {
   if (!iso) return "—";
   const date = parse(iso);
   return Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date);
@@ -96,7 +96,7 @@ const ago = (seconds: number) => {
   return `${Math.round(minutes / 1440)}d`;
 };
 
-function Provenance<T>({
+export function Provenance<T>({
   result,
   detail,
 }: {
@@ -114,7 +114,7 @@ function Provenance<T>({
   );
 }
 
-function Gate<T>({
+export function Gate<T>({
   state,
   children,
 }: {
@@ -127,7 +127,7 @@ function Gate<T>({
   return <>{children(state.data)}</>;
 }
 
-function Segment<T extends string>({
+export function Segment<T extends string>({
   value,
   options,
   onChange,
@@ -154,7 +154,7 @@ function Segment<T extends string>({
   );
 }
 
-function Stat({ label, value }: { label: string; value: ReactNode }) {
+export function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div>
       <dt>{label}</dt>
@@ -165,7 +165,7 @@ function Stat({ label, value }: { label: string; value: ReactNode }) {
 
 const axisTick = { fill: "var(--muted-foreground)", fontSize: 11 };
 
-function Tip({ children }: { children: ReactNode }) {
+export function Tip({ children }: { children: ReactNode }) {
   return <div className="chart-tip">{children}</div>;
 }
 

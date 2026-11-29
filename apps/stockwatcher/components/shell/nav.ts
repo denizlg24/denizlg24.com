@@ -1,10 +1,12 @@
 import {
   Activity,
+  Barrel,
   Bell,
   Brain,
   ChartCandlestick,
   ChartSpline,
   FileText,
+  Landmark,
   LayoutGrid,
   type LucideIcon,
   MessageSquareText,
@@ -22,6 +24,8 @@ export const views = [
   { view: "monitor", label: "Monitor", icon: MonitorDot },
   { view: "overlay", label: "Charts", icon: ChartSpline },
   { view: "markets", label: "Markets", icon: Activity },
+  { view: "commodities", label: "Commodities", icon: Barrel },
+  { view: "bonds", label: "Bonds", icon: Landmark },
   { view: "portfolio", label: "Portfolio", icon: Wallet },
   { view: "research", label: "Research", icon: Newspaper },
   { view: "watchlists", label: "Watchlists", icon: Star },
@@ -66,6 +70,8 @@ export const homeOptions: {
 }[] = [
   { value: "overview", label: "Desk" },
   { value: "markets", label: "Markets" },
+  { value: "commodities", label: "Commodities" },
+  { value: "bonds", label: "Bonds" },
   { value: "portfolio", label: "Portfolio" },
   { value: "research", label: "Research" },
 ];

@@ -1,4 +1,6 @@
 import type { SQL } from "bun";
+import { altWarmers } from "../data/alt/registry";
+import { attachDataStore } from "../data/store";
 import { handleArchiveRequest } from "./api";
 import { type Collector, Scheduler } from "./collector";
 import { ensureSchema, openArchive } from "./db";
@@ -19,6 +21,7 @@ export const ARCHIVE_COLLECTORS = [
   "play",
   "flights",
   "feargreed",
+  "data",
 ] as const;
 type CollectorGroup = (typeof ARCHIVE_COLLECTORS)[number];
 
@@ -69,6 +72,16 @@ function buildCollectors(
       collectors.push(registryCollector(sql, runtime), flightsCollector(sql));
     }
     if (group === "feargreed") collectors.push(fearGreedCollector(sql));
+    if (group === "data")
+      for (const warmer of altWarmers)
+        collectors.push({
+          name: `data:${warmer.name}`,
+          intervalMs: () => warmer.everyMs,
+          run: async () => {
+            await warmer.run();
+            return 0;
+          },
+        });
   }
   return collectors;
 }
@@ -94,6 +107,7 @@ export function startArchive(runtime: ArchiveRuntime): Archive {
         const connection = openArchive(url);
         try {
           await ensureSchema(connection);
+          attachDataStore(connection);
         } catch (error) {
           await connection.close().catch(() => {});
           throw error;

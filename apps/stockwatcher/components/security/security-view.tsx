@@ -30,7 +30,6 @@ import type {
   InstrumentProfile,
   MarketStats,
   People,
-  Relationships,
   RelayNews,
 } from "@/lib/security-types";
 import {
@@ -38,10 +37,11 @@ import {
   type SecurityFunction,
   securityFunctions,
 } from "@/lib/terminal";
-import { amount, compact, number, percent, tone } from "@/lib/utils";
+import { amount, compact, number, tone } from "@/lib/utils";
 import { AltSecurity } from "../alt/views";
 import { FunctionBar } from "./functions";
 import { Backtest, BetaView, SeasonalityView, Volatility } from "./quant";
+import { RelationshipsView } from "./relationships";
 import { SupplyChain } from "./supply-chain";
 
 type Fetch<T> = {
@@ -966,200 +966,6 @@ function CompanyNews({ ticker }: { ticker: string }) {
   );
 }
 
-type Node = {
-  id: string;
-  label: string;
-  detail?: string;
-  x: number;
-  y: number;
-  kind: "peer" | "holder" | "index" | "officer";
-  tone?: string;
-  symbol?: string;
-};
-
-const clip = (text: string, width: number) => {
-  const max = Math.floor((width - 10) / 7);
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-};
-
-function spread(
-  items: Omit<Node, "x" | "y">[],
-  from: { x: number; y: number },
-  to: { x: number; y: number },
-): Node[] {
-  return items.map((item, i) => {
-    const t = items.length === 1 ? 0.5 : i / (items.length - 1);
-    return {
-      ...item,
-      x: from.x + (to.x - from.x) * t,
-      y: from.y + (to.y - from.y) * t,
-    };
-  });
-}
-
-function RelationshipMap({
-  ticker,
-  select,
-}: {
-  ticker: string;
-  select: (symbol: string) => void;
-}) {
-  const state = useSecurity<Relationships>(ticker, "rels");
-  const peerSymbols = state.data?.peers.map((peer) => peer.ticker) ?? [];
-  const { data: quotes } = useQuotes([ticker, ...peerSymbols], true);
-  const bySymbol = new Map(
-    quotes?.quotes.map((quote) => [quote.symbol, quote]),
-  );
-  return (
-    <Gate state={state}>
-      {(data) => {
-        const W = 960;
-        const H = 560;
-        const cx = W / 2;
-        const cy = H / 2;
-        const self = bySymbol.get(ticker);
-        const peers = spread(
-          data.peers.slice(0, 8).map((peer) => {
-            const quote = bySymbol.get(peer.ticker);
-            return {
-              id: `p-${peer.ticker}`,
-              label: peer.ticker,
-              detail: quote ? percent(quote.percent) : undefined,
-              kind: "peer" as const,
-              tone: tone(quote?.percent),
-              symbol: peer.ticker,
-            };
-          }),
-          { x: 80, y: 110 },
-          { x: 80, y: H - 110 },
-        );
-        const holders = spread(
-          data.holders.slice(0, 7).map((holder) => ({
-            id: `h-${holder.holder}`,
-            label:
-              holder.holder.length > 28
-                ? `${holder.holder.slice(0, 27)}…`
-                : holder.holder,
-            detail: fraction(holder.percentHeld),
-            kind: "holder" as const,
-          })),
-          { x: W - 110, y: 110 },
-          { x: W - 110, y: H - 110 },
-        );
-        const indices = spread(
-          data.indices.slice(0, 4).map((name) => ({
-            id: `i-${name}`,
-            label: name,
-            kind: "index" as const,
-          })),
-          { x: 220, y: 40 },
-          { x: W - 220, y: 40 },
-        );
-        const officers = spread(
-          data.officers.slice(0, 4).map((officer) => ({
-            id: `o-${officer.name}`,
-            label: officer.name.replace(/^(Mr|Ms|Mrs|Dr)\.?\s+/, ""),
-            detail: officer.title?.split(/[,&]/)[0]?.trim(),
-            kind: "officer" as const,
-          })),
-          { x: 220, y: H - 40 },
-          { x: W - 220, y: H - 40 },
-        );
-        const nodes = [...peers, ...holders, ...indices, ...officers];
-        return (
-          <div className="rels">
-            <div className="rels-legend">
-              <span data-kind="peer">Similar companies</span>
-              <span data-kind="holder">Top holders</span>
-              <span data-kind="index">Index & group membership</span>
-              <span data-kind="officer">Officers</span>
-              {data.industry ? (
-                <span className="muted">
-                  {data.sector} · {data.industry}
-                </span>
-              ) : null}
-            </div>
-            <svg
-              viewBox={`0 0 ${W} ${H}`}
-              className="rels-map"
-              role="img"
-              aria-label={`Relationship map for ${data.name}`}
-            >
-              {nodes.map((node) => (
-                <line
-                  key={`l-${node.id}`}
-                  x1={cx}
-                  y1={cy}
-                  x2={node.x}
-                  y2={node.y}
-                  data-kind={node.kind}
-                />
-              ))}
-              <g className="rels-center" data-tone={tone(self?.percent)}>
-                <rect x={cx - 92} y={cy - 32} width={184} height={64} />
-                <text x={cx} y={cy - 8} className="rels-title">
-                  {ticker}
-                </text>
-                <text x={cx} y={cy + 9}>
-                  {data.name.length > 28
-                    ? `${data.name.slice(0, 27)}…`
-                    : data.name}
-                </text>
-                <text x={cx} y={cy + 24} className={tone(self?.percent)}>
-                  {self ? `${amount(self.price)} ${percent(self.percent)}` : ""}
-                </text>
-              </g>
-              {nodes.map((node) => {
-                const width =
-                  node.kind === "peer"
-                    ? 96
-                    : node.kind === "holder"
-                      ? 196
-                      : 150;
-                const clickable = Boolean(node.symbol);
-                return (
-                  <g
-                    key={node.id}
-                    className="rels-node"
-                    data-kind={node.kind}
-                    data-tone={node.tone}
-                    transform={`translate(${node.x - width / 2} ${node.y - 18})`}
-                    role={clickable ? "button" : undefined}
-                    tabIndex={clickable ? 0 : undefined}
-                    onClick={() => node.symbol && select(node.symbol)}
-                    onKeyDown={(event) => {
-                      if (
-                        node.symbol &&
-                        (event.key === "Enter" || event.key === " ")
-                      )
-                        select(node.symbol);
-                    }}
-                  >
-                    <rect width={width} height={36} />
-                    <text x={width / 2} y={15}>
-                      {clip(node.label, width)}
-                    </text>
-                    {node.detail ? (
-                      <text x={width / 2} y={29} className="rels-detail">
-                        {clip(node.detail, width)}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-            </svg>
-            <p className="term-source">
-              Similar companies are Yahoo&apos;s co-viewed symbols, not a
-              curated peer group. For customers, suppliers and partners from SEC
-              filings, federal contracts and web research, open SPLC.
-            </p>
-          </div>
-        );
-      }}
-    </Gate>
-  );
-}
-
 function SecurityHeader({
   ticker,
   refresh,
@@ -1260,7 +1066,7 @@ export function SecurityView({
   return (
     <section className="panel security-panel">
       <SecurityHeader ticker={ticker} refresh={refresh} />
-      <FunctionBar active={fn} onSelect={setFn} />
+      <FunctionBar active={fn} onSelect={setFn} ticker={ticker} />
       <h2 className="security-fn-title">
         {fn} <span>{info?.label}</span>
       </h2>
@@ -1273,7 +1079,7 @@ export function SecurityView({
       {fn === "DVD" ? <DividendsView ticker={ticker} /> : null}
       {fn === "CN" ? <CompanyNews ticker={ticker} /> : null}
       {fn === "RELS" ? (
-        <RelationshipMap ticker={ticker} select={select} />
+        <RelationshipsView ticker={ticker} select={select} />
       ) : null}
       {fn === "HVT" ? <Volatility ticker={ticker} /> : null}
       {fn === "BETA" ? <BetaView ticker={ticker} /> : null}

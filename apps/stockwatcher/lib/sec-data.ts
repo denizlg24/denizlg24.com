@@ -1,81 +1,47 @@
 import "server-only";
+import { z } from "zod";
+import { relayDataset } from "./relay-datasets";
 
-export const secHeaders = () => ({
-  "User-Agent":
-    process.env.SEC_USER_AGENT ||
-    "Stockwatcher research contact research@denizlg24.com",
-});
+const COMPANY_FACTS_TTL = 6 * 3600;
 
-const MIN_GAP_MS = 125;
-const TICKER_TTL_MS = 86_400_000;
-
-const gate = globalThis as typeof globalThis & { secNextSlot?: number };
-
-/** One process-wide limiter (8 requests per second) for every sec.gov, data.sec.gov and efts.sec.gov request. */
-export async function takeSlot() {
-  const now = Date.now();
-  const slot = Math.max(now, gate.secNextSlot ?? 0);
-  gate.secNextSlot = slot + MIN_GAP_MS;
-  if (slot > now)
-    await new Promise((resolve) => setTimeout(resolve, slot - now));
+/** A sec.gov, data.sec.gov or efts.sec.gov JSON document through the relay's rate-limited, cached fetch. */
+export async function secJson<T>(
+  host: string,
+  path: string,
+  ttl = 3600,
+): Promise<T> {
+  return (await relayDataset<T>("sec.json", { host, path, ttl })).data;
 }
 
-export async function secFetch(
-  url: string,
-  options: { timeoutMs?: number; maxBytes?: number } = {},
-) {
-  await takeSlot();
-  const response = await fetch(url, {
-    headers: secHeaders(),
-    cache: "no-store",
-    signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
-  });
-  if (!response.ok)
-    throw new Error(`SEC EDGAR returned HTTP ${response.status}.`);
-  const length = Number(response.headers.get("content-length"));
-  if (options.maxBytes && length > options.maxBytes)
-    throw new Error("The SEC document is too large to process.");
-  return response;
+/** A sec.gov document (filing HTML, XML) as text. */
+export async function secText(
+  host: string,
+  path: string,
+  ttl = 3600,
+): Promise<string> {
+  return (await relayDataset("sec.text", { host, path, ttl }, z.string())).data;
 }
 
-type TickerRow = { cik_str: number; ticker: string; title: string };
+/** Same as `secText`, for a full https URL on one of the SEC hosts. */
+export function secUrlText(url: string, ttl?: number) {
+  const { hostname, pathname, search } = new URL(url);
+  return secText(hostname, `${pathname}${search}`, ttl);
+}
 
-let tickers: { at: number; byTicker: Map<string, TickerRow> } | null = null;
-let pending: Promise<Map<string, TickerRow>> | null = null;
+const company = z.object({ cik: z.string(), name: z.string() }).nullable();
 
-async function tickerMap() {
-  if (tickers && Date.now() - tickers.at < TICKER_TTL_MS)
-    return tickers.byTicker;
-  pending ??= (async () => {
-    const response = await secFetch(
-      "https://www.sec.gov/files/company_tickers.json",
-    );
-    const rows: Record<string, TickerRow> = await response.json();
-    const byTicker = new Map<string, TickerRow>();
-    for (const row of Object.values(rows))
-      byTicker.set(row.ticker.toUpperCase(), row);
-    tickers = { at: Date.now(), byTicker };
-    return byTicker;
-  })().finally(() => {
-    pending = null;
-  });
-  return pending;
+export async function lookupCik(symbol: string) {
+  return (await relayDataset("sec.company", { symbol }, company)).data;
 }
 
 /** Every SEC-registered ticker with its CIK and conformed company name. */
 export async function allTickers(): Promise<
   { ticker: string; cik: string; name: string }[]
 > {
-  return [...(await tickerMap()).values()].map((row) => ({
-    ticker: row.ticker.toUpperCase(),
-    cik: String(row.cik_str),
-    name: row.title,
-  }));
-}
-
-export async function lookupCik(symbol: string) {
-  const row = (await tickerMap()).get(symbol.toUpperCase());
-  return row ? { cik: String(row.cik_str), name: row.title } : null;
+  const tickers = z.array(
+    z.object({ ticker: z.string(), cik: z.string(), name: z.string() }),
+  );
+  return (await relayDataset("sec.tickers", {}, tickers)).data;
 }
 
 export type FactEntry = {
@@ -95,9 +61,9 @@ export type CompanyFacts = {
 };
 
 export async function fetchCompanyFacts(cik: string): Promise<CompanyFacts> {
-  const response = await secFetch(
-    `https://data.sec.gov/api/xbrl/companyfacts/CIK${cik.padStart(10, "0")}.json`,
-    { timeoutMs: 30_000, maxBytes: 60_000_000 },
+  return secJson<CompanyFacts>(
+    "data.sec.gov",
+    `/api/xbrl/companyfacts/CIK${cik.padStart(10, "0")}.json`,
+    COMPANY_FACTS_TTL,
   );
-  return response.json();
 }

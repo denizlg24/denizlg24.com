@@ -1,5 +1,6 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
+import { allow } from "../redis";
 import { testMessage } from "./compose";
 import type { ChannelConfig } from "./config";
 import { channelInputSchema, defaultLabels, describeTarget } from "./config";
@@ -41,19 +42,9 @@ export function parseChannel(input: unknown) {
   } as const;
 }
 
-const sends = new Map<string, number[]>();
-
 /** Caps test messages so the endpoints can't be used to spam a destination. */
-export function allowTest(userId: string) {
-  const now = Date.now();
-  const recent = (sends.get(userId) ?? []).filter(
-    (time) => now - time < 10 * 60_000,
-  );
-  if (recent.length >= 8) return false;
-  recent.push(now);
-  sends.set(userId, recent);
-  return true;
-}
+export const allowTest = (userId: string) =>
+  allow(`channel-test:${userId}`, 8, 10 * 60_000);
 
 export async function tryDeliver(config: ChannelConfig, label: string) {
   try {

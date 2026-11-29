@@ -95,6 +95,17 @@ const OverlayView = dynamic(
   () => import("./overlay/overlay-view").then((module) => module.OverlayView),
   { loading: () => <Loading /> },
 );
+const CommoditiesView = dynamic(
+  () =>
+    import("./commodities/commodities-view").then(
+      (module) => module.CommoditiesView,
+    ),
+  { loading: () => <Loading /> },
+);
+const BondsView = dynamic(
+  () => import("./bonds/bonds-view").then((module) => module.BondsView),
+  { loading: () => <Loading /> },
+);
 const Monitor = dynamic(
   () => import("./security/monitor").then((module) => module.Monitor),
   { loading: () => <Loading /> },
@@ -758,6 +769,26 @@ export function Dashboard({
               workspace={workspace}
               save={save}
               notify={notify}
+            />
+          ) : null}
+          {view === "commodities" ? (
+            <CommoditiesView
+              tab={viewState?.fn}
+              setTab={(fn) => link({ view: "commodities", fn })}
+              refresh={refresh}
+              select={(symbol) =>
+                link({ view: "security", ticker: symbol, fn: "GP" })
+              }
+            />
+          ) : null}
+          {view === "bonds" ? (
+            <BondsView
+              tab={viewState?.fn}
+              setTab={(fn) => link({ view: "bonds", fn })}
+              refresh={refresh}
+              select={(symbol) =>
+                link({ view: "security", ticker: symbol, fn: "GP" })
+              }
             />
           ) : null}
           {view === "watchlists" ? (

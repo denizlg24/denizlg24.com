@@ -1,5 +1,7 @@
 import "server-only";
+import { z } from "zod";
 import constituents from "@/data/sp500.json";
+import { AltUnavailable } from "./alt/types";
 import type {
   ChartPoint,
   CorporateEvent,
@@ -9,159 +11,145 @@ import type {
   Quote,
 } from "./models";
 import { isMoex, moexQuotes, moexSeries } from "./moex";
+import { type DatasetParams, relayDataset } from "./relay-datasets";
 import { type Range, ranges, type Universe, universes } from "./universes";
 
 const index = new Map(constituents.map((item) => [item.symbol, item]));
-type SourceMeta = {
-  symbol?: string;
-  shortName?: string;
-  longName?: string;
-  currency?: string;
-  exchangeName?: string;
-  fullExchangeName?: string;
-  regularMarketPrice?: number;
-  regularMarketTime?: number;
-  previousClose?: number;
-  chartPreviousClose?: number;
-  regularMarketDayHigh?: number;
-  regularMarketDayLow?: number;
-  regularMarketVolume?: number;
-  fiftyTwoWeekHigh?: number;
-  fiftyTwoWeekLow?: number;
-  marketCap?: number;
-  gmtoffset?: number;
-};
-type SourceBars = {
-  timestamp?: number[];
-  meta?: SourceMeta;
-  events?: {
-    dividends?: Record<string, { amount?: number; date?: number }>;
-    splits?: Record<
-      string,
-      {
-        date?: number;
-        numerator?: number;
-        denominator?: number;
-        splitRatio?: string;
-      }
-    >;
-  };
-  indicators?: {
-    quote?: Array<Record<string, Array<number | null>>>;
-    adjclose?: Array<{ adjclose?: Array<number | null> }>;
-  };
-};
-type YahooSearch = {
-  quotes?: Array<{
-    symbol?: string;
-    shortname?: string;
-    longname?: string;
-    exchDisp?: string;
-    typeDisp?: string;
-  }>;
-  news?: Array<{
-    title?: string;
-    publisher?: string;
-    link?: string;
-    providerPublishTime?: number;
-  }>;
-};
+const str = z.string().optional().catch(undefined);
+const num = z.number().optional().catch(undefined);
+const column = z.array(z.number().nullable());
+const sourceMeta = z.object({
+  symbol: str,
+  shortName: str,
+  longName: str,
+  currency: str,
+  exchangeName: str,
+  fullExchangeName: str,
+  regularMarketPrice: num,
+  regularMarketTime: num,
+  previousClose: num,
+  chartPreviousClose: num,
+  regularMarketDayHigh: num,
+  regularMarketDayLow: num,
+  regularMarketVolume: num,
+  fiftyTwoWeekHigh: num,
+  fiftyTwoWeekLow: num,
+  marketCap: num,
+  gmtoffset: num,
+});
+const sourceBars = z.object({
+  timestamp: z.array(z.number()).optional().catch(undefined),
+  meta: sourceMeta.optional().catch(undefined),
+  events: z
+    .object({
+      dividends: z
+        .record(z.string(), z.object({ amount: num, date: num }))
+        .optional()
+        .catch(undefined),
+      splits: z
+        .record(
+          z.string(),
+          z.object({
+            date: num,
+            numerator: num,
+            denominator: num,
+            splitRatio: str,
+          }),
+        )
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+  indicators: z
+    .object({
+      quote: z.array(z.record(z.string(), column)).optional().catch(undefined),
+      adjclose: z
+        .array(z.object({ adjclose: column.optional().catch(undefined) }))
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
+type SourceBars = z.infer<typeof sourceBars>;
+const chartResponse = z.object({
+  chart: z
+    .object({ result: z.array(sourceBars).nullish() })
+    .nullish()
+    .catch(undefined),
+});
+const sparkResponse = z.object({
+  spark: z
+    .object({
+      result: z
+        .array(
+          z.object({
+            symbol: z.string(),
+            response: z.array(sourceBars).nullish(),
+          }),
+        )
+        .nullish(),
+    })
+    .nullish()
+    .catch(undefined),
+});
+const searchResponse = z.object({
+  quotes: z
+    .array(
+      z.object({
+        symbol: str,
+        shortname: str,
+        longname: str,
+        exchDisp: str,
+        typeDisp: str,
+      }),
+    )
+    .optional()
+    .catch(undefined),
+  news: z
+    .array(
+      z.object({
+        uuid: str,
+        title: str,
+        publisher: str,
+        link: str,
+        providerPublishTime: num,
+        relatedTickers: z.array(z.string()).optional().catch(undefined),
+      }),
+    )
+    .optional()
+    .catch(undefined),
+});
+const trendingResponse = z.object({
+  finance: z
+    .object({
+      result: z
+        .array(
+          z.object({ quotes: z.array(z.object({ symbol: str })).optional() }),
+        )
+        .nullish(),
+    })
+    .nullish()
+    .catch(undefined),
+});
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 const asNumber = (value: unknown) => (finite(value) ? value : null);
 
-async function yahoo<T>(
-  path: string,
-  query: Record<string, string>,
-  seconds: number,
+/** Raw Yahoo JSON through the relay, with the errors callers have always matched on. */
+export async function yahooData<T>(
+  dataset: string,
+  params: DatasetParams,
+  schema: z.ZodType<T>,
 ): Promise<T> {
-  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
-    try {
-      const url = new URL(path, `https://${host}`);
-      url.search = new URLSearchParams(query).toString();
-      const result = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        next: { revalidate: seconds },
-        signal: AbortSignal.timeout(4500),
-      });
-      if (result.status === 404) throw new Error("Symbol not found");
-      if (result.ok) return (await result.json()) as T;
-    } catch (error) {
-      if (error instanceof Error && error.message === "Symbol not found")
-        throw error;
-    }
-  }
-  throw new Error("Yahoo Finance is temporarily unavailable");
-}
-
-const CRUMB_TTL_MS = 6 * 3_600_000;
-type YahooSession = { cookie: string; crumb: string; at: number };
-let yahooSession: YahooSession | null = null;
-let yahooSessionPending: Promise<YahooSession> | null = null;
-
-async function openYahooSession(): Promise<YahooSession> {
-  const seed = await fetch("https://fc.yahoo.com", {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    redirect: "manual",
-    cache: "no-store",
-    signal: AbortSignal.timeout(4500),
-  });
-  const cookie = seed.headers
-    .getSetCookie()
-    .map((line) => line.split(";")[0])
-    .join("; ");
-  if (!cookie) throw new Error("Yahoo Finance is temporarily unavailable");
-  const response = await fetch(
-    "https://query1.finance.yahoo.com/v1/test/getcrumb",
-    {
-      headers: { "User-Agent": "Mozilla/5.0", Cookie: cookie },
-      cache: "no-store",
-      signal: AbortSignal.timeout(4500),
-    },
-  );
-  const crumb = (await response.text()).trim();
-  if (!response.ok || !crumb || crumb.includes("<"))
+  try {
+    return (await relayDataset(dataset, params, schema)).data;
+  } catch (error) {
+    if (error instanceof AltUnavailable && error.status === 404)
+      throw new Error("Symbol not found");
     throw new Error("Yahoo Finance is temporarily unavailable");
-  return { cookie, crumb, at: Date.now() };
-}
-
-function ensureYahooSession(refresh: boolean): Promise<YahooSession> {
-  if (!refresh && yahooSession && Date.now() - yahooSession.at < CRUMB_TTL_MS)
-    return Promise.resolve(yahooSession);
-  yahooSessionPending ??= openYahooSession()
-    .then((session) => {
-      yahooSession = session;
-      return session;
-    })
-    .finally(() => {
-      yahooSessionPending = null;
-    });
-  return yahooSessionPending;
-}
-
-/** Like `yahoo`, for endpoints that require a cookie and crumb (v7 options, quoteSummary). */
-export async function yahooAuthed<T>(
-  path: string,
-  query: Record<string, string>,
-  seconds: number,
-): Promise<T> {
-  for (const refresh of [false, true]) {
-    const session = await ensureYahooSession(refresh);
-    const url = new URL(path, "https://query2.finance.yahoo.com");
-    url.search = new URLSearchParams({
-      ...query,
-      crumb: session.crumb,
-    }).toString();
-    const result = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0", Cookie: session.cookie },
-      next: { revalidate: seconds },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (result.status === 404) throw new Error("Symbol not found");
-    if (result.ok) return (await result.json()) as T;
-    if (result.status !== 401 && result.status !== 403) break;
   }
-  throw new Error("Yahoo Finance is temporarily unavailable");
 }
 
 function makeQuote(
@@ -287,10 +275,10 @@ export async function series(
           interval: end - start > 730 * 86400 ? "1wk" : "1d",
           events: "div,splits",
         };
-  const result = await yahoo<{ chart?: { result?: SourceBars[] } }>(
-    `/v8/finance/chart/${encodeURIComponent(symbol)}`,
-    query,
-    range === "1D" && !since ? 45 : 240,
+  const result = await yahooData(
+    "yahoo.chart",
+    { symbol, ...query, ttl: range === "1D" && !since ? 45 : 240 },
+    chartResponse,
   );
   const bars = result.chart?.result?.[0];
   if (!bars) return { quote: null, points: [] };
@@ -368,12 +356,14 @@ function sparkWindow(since?: string) {
 }
 
 async function spark(symbols: string[], since?: string) {
-  const result = await yahoo<{
-    spark?: { result?: Array<{ symbol: string; response?: SourceBars[] }> };
-  }>(
-    "/v7/finance/spark",
-    { symbols: symbols.join(","), ...sparkWindow(since) },
-    since ? 180 : 65,
+  const result = await yahooData(
+    "yahoo.spark",
+    {
+      symbols: symbols.join(","),
+      ...sparkWindow(since),
+      ttl: since ? 180 : 65,
+    },
+    sparkResponse,
   );
   return (result.spark?.result ?? []).flatMap(({ symbol, response }) => {
     const bars = response?.[0];
@@ -477,7 +467,7 @@ export function members(universe: Universe): Instrument[] {
 export async function search(
   query: string,
 ): Promise<{ instruments: Instrument[]; news: News[] }> {
-  let output: YahooSearch = {};
+  let output: z.infer<typeof searchResponse> = {};
   const needle = query.toLowerCase();
   const local = constituents
     .filter(
@@ -487,15 +477,16 @@ export async function search(
     )
     .slice(0, 8);
   try {
-    output = await yahoo<YahooSearch>(
-      "/v1/finance/search",
+    output = await yahooData(
+      "yahoo.search",
       {
         q: query,
-        quotesCount: "10",
-        newsCount: "12",
+        quotesCount: 10,
+        newsCount: 12,
         enableFuzzyQuery: "true",
+        ttl: 300,
       },
-      300,
+      searchResponse,
     );
   } catch (error) {
     if (local.length === 0) throw error;
@@ -619,15 +610,17 @@ export async function history(
 ): Promise<History> {
   const adjust = options.adjusted ?? true;
   const end = Math.floor(Date.now() / 1000);
-  const result = await yahoo<{ chart?: { result?: SourceBars[] } }>(
-    `/v8/finance/chart/${encodeURIComponent(symbol)}`,
+  const result = await yahooData(
+    "yahoo.chart",
     {
-      period1: String(end - Math.round(years * 365.25 * 86400)),
-      period2: String(end + 86400),
+      symbol,
+      period1: end - Math.round(years * 365.25 * 86400),
+      period2: end + 86400,
       interval,
       events: "div,splits",
+      ttl: interval === "1d" ? 900 : 3600,
     },
-    interval === "1d" ? 900 : 3600,
+    chartResponse,
   );
   const bars = result.chart?.result?.[0];
   if (!bars)
@@ -676,14 +669,10 @@ export type WireItem = News & { symbols: string[]; id: string };
 export async function newsWire(symbols: string[]): Promise<WireItem[]> {
   const results = await Promise.allSettled(
     symbols.map((symbol) =>
-      yahoo<
-        YahooSearch & {
-          news?: Array<{ uuid?: string; relatedTickers?: string[] }>;
-        }
-      >(
-        "/v1/finance/search",
-        { q: symbol, quotesCount: "0", newsCount: "8" },
-        300,
+      yahooData(
+        "yahoo.search",
+        { q: symbol, quotesCount: 0, newsCount: 8, ttl: 300 },
+        searchResponse,
       ).then((output) => ({ symbol, output })),
     ),
   );
@@ -693,15 +682,8 @@ export async function newsWire(symbols: string[]): Promise<WireItem[]> {
     const { symbol, output } = result.value;
     for (const item of output.news ?? []) {
       if (!item.title || !item.link?.startsWith("https://")) continue;
-      const id =
-        ("uuid" in item && typeof item.uuid === "string" && item.uuid) ||
-        item.link;
-      const related =
-        "relatedTickers" in item && Array.isArray(item.relatedTickers)
-          ? item.relatedTickers.filter(
-              (ticker): ticker is string => typeof ticker === "string",
-            )
-          : [];
+      const id = item.uuid || item.link;
+      const related = item.relatedTickers ?? [];
       const prior = stories.get(id);
       stories.set(id, {
         id,
@@ -723,9 +705,11 @@ export async function newsWire(symbols: string[]): Promise<WireItem[]> {
 }
 
 export async function trending(region = "US") {
-  const result = await yahoo<{
-    finance?: { result?: Array<{ quotes?: Array<{ symbol?: string }> }> };
-  }>(`/v1/finance/trending/${region}`, { count: "20" }, 300);
+  const result = await yahooData(
+    "yahoo.trending",
+    { region, count: 20, ttl: 300 },
+    trendingResponse,
+  );
   return (result.finance?.result?.[0]?.quotes ?? []).flatMap((item) =>
     item.symbol ? [item.symbol] : [],
   );

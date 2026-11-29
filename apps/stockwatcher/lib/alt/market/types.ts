@@ -163,3 +163,15 @@ export type AttentionTicker = {
   mean30: number | null;
   zScore30: number | null;
 };
+
+export const polymarketTags = [
+  "all",
+  "economy",
+  "finance",
+  "fed",
+  "stocks",
+  "earnings",
+  "ipos",
+  "politics",
+] as const;
+export type PolymarketTag = (typeof polymarketTags)[number];

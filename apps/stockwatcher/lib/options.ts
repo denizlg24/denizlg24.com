@@ -1,37 +1,52 @@
 import "server-only";
-import { yahooAuthed } from "./market";
+import { z } from "zod";
+import { yahooData } from "./market";
 
 const RISK_FREE = 0.04;
 const YEAR_SECONDS = 365 * 86400;
 const SETTLEMENT_OFFSET = 21 * 3600;
 
-type SourceContract = {
-  strike?: number;
-  lastPrice?: number;
-  bid?: number;
-  ask?: number;
-  volume?: number;
-  openInterest?: number;
-  impliedVolatility?: number;
-};
-type SourceChain = {
-  optionChain?: {
-    result?: Array<{
-      expirationDates?: number[];
-      quote?: {
-        regularMarketPrice?: number;
-        currency?: string;
-        earningsTimestamp?: number;
-        earningsTimestampStart?: number;
-      };
-      options?: Array<{
-        expirationDate?: number;
-        calls?: SourceContract[];
-        puts?: SourceContract[];
-      }>;
-    }>;
-  };
-};
+const num = z.number().optional().catch(undefined);
+const sourceContract = z.object({
+  strike: num,
+  lastPrice: num,
+  bid: num,
+  ask: num,
+  volume: num,
+  openInterest: num,
+  impliedVolatility: num,
+});
+const sourceChain = z.object({
+  optionChain: z
+    .object({
+      result: z
+        .array(
+          z.object({
+            expirationDates: z.array(z.number()).optional(),
+            quote: z
+              .object({
+                regularMarketPrice: num,
+                currency: z.string().optional().catch(undefined),
+                earningsTimestamp: num,
+                earningsTimestampStart: num,
+              })
+              .optional(),
+            options: z
+              .array(
+                z.object({
+                  expirationDate: num,
+                  calls: z.array(sourceContract).optional(),
+                  puts: z.array(sourceContract).optional(),
+                }),
+              )
+              .optional(),
+          }),
+        )
+        .nullish(),
+    })
+    .nullish(),
+});
+type SourceChain = z.infer<typeof sourceChain>;
 
 export type OptionSide = "call" | "put";
 export type Contract = {
@@ -146,7 +161,7 @@ export function impliedVol(
 
 function contractFrom(
   side: OptionSide,
-  raw: SourceContract,
+  raw: z.infer<typeof sourceContract>,
   spot: number,
   T: number,
 ): Contract | null {
@@ -364,10 +379,10 @@ export type OptionsReport = {
 };
 
 const fetchChain = (symbol: string, expiration?: number) =>
-  yahooAuthed<SourceChain>(
-    `/v7/finance/options/${encodeURIComponent(symbol)}`,
-    expiration ? { date: String(expiration) } : {},
-    60,
+  yahooData(
+    "yahoo.options",
+    { symbol, date: expiration, ttl: 60 },
+    sourceChain,
   ).then((data) => {
     const result = data.optionChain?.result?.[0];
     if (!result) throw new Error(`No listed options were found for ${symbol}.`);

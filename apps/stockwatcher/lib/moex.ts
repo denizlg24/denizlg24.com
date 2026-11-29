@@ -1,33 +1,38 @@
 import "server-only";
+import { z } from "zod";
 import type { ChartPoint, MarketSeries, Quote } from "./models";
+import { relayDataset } from "./relay-datasets";
 import type { Range } from "./universes";
 
-const board =
-  "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR";
 export const isMoex = (symbol: string) => symbol.endsWith(".ME");
-type Block = { columns: string[]; data: (string | number | null)[][] };
+const block = z.object({
+  columns: z.array(z.string()),
+  data: z.array(z.array(z.union([z.string(), z.number(), z.null()]))),
+});
+type Block = z.infer<typeof block>;
+const issResponse = z.object({
+  securities: block.optional(),
+  marketdata: block.optional(),
+  candles: block.optional(),
+});
 const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 const localTime = (value: string) =>
   Date.parse(`${value.replace(" ", "T")}+03:00`) / 1000;
-const rows = (block: Block | undefined) =>
-  (block?.data ?? []).map((row) =>
-    Object.fromEntries(block!.columns.map((name, index) => [name, row[index]])),
+const rows = (source: Block | undefined) =>
+  (source?.data ?? []).map((row) =>
+    Object.fromEntries(
+      (source?.columns ?? []).map((name, index) => [name, row[index]]),
+    ),
   );
 
 async function iss(path: string, params: Record<string, string>) {
-  const query = new URLSearchParams({
-    "iss.meta": "off",
-    lang: "en",
-    ...params,
-  });
-  const response = await fetch(`${board}${path}?${query}`, {
-    next: { revalidate: 120 },
-    signal: AbortSignal.timeout(6000),
-  });
-  if (!response.ok)
+  try {
+    return (await relayDataset("moex.iss", { path, ...params }, issResponse))
+      .data;
+  } catch {
     throw new Error("Moscow Exchange data is temporarily unavailable.");
-  return (await response.json()) as Record<string, Block>;
+  }
 }
 
 export async function moexQuotes(

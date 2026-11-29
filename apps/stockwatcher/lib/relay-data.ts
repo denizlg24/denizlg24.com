@@ -1,5 +1,6 @@
 import "server-only";
 import type { z } from "zod";
+import { cacheGet, cacheSet } from "./redis";
 import {
   actionsSchema,
   analystViewSchema,
@@ -41,6 +42,7 @@ function relayData() {
 }
 
 export const relayDataConfigured = () => relayData() !== null;
+export const relayDataConfig = relayData;
 
 export async function relayGet<T>(
   schema: z.ZodType<T>,
@@ -57,9 +59,14 @@ export async function relayGet<T>(
   const url = new URL(path, config.origin);
   for (const [key, value] of Object.entries(params))
     if (value !== undefined) url.searchParams.set(key, String(value));
+  const cacheKey = `relay:${url.pathname}${url.search}`;
+  if (revalidate > 0) {
+    const hit = await cacheGet(cacheKey, schema);
+    if (hit !== null) return hit;
+  }
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${config.token}` },
-    next: { revalidate },
+    cache: "no-store",
     signal: AbortSignal.timeout(25_000),
     redirect: "error",
   }).catch(() => null);
@@ -80,6 +87,7 @@ export async function relayGet<T>(
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success)
     throw new RelayUnavailable(502, "The markets relay sent unexpected data.");
+  if (revalidate > 0) await cacheSet(cacheKey, parsed.data, revalidate * 1000);
   return parsed.data;
 }
 

@@ -210,7 +210,7 @@ export function QuoteBoard({
                       <Change value={year.get(symbol)} />
                     </td>
                     <td className="num muted">
-                      {quote?.low != null
+                      {quote?.low && quote.high
                         ? `${amount(quote.low)}–${amount(quote.high)}`
                         : "—"}
                     </td>

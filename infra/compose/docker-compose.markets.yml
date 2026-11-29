@@ -23,10 +23,22 @@ services:
       MARKETS_ARCHIVE_DATABASE_URL: ${MARKETS_ARCHIVE_DATABASE_URL:-}
       MARKETS_ARCHIVE_COLLECTORS: ${MARKETS_ARCHIVE_COLLECTORS:-}
       MARKETS_ARCHIVE_PLAY_APPS: ${MARKETS_ARCHIVE_PLAY_APPS:-}
+      # Publisher identity and keys for the market data layer (src/data).
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+      FRED_API_KEY: ${FRED_API_KEY:-}
+      FEC_API_KEY: ${FEC_API_KEY:-}
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
+      OPENFIGI_API_KEY: ${OPENFIGI_API_KEY:-}
+      LDA_API_KEY: ${LDA_API_KEY:-}
+      USPTO_API_KEY: ${USPTO_API_KEY:-}
+      CONGRESS_SENATE: ${CONGRESS_SENATE:-}
     extra_hosts:
       # The archive database is the Pi's Postgres, published on the host at 5433.
       - "host.docker.internal:host-gateway"
-    mem_limit: ${MARKETS_RELAY_MEMORY_LIMIT:-512m}
+    # The data layer parses zips, FINRA tables and 13F filings in memory; it
+    # ran inside Stockwatcher's 768 MB container before moving here, and
+    # the Pi has the headroom.
+    mem_limit: ${MARKETS_RELAY_MEMORY_LIMIT:-2g}
     # The Pi's databases matter more than a quote feed; bias the OOM killer here.
     oom_score_adj: 700
     read_only: true
