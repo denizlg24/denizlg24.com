@@ -8,6 +8,7 @@ import { markdownComponents } from "@/components/assistant/markdown";
 import { api, Change, Failure } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import type { DashboardState } from "@/lib/assistant-types";
+import { unitFactor } from "@/lib/fx-rates";
 import type { Brief } from "@/lib/memory-types";
 import type { Workspace } from "@/lib/models";
 import { positionsFor } from "@/lib/portfolio";
@@ -453,7 +454,9 @@ function Agenda({
       });
 
   for (const row of rows) {
-    const low = profiles.get(row.symbol)?.low52;
+    const factor = unitFactor(row.quote?.currency, row.currency);
+    const rawLow = profiles.get(row.symbol)?.low52;
+    const low = rawLow != null && factor != null ? rawLow * factor : null;
     if (low && row.price != null && row.price <= low * 1.05)
       items.push({
         key: `low:${row.symbol}`,

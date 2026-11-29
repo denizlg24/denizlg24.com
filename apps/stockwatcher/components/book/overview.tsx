@@ -15,6 +15,7 @@ import {
   type HoldingProfile,
   harmonicPE,
   posture,
+  scaleProfile,
   weighted,
 } from "@/lib/portfolio-analytics";
 import { amount, compact, today, tone } from "@/lib/utils";
@@ -23,11 +24,32 @@ import { BookPerformance } from "./performance";
 
 export type ProfilesData = { profiles: HoldingProfile[]; fetchedAt: string };
 
+const PROFILE_BATCH = 60;
+
+/** Profiles for every symbol, fetched in batches the API accepts. */
 export function useProfiles(symbols: string[]) {
-  const key = [...new Set(symbols)].sort().slice(0, 60).join(",");
+  const key = [...new Set(symbols)].sort().join(",");
   const { data, error, isLoading } = useSWR<ProfilesData>(
-    key ? `/api/profiles?symbols=${encodeURIComponent(key)}` : null,
-    api,
+    key ? ["profiles", key] : null,
+    async () => {
+      const list = key.split(",");
+      const batches = Array.from(
+        { length: Math.ceil(list.length / PROFILE_BATCH) },
+        (_, index) =>
+          list.slice(index * PROFILE_BATCH, (index + 1) * PROFILE_BATCH),
+      );
+      const results = await Promise.all(
+        batches.map((batch) =>
+          api<ProfilesData>(
+            `/api/profiles?symbols=${encodeURIComponent(batch.join(","))}`,
+          ),
+        ),
+      );
+      return {
+        profiles: results.flatMap((result) => result.profiles),
+        fetchedAt: results.map((result) => result.fetchedAt).sort()[0],
+      };
+    },
     { revalidateOnFocus: false, dedupingInterval: 10 * 60_000 },
   );
   const profiles = useMemo(
@@ -106,18 +128,30 @@ function CatalystRow({
 }
 
 export function BookOverview({
+  units,
   bookId,
   holdings,
   currency,
   select,
 }: {
+  /** Quote-to-position unit factor per symbol (pence quotes for pound positions). */
+  units?: Map<string, number>;
   bookId?: string;
   holdings: Holding[];
   currency: string;
   select: (symbol: string) => void;
 }) {
-  const { profiles, error, isLoading, fetchedAt } = useProfiles(
-    holdings.map((item) => item.symbol),
+  const fetched = useProfiles(holdings.map((item) => item.symbol));
+  const { error, isLoading, fetchedAt } = fetched;
+  const profiles = useMemo(
+    () =>
+      new Map(
+        [...fetched.profiles].map(([symbol, profile]) => [
+          symbol,
+          scaleProfile(profile, units?.get(symbol) ?? 1),
+        ]),
+      ),
+    [fetched.profiles, units],
   );
   const [lens, setLens] = useState<ExposureKey>("sector");
   const [horizon, setHorizon] = useState<(typeof windows)[number]>(60);

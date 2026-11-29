@@ -1,5 +1,6 @@
 import "server-only";
 import { sp500Sectors } from "@/lib/benchmark-sectors";
+import { unitFactor } from "@/lib/fx-rates";
 import { holdingProfiles } from "@/lib/holding-profiles";
 import { quotes } from "@/lib/market";
 import type { Workspace } from "@/lib/models";
@@ -14,6 +15,7 @@ import {
   holdingsAfter,
   posture,
   rebalance,
+  scaleProfile,
   weighted,
 } from "@/lib/portfolio-analytics";
 import { portfolioSnapshot } from "./data";
@@ -25,6 +27,7 @@ const round = (value: number | null | undefined, digits = 2) =>
 async function bookHoldings(workspace: Workspace, bookId?: string) {
   const snapshot = await portfolioSnapshot(workspace, bookId);
   const byCurrency = new Map<string, Holding[]>();
+  const units = new Map<string, number>();
   for (const position of snapshot.positions) {
     if (
       position.marketValue == null ||
@@ -32,6 +35,10 @@ async function bookHoldings(workspace: Workspace, bookId?: string) {
       position.quantity == null
     )
       continue;
+    units.set(
+      position.symbol,
+      unitFactor(position.quoteCurrency, position.currency) ?? 1,
+    );
     byCurrency.set(position.currency, [
       ...(byCurrency.get(position.currency) ?? []),
       {
@@ -50,7 +57,14 @@ async function bookHoldings(workspace: Workspace, bookId?: string) {
   );
   const [main] = ranked;
   if (!main) throw new Error("There are no priced open positions to analyse.");
+  const quoted = snapshot.positions
+    .map((position) => position.quoteTime)
+    .filter((time): time is string => Boolean(time))
+    .sort();
   return {
+    units,
+    priceSource: snapshot.source,
+    pricesAsOf: quoted.at(-1) ?? snapshot.asOf,
     currency: main[0],
     holdings: main[1],
     excluded: ranked
@@ -63,14 +77,18 @@ export async function portfolioAnalytics(
   workspace: Workspace,
   input: { bookId?: string; days?: number },
 ) {
-  const { currency, holdings, excluded } = await bookHoldings(
-    workspace,
-    input.bookId,
-  );
-  const [profiles, benchmark] = await Promise.all([
+  const { currency, holdings, excluded, priceSource, pricesAsOf, units } =
+    await bookHoldings(workspace, input.bookId);
+  const [raw, benchmark] = await Promise.all([
     holdingProfiles(holdings.map((item) => item.symbol)),
     sp500Sectors().catch(() => null),
   ]);
+  const profiles = new Map(
+    [...raw].map(([symbol, profile]) => [
+      symbol,
+      scaleProfile(profile, units.get(symbol) ?? 1),
+    ]),
+  );
   const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
   const shape = concentration(holdings);
   const beta = weighted(holdings, (symbol) => profiles.get(symbol)?.beta);
@@ -175,10 +193,9 @@ export async function rebalancePlan(
   const book = input.bookId
     ? workspace.books.find((item) => item.id === input.bookId)
     : workspace.books[0];
-  const { currency, holdings, excluded } = await bookHoldings(
-    workspace,
-    book?.id,
-  );
+  if (input.bookId && !book) throw new Error("That portfolio does not exist.");
+  const { currency, holdings, excluded, priceSource, pricesAsOf } =
+    await bookHoldings(workspace, book?.id);
   const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
   const targets =
     input.targets ??
@@ -260,6 +277,9 @@ export async function rebalancePlan(
       },
     },
     excludedCurrencies: excluded,
-    note: "A plan only: nothing is traded or recorded. Prices are last quotes.",
+    unfunded: plan.unfunded,
+    source: `${priceSource} last quotes`,
+    asOf: pricesAsOf,
+    note: "A plan only: nothing is traded or recorded. Prices are last quotes; unfunded means the withdrawal exceeds the book and no orders were planned.",
   };
 }

@@ -9,6 +9,7 @@ import { api, Failure, SymbolLink } from "../shared";
 type Response = PerformanceData & {
   range: string;
   benchmark: string;
+  benchmarkSource: string;
   currency: string;
   pnl: number;
   netFlows: number;
@@ -76,7 +77,10 @@ function Chart({ data }: { data: Response }) {
     (value) => Math.round(value * 10) / 10,
   );
   const labels = [0, Math.floor((points.length - 1) / 2), points.length - 1];
-  const shown = hover == null ? points.length - 1 : hover;
+  // The previous window stays on screen while a new one loads, so a hover
+  // index from a longer series can outrun this one.
+  const shown =
+    hover == null ? points.length - 1 : Math.min(hover, points.length - 1);
   const at = points[shown];
   const ahead = at.bench != null && at.book >= at.bench;
   return (
@@ -308,13 +312,16 @@ export function BookPerformance({
           </div>
           <footer className="section-foot">
             <span>
-              Rebuilt from your trades at daily closes · {data.days} trading
-              days · dividends not tracked
+              Rebuilt from your trades at Yahoo Finance daily closes, in{" "}
+              {data.currency} · {data.days} trading days · dividends not tracked
             </span>
             <span>
               {data.missing.length
                 ? `No history: ${data.missing.join(", ")}`
-                : `${data.benchmark} total return`}
+                : `${data.benchmark} price return · ${data.benchmarkSource}`}
+              {data.asOf
+                ? ` · as of ${new Date(data.asOf).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`
+                : ""}
             </span>
           </footer>
         </div>

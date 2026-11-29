@@ -23,6 +23,26 @@ export type HoldingProfile = {
   lastSurprise: number | null;
 };
 
+/**
+ * A profile's price levels (52-week range, moving averages) scaled into a
+ * position's unit, e.g. ×0.01 for a pound position quoted in pence.
+ */
+export function scaleProfile(
+  profile: HoldingProfile,
+  factor: number,
+): HoldingProfile {
+  if (factor === 1) return profile;
+  const scale = (value: number | null) =>
+    value == null ? null : value * factor;
+  return {
+    ...profile,
+    low52: scale(profile.low52),
+    high52: scale(profile.high52),
+    average50: scale(profile.average50),
+    average200: scale(profile.average200),
+  };
+}
+
 /** One priced position, in a single currency. */
 export type Holding = {
   symbol: string;
@@ -326,6 +346,8 @@ export type RebalancePlan = {
   turnover: number;
   cashLeft: number;
   targetSum: number;
+  /** The withdrawal exceeds the book; the plan has no orders. */
+  unfunded: boolean;
 };
 
 /**
@@ -384,23 +406,42 @@ export function rebalance(
   }
   const invested = () =>
     orders.reduce((sum, order) => sum + order.targetShares * order.price, 0);
-  if (wholeShares) {
+  const apply = (order: Order, shares: number) => {
+    order.delta -= shares;
+    order.targetShares -= shares;
+    order.value = order.delta * order.price;
+  };
+  // A withdrawal larger than the book cannot be planned at all.
+  const unfunded = postNav < 0;
+  if (unfunded) for (const order of orders) apply(order, order.delta);
+  else if (wholeShares) {
     let shortfall = invested() - postNav;
-    while (shortfall > 1e-9) {
-      const trim = orders
-        .filter((order) => order.delta >= 1)
-        .sort(
-          (a, b) =>
-            (b.targetShares * b.price) / postNav -
-            (b.targetWeight ?? 0) / 100 -
-            ((a.targetShares * a.price) / postNav -
-              (a.targetWeight ?? 0) / 100),
-        )[0];
-      if (!trim) break;
-      trim.delta -= 1;
-      trim.targetShares -= 1;
-      trim.value = trim.delta * trim.price;
-      shortfall -= trim.price;
+    // Rounded sells can fund less than the buys need: trim buys in bulk,
+    // furthest over target first, then sell further if a withdrawal still
+    // leaves the plan short.
+    const overshoot = (order: Order) =>
+      postNav
+        ? (order.targetShares * order.price) / postNav -
+          (order.targetWeight ?? 0) / 100
+        : 0;
+    const byOvershoot = (list: Order[]) =>
+      list.sort((a, b) => overshoot(b) - overshoot(a));
+    for (const order of byOvershoot(orders.filter((item) => item.delta >= 1))) {
+      if (shortfall <= 1e-9) break;
+      const cut = Math.min(order.delta, Math.ceil(shortfall / order.price));
+      apply(order, cut);
+      shortfall -= cut * order.price;
+    }
+    for (const order of byOvershoot(
+      orders.filter((item) => item.targetShares >= 1),
+    )) {
+      if (shortfall <= 1e-9) break;
+      const cut = Math.min(
+        Math.floor(order.targetShares),
+        Math.ceil(shortfall / order.price),
+      );
+      apply(order, cut);
+      shortfall -= cut * order.price;
     }
   }
   const after = invested();
@@ -427,6 +468,7 @@ export function rebalance(
     turnover: nav ? ((buys + sells) / 2 / nav) * 100 : 0,
     cashLeft,
     targetSum: Object.values(targets).reduce((sum, value) => sum + value, 0),
+    unfunded,
   };
 }
 
@@ -483,7 +525,8 @@ export function performance(
   days: { date: string; changePercent: number | null }[],
   bench: { date: string; close: number }[],
 ): Performance {
-  const closes = new Map(bench.map((point) => [point.date, point.close]));
+  const ordered = [...bench].sort((a, b) => a.date.localeCompare(b.date));
+  const closes = new Map(ordered.map((point) => [point.date, point.close]));
   const series: PerformancePoint[] = [];
   const bookDaily: number[] = [];
   const paired: [number, number][] = [];
@@ -492,9 +535,23 @@ export function performance(
   let drawdown = 0;
   let base: number | null = null;
   let lastClose: number | null = null;
+  // The first day already carries a return measured from the session
+  // before the window: start both series from that baseline.
+  const first = days[0];
+  if (first?.changePercent != null) {
+    const prior = ordered.filter((point) => point.date < first.date).at(-1);
+    base = prior?.close ?? null;
+    lastClose = base;
+    series.push({
+      date: prior?.date ?? first.date,
+      book: 0,
+      bench: base == null ? null : 0,
+    });
+  }
   for (const day of days) {
+    const measured = series.length > 0;
     const daily = (day.changePercent ?? 0) / 100;
-    if (series.length) {
+    if (measured) {
       growth *= 1 + daily;
       bookDaily.push(daily);
     }
@@ -502,9 +559,11 @@ export function performance(
     drawdown = Math.min(drawdown, growth / peak - 1);
     const close = closes.get(day.date) ?? null;
     if (close != null && base == null) base = close;
-    if (series.length && close != null && lastClose != null)
+    if (measured && close != null && lastClose != null)
       paired.push([daily, close / lastClose - 1]);
-    if (close != null) lastClose = close;
+    // A day without a benchmark close breaks the pair: never compare a
+    // one-day book return with a multi-day benchmark return.
+    lastClose = close;
     series.push({
       date: day.date,
       book: (growth - 1) * 100,

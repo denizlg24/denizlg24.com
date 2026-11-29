@@ -127,7 +127,9 @@ export function CommandLine({
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
+  // The selection is the entry itself, not its index: results that arrive
+  // later reorder the list, and the highlight must not jump to another command.
+  const [selected, setSelected] = useState<string | null>(null);
   const [debounced, setDebounced] = useState("");
   const [recall, setRecall] = useState(-1);
   useEffect(() => {
@@ -198,7 +200,14 @@ export function CommandLine({
         : "";
     const ticker =
       item.scope === "security" && !prefix && current ? `${current} ` : prefix;
-    const value = `${ticker}${item.code}`;
+    // Only security functions follow a ticker; monitors put the function
+    // first (CORR AAPL MSFT) and workspace commands stand alone.
+    const value =
+      item.scope === "security"
+        ? `${ticker}${item.code}`
+        : item.scope === "monitor" && prefix.trim()
+          ? `${item.code} ${prefix.trim()}`
+          : item.code;
     return {
       value,
       complete: `${value} `,
@@ -261,6 +270,12 @@ export function CommandLine({
     close();
   }
 
+  const entryKey = (item: Suggestion) => `${item.group}|${item.value}`;
+  const active = selected
+    ? suggestions.findIndex((item) => entryKey(item) === selected)
+    : -1;
+  const setActive = (index: number) =>
+    setSelected(suggestions[index] ? entryKey(suggestions[index]) : null);
   const showList = open && suggestions.length > 0;
   return (
     <form
@@ -272,9 +287,6 @@ export function CommandLine({
         const chosen =
           showList && active >= 0 ? suggestions[active] : undefined;
         if (chosen) return run(chosen.value);
-        const parsed = parseCommand(text, current);
-        if (parsed?.kind === "search" && typed && suggestions[0])
-          return run(suggestions[0].value);
         run(text);
       }}
     >
@@ -323,14 +335,19 @@ export function CommandLine({
           } else if (event.key === "ArrowDown") {
             event.preventDefault();
             setOpen(true);
-            setActive((index) => Math.min(suggestions.length - 1, index + 1));
+            setActive(Math.min(suggestions.length - 1, active + 1));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
-            setActive((index) => Math.max(-1, index - 1));
+            setActive(Math.max(-1, active - 1));
           } else if (event.key === "Escape") {
             event.preventDefault();
             close();
-          } else if (event.key === "Tab" && showList) {
+          } else if (
+            event.key === "Tab" &&
+            !event.shiftKey &&
+            showList &&
+            suggestions[Math.max(0, active)]
+          ) {
             event.preventDefault();
             setText(suggestions[Math.max(0, active)].complete);
             setActive(-1);

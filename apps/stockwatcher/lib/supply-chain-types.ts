@@ -127,7 +127,7 @@ export const webExtractionSchema = z.object({
           .max(1)
           .nullable()
           .describe(
-            "Fraction of the researched company's revenue or purchases, only if a result states it",
+            "For a customer only: the fraction of the researched company's revenue it accounts for, when a result states it. Null for every other relation and when not stated.",
           ),
         what: z
           .string()

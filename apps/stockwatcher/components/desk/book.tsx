@@ -299,9 +299,11 @@ function MoverColumn({
 export function CatalystsWidget({ widget, ctx }: WidgetProps<"catalysts">) {
   const { workspace, refresh, onOpenSymbol, onOpenView } = ctx;
   const { rows, loading } = useHoldings(workspace, refresh);
-  const { profiles, error, isLoading } = useProfiles(
+  const { profiles, error, isLoading, fetchedAt } = useProfiles(
     rows.map((row) => row.symbol),
   );
+  // Weights are measured within each currency among priced holdings; an
+  // unpriced holding keeps its events with no weight.
   const byCurrency = new Map<string, typeof rows>();
   for (const row of rows)
     if (row.marketValue != null && row.price != null)
@@ -309,22 +311,27 @@ export function CatalystsWidget({ widget, ctx }: WidgetProps<"catalysts">) {
         ...(byCurrency.get(row.currency) ?? []),
         row,
       ]);
-  const events: Catalyst[] = [...byCurrency.values()]
-    .flatMap((group) =>
-      catalysts(
-        group.map((row) => ({
-          symbol: row.symbol,
-          quantity: row.quantity,
-          price: row.price ?? 0,
-          marketValue: row.marketValue ?? 0,
-          dayChange: row.dayChange,
-        })),
-        profiles,
-        today(),
-        widget.days,
-      ),
-    )
-    .sort((a, b) => a.date.localeCompare(b.date) || b.weight - a.weight);
+  const unpriced = rows.filter(
+    (row) => row.marketValue == null || row.price == null,
+  );
+  const asHolding = (row: (typeof rows)[number]) => ({
+    symbol: row.symbol,
+    quantity: row.quantity,
+    price: row.price ?? 0,
+    marketValue: row.marketValue ?? 0,
+    dayChange: row.dayChange,
+  });
+  const events: (Omit<Catalyst, "weight"> & { weight: number | null })[] = [
+    ...[...byCurrency.values()].flatMap((group) =>
+      catalysts(group.map(asHolding), profiles, today(), widget.days),
+    ),
+    ...catalysts(unpriced.map(asHolding), profiles, today(), widget.days).map(
+      (event) => ({ ...event, weight: null }),
+    ),
+  ].sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) || (b.weight ?? -1) - (a.weight ?? -1),
+  );
   const limit = widget.span === 2 ? 16 : 9;
   const start = new Date(`${today()}T00:00:00Z`).getTime();
   return (
@@ -343,7 +350,22 @@ export function CatalystsWidget({ widget, ctx }: WidgetProps<"catalysts">) {
           Analytics
         </Button>
       }
-      foot={<span>Company calendars · weights per currency</span>}
+      foot={
+        <>
+          <span>
+            Company calendars via the markets relay · weights per currency
+          </span>
+          {fetchedAt ? (
+            <span>
+              Fetched{" "}
+              {new Date(fetchedAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          ) : null}
+        </>
+      }
     >
       <Failure error={error} />
       {loading || (isLoading && !profiles.size) ? (
@@ -397,7 +419,11 @@ export function CatalystsWidget({ widget, ctx }: WidgetProps<"catalysts">) {
                     >
                       {event.kind === "earnings" ? "Earnings" : "Ex-div"}
                     </td>
-                    <td className="num muted">{event.weight.toFixed(1)}%</td>
+                    <td className="num muted">
+                      {event.weight == null
+                        ? "—"
+                        : `${event.weight.toFixed(1)}%`}
+                    </td>
                   </tr>
                 );
               })}

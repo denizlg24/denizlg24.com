@@ -203,6 +203,9 @@ export function Rebalance({
         error: false,
       });
       setConfirming(false);
+      // The recorded trades consumed the contribution; keeping it would
+      // plan the same cash a second time.
+      setCash("");
     } catch (error) {
       setMessage({ text: (error as Error).message, error: true });
     } finally {
@@ -357,6 +360,11 @@ export function Rebalance({
             </button>
           ) : null}
         </label>
+        {plan.unfunded ? (
+          <span className="negative book-unfunded" role="alert">
+            Withdrawal exceeds the book&apos;s {compact(plan.nav)} {currency}
+          </span>
+        ) : null}
         <label className="book-cash">
           <span>Skip trades under</span>
           <Input
@@ -634,7 +642,7 @@ export function Rebalance({
             variant="ghost"
             size="sm"
             onClick={exportOrders}
-            disabled={!orders.length}
+            disabled={!orders.length || plan.unfunded}
           >
             <ArrowDownToLine /> Orders CSV
           </Button>
@@ -651,7 +659,7 @@ export function Rebalance({
               size="sm"
               variant={confirming ? "destructive" : "default"}
               onClick={recordAll}
-              disabled={!orders.length || busy !== null}
+              disabled={!orders.length || busy !== null || plan.unfunded}
             >
               {confirming
                 ? `Confirm ${orders.length} trades`

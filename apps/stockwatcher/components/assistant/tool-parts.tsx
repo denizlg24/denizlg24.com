@@ -795,11 +795,13 @@ function ToolOutput({ part }: { part: DonePart }) {
         <Chip
           icon={<PieChart aria-hidden />}
           text={[
+            `${output.currency} book`,
             `${output.positions} positions`,
             output.beta.value == null ? null : `β ${output.beta.value}`,
             `top 5 ${output.concentration.top5Percent}%`,
             sector ? `${sector.name} ${sector.weightPercent}%` : null,
             `${output.catalysts.length} catalysts`,
+            `${output.source.split(";")[0]} · ${stamp(output.asOf)}`,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -812,7 +814,7 @@ function ToolOutput({ part }: { part: DonePart }) {
       return (
         <Chip
           icon={<Scale aria-hidden />}
-          text={`${output.orders.length} orders · buys ${amount(output.buys)} · sells ${amount(output.sells)} ${output.currency} · turnover ${output.turnoverPercent}%`}
+          text={`${output.orders.length} orders · buys ${amount(output.buys)} · sells ${amount(output.sells)} ${output.currency} · turnover ${output.turnoverPercent}% · ${output.source} · ${stamp(output.asOf)}`}
         />
       );
     }

@@ -74,7 +74,7 @@ function useVerifications(ticker: string, list: Candidate[] | undefined) {
 }
 
 const filingLabel = (link: Link) =>
-  `${link.source.ticker ?? link.source.name} ${link.source.form} · ${link.source.filed.slice(0, 7)}`;
+  `${link.source.ticker ?? link.source.name} ${link.source.form}${link.source.filed ? ` · ${link.source.filed.slice(0, 7)}` : ""}`;
 
 function LinkCard({
   link,
@@ -137,7 +137,7 @@ const ORIGINS_KEY = "stockwatcher.splc.origins";
 const nameKey = (name: string) =>
   name
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 export const linkKey = (owner: string, link: Link) =>
   `${owner}|${link.role}|${link.ticker ?? nameKey(link.counterparty)}`;
@@ -247,16 +247,22 @@ export function SupplyChain({
     ...(web.data?.research?.links ?? []),
     ...(extra.data?.links ?? []),
   ];
-  const unique = new Map<string, Link>();
+  const grouped = new Map<string, Link[]>();
   const corroboration = new Map<string, Set<LinkOrigin>>();
   for (const link of links) {
     const key = linkKey(ticker, link);
+    grouped.set(key, [...(grouped.get(key) ?? []), link]);
     const seen = corroboration.get(key) ?? new Set<LinkOrigin>();
     seen.add(link.origin);
     corroboration.set(key, seen);
-    const prior = unique.get(key);
-    if (!prior || (prior.share == null && link.share != null))
-      unique.set(key, link);
+  }
+  // The row's citation and share come from an enabled source, preferring
+  // one that states a share; "Seen in" still lists every source.
+  const unique = new Map<string, Link>();
+  for (const [key, list] of grouped) {
+    const enabled = list.filter((link) => origins.has(link.origin));
+    const pool = enabled.length ? enabled : list;
+    unique.set(key, pool.find((link) => link.share != null) ?? pool[0]);
   }
   const hiddenSet = new Set(hidden);
   const counts = new Map<LinkOrigin, number>();
@@ -318,11 +324,11 @@ export function SupplyChain({
     />
   );
 
-  if (own.error && list.error)
-    return <Failure error={own.error} retry={() => void own.mutate()} />;
   return (
     <div className="splc">
-      {own.error ? <Failure error={own.error} /> : null}
+      {own.error ? (
+        <Failure error={own.error} retry={() => void own.mutate()} />
+      ) : null}
       <div className="splc-sources" role="group" aria-label="Sources">
         {linkOrigins.map((origin) => (
           <button
@@ -446,6 +452,7 @@ export function SupplyChain({
           openFunction={openFunction}
           notes={origins.has("note") ? notes : []}
           saveNotes={saveNotes}
+          origins={origins}
         />
       ) : null}
       {mode === "table" ? (

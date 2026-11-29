@@ -125,6 +125,7 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
         symbol: position.symbol,
         name: quote?.name ?? position.symbol,
         currency: position.currency,
+        quoteCurrency: quote?.currency ?? null,
         quantity: round(position.quantity, 6),
         averageCost: round(position.cost / position.quantity, 4),
         price: round(value.price, 4),

@@ -544,12 +544,34 @@ export function createTools(ctx: { user: Identity; origin: string }) {
             case "peers":
               return { kind, data: await relay.peers(symbol) };
             case "splc": {
+              const failures: Record<string, string> = {};
+              const attemptSource = async <T>(
+                name: string,
+                work: Promise<T>,
+                fallback: T,
+              ) => {
+                try {
+                  return await work;
+                } catch (error) {
+                  failures[name] =
+                    error instanceof Error ? error.message : "Unavailable";
+                  return fallback;
+                }
+              };
               const [own, others, extra, web] = await Promise.all([
-                ownDisclosure(symbol).catch(() => null),
-                candidates(symbol).catch(() => []),
-                supplyContext(symbol).catch(() => null),
-                webResearch(symbol, "cached").catch(() => null),
+                attemptSource("ownFiling", ownDisclosure(symbol), null),
+                attemptSource("otherFilers", candidates(symbol), []),
+                attemptSource(
+                  "governmentAndPeers",
+                  supplyContext(symbol),
+                  null,
+                ),
+                attemptSource("webCache", webResearch(symbol, "cached"), null),
               ]);
+              if (Object.keys(failures).length === 4)
+                throw new Error(
+                  "Supply chain sources are unavailable right now.",
+                );
               const brief = (link: {
                 counterparty: string;
                 ticker: string | null;
@@ -590,7 +612,8 @@ export function createTools(ctx: { user: Identity; origin: string }) {
                       links: web.links.slice(0, 30).map(brief),
                     }
                   : null,
-                note: "namedByOtherFilers are unverified candidates whose annual reports mention this company near customer/supplier language; the SPLC screen verifies each one. governmentAndPeers are federal agencies (customers, by contract obligations) and same-industry competitors. web is research the user ran from SPLC, quoting the search result that names each counterparty; null means nobody has run it yet — offer to open SPLC where they can.",
+                failures,
+                note: "failures names sources that could not be read this time; say so instead of treating them as empty. namedByOtherFilers are unverified candidates whose annual reports mention this company near customer/supplier language; the SPLC screen verifies each one. governmentAndPeers are federal agencies (customers, by contract obligations) and same-industry competitors. web is research the user ran from SPLC, quoting the search result that names each counterparty; null without a webCache failure means nobody has run it yet — offer to open SPLC where they can.",
               };
             }
           }

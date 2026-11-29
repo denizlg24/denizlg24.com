@@ -24,6 +24,7 @@ import constituents from "@/data/sp500.json";
 import type { RelationNote } from "@/lib/models";
 import type {
   Link,
+  LinkOrigin,
   OwnDisclosure,
   SupplyContext,
   WebResearch,
@@ -138,9 +139,11 @@ function useExpansions() {
           : []),
         ...(extra.status === "fulfilled" ? extra.value.links : []),
       ];
-      const failed = [own, extra, web].every(
-        (result) => result.status === "rejected",
-      );
+      // An empty web cache is absence, not a recovery from two failures.
+      const failed =
+        own.status === "rejected" &&
+        extra.status === "rejected" &&
+        (web.status === "rejected" || !web.value.research);
       const reason =
         own.status === "rejected" && own.reason instanceof Error
           ? own.reason.message
@@ -238,6 +241,7 @@ export function SupplyGraph({
   openFunction,
   notes = [],
   saveNotes,
+  origins,
 }: {
   ticker: string;
   company: string;
@@ -247,6 +251,8 @@ export function SupplyGraph({
   openFunction?: (symbol: string, fn: SecurityFunction) => void;
   notes?: RelationNote[];
   saveNotes?: (next: RelationNote[]) => void;
+  /** Sources to draw; fetched expansions keep every link so re-enabling restores them. */
+  origins?: ReadonlySet<LinkOrigin>;
 }) {
   const { expansions, expand, collapse, reset } = useExpansions();
   const [layout, setLayout] = useState<Layout>("tiered");
@@ -337,9 +343,11 @@ export function SupplyGraph({
   }, [expansions, storeKey]);
 
   const graph: Graph = useMemo(() => {
+    const shown = (list: Link[]) =>
+      origins ? list.filter((link) => origins.has(link.origin)) : list;
     const done = new Map<string, Link[]>();
     for (const [key, value] of Object.entries(expansions))
-      if (value.state === "done") done.set(key, value.links);
+      if (value.state === "done") done.set(key, shown(value.links));
     const own: Link[] = [];
     for (const note of notes) {
       const link = noteLink(note);
@@ -355,9 +363,13 @@ export function SupplyGraph({
     if (!peer || peerData?.state !== "done") return main;
     return mergeGraphs(
       main,
-      buildGraph({ ticker: peer, name: peerData.name }, peerData.links, done),
+      buildGraph(
+        { ticker: peer, name: peerData.name },
+        shown(peerData.links),
+        done,
+      ),
     );
-  }, [ticker, company, links, expansions, notes, peer]);
+  }, [ticker, company, links, expansions, notes, peer, origins]);
   const peerId = peer && expansions[peer]?.state === "done" ? peer : null;
   const roots = useMemo(
     () => (peerId ? [rootId, peerId] : [rootId]),

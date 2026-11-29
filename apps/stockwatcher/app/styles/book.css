@@ -301,10 +301,12 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-.book-target:focus {
-  outline: none;
+.book-target:focus-visible {
   border-color: var(--term-header);
-  box-shadow: 0 0 0 1px var(--term-header);
+}
+.book-unfunded {
+  font-size: var(--fs-xs);
+  font-weight: 600;
 }
 .book-target::placeholder {
   color: var(--muted-foreground);

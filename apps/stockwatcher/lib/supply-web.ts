@@ -6,6 +6,8 @@ export const normalizeName = (name: string) =>
   name
     .toLowerCase()
     .replace(/&/g, " and ")
+    // Dotted abbreviations are one word: "N.V." is "nv", "S.A." is "sa".
+    .replace(/\b(\p{L})\.(?=\p{L}\b)/gu, "$1")
     .replace(/[.,'’()/-]/g, " ")
     .replace(suffix, " ")
     .replace(/\s+/g, " ")
@@ -18,11 +20,14 @@ export type SearchResult = {
   date?: string;
 };
 
-export function searchResults(
-  steps: { content: readonly unknown[] }[],
-): SearchResult[] {
+/** Results from every search step, once per URL, and the errors searches returned. */
+export function searchResults(steps: { content: readonly unknown[] }[]): {
+  results: SearchResult[];
+  errors: string[];
+} {
   const seen = new Set<string>();
-  const out: SearchResult[] = [];
+  const results: SearchResult[] = [];
+  const errors: string[] = [];
   for (const step of steps)
     for (const part of step.content) {
       if (
@@ -34,30 +39,42 @@ export function searchResults(
       )
         continue;
       const output = part.output;
-      if (
-        typeof output !== "object" ||
-        output === null ||
-        !("results" in output) ||
-        !Array.isArray(output.results)
-      )
+      if (typeof output !== "object" || output === null) continue;
+      if ("error" in output && typeof output.error === "string") {
+        errors.push(output.error);
         continue;
+      }
+      if (!("results" in output) || !Array.isArray(output.results)) continue;
       for (const item of output.results as SearchResult[]) {
         if (!item?.url || seen.has(item.url)) continue;
         seen.add(item.url);
-        out.push(item);
+        results.push(item);
       }
     }
-  return out.slice(0, 48);
+  return { results: results.slice(0, 48), errors };
 }
 
-/** The sentence of a search snippet that names the counterparty, or null. */
+/**
+ * The text of a search result that names the counterparty: its full name,
+ * suffixes dropped, at word boundaries, so "Acme Robotics" never matches a
+ * result about Acme Foods and "LG Electronics" still matches. Long sentences
+ * are cut around the name so the quote always contains it.
+ */
 export function evidence(result: SearchResult, counterparty: string) {
-  const [key] = normalizeName(counterparty).split(" ");
-  if (!key || key.length < 3) return null;
+  const key = normalizeName(counterparty);
+  if (!key) return null;
+  const named = (text: string) =>
+    ` ${normalizeName(text)} `.includes(` ${key} `);
   const text = `${result.title}. ${result.snippet}`.replace(/\s+/g, " ");
-  if (!normalizeName(text).includes(key)) return null;
-  const sentence = text
-    .split(/(?<=[.!?])\s+/)
-    .find((part) => normalizeName(part).includes(key));
-  return (sentence ?? text).slice(0, 320);
+  if (!named(text)) return null;
+  const sentence =
+    text.split(/(?<=[.!?])\s+/).find((part) => named(part)) ?? text;
+  if (sentence.length <= 320) return sentence;
+  const [first] = counterparty.trim().split(/\s+/);
+  const at = Math.max(
+    0,
+    sentence.toLowerCase().indexOf((first ?? "").toLowerCase()),
+  );
+  const begin = Math.max(0, Math.min(at - 120, sentence.length - 320));
+  return `${begin > 0 ? "…" : ""}${sentence.slice(begin, begin + 320)}${begin + 320 < sentence.length ? "…" : ""}`;
 }

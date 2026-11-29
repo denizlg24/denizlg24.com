@@ -6,16 +6,7 @@ import {
   benchmarkSectorsSchema,
 } from "./portfolio-analytics";
 import { relay } from "./relay-data";
-
-/** GICS sector names in the constituent file → Yahoo's, which holdings use. */
-const yahooSector: Record<string, string> = {
-  "Information Technology": "Technology",
-  "Health Care": "Healthcare",
-  Financials: "Financial Services",
-  "Consumer Discretionary": "Consumer Cyclical",
-  "Consumer Staples": "Consumer Defensive",
-  Materials: "Basic Materials",
-};
+import { yahooSector } from "./sectors";
 
 let pending: Promise<BenchmarkSectors> | null = null;
 
@@ -31,7 +22,7 @@ async function compute(day: string): Promise<BenchmarkSectors> {
         .catch(() => null);
       if (!cap) continue;
       priced += 1;
-      const sector = yahooSector[item.sector] ?? item.sector;
+      const sector = yahooSector(item.sector);
       caps.set(sector, (caps.get(sector) ?? 0) + cap);
     }
   }

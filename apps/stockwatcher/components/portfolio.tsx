@@ -22,7 +22,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type DashboardState, dashboardSchema } from "@/lib/assistant-types";
 import { driftNote } from "@/lib/drift-signal";
-import { baseValuation, fxSymbols, resolveFxRates } from "@/lib/fx-rates";
+import {
+  baseValuation,
+  fxSymbols,
+  resolveFxRates,
+  unitFactor,
+} from "@/lib/fx-rates";
 import {
   type Quote,
   type Trade,
@@ -31,6 +36,7 @@ import {
 } from "@/lib/models";
 import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
 import type { Holding } from "@/lib/portfolio-analytics";
+import { type HoldingProfile, scaleProfile } from "@/lib/portfolio-analytics";
 import type { TradeTicket } from "@/lib/terminal";
 import { amount, number, percent, today, tone } from "@/lib/utils";
 import { BookOverview, useProfiles } from "./book/overview";
@@ -123,6 +129,16 @@ function parseTrade(
       `Check ${result.error.issues[0]?.path.join(" ")} for ${fields.symbol || "this transaction"}.`,
     );
   return result.data;
+}
+
+/** A profile in the position's unit, or nothing when the units differ. */
+function inPositionUnit(
+  profile: HoldingProfile | undefined,
+  quoted: string | undefined,
+  traded: string,
+): HoldingProfile | undefined {
+  const factor = unitFactor(quoted, traded);
+  return profile && factor != null ? scaleProfile(profile, factor) : undefined;
 }
 
 function downloadCsv(filename: string, text: string) {
@@ -345,6 +361,12 @@ export function Portfolio({
       })
       .catch(() => fill());
   }, [ticket, clearTicket, manual, book?.id]);
+  const unitFactors = new Map(
+    rows.map((row) => [
+      row.symbol,
+      unitFactor(quoteBySymbol.get(row.symbol)?.currency, row.currency) ?? 1,
+    ]),
+  );
   const mainCurrency = [...totals].sort((a, b) => b.value - a.value)[0]
     ?.currency;
   const holdings: Holding[] = rows.flatMap((row) =>
@@ -759,7 +781,11 @@ export function Portfolio({
                             <Tick value={item.price} />
                             <RangeBar
                               price={item.price}
-                              profile={profiles.get(item.symbol)}
+                              profile={inPositionUnit(
+                                profiles.get(item.symbol),
+                                quoteBySymbol.get(item.symbol)?.currency,
+                                item.currency,
+                              )}
                             />
                           </TableCell>
                           <TableCell
@@ -828,6 +854,7 @@ export function Portfolio({
                       </p>
                     ) : null}
                     <BookOverview
+                      units={unitFactors}
                       bookId={book.id}
                       holdings={holdings}
                       currency={mainCurrency}

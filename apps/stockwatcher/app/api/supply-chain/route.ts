@@ -33,8 +33,12 @@ export async function GET(request: Request) {
     if (part === "candidates") return json(await candidates(ticker));
     if (part === "context") return json(await context(ticker));
     const webMode = args.get("mode");
-    if (part === "web" && webMode !== "run" && webMode !== "refresh")
-      return json({ research: await webResearch(ticker, "cached") });
+    if (part === "web" && webMode !== "refresh") {
+      // Reading the shared cache is free, even for a run request another
+      // user's research has already answered.
+      const cached = await webResearch(ticker, "cached");
+      if (cached || webMode !== "run") return json({ research: cached });
+    }
     if (!aiEnabled(user))
       return json(
         {

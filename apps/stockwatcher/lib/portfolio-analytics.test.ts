@@ -219,4 +219,74 @@ describe("portfolio analytics", () => {
     expect(bySymbol.get("B")?.delta).toBe(0);
     expect(bySymbol.get("C")?.delta).toBe(-1);
   });
+
+  test("keeps the first measured day of the window", () => {
+    const result = performance(
+      [
+        { date: "2026-01-05", changePercent: 10 },
+        { date: "2026-01-06", changePercent: 10 },
+      ],
+      [
+        { date: "2026-01-02", close: 100 },
+        { date: "2026-01-05", close: 101 },
+        { date: "2026-01-06", close: 102 },
+      ],
+    );
+    expect(result.bookReturn).toBeCloseTo(21, 6);
+    expect(result.benchReturn).toBeCloseTo(2, 6);
+    expect(result.series[0]).toEqual({ date: "2026-01-02", book: 0, bench: 0 });
+  });
+
+  test("never pairs a book day with a multi-day benchmark move", () => {
+    const result = performance(
+      [
+        { date: "d1", changePercent: null },
+        { date: "d2", changePercent: 1 },
+        { date: "d3", changePercent: 1 },
+      ],
+      [
+        { date: "d1", close: 100 },
+        { date: "d3", close: 110 },
+      ],
+    );
+    expect(result.hitRate).toBeNull();
+  });
+
+  test("funds a withdrawal that rounding left short by selling more", () => {
+    const plan = rebalance(
+      [holding("A", 1, 100)],
+      { A: 100 },
+      new Map(),
+      -10,
+      true,
+    );
+    expect(plan.cashLeft).toBeGreaterThanOrEqual(0);
+    expect(plan.orders[0]?.delta).toBe(-1);
+    expect(plan.unfunded).toBe(false);
+  });
+
+  test("refuses a withdrawal larger than the book", () => {
+    const plan = rebalance(
+      [holding("A", 10, 100)],
+      { A: 100 },
+      new Map(),
+      -2000,
+      true,
+    );
+    expect(plan.unfunded).toBe(true);
+    expect(plan.orders.every((order) => order.delta === 0)).toBe(true);
+  });
+
+  test("trims huge share counts in bulk", () => {
+    const started = Date.now();
+    const plan = rebalance(
+      [holding("BIG", 1, 1_000_000)],
+      { NEW: 100 },
+      new Map([["NEW", 0.01]]),
+      0,
+      true,
+    );
+    expect(plan.cashLeft).toBeGreaterThanOrEqual(-1e-6);
+    expect(Date.now() - started).toBeLessThan(200);
+  });
 });

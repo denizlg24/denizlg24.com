@@ -28,6 +28,18 @@ import { evidence, normalizeName, searchResults } from "./supply-web";
 
 type TickerRow = { ticker: string; cik: string; title: string };
 
+/**
+ * Entries cached before links carried an origin get the one their reader
+ * implies, instead of the schema's "filing" default.
+ */
+function withOrigin(value: unknown, origin: "filing" | "reverse"): unknown {
+  const tag = (item: unknown) =>
+    item && typeof item === "object" && !("origin" in item)
+      ? { ...item, origin }
+      : item;
+  return Array.isArray(value) ? value.map(tag) : tag(value);
+}
+
 async function tickerIndex() {
   const data = await sec<
     Record<string, { ticker: string; cik_str: number; title: string }>
@@ -86,14 +98,16 @@ export async function filerFor(
   const direct = index.byTicker.get(ticker);
   if (direct) return { ...direct, via: "listing" };
   const name = await listingName(ticker);
-  const base = ticker.split(/[.-]/)[0];
-  const home = index.byTicker.get(base);
-  if (home && name && sameCompany(home.title, name))
-    return { ...home, via: "name" };
   if (!name) return null;
-  const resolved = await resolveName(name);
+  // The issuer the listing's name resolves to wins; the home ticker of a
+  // foreign line is used only when its full name is the same company.
+  const resolved = await resolveName(name).catch(() => null);
   const row = resolved ? index.byTicker.get(resolved.ticker) : undefined;
-  return row ? { ...row, via: "name" } : null;
+  if (row) return { ...row, via: "name" };
+  const home = index.byTicker.get(ticker.split(/[.-]/)[0]);
+  return home && sameCompany(home.title, name)
+    ? { ...home, via: "name" }
+    : null;
 }
 
 async function listingName(ticker: string) {
@@ -105,11 +119,10 @@ async function listingName(ticker: string) {
   }
 }
 
+/** Same company by full name once suffixes are dropped, never by a shared first word. */
 function sameCompany(a: string, b: string) {
-  const [first] = normalizeName(a).split(" ");
-  return Boolean(
-    first && first.length >= 3 && normalizeName(b).startsWith(first),
-  );
+  const left = normalizeName(a);
+  return Boolean(left) && left === normalizeName(b);
 }
 
 async function latestAnnual(cik: string, ticker: string | null) {
@@ -243,7 +256,9 @@ export async function ownDisclosure(
   const filing = await latestAnnual(row.cik, row.ticker);
   if (!filing) return null;
   const key = `own:v2:${filing.accession}`;
-  const cached = cachedLinks.safeParse(await readExtract(key));
+  const cached = cachedLinks.safeParse(
+    withOrigin(await readExtract(key), "filing"),
+  );
   if (cached.success) return { filing, links: cached.data };
   const text = await filingText(filing.url);
   const context = excerpts(text, ownPatterns);
@@ -383,7 +398,12 @@ export async function verify(ticker: string, cik: string): Promise<Verified> {
   };
   if (!filing) return { candidate, link: null };
   const key = `rel:v1:${filing.accession}:${target.cik}`;
-  const cached = cachedVerification.safeParse(await readExtract(key));
+  const stored = await readExtract(key);
+  const cached = cachedVerification.safeParse(
+    stored && typeof stored === "object" && "link" in stored
+      ? { ...stored, link: withOrigin(stored.link, "reverse") }
+      : stored,
+  );
   if (cached.success) return { candidate, link: cached.data.link };
   const text = await filingText(filing.url);
   const name = searchName(target.title);
@@ -510,23 +530,36 @@ export async function context(ticker: string): Promise<SupplyContext> {
     const { actions } = contracts.value.data;
     const byAgency = new Map<
       string,
-      { amount: number; awards: number; top: (typeof actions)[number] }
+      {
+        amount: number;
+        awards: number;
+        recipients: Set<string>;
+        top: (typeof actions)[number];
+      }
     >();
     for (const action of actions) {
       const agency = action.subAgency || action.agency;
       if (!agency) continue;
       const entry = byAgency.get(agency);
       if (!entry)
-        byAgency.set(agency, { amount: action.amount, awards: 1, top: action });
+        byAgency.set(agency, {
+          amount: action.amount,
+          awards: 1,
+          recipients: new Set([action.recipient]),
+          top: action,
+        });
       else {
         entry.amount += action.amount;
         entry.awards += 1;
+        entry.recipients.add(action.recipient);
         if (action.amount > entry.top.amount) entry.top = action;
       }
     }
     const agencies = [...byAgency.entries()]
       .sort((a, b) => b[1].amount - a[1].amount)
       .slice(0, 6);
+    // Each total names every recipient behind it, and the largest action
+    // names its own, so no amount is pinned on the wrong subsidiary.
     for (const [agency, entry] of agencies)
       links.push({
         counterparty: agency,
@@ -535,7 +568,7 @@ export async function context(ticker: string): Promise<SupplyContext> {
         share: null,
         shareOf: "company",
         period: `Last ${contracts.value.data.windowDays} days`,
-        quote: `${usd(entry.amount)} obligated to ${contracts.value.data.recipients[0] ?? ticker} across ${entry.awards} contract action${entry.awards === 1 ? "" : "s"}; largest ${usd(entry.top.amount)} on ${entry.top.date}${entry.top.description ? `: ${entry.top.description.slice(0, 140)}` : ""}.`,
+        quote: `${usd(entry.amount)} obligated to ${[...entry.recipients].join(", ")} across ${entry.awards} contract action${entry.awards === 1 ? "" : "s"}; largest ${usd(entry.top.amount)} to ${entry.top.recipient} on ${entry.top.date}${entry.top.description ? `: ${entry.top.description.slice(0, 140)}` : ""}.`,
         source: {
           cik: "",
           name: "USAspending.gov",
@@ -610,7 +643,11 @@ export async function webResearch(
     stopWhen: isStepCount(4),
     prompt: brief,
   });
-  const results = searchResults(search.steps);
+  const { results, errors } = searchResults(search.steps);
+  if (!results.length && errors.length)
+    throw new Error(
+      `Web search failed (${[...new Set(errors)].join(", ")}). Previous research is kept; try again shortly.`,
+    );
   const queries = search.steps.flatMap((step) =>
     step.toolCalls.flatMap((call) =>
       call.input && typeof call.input === "object" && "query" in call.input
@@ -645,11 +682,12 @@ ${listing}`,
       if (!quote) continue;
       const id = `${item.relation}:${normalizeName(item.counterparty)}`;
       if (seen.has(id) || sameCompany(item.counterparty, name)) continue;
-      seen.add(id);
       const resolved =
         matchTicker(item.counterparty, index) ??
         (await resolveName(item.counterparty).catch(() => null))?.ticker ??
         null;
+      if (resolved && filer && resolved === filer.ticker) continue;
+      seen.add(id);
       let host = result.url;
       try {
         host = new URL(result.url).hostname.replace(/^www\./, "");
@@ -658,7 +696,8 @@ ${listing}`,
         counterparty: item.counterparty,
         ticker: resolved,
         role: item.relation,
-        share: item.share,
+        // Only a customer's share is a share of this company's revenue.
+        share: item.relation === "customer" ? item.share : null,
         shareOf: "company",
         period: null,
         quote: item.what ? `${item.what}. “${quote}”` : `“${quote}”`,
@@ -667,9 +706,8 @@ ${listing}`,
           name: host,
           ticker: null,
           form: "Web",
-          filed:
-            (result.date ?? "").slice(0, 10) ||
-            new Date().toISOString().slice(0, 10),
+          // Unknown publication dates stay unknown; the run date is researchedAt.
+          filed: (result.date ?? "").slice(0, 10),
           accession: result.url,
           url: result.url,
         },

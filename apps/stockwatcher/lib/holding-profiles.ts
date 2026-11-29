@@ -2,8 +2,11 @@ import "server-only";
 import constituents from "@/data/sp500.json";
 import type { HoldingProfile } from "./portfolio-analytics";
 import { relay } from "./relay-data";
+import { yahooSector } from "./sectors";
 
-const sp500 = new Map(constituents.map((item) => [item.symbol, item.sector]));
+const sp500 = new Map(
+  constituents.map((item) => [item.symbol, yahooSector(item.sector)]),
+);
 
 async function settle<T>(promise: Promise<T>) {
   try {
@@ -47,8 +50,13 @@ export async function holdingProfile(symbol: string): Promise<HoldingProfile> {
 export async function holdingProfiles(
   symbols: string[],
 ): Promise<Map<string, HoldingProfile>> {
-  const list = await Promise.all(
-    [...new Set(symbols)].slice(0, 60).map(holdingProfile),
-  );
-  return new Map(list.map((item) => [item.symbol, item]));
+  // Every symbol gets a profile; the pool only bounds concurrent relay calls.
+  const queue = [...new Set(symbols)];
+  const out = new Map<string, HoldingProfile>();
+  async function worker() {
+    for (let symbol = queue.shift(); symbol; symbol = queue.shift())
+      out.set(symbol, await holdingProfile(symbol));
+  }
+  await Promise.all(Array.from({ length: 12 }, worker));
+  return out;
 }
