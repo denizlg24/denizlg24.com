@@ -169,6 +169,7 @@ export async function rebalancePlan(
     scheme?: "equal" | "current";
     cash?: number;
     wholeShares?: boolean;
+    minTradePercent?: number;
   },
 ) {
   const book = input.bookId
@@ -212,6 +213,7 @@ export async function rebalancePlan(
     prices,
     input.cash ?? 0,
     input.wholeShares ?? true,
+    input.minTradePercent ?? 0.25,
   );
   const after = holdingsAfter(plan);
   const profiles = await holdingProfiles([

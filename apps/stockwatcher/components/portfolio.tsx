@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type DashboardState, dashboardSchema } from "@/lib/assistant-types";
+import { driftNote } from "@/lib/drift-signal";
 import { baseValuation, fxSymbols, resolveFxRates } from "@/lib/fx-rates";
 import { type Trade, type Workspace, workspaceSchema } from "@/lib/models";
 import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
@@ -33,6 +34,7 @@ import { BrokerBookNote, BrokerConnect } from "./broker-link";
 import { Field, FormDialog, RemoveDialog, type Save, value } from "./forms";
 import { useQuotes } from "./market-widgets";
 import {
+  api,
   Empty,
   Failure,
   PanelHeading,
@@ -319,6 +321,18 @@ export function Portfolio({
         item.id === book?.id ? { ...item, targets } : item,
       ),
     }));
+  const driftSignal = book
+    ? workspace.signals.find((item) => item.note === driftNote(book.id))
+    : undefined;
+  const saveDrift = async (threshold: number | null) => {
+    if (!book) return;
+    await api("/api/portfolio/drift", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bookId: book.id, threshold }),
+    });
+    await reload();
+  };
   const recordOrders = async (orders: OrderTicket[]) => {
     if (!book || !mainCurrency) return;
     const date = today();
@@ -781,6 +795,19 @@ export function Portfolio({
                         )?.amount ?? null
                       }
                       saveTargets={saveTargets}
+                      drift={
+                        driftSignal
+                          ? {
+                              threshold:
+                                typeof driftSignal.data.driftBand === "number"
+                                  ? driftSignal.data.driftBand
+                                  : 5,
+                              enabled: driftSignal.enabled,
+                              lastMessage: driftSignal.lastMessage,
+                            }
+                          : null
+                      }
+                      saveDrift={saveDrift}
                       record={synced ? undefined : recordOrders}
                       select={select}
                     />

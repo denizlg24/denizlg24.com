@@ -48,6 +48,32 @@ export const extraShape = {
     .boolean()
     .optional()
     .describe("Load CNN Fear & Greed into data.fearGreed"),
+  portfolio: z
+    .boolean()
+    .optional()
+    .describe(
+      "Load the user's portfolios into data.portfolio, with quotes for every held symbol",
+    ),
+  /** Filled by the server from the signed-in user's workspace, never by the caller. */
+  portfolioData: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        broker: z.boolean(),
+        targets: z.record(z.string(), z.number()),
+        positions: z.array(
+          z.object({
+            symbol: z.string(),
+            currency: z.string(),
+            quantity: z.number(),
+            cost: z.number(),
+            realized: z.number(),
+          }),
+        ),
+      }),
+    )
+    .optional(),
 };
 const FEAR_GREED_HISTORY = 400;
 

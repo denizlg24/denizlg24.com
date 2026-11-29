@@ -427,6 +427,14 @@ export function createTools(ctx: { user: Identity; origin: string }) {
           .optional()
           .describe("Cash to add (negative to withdraw), in the book currency"),
         wholeShares: z.boolean().optional().describe("Default true"),
+        minTradePercent: z
+          .number()
+          .min(0)
+          .max(10)
+          .optional()
+          .describe(
+            "Skip orders smaller than this percent of the book (default 0.25); zero targets always exit",
+          ),
       }),
       execute: (input) =>
         attempt(

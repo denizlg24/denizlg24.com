@@ -40,6 +40,15 @@ function parseTargets(draft: Record<string, string>) {
   return targets;
 }
 
+/** Key order is not preserved by the database, so compare entries. */
+function sameTargets(a: Record<string, number>, b: Record<string, number>) {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Math.abs((b[key] ?? Number.NaN) - a[key]) < 1e-9)
+  );
+}
+
 const asDraft = (targets: Record<string, number>) =>
   Object.fromEntries(
     Object.entries(targets).map(([symbol, value]) => [symbol, String(value)]),
@@ -78,6 +87,8 @@ export function Rebalance({
   saved,
   brokerCash,
   saveTargets,
+  drift,
+  saveDrift,
   record,
   select,
 }: {
@@ -86,6 +97,12 @@ export function Rebalance({
   saved: Record<string, number>;
   brokerCash: number | null;
   saveTargets: (targets: Record<string, number>) => Promise<void>;
+  drift: {
+    threshold: number;
+    enabled: boolean;
+    lastMessage: string | null;
+  } | null;
+  saveDrift: (threshold: number | null) => Promise<void>;
   record?: (orders: OrderTicket[]) => Promise<void>;
   select: (symbol: string) => void;
 }) {
@@ -94,8 +111,10 @@ export function Rebalance({
   );
   const [cash, setCash] = useState("");
   const [whole, setWhole] = useState(true);
+  const [band, setBandTrade] = useState("0.25");
   const [adding, setAdding] = useState("");
-  const [busy, setBusy] = useState<"save" | "record" | null>(null);
+  const [busy, setBusy] = useState<"save" | "record" | "drift" | null>(null);
+  const [driftBand, setDriftBand] = useState(String(drift?.threshold ?? 5));
   const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
@@ -118,11 +137,17 @@ export function Rebalance({
 
   const targets = parseTargets(draft);
   const cashDelta = Number(cash) || 0;
-  const plan = rebalance(holdings, targets, prices, cashDelta, whole);
+  const plan = rebalance(
+    holdings,
+    targets,
+    prices,
+    cashDelta,
+    whole,
+    Math.max(0, Number(band) || 0),
+  );
   const orders = plan.orders.filter((order) => Math.abs(order.delta) > 1e-9);
   const after = holdingsAfter(plan);
-  const dirty =
-    JSON.stringify(targets) !== JSON.stringify(parseTargets(asDraft(saved)));
+  const dirty = !sameTargets(targets, saved);
   const beta = (book: Holding[]) =>
     weighted(book, (symbol) => profiles.get(symbol)?.beta).value;
   const yieldOf = (book: Holding[]) => {
@@ -178,6 +203,30 @@ export function Rebalance({
         error: false,
       });
       setConfirming(false);
+    } catch (error) {
+      setMessage({ text: (error as Error).message, error: true });
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function toggleDrift(on: boolean) {
+    const threshold = Number(driftBand);
+    if (on && !(threshold > 0 && threshold <= 50)) {
+      setMessage({
+        text: "Choose a drift band between 0 and 50 points.",
+        error: true,
+      });
+      return;
+    }
+    setBusy("drift");
+    try {
+      await saveDrift(on ? threshold : null);
+      setMessage({
+        text: on
+          ? `Daily drift alert set at ±${threshold}pp. It reads your saved targets each evening after the US close.`
+          : "Drift alert removed.",
+        error: false,
+      });
     } catch (error) {
       setMessage({ text: (error as Error).message, error: true });
     } finally {
@@ -307,6 +356,17 @@ export function Rebalance({
               Use {compact(brokerCash)} held
             </button>
           ) : null}
+        </label>
+        <label className="book-cash">
+          <span>Skip trades under</span>
+          <Input
+            className="book-min-trade"
+            inputMode="decimal"
+            aria-label="Skip trades smaller than this percent of the book"
+            value={band}
+            onChange={(event) => setBandTrade(event.target.value)}
+          />
+          <span>% of book</span>
         </label>
         <label className="book-toggle">
           <input
@@ -505,6 +565,60 @@ export function Rebalance({
         </dl>
       </div>
 
+      <div className="book-drift-alert">
+        <label>
+          <span>Alert me when a position drifts</span>
+          <span className="book-band">
+            ±
+            <input
+              inputMode="decimal"
+              aria-label="Drift band in percentage points"
+              value={driftBand}
+              onChange={(event) => setDriftBand(event.target.value)}
+            />
+            pp
+          </span>
+          <span className="muted">from its saved target · checked daily</span>
+        </label>
+        {drift ? (
+          <>
+            <span className="book-drift-state">
+              {drift.enabled ? "On" : "Paused"}
+              {drift.lastMessage ? ` · last: ${drift.lastMessage}` : ""}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null || Number(driftBand) === drift.threshold}
+              onClick={() => void toggleDrift(true)}
+            >
+              Update
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void toggleDrift(false)}
+            >
+              Remove
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy !== null || Object.keys(saved).length === 0}
+            title={
+              Object.keys(saved).length === 0
+                ? "Save target weights first"
+                : undefined
+            }
+            onClick={() => void toggleDrift(true)}
+          >
+            Set drift alert
+          </Button>
+        )}
+      </div>
       <div className="book-rebalance-actions">
         {message ? (
           <span className={message.error ? "negative" : "muted"} role="status">

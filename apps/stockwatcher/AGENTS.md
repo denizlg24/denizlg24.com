@@ -183,7 +183,16 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   on the book (`books[].targets`, percent by symbol) and survive an IBKR sync;
   a plan never trades by itself, and in whole-share mode it trims buys so it
   never spends cash it does not have. `PA`, `REBAL` and `TRAN` deep-link the
-  tabs (`portfolioTab` in the dashboard state). The Overview's performance
+  tabs (`portfolioTab` in the dashboard state).
+  Compute requests take `portfolio: true`: `withPortfolio`
+  (`lib/ai/compute-portfolio.ts`) replaces it with the user's books,
+  positions and targets as `data.portfolio`, plus quotes for every held
+  symbol, for the assistant's compute tool and for signals (the monitor
+  resolves it with the signal's owner). Drift alerts are signals whose code
+  `lib/drift-signal.ts` generates from a book id and band, created through
+  `POST /api/portfolio/drift`, because the workspace PUT never accepts new
+  signals. That PUT rebuilds each book from id and name, so any new
+  user-owned book field must be passed through there (as `targets` is). The Overview's performance
   panel is `/api/performance`: `portfolioHistory` with `full: true` (every
   trading day, unsampled, so daily returns chain) against a benchmark's
   adjusted closes, through `performance()`.

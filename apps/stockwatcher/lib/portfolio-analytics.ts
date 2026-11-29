@@ -342,6 +342,8 @@ export function rebalance(
   prices: Map<string, number>,
   cash: number,
   wholeShares: boolean,
+  /** Skip orders smaller than this percent of the book; full exits always trade. */
+  minTradePercent = 0,
 ): RebalancePlan {
   const nav = navOf(holdings);
   const postNav = nav + cash;
@@ -357,13 +359,17 @@ export function rebalance(
     const shares = holding?.quantity ?? 0;
     const target = targets[symbol];
     const raw = target == null ? 0 : (postNav * target) / 100 / price - shares;
-    const delta = !wholeShares
+    const rounded = !wholeShares
       ? raw
       : target === 0
         ? -shares
         : raw >= 0
           ? Math.floor(raw)
           : Math.ceil(raw);
+    const small =
+      target !== 0 &&
+      Math.abs(rounded * price) < (postNav * minTradePercent) / 100;
+    const delta = small ? 0 : rounded;
     orders.push({
       symbol,
       price,

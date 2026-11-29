@@ -204,4 +204,19 @@ describe("portfolio analytics", () => {
       ["Healthcare", -10],
     ]);
   });
+
+  test("skips orders inside the no-trade band but always exits zero targets", () => {
+    const plan = rebalance(
+      [holding("A", 100, 10), holding("B", 100, 10), holding("C", 1, 10)],
+      { A: 50.3, B: 49.7, C: 0 },
+      new Map(),
+      0,
+      true,
+      1,
+    );
+    const bySymbol = new Map(plan.orders.map((order) => [order.symbol, order]));
+    expect(bySymbol.get("A")?.delta).toBe(0);
+    expect(bySymbol.get("B")?.delta).toBe(0);
+    expect(bySymbol.get("C")?.delta).toBe(-1);
+  });
 });

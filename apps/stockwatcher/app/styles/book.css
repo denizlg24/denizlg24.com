@@ -623,3 +623,45 @@
   margin-left: -1px;
   background: var(--foreground);
 }
+
+.book-drift-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-xs);
+}
+.book-drift-alert label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+.book-band {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.book-band input {
+  width: 3.5rem;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--strong-border);
+  border-radius: 2px;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  text-align: right;
+}
+.book-drift-state {
+  color: var(--term-header);
+  font-weight: 600;
+}
+.book-cash .book-min-trade {
+  width: 4rem;
+}
