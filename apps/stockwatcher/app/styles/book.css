@@ -562,3 +562,44 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Positions table: second line under the symbol, 52-week range */
+.pos-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 1px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+.pos-tag-event {
+  color: var(--term-header);
+  font-weight: 600;
+}
+.pos-tag-event[data-soon] {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pos-tag-div {
+  color: var(--chart-2);
+  font-weight: 600;
+}
+.pos-range {
+  position: relative;
+  display: block;
+  width: 56px;
+  height: 3px;
+  margin: 3px 0 0 auto;
+  border-radius: 2px;
+  background: var(--muted);
+}
+.pos-range > i {
+  position: absolute;
+  top: -2px;
+  width: 3px;
+  height: 7px;
+  margin-left: -1.5px;
+  border-radius: 1px;
+  background: var(--foreground);
+}

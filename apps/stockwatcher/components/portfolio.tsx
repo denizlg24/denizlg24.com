@@ -26,7 +26,8 @@ import { type Trade, type Workspace, workspaceSchema } from "@/lib/models";
 import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
 import type { Holding } from "@/lib/portfolio-analytics";
 import { amount, number, percent, today, tone } from "@/lib/utils";
-import { BookOverview } from "./book/overview";
+import { BookOverview, useProfiles } from "./book/overview";
+import { PositionTags, RangeBar } from "./book/position-tags";
 import { type OrderTicket, Rebalance } from "./book/rebalance";
 import { BrokerBookNote, BrokerConnect } from "./broker-link";
 import { Field, FormDialog, RemoveDialog, type Save, value } from "./forms";
@@ -275,6 +276,7 @@ export function Portfolio({
           : null,
     };
   });
+  const { profiles } = useProfiles(open.map((item) => item.symbol));
   const unpricedSymbols = data
     ? rows.filter((row) => row.marketValue == null).map((row) => row.symbol)
     : [];
@@ -680,6 +682,7 @@ export function Portfolio({
                               />
                               <small>{item.currency}</small>
                             </span>
+                            <PositionTags profile={profiles.get(item.symbol)} />
                           </TableCell>
                           <TableCell className="text-right">
                             {number(item.quantity)}
@@ -689,6 +692,10 @@ export function Portfolio({
                           </TableCell>
                           <TableCell className="text-right">
                             <Tick value={item.price} />
+                            <RangeBar
+                              price={item.price}
+                              profile={profiles.get(item.symbol)}
+                            />
                           </TableCell>
                           <TableCell
                             className={`text-right ${tone(item.dayPercent)}`}
