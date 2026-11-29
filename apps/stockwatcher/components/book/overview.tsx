@@ -3,7 +3,9 @@
 import { useMemo, useState } from "react";
 import useSWR from "swr";
 import {
+  activeWeights,
   attribution,
+  type BenchmarkSectors,
   type Catalyst,
   catalysts,
   concentration,
@@ -133,6 +135,18 @@ export function BookOverview({
   const events = catalysts(holdings, profiles, today(), horizon);
   const widest = Math.max(1, ...day.rows.map((row) => Math.abs(row.bps)));
   const topBucket = Math.max(1, ...buckets.map((item) => item.weight));
+  const benchmark = useSWR<BenchmarkSectors>(
+    lens === "sector" ? "/api/benchmark" : null,
+    api,
+    { revalidateOnFocus: false, dedupingInterval: 3_600_000 },
+  );
+  const active = benchmark.data
+    ? activeWeights(buckets, benchmark.data.weights)
+    : [];
+  const topActive = Math.max(
+    1,
+    ...active.flatMap((row) => [row.book, row.benchmark]),
+  );
   const income =
     dividend.value != null
       ? nav * dividend.value * (dividend.coverage / 100)
@@ -231,7 +245,12 @@ export function BookOverview({
 
         <section className="book-section">
           <header>
-            <h3>Exposure</h3>
+            <h3>
+              Exposure
+              {lens === "sector" && benchmark.data ? (
+                <small className="book-vs"> vs S&amp;P 500</small>
+              ) : null}
+            </h3>
             <div className="seg" role="group" aria-label="Exposure by">
               {exposureTabs.map((item) => (
                 <button
@@ -247,6 +266,41 @@ export function BookOverview({
           </header>
           {!ready && isLoading ? (
             <p className="book-none">Classifying holdings…</p>
+          ) : lens === "sector" && benchmark.data ? (
+            <ol className="book-bars book-active">
+              {active.map((row) => {
+                const bucket = buckets.find((item) => item.key === row.sector);
+                return (
+                  <li
+                    key={row.sector}
+                    title={bucket ? bucket.symbols.join(", ") : "Not held"}
+                  >
+                    <span className="book-label">{row.sector}</span>
+                    <span className="book-track" aria-hidden>
+                      <i
+                        className={row.active >= 0 ? "over" : "under"}
+                        style={{ width: `${(row.book / topActive) * 100}%` }}
+                      />
+                      {row.benchmark ? (
+                        <b
+                          className="book-bench-tick"
+                          style={{
+                            left: `${(row.benchmark / topActive) * 100}%`,
+                          }}
+                        />
+                      ) : null}
+                    </span>
+                    <span className="num">{pct(row.book)}</span>
+                    <span
+                      className={`num ${Math.abs(row.active) >= 5 ? "book-moved" : "muted"}`}
+                    >
+                      {row.active > 0 ? "+" : ""}
+                      {row.active.toFixed(1)}pp
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
           ) : (
             <ol className="book-bars">
               {buckets.map((bucket) => (

@@ -603,3 +603,23 @@
   border-radius: 1px;
   background: var(--foreground);
 }
+
+/* Active sector weights */
+.book-vs {
+  margin-left: 6px;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+.book-active .book-track {
+  overflow: visible;
+}
+.book-bench-tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--foreground);
+}

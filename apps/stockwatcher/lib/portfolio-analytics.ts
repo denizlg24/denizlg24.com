@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /** Holding-level reference data the portfolio cockpit needs, per symbol. */
 export type HoldingProfile = {
   symbol: string;
@@ -541,4 +543,42 @@ export function performance(
       : null,
     days: Math.max(0, series.length - 1),
   };
+}
+
+export const benchmarkSectorsSchema = z.object({
+  benchmark: z.string(),
+  asOf: z.string(),
+  constituents: z.number(),
+  /** Percent of the benchmark, by Yahoo sector name. */
+  weights: z.record(z.string(), z.number()),
+});
+export type BenchmarkSectors = z.infer<typeof benchmarkSectorsSchema>;
+
+export type ActiveWeight = {
+  sector: string;
+  book: number;
+  benchmark: number;
+  active: number;
+};
+
+/**
+ * Book sector weights against a benchmark's, over the union of both, largest
+ * absolute bet first. Funds and unclassified holdings are not sectors, so
+ * they are compared as their own rows with a zero benchmark weight.
+ */
+export function activeWeights(
+  book: Bucket[],
+  benchmark: Record<string, number>,
+): ActiveWeight[] {
+  const names = new Set([
+    ...book.map((item) => item.key),
+    ...Object.keys(benchmark),
+  ]);
+  return [...names]
+    .map((sector) => {
+      const held = book.find((item) => item.key === sector)?.weight ?? 0;
+      const index = benchmark[sector] ?? 0;
+      return { sector, book: held, benchmark: index, active: held - index };
+    })
+    .sort((a, b) => Math.abs(b.active) - Math.abs(a.active));
 }

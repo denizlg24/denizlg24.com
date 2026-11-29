@@ -187,6 +187,11 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   panel is `/api/performance`: `portfolioHistory` with `full: true` (every
   trading day, unsampled, so daily returns chain) against a benchmark's
   adjusted closes, through `performance()`.
+  Active sector weights compare the book with the S&P 500 cap-weighted from
+  each constituent's relay market cap (`lib/benchmark-sectors.ts`, about 500
+  cached relay calls, computed once a day into the extract cache; batch
+  quotes carry no market cap). GICS names in `data/sp500.json` are mapped to
+  Yahoo's, which holdings use.
 - **SPLC merges five sources into one `Link` list, each tagged `origin`.**
   `filing` (the company's latest 10-K/20-F/40-F, model-extracted, verbatim
   quotes), `reverse` (other filers naming it, verified one by one),

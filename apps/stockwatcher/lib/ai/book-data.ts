@@ -1,8 +1,10 @@
 import "server-only";
+import { sp500Sectors } from "@/lib/benchmark-sectors";
 import { holdingProfiles } from "@/lib/holding-profiles";
 import { quotes } from "@/lib/market";
 import type { Workspace } from "@/lib/models";
 import {
+  activeWeights,
   attribution,
   catalysts,
   concentration,
@@ -65,7 +67,10 @@ export async function portfolioAnalytics(
     workspace,
     input.bookId,
   );
-  const profiles = await holdingProfiles(holdings.map((item) => item.symbol));
+  const [profiles, benchmark] = await Promise.all([
+    holdingProfiles(holdings.map((item) => item.symbol)),
+    sp500Sectors().catch(() => null),
+  ]);
   const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
   const shape = concentration(holdings);
   const beta = weighted(holdings, (symbol) => profiles.get(symbol)?.beta);
@@ -109,6 +114,20 @@ export async function portfolioAnalytics(
       dividend.value == null
         ? null
         : round(nav * dividend.value * (dividend.coverage / 100)),
+    activeSectorWeightsVsSp500: benchmark
+      ? {
+          asOf: benchmark.asOf,
+          sectors: activeWeights(
+            exposures(holdings, profiles, "sector"),
+            benchmark.weights,
+          ).map((row) => ({
+            sector: row.sector,
+            bookPercent: round(row.book),
+            sp500Percent: round(row.benchmark),
+            activePoints: round(row.active),
+          })),
+        }
+      : null,
     exposure: {
       sector: bucket("sector"),
       country: bucket("country"),

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  activeWeights,
   attribution,
   catalysts,
   concentration,
@@ -186,5 +187,21 @@ describe("portfolio analytics", () => {
     expect(result.excess).toBeCloseTo(-6, 6);
     expect(result.maxDrawdown).toBeCloseTo(-10, 6);
     expect(result.hitRate).toBe(50);
+  });
+
+  test("compares sector weights with the benchmark over both sides", () => {
+    const rows = activeWeights(
+      [
+        { key: "Technology", value: 60, weight: 60, symbols: ["A"] },
+        { key: "Funds & ETFs", value: 40, weight: 40, symbols: ["B"] },
+      ],
+      { Technology: 30, Healthcare: 10, Energy: 60 },
+    );
+    expect(rows.map((row) => [row.sector, row.active])).toEqual([
+      ["Energy", -60],
+      ["Funds & ETFs", 40],
+      ["Technology", 30],
+      ["Healthcare", -10],
+    ]);
   });
 });
