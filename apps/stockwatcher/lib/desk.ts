@@ -106,6 +106,11 @@ export const widgetSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     ...base,
+    kind: z.literal("catalysts"),
+    days: z.int().min(7).max(120).default(45),
+  }),
+  z.object({
+    ...base,
     kind: z.literal("fearGreed"),
     variant: z.enum(fearGreedVariants).default("gauge"),
   }),
@@ -127,6 +132,7 @@ export function defaultDesk(newId: () => string): Desk {
       { id: newId(), span: 1, kind: "movers", source: "holdings" },
       { id: newId(), span: 1, kind: "watchlist" },
       { id: newId(), span: 1, kind: "news" },
+      { id: newId(), span: 1, kind: "catalysts", days: 45 },
       { id: newId(), span: 1, kind: "alerts" },
       {
         id: newId(),

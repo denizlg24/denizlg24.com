@@ -23,6 +23,7 @@ import {
   parseCommand,
   type SecurityFunction,
   securityFunctions,
+  type TradeTicket,
 } from "@/lib/terminal";
 import type { Universe } from "@/lib/universes";
 import type { AlertDraft } from "./alerts/alert-editor";
@@ -157,7 +158,8 @@ export function Dashboard({
   const [watchlist, setWatchlist] = useState(
     initial.data.watchlists[0]?.id ?? "",
   );
-  const [search, setSearch] = useState(false);
+  const [search, setSearch] = useState<string | null>(null);
+  const [ticket, setTicket] = useState<TradeTicket | null>(null);
   const [tickerEditing, setTickerEditing] = useState(false);
   const [help, setHelp] = useState(false);
   const liveStatus = useLiveStatus();
@@ -330,8 +332,13 @@ export function Dashboard({
     setNavOpen(false);
     if (command.kind === "help") setHelp(true);
     else if (command.kind === "tour") beginTour();
-    else if (command.kind === "search") setSearch(true);
+    else if (command.kind === "search") setSearch(command.query);
     else if (command.kind === "view") go(command.view);
+    else if (command.kind === "trade") {
+      setTicket(command.ticket);
+      if (view !== "portfolio") go("portfolio");
+    } else if (command.kind === "portfolio")
+      link({ view: "portfolio", portfolioTab: command.tab });
     else if (command.kind === "monitor")
       link({ view: "monitor", fn: command.fn, symbols: command.symbols });
     else if (command.kind === "overlay")
@@ -400,10 +407,7 @@ export function Dashboard({
       }
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
-      if (key === "k") {
-        event.preventDefault();
-        setSearch(true);
-      } else if (key === "j") {
+      if (key === "j") {
         event.preventDefault();
         toggleAssistant();
       }
@@ -562,7 +566,6 @@ export function Dashboard({
         navOpen={navOpen}
         onMenu={() => setNavOpen(!navOpen)}
         onHome={() => go("desk")}
-        onSearch={() => setSearch(true)}
         onSettings={() => go("settings")}
         onMemory={() => go("memory")}
         security={
@@ -705,6 +708,12 @@ export function Dashboard({
                   (error: Error) => notify(error.message, true),
                 )
               }
+              hiddenLinks={workspace.hiddenLinks}
+              saveHiddenLinks={(hiddenLinks) =>
+                void save((current) => ({ ...current, hiddenLinks })).catch(
+                  (error: Error) => notify(error.message, true),
+                )
+              }
             />
           ) : null}
           {view === "monitor" ? (
@@ -766,6 +775,12 @@ export function Dashboard({
           ) : null}
           {view === "portfolio" ? (
             <Portfolio
+              ticket={ticket}
+              clearTicket={() => setTicket(null)}
+              tab={viewState?.portfolioTab}
+              setTab={(portfolioTab) =>
+                link({ view: "portfolio", portfolioTab })
+              }
               workspace={workspace}
               save={save}
               select={choose}
@@ -775,6 +790,7 @@ export function Dashboard({
           ) : null}
           {view === "research" ? (
             <Research
+              onSearch={() => setSearch("")}
               tab={tab}
               setTab={(researchTab: ResearchTab) =>
                 link({
@@ -800,7 +816,6 @@ export function Dashboard({
                 })
               }
               select={choose}
-              onSearch={() => setSearch(true)}
               onChart={() =>
                 link({ view: "markets", ticker, symbols: [ticker] })
               }
@@ -903,11 +918,12 @@ export function Dashboard({
           close={() => setTickerEditing(false)}
         />
       ) : null}
-      {search ? (
+      {search !== null ? (
         <SearchDialog
-          close={() => setSearch(false)}
+          initial={search}
+          close={() => setSearch(null)}
           choose={(symbol) => {
-            setSearch(false);
+            setSearch(null);
             if (view === "research")
               link({
                 view: "research",

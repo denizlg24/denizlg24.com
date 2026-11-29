@@ -58,11 +58,15 @@ export async function PUT(request: Request) {
       book.broker ? [[book.id, book.broker] as const] : [],
     ),
   );
+  // Target weights are the user's own, on synced books too.
   data.books = data.books.map((book) => {
     const broker = priorBroker.get(book.id);
-    return broker
-      ? { id: book.id, name: book.name, broker }
-      : { id: book.id, name: book.name };
+    const owned = {
+      id: book.id,
+      name: book.name,
+      ...(book.targets ? { targets: book.targets } : {}),
+    };
+    return broker ? { ...owned, broker } : owned;
   });
   const synced = new Set(
     data.books.filter((book) => book.broker).map((book) => book.id),

@@ -166,6 +166,62 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   against this client's registered redirect origins before drawing "Back to
   Stockwatcher". The name is captured at sign-in, so a change shows after
   the next sign-in.
+- **The command line takes keys from anywhere.** An unmodified letter, digit
+  or `^` pressed outside a field, menu, combobox or modal opens it seeded with
+  that key; `/` and `⌘/Ctrl K` open it empty, showing recent commands, the
+  on-screen security's functions and jump targets. Shift-letters stay with the
+  chart tools and Alt with the panel tabs. Matching (`suggestFunctions` in
+  `lib/terminal.ts`) ranks code, alias, then label words, so `RISK` finds PRSK.
+- **The portfolio cockpit is `lib/portfolio-analytics.ts`, pure and shared**
+  by the Portfolio view's Overview and Rebalance tabs, the desk's Catalysts
+  widget, and the assistant/MCP tools `getPortfolioAnalytics` and
+  `planRebalance` (`lib/ai/book-data.ts`). Per-holding reference data (sector,
+  country, beta, forward P/E, yield, ex-dividend and next earnings dates,
+  52-week range, moving averages) comes from `lib/holding-profiles.ts` over the
+  markets relay, at `/api/profiles` for the browser. Analytics run on the
+  book's largest currency only and name what they leave out. Model weights live
+  on the book (`books[].targets`, percent by symbol) and survive an IBKR sync;
+  a plan never trades by itself, and in whole-share mode it trims buys so it
+  never spends cash it does not have. `PA`, `REBAL` and `TRAN` deep-link the
+  tabs (`portfolioTab` in the dashboard state).
+  Compute requests take `portfolio: true`: `withPortfolio`
+  (`lib/ai/compute-portfolio.ts`) replaces it with the user's books,
+  positions and targets as `data.portfolio`, plus quotes for every held
+  symbol, for the assistant's compute tool and for signals (the monitor
+  resolves it with the signal's owner). Drift alerts are signals whose code
+  `lib/drift-signal.ts` generates from a book id and band, created through
+  `POST /api/portfolio/drift`, because the workspace PUT never accepts new
+  signals. That PUT rebuilds each book from id and name, so any new
+  user-owned book field must be passed through there (as `targets` is). The Overview's performance
+  panel is `/api/performance`: `portfolioHistory` with `full: true` (every
+  trading day, unsampled, so daily returns chain) against a benchmark's
+  adjusted closes, through `performance()`.
+  Active sector weights compare the book with the S&P 500 cap-weighted from
+  each constituent's relay market cap (`lib/benchmark-sectors.ts`, about 500
+  cached relay calls, computed once a day into the extract cache; batch
+  quotes carry no market cap). GICS names in `data/sp500.json` are mapped to
+  Yahoo's, which holdings use.
+- **SPLC merges five sources into one `Link` list, each tagged `origin`.**
+  `filing` (the company's latest 10-K/20-F/40-F, model-extracted, verbatim
+  quotes), `reverse` (other filers naming it, verified one by one),
+  `government` (USAspending obligations by agency, as customers) and `peers`
+  (Yahoo's similar companies, kept only in the same industry or sector) need
+  no model and come from `context()`; `web` is `webResearch()`: the model runs
+  Perplexity searches, a second call extracts relationships from those results
+  only, and a link survives only when its cited result's own title or snippet
+  names the counterparty, which becomes its quote. Web research is billed,
+  cached per SEC filer (`web:v1:<ticker>`) and shared; reading the cache is
+  free. Any listing resolves to its SEC filer through `filerFor` (ASML.AS →
+  ASML's 20-F, 7203.T → TM by name). Users hide links into
+  `workspace.hiddenLinks` (`owner|role|ticker-or-name`); notes are `origin:
+  "note"`. Pure helpers live in `lib/supply-web.ts`.
+- **Valuation is unit-aware and FX reads the precise direction.**
+  `valuePosition` converts a pence quote for a pound position (`unitFactor`
+  in `lib/fx-rates.ts`) instead of leaving it unpriced, and the Net value
+  names any position still unpriced. Yahoo rounds FX to four decimals, so a
+  pair below 1 (JPYUSD=X 0.0063) is read as the inverse of its pair above 1
+  (USDJPY=X); every FX consumer, FXC included, goes through
+  `resolveFxRates`.
 - **`/mcp` is the users' MCP server, authenticated by personal access
   tokens.** `/account` creates `swk_…` tokens (sha256 at rest, shown once,
   `read` or `write`, ten per user); `app/mcp/route.ts` resolves the bearer,

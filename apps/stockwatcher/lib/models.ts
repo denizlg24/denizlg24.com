@@ -352,6 +352,11 @@ export const workspaceSchema = z.object({
         id,
         name: title,
         broker: brokerBookSchema.optional(),
+        /** Model weights in percent of the book, by symbol. */
+        targets: z
+          .record(symbolSchema, z.number().min(0).max(100))
+          .refine((value) => Object.keys(value).length <= 200)
+          .optional(),
       }),
     )
     .max(25),
@@ -401,6 +406,8 @@ export const workspaceSchema = z.object({
   drawings: z.array(drawingSchema).max(600).default([]),
   screens: z.array(screenSchema).max(20).default([]),
   relations: z.array(relationNoteSchema).max(400).default([]),
+  /** Supply-chain links the user hid: owner|role|ticker-or-name keys. */
+  hiddenLinks: z.array(z.string().max(200)).max(1000).default([]),
   chartTemplates: z.array(chartTemplateSchema).max(30).default([]),
   tourSeen: z.boolean().default(false),
   requests: z

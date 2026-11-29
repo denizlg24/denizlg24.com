@@ -371,25 +371,6 @@
   }
 }
 
-.global-search {
-  min-width: 132px;
-  justify-content: flex-start;
-  color: var(--muted-foreground);
-  background: var(--card);
-}
-.global-search kbd {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  padding: 0 4px;
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  font: inherit;
-  font-size: 0.625rem;
-  line-height: 15px;
-}
-
 .avatar {
   width: 26px;
   height: 26px;
@@ -738,13 +719,6 @@
 }
 @media (max-width: 520px) {
   .brand-name {
-    display: none;
-  }
-  .global-search {
-    min-width: 0;
-  }
-  .global-search > span,
-  .global-search kbd {
     display: none;
   }
 }

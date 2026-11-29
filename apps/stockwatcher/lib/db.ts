@@ -476,6 +476,7 @@ function initialWorkspace(): Workspace {
     drawings: [],
     screens: [],
     relations: [],
+    hiddenLinks: [],
     chartTemplates: [],
     tourSeen: false,
   };

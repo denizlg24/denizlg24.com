@@ -20,7 +20,9 @@
   font-family: var(--font-sans);
   overflow-x: clip;
 }
-.mk a {
+/* Buttons rendered as links keep their own ink: this rule is unlayered, so
+   it would otherwise beat the button's layered text-primary-foreground. */
+.mk a:not([data-slot="button"]) {
   color: inherit;
 }
 .mk ::selection {

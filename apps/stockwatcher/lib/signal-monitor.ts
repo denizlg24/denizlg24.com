@@ -1,4 +1,5 @@
 import "server-only";
+import { withPortfolio } from "./ai/compute-portfolio";
 import { runCompute } from "./ai/compute-tools";
 import { channelsFor, deliverTo, persist } from "./alert-delivery";
 import { readSignalRuntime, writeSignalRuntime } from "./db";
@@ -27,7 +28,7 @@ let running = false;
 type Notice = { signal: Signal; kind: "fired" | "disabled" };
 
 export type SignalDeps = {
-  run: (signal: Signal) => Promise<SignalRun>;
+  run: (signal: Signal, userId: string) => Promise<SignalRun>;
   persist: typeof persist;
   runtime: (userId: string) => Promise<Map<string, SignalRuntime>>;
   saveRuntime: (
@@ -39,8 +40,20 @@ export type SignalDeps = {
   now: () => Date;
 };
 
-export async function runSignal(signal: Signal): Promise<SignalRun> {
-  const outcome = await runCompute(signal.data, signal.code);
+export async function runSignal(
+  signal: Signal,
+  userId?: string,
+): Promise<SignalRun> {
+  let data: unknown;
+  try {
+    data = await withPortfolio(signal.data, userId);
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Portfolio unavailable.",
+    };
+  }
+  const outcome = await runCompute(data, signal.code);
   return outcome.ok ? interpret(outcome.result) : outcome;
 }
 
@@ -159,7 +172,7 @@ export async function monitorSignals(
         break;
       await yieldToEventLoop();
       const begun = Date.now();
-      const run = await deps.run(signal).catch(
+      const run = await deps.run(signal, userId).catch(
         (): SignalRun => ({
           ok: false,
           error: "The signal could not be run.",

@@ -1,3 +1,4 @@
+import { unitFactor } from "./fx-rates";
 import type { Quote, Trade } from "./models";
 
 export type Position = {
@@ -60,8 +61,15 @@ export function checkTrades(trades: Trade[], books: { id: string }[]) {
   for (const book of byBook.values()) positionsFor(book);
 }
 
+/**
+ * Values a position at a quote. A quote in another unit of the same currency
+ * (a London price in pence for a position kept in pounds) is converted; a
+ * quote in a different currency leaves the position unpriced, never valued at
+ * parity.
+ */
 export function valuePosition(position: Position, quote?: Quote) {
-  const price = quote?.currency === position.currency ? quote.price : null;
+  const factor = quote ? unitFactor(quote.currency, position.currency) : null;
+  const price = quote && factor != null ? quote.price * factor : null;
   const marketValue =
     position.quantity === 0
       ? 0
@@ -73,8 +81,8 @@ export function valuePosition(position: Position, quote?: Quote) {
     marketValue,
     unrealized: marketValue == null ? null : marketValue - position.cost,
     dayChange:
-      quote?.currency === position.currency && quote.change != null
-        ? quote.change * position.quantity
+      quote && factor != null && quote.change != null
+        ? quote.change * factor * position.quantity
         : null,
   };
 }

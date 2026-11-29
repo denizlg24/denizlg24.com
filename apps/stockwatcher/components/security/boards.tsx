@@ -25,6 +25,7 @@ import {
 } from "@/components/shared";
 import { correlationMatrix } from "@/lib/analytics";
 import { downloadCsv } from "@/lib/export";
+import { fxSymbols, resolveFxRates } from "@/lib/fx-rates";
 import type { Quote } from "@/lib/models";
 import { symbolPattern } from "@/lib/universes";
 import { amount, number, percent, tone } from "@/lib/utils";
@@ -277,18 +278,16 @@ export function CrossRates({ select }: { select: (symbol: string) => void }) {
     "AUD",
     "CNY",
   ]);
-  const pairs = shown
-    .filter((code) => code !== "USD")
-    .map((code) => `${code}USD=X`);
-  const { data, error, isLoading, mutate } = useQuotes(pairs, true);
-  const usd = new Map<string, { now: number; prior: number | null }>([
-    ["USD", { now: 1, prior: 1 }],
-  ]);
-  for (const quote of data?.quotes ?? [])
-    usd.set(quote.symbol.slice(0, 3), {
-      now: quote.price,
-      prior: quote.previous,
-    });
+  const { data, error, isLoading, mutate } = useQuotes(
+    fxSymbols(shown, "USD"),
+    true,
+  );
+  const usd = new Map<string, { now: number; prior: number | null }>(
+    [...resolveFxRates(data?.quotes ?? [], shown, "USD")].map(([code, fx]) => [
+      code,
+      { now: fx.rate, prior: fx.previousRate },
+    ]),
+  );
   if (error) return <Failure error={error} retry={() => void mutate()} />;
   return (
     <div className="term-stack">

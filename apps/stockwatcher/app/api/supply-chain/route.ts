@@ -4,10 +4,16 @@ import { currentUser, json } from "@/lib/auth";
 import { type Balance, reserve } from "@/lib/billing/credits";
 import { meter } from "@/lib/billing/meter";
 import { withCostScope } from "@/lib/billing/scope";
-import { candidates, ownDisclosure, verify } from "@/lib/supply-chain";
+import {
+  candidates,
+  context,
+  ownDisclosure,
+  verify,
+  webResearch,
+} from "@/lib/supply-chain";
 import { symbolPattern } from "@/lib/universes";
 
-export const maxDuration = 90;
+export const maxDuration = 120;
 
 const outOfCredits = (balance: Balance) =>
   json(
@@ -25,6 +31,14 @@ export async function GET(request: Request) {
     return json({ error: "Choose a valid symbol." }, 400);
   try {
     if (part === "candidates") return json(await candidates(ticker));
+    if (part === "context") return json(await context(ticker));
+    const webMode = args.get("mode");
+    if (part === "web" && webMode !== "refresh") {
+      // Reading the shared cache is free, even for a run request another
+      // user's research has already answered.
+      const cached = await webResearch(ticker, "cached");
+      if (cached || webMode !== "run") return json({ research: cached });
+    }
     if (!aiEnabled(user))
       return json(
         {
@@ -60,6 +74,10 @@ export async function GET(request: Request) {
           : json({ error: `${ticker} has no SEC annual report on file.` }, 404);
       });
     }
+    if (part === "web" && (webMode === "run" || webMode === "refresh"))
+      return await billed(async () =>
+        json({ research: await webResearch(ticker, webMode) }),
+      );
     if (part === "verify") {
       const cik = args.get("cik") ?? "";
       const known = await candidates(ticker);

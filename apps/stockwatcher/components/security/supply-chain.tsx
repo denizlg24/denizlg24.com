@@ -7,11 +7,15 @@ import { useQuotes } from "@/components/market-widgets";
 import { api, Empty, Failure, Loading } from "@/components/shared";
 import { downloadCsv } from "@/lib/export";
 import type { RelationNote } from "@/lib/models";
-import type {
-  Candidate,
-  Link,
-  OwnDisclosure,
-  Verified,
+import {
+  type Candidate,
+  type Link,
+  type LinkOrigin,
+  linkOrigins,
+  type OwnDisclosure,
+  type SupplyContext,
+  type Verified,
+  type WebResearch,
 } from "@/lib/supply-chain-types";
 import type { SecurityFunction } from "@/lib/terminal";
 import { amount, percent, tone } from "@/lib/utils";
@@ -70,7 +74,7 @@ function useVerifications(ticker: string, list: Candidate[] | undefined) {
 }
 
 const filingLabel = (link: Link) =>
-  `${link.source.ticker ?? link.source.name} ${link.source.form} · ${link.source.filed.slice(0, 7)}`;
+  `${link.source.ticker ?? link.source.name} ${link.source.form}${link.source.filed ? ` · ${link.source.filed.slice(0, 7)}` : ""}`;
 
 function LinkCard({
   link,
@@ -114,12 +118,29 @@ function LinkCard({
         </summary>
         <blockquote>“{link.quote}”</blockquote>
         <a href={link.source.url} target="_blank" rel="noreferrer">
-          Open filing <ExternalLink size={11} aria-hidden />
+          Open source <ExternalLink size={11} aria-hidden />
         </a>
       </details>
     </li>
   );
 }
+
+const originLabels: Record<LinkOrigin, string> = {
+  filing: "Own filing",
+  reverse: "Other filers",
+  web: "Web",
+  government: "Gov contracts",
+  peers: "Industry peers",
+  note: "Your notes",
+};
+const ORIGINS_KEY = "stockwatcher.splc.origins";
+const nameKey = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+export const linkKey = (owner: string, link: Link) =>
+  `${owner}|${link.role}|${link.ticker ?? nameKey(link.counterparty)}`;
 
 const modes = [
   ["graph", "Graph"],
@@ -135,13 +156,39 @@ export function SupplyChain({
   openFunction,
   notes,
   saveNotes,
+  hidden = [],
+  saveHidden,
 }: {
   ticker: string;
   select: (symbol: string) => void;
   openFunction?: (symbol: string, fn: SecurityFunction) => void;
   notes?: RelationNote[];
   saveNotes?: (next: RelationNote[]) => void;
+  hidden?: string[];
+  saveHidden?: (next: string[]) => void;
 }) {
+  const [origins, setOriginsState] = useState<Set<LinkOrigin>>(() => {
+    try {
+      const stored: unknown = JSON.parse(
+        localStorage.getItem(ORIGINS_KEY) ?? "null",
+      );
+      if (Array.isArray(stored))
+        return new Set(linkOrigins.filter((origin) => stored.includes(origin)));
+    } catch {}
+    return new Set(linkOrigins);
+  });
+  const toggleOrigin = (origin: LinkOrigin) => {
+    const next = new Set(origins);
+    if (next.has(origin)) next.delete(origin);
+    else next.add(origin);
+    setOriginsState(next);
+    try {
+      localStorage.setItem(ORIGINS_KEY, JSON.stringify([...next]));
+    } catch {}
+  };
+  const [showHidden, setShowHidden] = useState(false);
+  const [researching, setResearching] = useState(false);
+  const [researchError, setResearchError] = useState<Error>();
   const [mode, setModeState] = useState<Mode>(() => {
     try {
       const stored = localStorage.getItem(MODE_KEY);
@@ -166,21 +213,88 @@ export function SupplyChain({
     api,
     { revalidateOnFocus: false, errorRetryCount: 1 },
   );
+  const extra = useSWR<SupplyContext>(
+    `/api/supply-chain?${new URLSearchParams({ symbol: ticker, part: "context" })}`,
+    api,
+    { revalidateOnFocus: false, errorRetryCount: 1 },
+  );
+  const web = useSWR<{ research: WebResearch | null }>(
+    `/api/supply-chain?${new URLSearchParams({ symbol: ticker, part: "web" })}`,
+    api,
+    { revalidateOnFocus: false, errorRetryCount: 1 },
+  );
+  async function research(mode: "run" | "refresh") {
+    setResearching(true);
+    setResearchError(undefined);
+    try {
+      const result = await api<{ research: WebResearch | null }>(
+        `/api/supply-chain?${new URLSearchParams({ symbol: ticker, part: "web", mode })}`,
+      );
+      await web.mutate(result, { revalidate: false });
+    } catch (error) {
+      setResearchError(error as Error);
+    } finally {
+      setResearching(false);
+    }
+  }
   const checks = useVerifications(ticker, own.error ? undefined : list.data);
   const verified = Object.values(checks).flatMap((check) =>
     check.link ? [check.link] : [],
   );
-  const links = [...(own.data?.links ?? []), ...verified];
-  const unique = new Map<string, Link>();
+  const links = [
+    ...(own.data?.links ?? []),
+    ...verified,
+    ...(web.data?.research?.links ?? []),
+    ...(extra.data?.links ?? []),
+  ];
+  const grouped = new Map<string, Link[]>();
+  const corroboration = new Map<string, Set<LinkOrigin>>();
   for (const link of links) {
-    const key = `${link.role}:${link.ticker ?? link.counterparty.toLowerCase()}`;
-    const prior = unique.get(key);
-    if (!prior || (prior.share == null && link.share != null))
-      unique.set(key, link);
+    const key = linkKey(ticker, link);
+    grouped.set(key, [...(grouped.get(key) ?? []), link]);
+    const seen = corroboration.get(key) ?? new Set<LinkOrigin>();
+    seen.add(link.origin);
+    corroboration.set(key, seen);
   }
-  const all = [...unique.values()].sort(
-    (a, b) => (b.share ?? -1) - (a.share ?? -1),
+  // The row's citation and share come from an enabled source, preferring
+  // one that states a share; "Seen in" still lists every source.
+  const unique = new Map<string, Link>();
+  for (const [key, list] of grouped) {
+    const enabled = list.filter((link) => origins.has(link.origin));
+    const pool = enabled.length ? enabled : list;
+    unique.set(key, pool.find((link) => link.share != null) ?? pool[0]);
+  }
+  const hiddenSet = new Set(hidden);
+  const counts = new Map<LinkOrigin, number>();
+  for (const [key, set] of corroboration)
+    if (!hiddenSet.has(key))
+      for (const origin of set)
+        counts.set(origin, (counts.get(origin) ?? 0) + 1);
+  counts.set(
+    "note",
+    (notes ?? []).filter((note) => note.owner === ticker).length,
   );
+  const hiddenHere = [...unique.keys()].filter((key) => hiddenSet.has(key));
+  const all = [...unique.entries()]
+    .filter(
+      ([key]) =>
+        [...(corroboration.get(key) ?? [])].some((origin) =>
+          origins.has(origin),
+        ) &&
+        (showHidden || !hiddenSet.has(key)),
+    )
+    .map(([, link]) => link)
+    .sort((a, b) => (b.share ?? -1) - (a.share ?? -1));
+  const hide = (link: Link) => {
+    if (!saveHidden) return;
+    const key = linkKey(ticker, link);
+    saveHidden(
+      hiddenSet.has(key)
+        ? hidden.filter((item) => item !== key)
+        : [...hidden, key].slice(-1000),
+    );
+  };
+  const research_ = web.data?.research;
   const symbols = all.flatMap((link) => (link.ticker ? [link.ticker] : []));
   const { data: quotes } = useQuotes([ticker, ...symbols], true);
   const move = new Map(
@@ -210,11 +324,66 @@ export function SupplyChain({
     />
   );
 
-  if (own.error && list.error)
-    return <Failure error={own.error} retry={() => void own.mutate()} />;
   return (
     <div className="splc">
-      {own.error ? <Failure error={own.error} /> : null}
+      {own.error ? (
+        <Failure error={own.error} retry={() => void own.mutate()} />
+      ) : null}
+      <div className="splc-sources" role="group" aria-label="Sources">
+        {linkOrigins.map((origin) => (
+          <button
+            key={origin}
+            type="button"
+            className="chip"
+            aria-pressed={origins.has(origin)}
+            onClick={() => toggleOrigin(origin)}
+          >
+            {originLabels[origin]} <b>{counts.get(origin) ?? 0}</b>
+          </button>
+        ))}
+        {hiddenHere.length ? (
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={showHidden}
+            onClick={() => setShowHidden((value) => !value)}
+          >
+            Hidden <b>{hiddenHere.length}</b>
+          </button>
+        ) : null}
+        <span className="splc-web">
+          {research_ ? (
+            <>
+              Web researched{" "}
+              {new Date(research_.researchedAt).toLocaleDateString("en-GB", {
+                day: "numeric",
+                month: "short",
+              })}
+              {" · "}
+              <button
+                type="button"
+                className="figure-link"
+                disabled={researching}
+                onClick={() => void research("refresh")}
+              >
+                {researching ? "Researching…" : "Refresh"}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="chip splc-research"
+              disabled={researching || web.isLoading}
+              onClick={() => void research("run")}
+            >
+              {researching
+                ? "Searching the web…"
+                : `Research ${ticker} on the web`}
+            </button>
+          )}
+        </span>
+      </div>
+      {researchError ? <Failure error={researchError} /> : null}
       <p className="term-source splc-status" role="status">
         {own.isLoading
           ? `Reading ${ticker}'s latest annual report…`
@@ -226,6 +395,13 @@ export function SupplyChain({
           : list.isLoading
             ? " · searching other filings…"
             : ""}
+        {extra.data?.filer && extra.data.filer.via === "name"
+          ? ` · SEC filer ${extra.data.filer.name} (${extra.data.filer.ticker})`
+          : ""}
+        {extra.data?.sources
+          .filter((source) => source.count)
+          .map((source) => ` · ${source.count} ${source.label.toLowerCase()}`)
+          .join("") ?? ""}
       </p>
       <div className="term-toolbar">
         <div className="seg" role="group" aria-label="Supply chain view">
@@ -274,8 +450,9 @@ export function SupplyChain({
           loading={own.isLoading || pending > 0}
           select={select}
           openFunction={openFunction}
-          notes={notes}
+          notes={origins.has("note") ? notes : []}
           saveNotes={saveNotes}
+          origins={origins}
         />
       ) : null}
       {mode === "table" ? (
@@ -290,6 +467,8 @@ export function SupplyChain({
                 <th className="num">Day</th>
                 <th>Period</th>
                 <th>Source</th>
+                <th>Seen in</th>
+                <th aria-label="Hide" />
               </tr>
             </thead>
             <tbody>
@@ -333,6 +512,22 @@ export function SupplyChain({
                     >
                       {filingLabel(link)}
                     </a>
+                  </td>
+                  <td className="splc-seen">
+                    {[...(corroboration.get(linkKey(ticker, link)) ?? [])]
+                      .map((origin) => originLabels[origin])
+                      .join(" · ")}
+                  </td>
+                  <td>
+                    {saveHidden ? (
+                      <button
+                        type="button"
+                        className="figure-link"
+                        onClick={() => hide(link)}
+                      >
+                        {hiddenSet.has(linkKey(ticker, link)) ? "Show" : "Hide"}
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               ))}
@@ -412,11 +607,11 @@ export function SupplyChain({
         </details>
       ) : null}
       <p className="term-source">
-        Built from SEC filings: the company&apos;s own annual report plus other
-        filers that name it. Every link is backed by a sentence quoted verbatim
-        from the filing; a model extracts them and quotes that don&apos;t match
-        the filing text are dropped. Companies disclose customers mainly above
-        10% of revenue, so large companies show few customers.
+        Gathered from the company&apos;s own annual report (20-F for foreign
+        listings), other SEC filers that name it, federal contract awards,
+        industry peers, web research you run, and your own notes. Filing links
+        quote the filing verbatim; web links quote the search result that names
+        the counterparty. Hide anything wrong, and filter by source above.
       </p>
     </div>
   );

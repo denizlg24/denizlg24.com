@@ -7,6 +7,8 @@ export type GraphNode = {
   depth: number;
   /** Horizontal position in the value chain: suppliers < 0 < customers. */
   tier: number;
+  /** Set for a public body (a federal agency from contract awards). */
+  government?: boolean;
 };
 
 export type EdgeKind = "supply" | "partner" | "competitor" | "mention";
@@ -31,7 +33,7 @@ const unnamed = /^unnamed/i;
 const nameKey = (name: string) =>
   name
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
 export const nodeId = (ticker: string | null, name: string) =>
@@ -65,13 +67,17 @@ export function buildGraph(
       if (id === owner.id) continue;
       const tierShift =
         link.role === "supplier" ? -1 : link.role === "customer" ? 1 : 0;
-      if (!nodes.has(id))
+      // A government link promotes an existing node; nothing clears it.
+      const existing = nodes.get(id);
+      if (existing && link.origin === "government") existing.government = true;
+      if (!existing)
         nodes.set(id, {
           id,
           ticker: link.ticker,
           name: link.counterparty,
           depth: owner.depth + 1,
           tier: owner.tier + tierShift,
+          government: link.origin === "government",
         });
       const kind: EdgeKind =
         link.role === "supplier" || link.role === "customer"
@@ -482,6 +488,7 @@ export function noteLink(note: {
       accession: "",
       url: "",
     },
+    origin: "note",
   };
 }
 

@@ -14,16 +14,12 @@ import { useQuotes } from "@/components/market-widgets";
 import { Empty, Failure, Loading } from "@/components/shared";
 import { portfolioRisk } from "@/lib/analytics";
 import { downloadCsv } from "@/lib/export";
+import { fxSymbols, resolveFxRates, unitFactor } from "@/lib/fx-rates";
 import type { Workspace } from "@/lib/models";
 import { positionsFor } from "@/lib/portfolio";
 import { compact, number, percent, tone } from "@/lib/utils";
 import { useHistory } from "./quant";
 
-const subunits: Record<string, [string, number]> = {
-  GBp: ["GBP", 100],
-  ZAc: ["ZAR", 100],
-  ILA: ["ILS", 100],
-};
 const axisTick = { fill: "var(--muted-foreground)", fontSize: 11 };
 const day = (time: number) =>
   new Intl.DateTimeFormat("en-GB", {
@@ -68,14 +64,15 @@ export function PortfolioRiskView({
       }
     return [...merged.values()];
   }, [book, books, trades]);
-  const currencies = [
-    ...new Set(
-      holdings.map((item) => subunits[item.currency]?.[0] ?? item.currency),
-    ),
-  ].filter((code) => code !== "USD");
   const symbols = holdings.map((item) => item.symbol);
   const quotes = useQuotes(
-    [...symbols, ...currencies.map((code) => `${code}USD=X`)],
+    [
+      ...symbols,
+      ...fxSymbols(
+        holdings.map((item) => item.currency),
+        "USD",
+      ),
+    ],
     false,
   );
   const history = useHistory(
@@ -86,16 +83,17 @@ export function PortfolioRiskView({
     quotes.data?.quotes.map((quote) => [quote.symbol, quote]),
   );
 
+  const rates = resolveFxRates(
+    quotes.data?.quotes ?? [],
+    holdings.map((item) => item.currency),
+    "USD",
+  );
   const valued = holdings.map((item) => {
     const quote = byQuote.get(item.symbol);
-    const [base, divisor] = subunits[item.currency] ?? [item.currency, 1];
-    const fx = base === "USD" ? 1 : byQuote.get(`${base}USD=X`)?.price;
-    const price =
-      quote && quote.currency === item.currency ? quote.price : null;
-    const usd =
-      price != null && fx != null
-        ? (item.quantity * price * fx) / divisor
-        : null;
+    const fx = rates.get(item.currency)?.rate;
+    const factor = quote ? unitFactor(quote.currency, item.currency) : null;
+    const price = quote && factor != null ? quote.price * factor : null;
+    const usd = price != null && fx != null ? item.quantity * price * fx : null;
     return { ...item, price, usd };
   });
   const totalUsd = valued.reduce((sum, item) => sum + (item.usd ?? 0), 0);

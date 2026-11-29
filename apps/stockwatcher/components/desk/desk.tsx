@@ -20,7 +20,7 @@ import { defaultDesk, type Widget } from "@/lib/desk";
 import type { Workspace } from "@/lib/models";
 import { cn } from "@/lib/utils";
 import { AddWidgetDialog, widgetCatalog } from "./add-widget";
-import { HoldingsWidget, MoversWidget } from "./book";
+import { CatalystsWidget, HoldingsWidget, MoversWidget } from "./book";
 import { BriefWidget } from "./brief";
 import { ClocksWidget } from "./clocks";
 import { FearGreedWidget } from "./fear-greed";
@@ -75,6 +75,8 @@ function WidgetView({ widget, ctx }: { widget: Widget; ctx: WidgetContext }) {
       return <ClocksWidget widget={widget} ctx={ctx} />;
     case "fearGreed":
       return <FearGreedWidget widget={widget} ctx={ctx} />;
+    case "catalysts":
+      return <CatalystsWidget widget={widget} ctx={ctx} />;
   }
 }
 

@@ -1150,8 +1150,8 @@ function RelationshipMap({
             </svg>
             <p className="term-source">
               Similar companies are Yahoo&apos;s co-viewed symbols, not a
-              curated peer group. Supply-chain links are not available from
-              public data.
+              curated peer group. For customers, suppliers and partners from SEC
+              filings, federal contracts and web research, open SPLC.
             </p>
           </div>
         );
@@ -1205,6 +1205,8 @@ export function SecurityView({
   createAlert,
   relations,
   saveRelations,
+  hiddenLinks,
+  saveHiddenLinks,
   templates,
   saveTemplates,
 }: {
@@ -1229,6 +1231,8 @@ export function SecurityView({
   ) => void;
   relations?: RelationNote[];
   saveRelations?: (next: RelationNote[]) => void;
+  hiddenLinks?: string[];
+  saveHiddenLinks?: (next: string[]) => void;
   templates?: ChartTemplate[];
   saveTemplates?: (next: ChartTemplate[]) => void;
 }) {
@@ -1280,11 +1284,14 @@ export function SecurityView({
       ) : null}
       {fn === "SPLC" ? (
         <SupplyChain
+          key={ticker}
           ticker={ticker}
           select={select}
           openFunction={openFunction}
           notes={relations}
           saveNotes={saveRelations}
+          hidden={hiddenLinks}
+          saveHidden={saveHiddenLinks}
         />
       ) : null}
     </section>

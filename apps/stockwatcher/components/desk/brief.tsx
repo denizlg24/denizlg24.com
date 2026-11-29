@@ -7,8 +7,20 @@ import useSWR, { useSWRConfig } from "swr";
 import { markdownComponents } from "@/components/assistant/markdown";
 import { api, Change, Failure } from "@/components/shared";
 import { Button } from "@/components/ui/button";
+import type { DashboardState } from "@/lib/assistant-types";
+import { unitFactor } from "@/lib/fx-rates";
 import type { Brief } from "@/lib/memory-types";
-import { amount } from "@/lib/utils";
+import type { Workspace } from "@/lib/models";
+import { positionsFor } from "@/lib/portfolio";
+import {
+  activeWeights,
+  type BenchmarkSectors,
+  catalysts,
+  exposures,
+  type Holding,
+} from "@/lib/portfolio-analytics";
+import { amount, today } from "@/lib/utils";
+import { useProfiles } from "../book/overview";
 import { useHoldings } from "./data";
 import {
   DeskEmpty,
@@ -274,6 +286,12 @@ function MorningSummary({
               onOpenSymbol={onOpenSymbol}
             />
           </div>
+          <Agenda
+            workspace={workspace}
+            rows={rows}
+            onOpenSymbol={onOpenSymbol}
+            onOpenView={onOpenView}
+          />
           {triggered.length ? (
             <ul className="ruled-list flush-top">
               {triggered.map((alert) => (
@@ -318,6 +336,161 @@ function MoverList({
       ) : (
         <p className="meta desk-none">None</p>
       )}
+    </div>
+  );
+}
+
+type AgendaItem = {
+  key: string;
+  tag: "Earnings" | "Ex-div" | "Drift" | "Bet" | "Low";
+  symbol?: string;
+  text: string;
+  open?: DashboardState;
+};
+
+/** What needs a PM's attention today, from data that needs no model. */
+function Agenda({
+  workspace,
+  rows,
+  onOpenSymbol,
+  onOpenView,
+}: {
+  workspace: Workspace;
+  rows: ReturnType<typeof useHoldings>["rows"];
+  onOpenSymbol: (symbol: string) => void;
+  onOpenView: (state: DashboardState) => void;
+}) {
+  const { profiles } = useProfiles(rows.map((row) => row.symbol));
+  const { data: benchmark } = useSWR<BenchmarkSectors>(
+    rows.length ? "/api/benchmark" : null,
+    api,
+    { revalidateOnFocus: false, dedupingInterval: 3_600_000 },
+  );
+  const byCurrency = new Map<string, Holding[]>();
+  for (const row of rows)
+    if (row.marketValue != null && row.price != null)
+      byCurrency.set(row.currency, [
+        ...(byCurrency.get(row.currency) ?? []),
+        {
+          symbol: row.symbol,
+          quantity: row.quantity,
+          price: row.price,
+          marketValue: row.marketValue,
+          dayChange: row.dayChange,
+        },
+      ]);
+  const main = [...byCurrency.values()].sort(
+    (a, b) =>
+      b.reduce((sum, item) => sum + item.marketValue, 0) -
+      a.reduce((sum, item) => sum + item.marketValue, 0),
+  )[0];
+  const items: AgendaItem[] = [];
+
+  for (const group of byCurrency.values())
+    for (const event of catalysts(group, profiles, today(), 7))
+      items.push({
+        key: `${event.kind}:${event.symbol}`,
+        tag: event.kind === "earnings" ? "Earnings" : "Ex-div",
+        symbol: event.symbol,
+        text: `${new Date(`${event.date}T00:00:00Z`).toLocaleDateString(
+          "en-US",
+          {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC",
+          },
+        )} · ${event.weight.toFixed(1)}% of book${event.detail ? ` · ${event.detail}` : ""}`,
+      });
+
+  const price = new Map(rows.map((row) => [row.symbol, row.price]));
+  for (const book of workspace.books) {
+    const targets = book.targets ?? {};
+    if (!Object.keys(targets).length) continue;
+    const held = positionsFor(
+      workspace.trades.filter((trade) => trade.bookId === book.id),
+    ).filter((position) => position.quantity > 0);
+    const values = held.flatMap((position) => {
+      const last = price.get(position.symbol);
+      return last == null
+        ? []
+        : [{ symbol: position.symbol, value: position.quantity * last }];
+    });
+    const nav = values.reduce((sum, item) => sum + item.value, 0);
+    if (!nav) continue;
+    const drifts = Object.entries(targets)
+      .map(([symbol, target]) => ({
+        symbol,
+        drift:
+          ((values.find((item) => item.symbol === symbol)?.value ?? 0) / nav) *
+            100 -
+          target,
+      }))
+      .filter((item) => Math.abs(item.drift) >= 2)
+      .sort((a, b) => Math.abs(b.drift) - Math.abs(a.drift))
+      .slice(0, 3);
+    for (const item of drifts)
+      items.push({
+        key: `drift:${book.id}:${item.symbol}`,
+        tag: "Drift",
+        symbol: item.symbol,
+        text: `${item.drift > 0 ? "+" : ""}${item.drift.toFixed(1)}pp from target in ${book.name}`,
+        open: { view: "portfolio", portfolioTab: "rebalance" },
+      });
+  }
+
+  if (main && benchmark)
+    for (const bet of activeWeights(
+      exposures(main, profiles, "sector"),
+      benchmark.weights,
+    )
+      .filter((row) => row.benchmark > 0 && Math.abs(row.active) >= 5)
+      .slice(0, 2))
+      items.push({
+        key: `bet:${bet.sector}`,
+        tag: "Bet",
+        text: `${bet.sector} ${bet.active > 0 ? "+" : ""}${bet.active.toFixed(1)}pp vs the S&P 500 (${bet.book.toFixed(1)}% against ${bet.benchmark.toFixed(1)}%)`,
+        open: { view: "portfolio", portfolioTab: "overview" },
+      });
+
+  for (const row of rows) {
+    const factor = unitFactor(row.quote?.currency, row.currency);
+    const rawLow = profiles.get(row.symbol)?.low52;
+    const low = rawLow != null && factor != null ? rawLow * factor : null;
+    if (low && row.price != null && row.price <= low * 1.05)
+      items.push({
+        key: `low:${row.symbol}`,
+        tag: "Low",
+        symbol: row.symbol,
+        text: `within 5% of its 52-week low (${amount(low)})`,
+      });
+  }
+
+  if (!items.length) return null;
+  return (
+    <div className="desk-agenda">
+      <span className="kicker">Today’s agenda</span>
+      <ul className="ruled-list">
+        {items.slice(0, 8).map((item) => (
+          <li key={item.key} className="desk-line" data-tag={item.tag}>
+            <span className="desk-agenda-tag">{item.tag}</span>
+            {item.symbol ? (
+              <SymbolButton symbol={item.symbol} onOpen={onOpenSymbol} />
+            ) : null}
+            {item.open ? (
+              <button
+                type="button"
+                className="desk-agenda-text desk-link"
+                onClick={() => item.open && onOpenView(item.open)}
+              >
+                {item.text}
+              </button>
+            ) : (
+              <span className="desk-agenda-text muted">{item.text}</span>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

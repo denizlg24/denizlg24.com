@@ -17,7 +17,9 @@ import {
   MoveRight,
   Newspaper,
   PenLine,
+  PieChart,
   Presentation,
+  Scale,
   TrendingUp,
   Undo2,
 } from "lucide-react";
@@ -142,6 +144,8 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getSocialMentions": "Social mentions",
   "tool-getPortfolio": "Portfolio",
   "tool-getPortfolioHistory": "Portfolio history",
+  "tool-getPortfolioAnalytics": "Portfolio analytics",
+  "tool-planRebalance": "Rebalance plan",
   "tool-getWatchlists": "Watchlists",
   "tool-remember": "Memory",
   "tool-forget": "Memory",
@@ -245,6 +249,12 @@ export function runningLabel(part: ToolPart): string {
       return "Checking WallStreetBets mentions";
     case "tool-getPortfolio":
       return "Valuing your book at live prices";
+    case "tool-getPortfolioAnalytics":
+      return "Measuring exposure, concentration and catalysts";
+    case "tool-planRebalance":
+      return part.input?.scheme === "equal"
+        ? "Planning an equal-weight rebalance"
+        : "Planning rebalance orders";
     case "tool-getPortfolioHistory":
       return part.input?.date
         ? `Rebuilding your book on ${part.input.date}`
@@ -775,6 +785,37 @@ function ToolOutput({ part }: { part: DonePart }) {
         failed(output)
       ) : (
         <PortfolioRiskView data={output} />
+      );
+    }
+    case "tool-getPortfolioAnalytics": {
+      const output = part.output;
+      if (isFailure(output)) return failed(output);
+      const sector = output.exposure.sector[0];
+      return (
+        <Chip
+          icon={<PieChart aria-hidden />}
+          text={[
+            `${output.currency} book`,
+            `${output.positions} positions`,
+            output.beta.value == null ? null : `β ${output.beta.value}`,
+            `top 5 ${output.concentration.top5Percent}%`,
+            sector ? `${sector.name} ${sector.weightPercent}%` : null,
+            `${output.catalysts.length} catalysts`,
+            `${output.source.split(";")[0]} · ${stamp(output.asOf)}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        />
+      );
+    }
+    case "tool-planRebalance": {
+      const output = part.output;
+      if (isFailure(output)) return failed(output);
+      return (
+        <Chip
+          icon={<Scale aria-hidden />}
+          text={`${output.orders.length} orders · buys ${amount(output.buys)} · sells ${amount(output.sells)} ${output.currency} · turnover ${output.turnoverPercent}% · ${output.source} · ${stamp(output.asOf)}`}
+        />
       );
     }
     case "tool-getInsiderBuying": {
