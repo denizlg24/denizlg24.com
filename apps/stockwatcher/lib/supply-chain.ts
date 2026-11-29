@@ -1,14 +1,15 @@
 import "server-only";
 import { generateText, isStepCount, Output } from "ai";
+import { z } from "zod";
 import { addScopedStep, guardScopedSpend } from "@/lib/billing/scope";
 import { briefModel, gateway } from "./ai/config";
-import { normaliseName, resolveName } from "./alt/entities";
-import { contractsForTicker } from "./alt/gov/usaspending";
+import { contractsForTicker } from "./alt/remote";
 import { readExtract, writeExtract } from "./db";
 import { quotes } from "./market";
 import { relay } from "./relay-data";
+import { relayDataset } from "./relay-datasets";
 import { archive, sec, submission } from "./research";
-import { secHeaders, takeSlot } from "./sec-data";
+import { secUrlText } from "./sec-data";
 import {
   type Candidate,
   cachedLinks,
@@ -24,7 +25,21 @@ import {
   type WebResearch,
   webExtractionSchema,
 } from "./supply-chain-types";
-import { evidence, normalizeName, searchResults } from "./supply-web";
+import {
+  evidence,
+  normaliseName,
+  normalizeName,
+  searchResults,
+} from "./supply-web";
+
+const registrant = z
+  .object({ ticker: z.string(), cik: z.string(), name: z.string() })
+  .nullable();
+
+/** The SEC registrant a free-text organisation name refers to, resolved by the relay. */
+async function resolveName(name: string) {
+  return (await relayDataset("entities.resolve", { name }, registrant)).data;
+}
 
 type TickerRow = { ticker: string; cik: string; title: string };
 
@@ -160,14 +175,7 @@ const entities: Record<string, string> = {
 };
 
 async function filingText(url: string) {
-  await takeSlot();
-  const response = await fetch(url, {
-    headers: secHeaders(),
-    cache: "no-store",
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!response.ok) throw new Error(`SEC returned HTTP ${response.status}.`);
-  return (await response.text())
+  return (await secUrlText(url))
     .replace(/<ix:header[\s\S]*?<\/ix:header>/gi, " ")
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
     .replace(/<\/(p|div|tr|li|h\d)>/gi, ". ")
@@ -247,6 +255,33 @@ const ownPatterns = [
   /\b(strategic|long-term) (partnership|alliance|supply agreement|collaboration)/i,
 ];
 
+/** Filing and web links already extracted for a ticker; never runs a model or a search. */
+export async function cachedSupplyLinks(ticker: string): Promise<Link[]> {
+  const filer = await filerFor(ticker).catch(() => null);
+  if (!filer) return [];
+  const [own, web] = await Promise.all([
+    latestAnnual(filer.cik, filer.ticker)
+      .then(async (filing) =>
+        filing
+          ? cachedLinks.safeParse(
+              withOrigin(
+                await readExtract(`own:v2:${filing.accession}`),
+                "filing",
+              ),
+            )
+          : null,
+      )
+      .catch(() => null),
+    readExtract(webKey(filer.ticker))
+      .then((value) => cachedWeb.safeParse(value))
+      .catch(() => null),
+  ]);
+  return [
+    ...(own?.success ? own.data : []),
+    ...(web?.success ? web.data.links : []),
+  ];
+}
+
 export async function ownDisclosure(
   ticker: string,
 ): Promise<OwnDisclosure | null> {
@@ -315,14 +350,11 @@ async function fullText(query: string) {
     startdt: start.toISOString().slice(0, 10),
     enddt: new Date().toISOString().slice(0, 10),
   }).toString();
-  await takeSlot();
-  const response = await fetch(url, {
-    headers: secHeaders(),
-    next: { revalidate: 86400 },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error(`EDGAR search returned ${response.status}`);
-  const data = (await response.json()) as { hits?: { hits?: SearchHit[] } };
+  const data = await sec<{ hits?: { hits?: SearchHit[] } }>(
+    "efts.sec.gov",
+    `${url.pathname}${url.search}`,
+    86400,
+  );
   return data.hits?.hits ?? [];
 }
 

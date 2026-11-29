@@ -78,3 +78,56 @@ export function evidence(result: SearchResult, counterparty: string) {
   const begin = Math.max(0, Math.min(at - 120, sentence.length - 320));
   return `${begin > 0 ? "…" : ""}${sentence.slice(begin, begin + 320)}${begin + 320 < sentence.length ? "…" : ""}`;
 }
+
+const nameSuffixes = new Set([
+  "INC",
+  "INCORPORATED",
+  "CORP",
+  "CORPORATION",
+  "CO",
+  "COMPANY",
+  "COS",
+  "LTD",
+  "LIMITED",
+  "LLC",
+  "LP",
+  "LLP",
+  "PLC",
+  "NV",
+  "SA",
+  "AG",
+  "SE",
+  "HOLDINGS",
+  "HOLDING",
+  "GROUP",
+  "THE",
+  "DE",
+  "DEL",
+  "NEW",
+  "CL",
+  "CLASS",
+  "A",
+  "TRUST",
+  "INTERNATIONAL",
+  "INTL",
+  "USA",
+  "US",
+  "AMERICA",
+  "NORTH",
+  "OF",
+  "AND",
+]);
+
+/** A registrant name without case, punctuation, corporate suffixes or a leading "the". */
+export function normaliseName(name: string): string {
+  const words = name
+    .toUpperCase()
+    .replace(/&/g, " AND ")
+    .replace(/\/[A-Z]{2}\/?$/, " ")
+    .replace(/[^A-Z0-9 ]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  while (words.length > 1 && nameSuffixes.has(words.at(-1) ?? "")) words.pop();
+  if (words[0] === "THE" && words.length > 1) words.shift();
+  return words.join(" ");
+}

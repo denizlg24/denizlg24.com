@@ -167,3 +167,9 @@ export const pacTop = z.object({
   rows: z.array(pacTopRow),
 });
 export type PacTop = z.infer<typeof pacTop>;
+
+/** The two-year FEC election cycle a date falls in. */
+export const fecCycle = (date = new Date()) => {
+  const year = date.getUTCFullYear();
+  return year % 2 === 0 ? year : year + 1;
+};

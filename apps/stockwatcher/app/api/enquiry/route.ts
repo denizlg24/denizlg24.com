@@ -1,16 +1,5 @@
 import { enquirySchema, notifyEnquiry, saveEnquiry } from "@/lib/enquiries";
-
-const recent = new Map<string, number[]>();
-
-function allow(key: string) {
-  const now = Date.now();
-  const hits = (recent.get(key) ?? []).filter((t) => now - t < 60 * 60_000);
-  if (hits.length >= 5) return false;
-  hits.push(now);
-  recent.set(key, hits);
-  if (recent.size > 5_000) recent.clear();
-  return true;
-}
+import { allow } from "@/lib/redis";
 
 const clientKey = (request: Request) =>
   request.headers.get("cf-connecting-ip") ||
@@ -43,7 +32,7 @@ export async function POST(request: Request) {
       },
       { status: 422 },
     );
-  if (!allow(clientKey(request)))
+  if (!(await allow(`enquiry:${clientKey(request)}`, 5, 60 * 60_000)))
     return Response.json(
       { error: "Too many enquiries from here. Try again in an hour." },
       { status: 429 },

@@ -8,6 +8,8 @@ const group = z.enum(universeKeys);
 export const dashboardSchema = z.object({
   view: z.enum([
     "markets",
+    "commodities",
+    "bonds",
     "portfolio",
     "research",
     "watchlists",

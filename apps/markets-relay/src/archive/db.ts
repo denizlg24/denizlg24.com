@@ -1,9 +1,10 @@
 import { SQL } from "bun";
+import { dataSchema } from "../data/store";
 
 export function openArchive(url: string): SQL {
   return new SQL({
     url,
-    max: 4,
+    max: 10,
     idleTimeout: 30,
     connectionTimeout: 10,
   });
@@ -102,7 +103,7 @@ const schema = [
 ];
 
 export async function ensureSchema(sql: SQL): Promise<void> {
-  for (const statement of schema) {
+  for (const statement of [...schema, ...dataSchema]) {
     await sql.unsafe(statement);
   }
 }

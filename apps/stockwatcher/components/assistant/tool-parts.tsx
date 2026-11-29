@@ -125,6 +125,8 @@ function failureText(output: { error: unknown }) {
 
 const viewNames: Record<DashboardState["view"], string> = {
   markets: "Markets",
+  commodities: "Commodities",
+  bonds: "Bonds",
   portfolio: "Portfolio",
   research: "Research",
   watchlists: "Watchlists",
@@ -201,6 +203,12 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getCorporatePacs": "Corporate PACs",
   "tool-getOffExchangeVolume": "Off-exchange volume",
   "tool-getOffExchangeLeaders": "Off-exchange leaders",
+  "tool-getShortInterest": "Short interest",
+  "tool-getMostShorted": "Most shorted",
+  "tool-getFailsToDeliver": "Fails to deliver",
+  "tool-getFuturesPositioning": "CFTC positioning",
+  "tool-getFuturesCurve": "Futures curve",
+  "tool-getTreasuryAuctions": "Treasury auctions",
   "tool-getPolymarketTrades": "Polymarket trades",
   "tool-getPolymarketMarkets": "Polymarket markets",
   "tool-getWarnNotices": "Layoff notices",
@@ -400,6 +408,12 @@ export function runningLabel(part: ToolPart): string {
     case "tool-getCorporatePacs":
     case "tool-getOffExchangeVolume":
     case "tool-getOffExchangeLeaders":
+    case "tool-getShortInterest":
+    case "tool-getMostShorted":
+    case "tool-getFailsToDeliver":
+    case "tool-getFuturesPositioning":
+    case "tool-getFuturesCurve":
+    case "tool-getTreasuryAuctions":
     case "tool-getPolymarketTrades":
     case "tool-getPolymarketMarkets":
     case "tool-getWarnNotices":

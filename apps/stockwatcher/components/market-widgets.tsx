@@ -423,7 +423,9 @@ export function ChartPanel({
           ) : null}
         </dl>
       </div>
-      {onFunction ? <FunctionBar active="GP" onSelect={onFunction} /> : null}
+      {onFunction ? (
+        <FunctionBar active="GP" onSelect={onFunction} ticker={ticker} />
+      ) : null}
       <div className="chart-toolbar">
         <div className="seg" role="group" aria-label="Price history period">
           {(Object.keys(ranges) as Range[]).map((option) => (

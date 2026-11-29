@@ -135,6 +135,12 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
     register(server, "getCorporatePacs", t.getCorporatePacs);
     register(server, "getOffExchangeVolume", t.getOffExchangeVolume);
     register(server, "getOffExchangeLeaders", t.getOffExchangeLeaders);
+    register(server, "getShortInterest", t.getShortInterest);
+    register(server, "getMostShorted", t.getMostShorted);
+    register(server, "getFailsToDeliver", t.getFailsToDeliver);
+    register(server, "getFuturesPositioning", t.getFuturesPositioning);
+    register(server, "getFuturesCurve", t.getFuturesCurve);
+    register(server, "getTreasuryAuctions", t.getTreasuryAuctions);
     register(server, "getPolymarketTrades", t.getPolymarketTrades);
     register(server, "getPolymarketMarkets", t.getPolymarketMarkets);
     register(server, "getWarnNotices", t.getWarnNotices);

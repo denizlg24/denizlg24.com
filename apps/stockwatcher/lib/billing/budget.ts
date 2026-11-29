@@ -1,6 +1,8 @@
 import "server-only";
+import { z } from "zod";
 import { gateway } from "@/lib/ai/config";
 import type { Identity } from "@/lib/db";
+import { remember } from "@/lib/redis";
 import {
   chargeFor,
   creditConfig,
@@ -22,13 +24,19 @@ const fallbackRates = (): Rates => ({
   output: perMillion("CHAT_ESTIMATE_USD_PER_MTOK_OUT", 25),
 });
 
-const ratesCache = new Map<string, { rates: Rates; at: number }>();
 const RATES_TTL_MS = 60 * 60_000;
+const ratesSchema = z.object({ input: z.number(), output: z.number() });
 
 /** Per-token USD list prices from the gateway, for steps it returned without a cost. */
-export async function modelRates(modelId: string): Promise<Rates> {
-  const cached = ratesCache.get(modelId);
-  if (cached && Date.now() - cached.at < RATES_TTL_MS) return cached.rates;
+export const modelRates = (modelId: string): Promise<Rates> =>
+  remember({
+    key: `model-rates:v1:${modelId}`,
+    ttlMs: RATES_TTL_MS,
+    schema: ratesSchema,
+    load: () => loadRates(modelId),
+  });
+
+async function loadRates(modelId: string): Promise<Rates> {
   let rates = fallbackRates();
   try {
     const { models } = await gateway().getAvailableModels();
@@ -40,7 +48,6 @@ export async function modelRates(modelId: string): Promise<Rates> {
   } catch {
     // Keep the fallback; the settlement still uses the gateway's real cost.
   }
-  ratesCache.set(modelId, { rates, at: Date.now() });
   return rates;
 }
 

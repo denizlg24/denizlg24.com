@@ -1,14 +1,14 @@
 import "server-only";
 import { tool } from "ai";
 import { z } from "zod";
+import { wsbFilters } from "@/lib/alt/archive/types";
 import {
   flightsRecent,
   flightsTicker,
   playTicker,
   wsbTicker,
   wsbTop,
-} from "@/lib/alt/archive/archive";
-import { wsbFilters } from "@/lib/alt/archive/types";
+} from "@/lib/alt/remote";
 import type { AltResult } from "@/lib/alt/types";
 import { attempt, round, ticker } from "../shared";
 

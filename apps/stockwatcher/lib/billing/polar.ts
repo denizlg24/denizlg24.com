@@ -1,5 +1,7 @@
 import "server-only";
 import { createPolar, webhooks } from "@polar-sh/sdk/2026-10";
+import { z } from "zod";
+import { remember } from "../redis";
 import { syncUserKey } from "./ai-keys";
 import { adjustPaid, MC_PER_CREDIT, reverseOrder } from "./credits";
 
@@ -35,12 +37,27 @@ const packCredits = (metadata: Record<string, unknown>) => {
   return Number.isInteger(value) && value > 0 ? value : null;
 };
 
-let packCache: { at: number; packs: CreditPack[] } | undefined;
+const packsSchema = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string().nullable(),
+    credits: z.number(),
+    priceAmount: z.number(),
+    currency: z.string(),
+  }),
+);
 
 /** One-time Polar products carrying `metadata.credits`, cheapest first. */
-export async function creditPacks(): Promise<CreditPack[]> {
-  if (packCache && Date.now() - packCache.at < 5 * 60_000)
-    return packCache.packs;
+export const creditPacks = (): Promise<CreditPack[]> =>
+  remember({
+    key: "polar-packs:v1",
+    ttlMs: 5 * 60_000,
+    schema: packsSchema,
+    load: loadPacks,
+  });
+
+async function loadPacks(): Promise<CreditPack[]> {
   const packs: CreditPack[] = [];
   for await (const product of polar().products.iterList({
     is_archived: false,
@@ -61,7 +78,6 @@ export async function creditPacks(): Promise<CreditPack[]> {
     });
   }
   packs.sort((a, b) => a.priceAmount - b.priceAmount);
-  packCache = { at: Date.now(), packs };
   return packs;
 }
 

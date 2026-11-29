@@ -1,4 +1,6 @@
 import "server-only";
+import { z } from "zod";
+import { relayDataset } from "./relay-datasets";
 
 export type EarningsEvent = {
   date: string;
@@ -12,18 +14,21 @@ export type EarningsEvent = {
   quarter: string | null;
 };
 
-type NasdaqRow = {
-  symbol?: string;
-  name?: string;
-  time?: string;
-  marketCap?: string;
-  epsForecast?: string;
-  noOfEsts?: string;
-  lastYearEPS?: string;
-  fiscalQuarterEnding?: string;
-};
+const nasdaqRow = z.object({
+  symbol: z.string().nullish(),
+  name: z.string().nullish(),
+  time: z.string().nullish(),
+  marketCap: z.string().nullish(),
+  epsForecast: z.string().nullish(),
+  noOfEsts: z.string().nullish(),
+  lastYearEPS: z.string().nullish(),
+  fiscalQuarterEnding: z.string().nullish(),
+});
+const nasdaqResponse = z.object({
+  data: z.object({ rows: z.array(nasdaqRow).nullish() }).nullish(),
+});
 
-const money = (value: string | undefined) => {
+const money = (value: string | null | undefined) => {
   if (!value || value === "N/A") return null;
   const negative = /\(.*\)/.test(value) || value.trim().startsWith("-");
   const parsed = Number(value.replace(/[^0-9.]/g, ""));
@@ -33,18 +38,13 @@ const money = (value: string | undefined) => {
 };
 
 async function earningsOn(date: string): Promise<EarningsEvent[]> {
-  const response = await fetch(
-    `https://api.nasdaq.com/api/calendar/earnings?date=${date}`,
-    {
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
-      next: { revalidate: 3600 },
-      signal: AbortSignal.timeout(8000),
-    },
-  );
-  if (!response.ok) throw new Error("Earnings calendar is unavailable.");
-  const body = (await response.json()) as {
-    data?: { rows?: NasdaqRow[] | null } | null;
-  };
+  const { data: body } = await relayDataset(
+    "nasdaq.earnings",
+    { date },
+    nasdaqResponse,
+  ).catch(() => {
+    throw new Error("Earnings calendar is unavailable.");
+  });
   return (body.data?.rows ?? []).flatMap((row): EarningsEvent[] =>
     row.symbol
       ? [

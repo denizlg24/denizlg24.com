@@ -8,7 +8,7 @@ import {
   type Trade,
   type TradeFeed,
 } from "@/lib/alt/congress/types";
-import { handlers } from "@/lib/alt/handlers/congress";
+import { dataset } from "@/lib/alt/remote";
 import type { AltResult } from "@/lib/alt/types";
 import { attempt, round, ticker } from "../shared";
 
@@ -45,9 +45,9 @@ const stamp = <T>(result: AltResult<T>) => ({
 });
 
 const query = (values: Record<string, string | number | null | undefined>) => {
-  const params = new URLSearchParams();
+  const params: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(values))
-    if (value != null && value !== "") params.set(key, String(value));
+    if (value != null && value !== "") params[key] = value;
   return params;
 };
 
@@ -67,10 +67,11 @@ export function congressTools() {
       }),
       execute: (input) =>
         attempt(async () => {
-          const result = await handlers["congress.trades"](
+          const result = await dataset<TradeFeed>(
+            "congress.trades",
             query({ ...input, limit: input.limit }),
           );
-          const feed: TradeFeed = result.data as TradeFeed;
+          const feed = result.data;
           const buys = feed.trades.filter((row) => row.side === "buy").length;
           return {
             ...stamp(result),
@@ -100,8 +101,11 @@ export function congressTools() {
       }),
       execute: ({ member, tradeLimit }) =>
         attempt(async () => {
-          const result = await handlers["congress.member"](query({ member }));
-          const profile = result.data as MemberProfile;
+          const result = await dataset<MemberProfile>(
+            "congress.member",
+            query({ member }),
+          );
+          const profile = result.data;
           const worth = profile.netWorth;
           return {
             ...stamp(result),
@@ -149,10 +153,11 @@ export function congressTools() {
       }),
       execute: ({ symbol, days }) =>
         attempt(async () => {
-          const result = await handlers["congress.holdings"](
+          const result = await dataset<TickerActivity>(
+            "congress.holdings",
             query({ symbol, days, limit: 30 }),
           );
-          const activity = result.data as TickerActivity;
+          const activity = result.data;
           return {
             ...stamp(result),
             ticker: activity.ticker,
@@ -188,8 +193,8 @@ export function congressTools() {
       }),
       execute: (input) =>
         attempt(async () => {
-          const result = await handlers["trump.trades"](query(input));
-          const feed = result.data as TradeFeed;
+          const result = await dataset<TradeFeed>("trump.trades", query(input));
+          const feed = result.data;
           return {
             ...stamp(result),
             total: feed.total,

@@ -104,6 +104,11 @@ export const securityFunctions = [
     label: "Corporate jets",
     detail: "Registered aircraft and their flights",
   },
+  {
+    code: "SI",
+    label: "Short interest",
+    detail: "Shares short, days to cover, borrow fee, fails to deliver",
+  },
 ] as const;
 export type SecurityFunction = (typeof securityFunctions)[number]["code"];
 
@@ -114,6 +119,7 @@ export const altSecurityFunctions = [
   "ETF",
   "CONT",
   "PACS",
+  "SI",
   "DARK",
   "APPR",
   "WIKI",
@@ -217,6 +223,11 @@ export const monitorFunctions = [
     detail: "Top corporate PACs by giving this cycle",
   },
   {
+    code: "SI",
+    label: "Most shorted",
+    detail: "Short interest, days to cover, borrow fees and fails",
+  },
+  {
     code: "DARK",
     label: "Off-exchange",
     detail: "Highest off-exchange and short volume today",
@@ -250,6 +261,7 @@ export const altMonitorFunctions = [
   "FUND",
   "CONT",
   "PACS",
+  "SI",
   "DARK",
   "PMKT",
   "WARN",
@@ -275,6 +287,18 @@ export const workspaceFunctions = [
     label: "Markets",
     detail: "Heat map and compare",
     view: "markets",
+  },
+  {
+    code: "COMM",
+    label: "Commodities",
+    detail: "Futures board, curves, CFTC positioning and ratios",
+    view: "commodities",
+  },
+  {
+    code: "BOND",
+    label: "Bonds",
+    detail: "Treasury curve, spreads, credit, real yields and auctions",
+    view: "bonds",
   },
   {
     code: "PORT",
@@ -431,6 +455,11 @@ const aliases: Record<string, SecurityFunction> = {
   PAC: "PACS",
   DPI: "DARK",
   OTC: "DARK",
+  SHORT: "SI",
+  SHORTS: "SI",
+  CTB: "SI",
+  BORROW: "SI",
+  FTD: "SI",
   RATINGS: "APPR",
   PAGEVIEWS: "WIKI",
   LAYOFFS: "WARN",
@@ -496,6 +525,12 @@ const monitorCodes = new Map<string, MonitorFunction>([
   ["PACS", "PACS"],
   ["DARK", "DARK"],
   ["DPI", "DARK"],
+  ["SI", "SI"],
+  ["SHORT", "SI"],
+  ["SHORTS", "SI"],
+  ["CTB", "SI"],
+  ["BORROW", "SI"],
+  ["FTD", "SI"],
   ["PMKT", "PMKT"],
   ["POLYMARKET", "PMKT"],
   ["WARN", "WARN"],
@@ -517,6 +552,12 @@ const workspaceCodes = new Map<string, WorkspaceView>([
   ["PRTU", "portfolio"],
   ["PORTFOLIO", "portfolio"],
   ["WATCH", "watchlists"],
+  ["COMMS", "commodities"],
+  ["FUTURES", "commodities"],
+  ["BONDS", "bonds"],
+  ["FI", "bonds"],
+  ["RATES", "bonds"],
+  ["TSY", "bonds"],
   ["SETTINGS", "settings"],
 ]);
 const yellowKeys = new Set([

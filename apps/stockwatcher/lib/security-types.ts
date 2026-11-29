@@ -315,14 +315,3 @@ export const macroHistorySchema = z.object({
   observations: z.array(z.object({ date: isoDateSchema, value: z.number() })),
 });
 export type MacroHistory = z.infer<typeof macroHistorySchema>;
-
-export type Relationships = {
-  ticker: string;
-  name: string;
-  sector: string | null;
-  industry: string | null;
-  peers: Array<{ ticker: string; score: number | null }>;
-  holders: Holders["institutions"];
-  officers: People["officers"];
-  indices: string[];
-};

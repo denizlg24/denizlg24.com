@@ -1695,11 +1695,18 @@ export function workspaceTools({ user }: { user: Identity }) {
     }),
     updateSettings: tool({
       description:
-        "Change the user's app settings; only the fields you pass change. theme: light|dark|system|terminal. home: landing view overview|markets|portfolio|research. refresh: live auto-refresh on/off. baseCurrency: 3-letter ISO code the portfolio NAV is converted into (default USD). chart: default chart preferences (style, range, studies, log, scale, averages, panes, appearance flags/colors).",
+        "Change the user's app settings; only the fields you pass change. theme: light|dark|system|terminal. home: landing view overview|markets|commodities|bonds|portfolio|research. refresh: live auto-refresh on/off. baseCurrency: 3-letter ISO code the portfolio NAV is converted into (default USD). chart: default chart preferences (style, range, studies, log, scale, averages, panes, appearance flags/colors).",
       inputSchema: z.object({
         theme: z.enum(["light", "dark", "system", "terminal"]).optional(),
         home: z
-          .enum(["overview", "markets", "portfolio", "research"])
+          .enum([
+            "overview",
+            "markets",
+            "commodities",
+            "bonds",
+            "portfolio",
+            "research",
+          ])
           .optional(),
         refresh: z.boolean().optional(),
         baseCurrency: z

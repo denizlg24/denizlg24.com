@@ -29,13 +29,12 @@ export type NewsItem = {
   summary?: string;
 };
 
-export type Company = { symbol: string; name: string | null };
+export type Company = { symbol: string };
 
 export type NewsSource = {
   id: NewsSourceId;
   /** How long one fetch for one key stays fresh. */
   ttlMs: number;
-  enabled: () => boolean;
   /**
    * One fetch: `key` is a symbol for per-symbol sources, or a fixed key for
    * sources that read one shared feed and match symbols themselves.

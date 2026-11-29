@@ -1,16 +1,14 @@
 import "server-only";
 import { tool } from "ai";
 import { z } from "zod";
-import { execComp } from "@/lib/alt/sec/comp";
-import { institutionalHolders } from "@/lib/alt/sec/holders";
-import { etfHoldings } from "@/lib/alt/sec/nport";
 import {
-  latestHoldings,
+  etfHoldings,
+  execComp,
+  institutionalHolders,
   managerChanges,
-  presentHoldings,
-  resolveManagerCik,
+  managerHoldings,
   searchManagers,
-} from "@/lib/alt/sec/thirteenf";
+} from "@/lib/alt/remote";
 import { attempt, round, ticker } from "../shared";
 
 const money = (value: number | null) =>
@@ -36,9 +34,7 @@ const managerInput = z.object({
 });
 
 const params = (input: { cik?: string; name?: string }) =>
-  new URLSearchParams(
-    input.cik ? { cik: input.cik } : { name: input.name ?? "" },
-  );
+  input.cik ? { cik: input.cik } : { name: input.name ?? "" };
 
 export function secAltTools() {
   return {
@@ -48,10 +44,8 @@ export function secAltTools() {
       inputSchema: managerInput,
       execute: (input) =>
         attempt(async () => {
-          const latest = await latestHoldings(
-            await resolveManagerCik(params(input)),
-          );
-          const holdings = presentHoldings(latest);
+          const latest = await managerHoldings(params(input));
+          const holdings = latest.data;
           return {
             source: "SEC EDGAR Form 13F-HR",
             asOf: holdings.period,
@@ -86,10 +80,8 @@ export function secAltTools() {
       inputSchema: managerInput,
       execute: (input) =>
         attempt(async () => {
-          const result = await managerChanges(
-            await resolveManagerCik(params(input)),
-          );
-          const { value } = result;
+          const result = await managerChanges(params(input));
+          const value = result.data;
           return {
             source: "SEC EDGAR Form 13F-HR",
             asOf: value.current.period,
@@ -124,7 +116,7 @@ export function secAltTools() {
             source: "SEC EDGAR company search",
             asOf: null,
             stale: result.stale,
-            managers: result.value.slice(0, 15),
+            managers: result.data.managers.slice(0, 15),
           };
         }, "SEC manager search is temporarily unavailable."),
     }),
@@ -139,7 +131,7 @@ export function secAltTools() {
       execute: ({ symbol, limit }) =>
         attempt(async () => {
           const result = await institutionalHolders(symbol, limit);
-          const { value } = result;
+          const value = result.data;
           return {
             source: "SEC EDGAR Form 13F-HR",
             asOf: value.period,
@@ -171,7 +163,7 @@ export function secAltTools() {
       execute: ({ symbol }) =>
         attempt(async () => {
           const result = await execComp(symbol);
-          const { value } = result;
+          const value = result.data;
           return {
             source: "SEC EDGAR DEF 14A",
             asOf: value.proxy?.filed ?? null,
@@ -198,7 +190,7 @@ export function secAltTools() {
       execute: ({ symbol, limit }) =>
         attempt(async () => {
           const result = await etfHoldings(symbol);
-          const { value } = result;
+          const value = result.data;
           return {
             source: "SEC EDGAR Form N-PORT",
             asOf: value.reportDate,

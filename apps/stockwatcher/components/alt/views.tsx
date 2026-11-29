@@ -22,6 +22,7 @@ import {
   InstitutionalHolders,
   ManagerPortfolio,
 } from "./sec";
+import { ShortInterestBoard, ShortInterestView } from "./shorts";
 
 export function AltMonitor({
   fn,
@@ -41,6 +42,8 @@ export function AltMonitor({
       return <ContractsFeed select={select} />;
     case "PACS":
       return <PacFeed select={select} />;
+    case "SI":
+      return <ShortInterestBoard select={select} />;
     case "DARK":
       return <OffExchangeBoard select={select} />;
     case "PMKT":
@@ -76,6 +79,8 @@ export function AltSecurity({
       return <ContractsView ticker={ticker} />;
     case "PACS":
       return <PacView ticker={ticker} />;
+    case "SI":
+      return <ShortInterestView ticker={ticker} />;
     case "DARK":
       return <OffExchangeView ticker={ticker} />;
     case "APPR":

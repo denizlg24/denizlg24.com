@@ -10,10 +10,9 @@ import {
   sliceBudget,
 } from "@/lib/filing-text";
 import { archive, sec, submission } from "@/lib/research";
-import { lookupCik, secFetch } from "@/lib/sec-data";
+import { lookupCik, secUrlText } from "@/lib/sec-data";
 
 const READ_BUDGET = 13_000;
-const MAX_DOCUMENT_BYTES = 30_000_000;
 const MAX_EXHIBIT_CHARS = 300_000;
 const DOC_TTL_MS = 1_800_000;
 const MAX_DOCS = 6;
@@ -74,19 +73,15 @@ const urlOf = (cik: string, accession: string, document: string) =>
   `https://www.sec.gov${archive(cik, accession)}/${document}`;
 
 async function documentText(url: string, maxChars?: number) {
-  const response = await secFetch(url, {
-    timeoutMs: 45_000,
-    maxBytes: MAX_DOCUMENT_BYTES,
-  });
-  const text = htmlToText(await response.text());
+  const text = htmlToText(await secUrlText(url));
   return maxChars ? text.slice(0, maxChars) : text;
 }
 
 async function exhibit991(cik: string, accession: string) {
-  const listing = await secFetch(
+  const listing = await secUrlText(
     `https://www.sec.gov${archive(cik, accession)}/${accession}-index.html`,
   );
-  for (const row of (await listing.text()).split(/<tr\b/i)) {
+  for (const row of listing.split(/<tr\b/i)) {
     if (!/>\s*EX-99\.1\s*</i.test(row)) continue;
     const link = /href="[^"]*?([^"/]+\.html?)"/i.exec(row);
     if (link) return urlOf(cik, accession, link[1]);

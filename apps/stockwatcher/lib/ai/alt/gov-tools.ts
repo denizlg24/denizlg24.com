@@ -1,11 +1,16 @@
 import "server-only";
 import { tool } from "ai";
 import { z } from "zod";
-import { pacForTicker, topPacs } from "@/lib/alt/gov/fec";
-import { lobbyingFeedDoc, lobbyingForTicker } from "@/lib/alt/gov/lda";
-import { fecCycle } from "@/lib/alt/gov/parse";
-import type { RevolvingLobbyist } from "@/lib/alt/gov/types";
-import { contractsForTicker, recentContracts } from "@/lib/alt/gov/usaspending";
+import { fecCycle, type RevolvingLobbyist } from "@/lib/alt/gov/types";
+import {
+  contractsForTicker,
+  lobbyingFeed,
+  lobbyingForTicker,
+  lobbyingRevolving,
+  pacForTicker,
+  recentContracts,
+  topPacs,
+} from "@/lib/alt/remote";
 import { attempt, round, ticker } from "../shared";
 
 const provenance = (result: {
@@ -111,7 +116,7 @@ export function govTools() {
               revolvingDoor: result.data.revolving.slice(0, 10),
             };
           }
-          const result = await lobbyingFeedDoc();
+          const result = await lobbyingFeed(limit);
           return {
             ...provenance(result),
             windowDays: result.data.windowDays,
@@ -140,7 +145,7 @@ export function govTools() {
         attempt(async () => {
           const result = symbol
             ? await lobbyingForTicker(symbol)
-            : await lobbyingFeedDoc();
+            : await lobbyingRevolving();
           const revolving: RevolvingLobbyist[] = result.data.revolving;
           return {
             ...provenance(result),

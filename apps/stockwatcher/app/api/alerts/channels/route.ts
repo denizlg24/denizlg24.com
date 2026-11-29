@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     );
   if ((await listChannels(user.id)).length >= 12)
     return json({ error: "Remove a channel before adding another." }, 400);
-  if (!allowTest(user.id))
+  if (!(await allowTest(user.id)))
     return json(
       { error: "Too many test messages. Wait a few minutes and try again." },
       429,

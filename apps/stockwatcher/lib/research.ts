@@ -1,30 +1,19 @@
 import "server-only";
 import { XMLParser } from "fast-xml-parser";
+import { z } from "zod";
+import { relayDataset } from "./relay-datasets";
 import type {
   CompanyResearch,
   Filing,
   HoldingsReport,
   Mention,
 } from "./research-types";
-import { secHeaders, takeSlot } from "./sec-data";
+import { secJson } from "./sec-data";
 
-export async function sec<T>(
-  host: string,
-  path: string,
-  ttl = 3600,
-): Promise<T> {
-  await takeSlot();
-  const response = await fetch(`https://${host}${path}`, {
-    headers: secHeaders(),
-    next: { revalidate: ttl },
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!response.ok)
-    throw new Error(`SEC EDGAR returned HTTP ${response.status}.`);
-  return path.endsWith(".xml")
-    ? ((await response.text()) as T)
-    : ((await response.json()) as T);
-}
+export const sec = <T>(host: string, path: string, ttl = 3600): Promise<T> =>
+  path.endsWith(".xml")
+    ? relayDataset<T>("sec.text", { host, path, ttl }).then(({ data }) => data)
+    : secJson<T>(host, path, ttl);
 
 type Recent = {
   form: string[];
@@ -300,31 +289,32 @@ export async function holdingsReport(cik: string): Promise<HoldingsReport> {
   };
 }
 
+const mentions = z.object({
+  results: z.array(
+    z.object({
+      ticker: z.string(),
+      name: z.string(),
+      mentions: z.number(),
+      mentions_24h_ago: z.number().nullable(),
+      rank: z.number(),
+      upvotes: z.number(),
+    }),
+  ),
+});
+
 export async function socialMentions(): Promise<Mention[]> {
-  const response = await fetch(
-    "https://apewisdom.io/api/v1.0/filter/wallstreetbets/page/1",
-    {
-      next: { revalidate: 600 },
-      signal: AbortSignal.timeout(6500),
+  const { data } = await relayDataset("apewisdom.mentions", {}, mentions).catch(
+    () => {
+      throw new Error(
+        "WallStreetBets mention data is temporarily unavailable.",
+      );
     },
   );
-  if (!response.ok)
-    throw new Error("WallStreetBets mention data is temporarily unavailable.");
-  const data = (await response.json()) as {
-    results?: Array<{
-      ticker: string;
-      name: string;
-      mentions: number;
-      mentions_24h_ago: number;
-      rank: number;
-      upvotes: number;
-    }>;
-  };
-  return (data.results ?? []).slice(0, 50).map((item) => ({
+  return data.results.slice(0, 50).map((item) => ({
     symbol: item.ticker,
     name: item.name,
     count: item.mentions,
-    prior: item.mentions_24h_ago,
+    prior: item.mentions_24h_ago ?? 0,
     rank: item.rank,
     upvotes: item.upvotes,
   }));

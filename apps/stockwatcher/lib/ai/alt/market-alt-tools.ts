@@ -1,16 +1,18 @@
 import "server-only";
 import { tool } from "ai";
 import { z } from "zod";
-import { appsTicker } from "@/lib/alt/market/apps";
-import { offExchangeTicker, offExchangeTop } from "@/lib/alt/market/finra";
-import { patentsTicker } from "@/lib/alt/market/patents";
+import { polymarketTags } from "@/lib/alt/market/types";
 import {
+  appsTicker,
+  offExchangeTicker,
+  offExchangeTop,
+  patentsTicker,
   polymarketMarkets,
-  polymarketTags,
   polymarketTrades,
-} from "@/lib/alt/market/polymarket";
-import { warnRecent, warnTicker } from "@/lib/alt/market/warn";
-import { wikiTicker } from "@/lib/alt/market/wiki";
+  warnRecent,
+  warnTicker,
+  wikiTicker,
+} from "@/lib/alt/remote";
 import type { AltResult } from "@/lib/alt/types";
 import { attempt, round, ticker } from "../shared";
 

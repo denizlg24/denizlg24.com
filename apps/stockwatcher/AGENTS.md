@@ -111,37 +111,62 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   75% headline-word overlap; the filing or wire keeps the headline). A failing
   source sits out five minutes. GlobeNewswire and Reddit refuse server
   requests and are left out; GDELT allows one request per five seconds.
-- **Alternative data is `lib/alt`, one dispatcher for every dataset.**
-  `GET /api/alt?dataset=<name>` routes through `lib/alt/registry.ts` to the
-  domain handlers in `lib/alt/handlers/{congress,gov,sec,market}.ts`; each
-  returns `AltResult` (data, source, asOf, fetchedAt, stale). Reads go
-  through `cached()` (`stockwatcher_alt_cache`, memory on SQLite): a failed
-  refresh serves the last good copy marked stale, a transient failure cools
-  the source two minutes, immutable documents (a PTR by DocID, a 13F by
-  accession) cache forever. The registry's warmers run on the worker as
-  `alt:<name>` schedules, or in-process where `ALERT_MONITOR=1`, so feeds
-  stay live without a reader (`ALT_WARM=0` turns them off). Government
-  records name companies, not tickers: `lib/alt/entities.ts` resolves names
-  against SEC's ticker file, accepting a shortened prefix only when every
-  dropped word is a division word, with curated overrides for brands and
-  subsidiaries — fix a wrong match there, not in a domain. Only sources
-  whose terms allow a paid product are here, except the non-commercial ones
-  (Reddit/WSB mentions, Google Play, ADS-B flights), which are read from the
-  markets relay's archive (`/v1/archive/*` through `relayGet`, needs
-  `MARKETS_ARCHIVE_DATABASE_URL` on the relay; `lib/alt/archive`, WSB and ACFT
-  functions, APPR's Google Play section). The owner chose to expose them
-  despite their non-commercial terms (ApeWisdom/Reddit, Google Play scraping,
-  OpenSky/adsb.lol licences); an archive that is off reads as a permanent 503.
-  Keys:
-  `FEC_API_KEY` (DEMO_KEY allows ~10 calls an hour), `LDA_API_KEY`,
-  `USPTO_API_KEY` (patents are off without it), `OPENFIGI_API_KEY`
-  optional. LDA and Senate eFD answer 403 (Akamai) to every client tried on
-  2026-11-28, headless Chromium included, so lobbying (LOBY, revolving
-  door) and patents (PATN, no USPTO key) are unwired from the terminal,
-  desk, assistant and MCP, and Senate trades sit behind `CONGRESS_SENATE=1`;
-  their code stays in `lib/alt` for re-wiring, and plan 037 lists paid
-  replacements. 13F reports keep every
-  position, roughly 0.7 MB a filing in the cache.
+- **Every market-data fetch goes through the markets relay.** Stockwatcher
+  calls no publisher itself: Yahoo, FRED, Treasury, SEC, FINRA, IBKR, CFTC,
+  Congress, FEC, USAspending, news feeds, Fear & Greed, French factors, MOEX
+  and the Nasdaq calendar are relay datasets (`apps/markets-relay/src/data`,
+  `GET /v1/data/<dataset>`), and the relay archives what it fetches in its
+  own Postgres. Here, `GET /api/alt?dataset=<name>` is a thin proxy
+  (`lib/relay-datasets.ts` `relayDatasetResponse`), server code calls
+  `relayDataset<T>()` or the typed wrappers in `lib/alt/remote.ts`, and
+  `lib/market.ts`, `lib/sec-data.ts`, `lib/fred.ts`, `lib/treasury.ts` and
+  `lib/news` keep their transforms but source raw JSON from the relay.
+  `lib/alt` keeps only the client-safe wire types (`*types.ts`,
+  `sec/schemas.ts`, `remote.ts`). The relay has no workspace link to this
+  app, so a type a dataset returns is duplicated here: change both. Errors
+  keep the relay's status and message as `AltUnavailable`. Domain notes
+  (entity matching, rationed downloads, licences, keys such as
+  `FEC_API_KEY`, the LDA/Senate/USPTO outages) moved to the relay README with
+  the code. 13F reports keep every position, roughly 0.7 MB a filing in the
+  relay's store.
+- **Caches live in Redis, not process memory.** `lib/redis.ts` (ioredis,
+  `REDIS_URL` bound from the Forge `redis` resource `stockwatcher`) gives
+  `remember`/`cacheGet`/`cacheSet` and a fixed-window `allow` limiter shared
+  by every container and the worker: relay responses (`relayGet`, keyed by
+  URL for the call's `revalidate`), coverage, RELS results, the assistant's
+  bars and quotes, model rates, Polar packs, news-source cooldowns, and the
+  MCP, enquiry and test-message rate limits. The pi-cloud Redis account may
+  only touch `proj_stockwatcher:*`; `REDIS_KEY_PREFIX=proj_stockwatcher` is
+  set on the target and ioredis prepends it, so never build a key with the
+  prefix yourself. Without `REDIS_URL`, or while Redis is down, everything
+  falls back to process memory rather than failing.
+- **Commodities and Bonds are sidebar views; short data is the `SI`
+  function.** Both views keep their section in the dashboard state's `fn`
+  (`#commodities?fn=CURVE`, `#bonds?fn=AUCT`). Futures curves are quotes for
+  individual contract months (`CLF27.NYM`, built by `lib/futures.ts` from each
+  product's listed months), CFTC positioning is the relay's `cot.*` datasets
+  (disaggregated report for commodities, Traders in Financial Futures for
+  Treasury futures, three years in one Socrata read cached six hours), the par
+  curve is Treasury's CSV (`treasury.curve`) and auctions come from
+  TreasuryDirect, not Fiscal Data, whose auctions table runs about six weeks
+  behind. FRED panels read the relay's `fred.series` dataset: its older
+  `/v1/macro` only serves its own catalog and 404s on ICE BofA, TIPS and OECD
+  ids. The relay's `shorts.*` datasets join FINRA consolidated short interest
+  (twice monthly; the whole exchange-listed table per settlement date, about
+  13k rows, cached forever), IBKR's stock-loan file (fee, rebate, lendable
+  shares; FTP only, so the relay carries a minimal passive FTP client), SEC
+  fails-to-deliver (half-month zips, fails under $10k dropped) and Nasdaq's
+  Reg SHO threshold list. IBKR publishes no history (its FTP holds only the
+  current files, and iBorrowDesk, the one free archive, refuses automated
+  clients), so the relay's `data:ibkr-borrow` collector appends every snapshot it sees into
+  first-letter documents (`ibkr-borrow-history`): each fee change or 5% move
+  in lendable shares for two weeks, then one closing point per day, 120 days.
+- **Empty security functions are hidden.** `GET /api/coverage?symbol=` runs
+  each function's sources once (`lib/coverage.ts`, named row fields per
+  dataset, 12 s per source) and the function bar drops the ones that failed
+  or came back empty. Complete answers are kept six hours in Redis, ones
+  with a timeout ten minutes. The PAC probe spends FEC quota, so a missing
+  `FEC_API_KEY` hides PACS once DEMO_KEY runs out.
 - **One-click channels need their provider apps.** Telegram, Discord and
   Slack connect through `lib/notify/connect.ts`: a one-time state in
   `stockwatcher_connect_states` (15 minutes, consumed on use) ties the

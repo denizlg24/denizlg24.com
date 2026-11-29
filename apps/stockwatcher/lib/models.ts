@@ -433,7 +433,14 @@ export const workspaceSchema = z.object({
     .max(40),
   settings: z.object({
     theme: z.enum(["light", "dark", "system", "terminal"]),
-    home: z.enum(["overview", "markets", "portfolio", "research"]),
+    home: z.enum([
+      "overview",
+      "markets",
+      "commodities",
+      "bonds",
+      "portfolio",
+      "research",
+    ]),
     refresh: z.boolean(),
     baseCurrency: z
       .string()

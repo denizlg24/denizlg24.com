@@ -14,6 +14,7 @@ import {
 } from "@/lib/market";
 import type { ChartPoint, Quote } from "@/lib/models";
 import { type Range, rangeKeys, universeKeys } from "@/lib/universes";
+import { cacheGet, cacheSet, remember } from "../redis";
 import { extraShape, loadExtra } from "./compute-extra";
 import { withPortfolio } from "./compute-portfolio";
 import { marketSource } from "./data";
@@ -28,8 +29,6 @@ const MAX_MISSING_LISTED = 50;
 const BAR_TTL_MS = 300_000;
 const INTRADAY_TTL_MS = 60_000;
 const QUOTE_TTL_MS = 30_000;
-const MAX_CACHED_BARS = 600_000;
-const MAX_CACHED_QUOTES = 2000;
 
 type BarRequest =
   | { kind: "range"; range: Range }
@@ -47,33 +46,23 @@ const toBars = (points: ChartPoint[]): Bar[] =>
     volume: point.volume,
   }));
 
-const barCache = new Map<string, { at: number; bars: Bar[] }>();
-let cachedBars = 0;
-const quoteCache = new Map<string, { at: number; quote: Quote }>();
-
-function cacheBars(key: string, bars: Bar[]) {
-  const existing = barCache.get(key);
-  if (existing) {
-    cachedBars -= existing.bars.length;
-    barCache.delete(key);
-  }
-  barCache.set(key, { at: Date.now(), bars });
-  cachedBars += bars.length;
-  for (const [oldest, entry] of barCache) {
-    if (cachedBars <= MAX_CACHED_BARS) break;
-    cachedBars -= entry.bars.length;
-    barCache.delete(oldest);
-  }
-}
-
-function cacheQuote(quote: Quote) {
-  quoteCache.delete(quote.symbol);
-  quoteCache.set(quote.symbol, { at: Date.now(), quote });
-  for (const oldest of quoteCache.keys()) {
-    if (quoteCache.size <= MAX_CACHED_QUOTES) break;
-    quoteCache.delete(oldest);
-  }
-}
+const barsSchema = z.array(
+  z.object({
+    time: z.number(),
+    open: z.number(),
+    high: z.number(),
+    low: z.number(),
+    close: z.number(),
+    volume: z.number().nullable(),
+  }),
+);
+const quoteSchema = z.custom<Quote>(
+  (value) =>
+    typeof value === "object" &&
+    value !== null &&
+    "symbol" in value &&
+    "price" in value,
+);
 
 const barKey = (symbol: string, request: BarRequest) =>
   request.kind === "range"
@@ -86,17 +75,19 @@ const barTtl = (request: BarRequest) =>
     : BAR_TTL_MS;
 
 async function fetchBars(symbol: string, request: BarRequest) {
-  const key = barKey(symbol, request);
-  const hit = barCache.get(key);
-  if (hit && Date.now() - hit.at < barTtl(request)) return hit.bars;
-  const points =
-    request.kind === "range"
-      ? (await series(symbol, request.range)).points
-      : (await history(symbol, request.years, request.interval)).points;
-  if (points.length === 0) throw new Error("No data");
-  const bars = toBars(points);
-  cacheBars(key, bars);
-  return bars;
+  return remember({
+    key: `bars:v1:${barKey(symbol, request)}`,
+    ttlMs: barTtl(request),
+    schema: barsSchema,
+    load: async () => {
+      const points =
+        request.kind === "range"
+          ? (await series(symbol, request.range)).points
+          : (await history(symbol, request.years, request.interval)).points;
+      if (points.length === 0) throw new Error("No data");
+      return toBars(points);
+    },
+  });
 }
 
 async function forEachLimited(
@@ -202,16 +193,18 @@ async function loadData(request: DataRequest) {
   }
 
   if (request.quotes && symbols.length > 0) {
-    const fresh = Date.now() - QUOTE_TTL_MS;
     const stale: string[] = [];
-    for (const symbol of symbols) {
-      const hit = quoteCache.get(symbol);
-      if (hit && hit.at > fresh) quoteMap[symbol] = hit.quote;
+    const cachedQuotes = await Promise.all(
+      symbols.map((symbol) => cacheGet(`quote:v1:${symbol}`, quoteSchema)),
+    );
+    symbols.forEach((symbol, index) => {
+      const hit = cachedQuotes[index];
+      if (hit) quoteMap[symbol] = hit;
       else stale.push(symbol);
-    }
+    });
     if (stale.length > 0)
       for (const quote of await quotes(stale)) {
-        cacheQuote(quote);
+        await cacheSet(`quote:v1:${quote.symbol}`, quote, QUOTE_TTL_MS);
         quoteMap[quote.symbol] = quote;
       }
     for (const symbol of symbols)

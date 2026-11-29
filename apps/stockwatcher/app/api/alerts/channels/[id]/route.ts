@@ -29,7 +29,7 @@ export async function POST(
   const channel = await readChannel(user.id, id);
   if (!channel) return json({ error: "Channel not found." }, 404);
   if (!channel.config) return json({ error: channel.error }, 422);
-  if (!allowTest(user.id))
+  if (!(await allowTest(user.id)))
     return json(
       { error: "Too many test messages. Wait a few minutes and try again." },
       429,
