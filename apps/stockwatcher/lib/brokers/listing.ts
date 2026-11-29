@@ -1,4 +1,5 @@
 import "server-only";
+import { unitFactor } from "../fx-rates";
 import { series } from "../market";
 import type { BrokerStatement } from "./ibkr";
 
@@ -12,7 +13,9 @@ async function probe(symbol: string, currency: string): Promise<Probe> {
     const { quote } = await series(symbol, "1D");
     if (!quote) return "wrong";
     const fresh = Date.now() / 1000 - quote.time < staleAfterSeconds;
-    return fresh && quote.currency === currency ? "live" : "wrong";
+    return fresh && unitFactor(quote.currency, currency) != null
+      ? "live"
+      : "wrong";
   } catch (error) {
     return error instanceof Error && error.message === "Symbol not found"
       ? "wrong"

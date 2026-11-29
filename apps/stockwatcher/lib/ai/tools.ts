@@ -26,7 +26,12 @@ import {
   socialMentions,
 } from "@/lib/research";
 import { managers } from "@/lib/research-types";
-import { candidates, ownDisclosure } from "@/lib/supply-chain";
+import {
+  candidates,
+  ownDisclosure,
+  context as supplyContext,
+  webResearch,
+} from "@/lib/supply-chain";
 import { rangeKeys } from "@/lib/universes";
 import { today } from "@/lib/utils";
 import { archiveTools } from "./alt/archive-tools";
@@ -34,6 +39,7 @@ import { congressTools } from "./alt/congress-tools";
 import { govTools } from "./alt/gov-tools";
 import { marketAltTools } from "./alt/market-alt-tools";
 import { secAltTools } from "./alt/sec-tools";
+import { portfolioAnalytics, rebalancePlan } from "./book-data";
 import { computeTools } from "./compute-tools";
 import { gateway } from "./config";
 import {
@@ -387,6 +393,47 @@ export function createTools(ctx: { user: Identity; origin: string }) {
           "The portfolio history could not be rebuilt right now.",
         ),
     }),
+    getPortfolioAnalytics: tool({
+      description:
+        "PM analytics for the user's book in its main currency: exposure by sector, country, asset class and market-cap band; concentration (largest, top 5/10, effective number of positions, HHI); value-weighted beta, harmonic forward P/E, dividend yield and estimated annual income; today's P&L attribution per position in basis points; trend posture (share above 50/200-day averages, names near 52-week highs or lows, stretched vs the 200-day); and upcoming earnings and ex-dividend dates for holdings. Use it for exposure, concentration, catalyst or 'what drove today' questions.",
+      inputSchema: z.object({
+        bookId: z.uuid().optional(),
+        days: z
+          .int()
+          .min(7)
+          .max(120)
+          .optional()
+          .describe("Catalyst window in days, default 45"),
+      }),
+      execute: (input) =>
+        attempt(
+          async () =>
+            portfolioAnalytics((await readWorkspace(user.id)).data, input),
+          "Portfolio analytics are unavailable right now.",
+        ),
+    }),
+    planRebalance: tool({
+      description:
+        "Compute the orders that move a portfolio to target weights, without trading or recording anything: per-symbol buy/sell quantity, notional, current, target and post-trade weight, total buys and sells, turnover, cash left, and the before/after beta, effective positions and top-5 weight. Targets are percents of the book after `cash` is added; a held symbol without a target is held. Pass `targets`, or `scheme` equal|current, or neither to use the targets saved on the portfolio's Rebalance tab. New symbols are priced at last quote. Present the orders as a table and offer to open the Rebalance tab (navigate view portfolio, portfolioTab rebalance).",
+      inputSchema: z.object({
+        bookId: z.uuid().optional(),
+        targets: z
+          .record(z.string().max(24), z.number().min(0).max(100))
+          .optional()
+          .describe("Symbol → target percent, e.g. { AAPL: 10, MSFT: 8 }"),
+        scheme: z.enum(["equal", "current"]).optional(),
+        cash: z
+          .number()
+          .optional()
+          .describe("Cash to add (negative to withdraw), in the book currency"),
+        wholeShares: z.boolean().optional().describe("Default true"),
+      }),
+      execute: (input) =>
+        attempt(
+          async () => rebalancePlan((await readWorkspace(user.id)).data, input),
+          "The rebalance plan could not be computed right now.",
+        ),
+    }),
     getWatchlists: tool({
       description:
         "The user's watchlists with live quotes (price, currency, day change %, quote time).",
@@ -489,10 +536,28 @@ export function createTools(ctx: { user: Identity; origin: string }) {
             case "peers":
               return { kind, data: await relay.peers(symbol) };
             case "splc": {
-              const [own, others] = await Promise.all([
-                ownDisclosure(symbol),
+              const [own, others, extra, web] = await Promise.all([
+                ownDisclosure(symbol).catch(() => null),
                 candidates(symbol).catch(() => []),
+                supplyContext(symbol).catch(() => null),
+                webResearch(symbol, "cached").catch(() => null),
               ]);
+              const brief = (link: {
+                counterparty: string;
+                ticker: string | null;
+                role: string;
+                share: number | null;
+                quote: string;
+                source: { name: string; url: string; filed: string };
+              }) => ({
+                counterparty: link.counterparty,
+                ticker: link.ticker,
+                role: link.role,
+                shareOfRevenue: link.share,
+                evidence: link.quote.slice(0, 240),
+                source: `${link.source.name} ${link.source.filed}`,
+                url: link.source.url,
+              });
               return {
                 kind,
                 disclosed: own?.links.map((link) => ({
@@ -509,7 +574,15 @@ export function createTools(ctx: { user: Identity; origin: string }) {
                   ticker: item.ticker,
                   filed: item.filed,
                 })),
-                note: "namedByOtherFilers are unverified candidates whose annual reports mention this company near customer/supplier language; the SPLC screen verifies each one.",
+                secFiler: extra?.filer ?? null,
+                governmentAndPeers: extra?.links.map(brief) ?? [],
+                web: web
+                  ? {
+                      researchedAt: web.researchedAt,
+                      links: web.links.slice(0, 30).map(brief),
+                    }
+                  : null,
+                note: "namedByOtherFilers are unverified candidates whose annual reports mention this company near customer/supplier language; the SPLC screen verifies each one. governmentAndPeers are federal agencies (customers, by contract obligations) and same-industry competitors. web is research the user ran from SPLC, quoting the search result that names each counterparty; null means nobody has run it yet — offer to open SPLC where they can.",
               };
             }
           }

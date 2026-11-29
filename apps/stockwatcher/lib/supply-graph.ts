@@ -7,6 +7,8 @@ export type GraphNode = {
   depth: number;
   /** Horizontal position in the value chain: suppliers < 0 < customers. */
   tier: number;
+  /** Set for a public body (a federal agency from contract awards). */
+  government?: boolean;
 };
 
 export type EdgeKind = "supply" | "partner" | "competitor" | "mention";
@@ -72,6 +74,7 @@ export function buildGraph(
           name: link.counterparty,
           depth: owner.depth + 1,
           tier: owner.tier + tierShift,
+          government: link.origin === "government",
         });
       const kind: EdgeKind =
         link.role === "supplier" || link.role === "customer"
@@ -482,6 +485,7 @@ export function noteLink(note: {
       accession: "",
       url: "",
     },
+    origin: "note",
   };
 }
 

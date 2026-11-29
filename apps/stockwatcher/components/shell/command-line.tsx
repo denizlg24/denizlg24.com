@@ -22,11 +22,19 @@ import {
 
 type Suggestion = {
   value: string;
+  complete: string;
   code: string;
   label: string;
   detail: string;
+  group: string;
 };
 const HISTORY_KEY = "stockwatcher.command-history";
+export const openCommandEvent = "stockwatcher:command";
+
+/** Opens the command line from anywhere, optionally seeded with text. */
+export function openCommandLine(seed = "") {
+  window.dispatchEvent(new CustomEvent(openCommandEvent, { detail: seed }));
+}
 
 function readHistory(): string[] {
   try {
@@ -43,6 +51,72 @@ function readHistory(): string[] {
   }
 }
 
+const quickJumps = ["PORT", "PRSK", "MOST", "TOP", "EVTS", "EQS"];
+const seedKey = /^[a-z0-9^]$/i;
+
+function typingIn(target: EventTarget | null) {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
+      Boolean(
+        target.closest('[role="menu"], [role="listbox"], [role="combobox"]'),
+      ))
+  );
+}
+
+const modalOpen = () =>
+  Boolean(
+    document.querySelector(
+      '[role="dialog"][aria-modal="true"], [role="alertdialog"]',
+    ),
+  );
+
+function idleSuggestions(current: string | undefined): Suggestion[] {
+  const recent = readHistory()
+    .slice(0, 4)
+    .map((entry) => {
+      const words = entry.split(/\s+/);
+      const last = words.at(-1) ?? "";
+      const match = suggestFunctions(last, 1)[0];
+      const named = match?.code === last ? match : undefined;
+      return {
+        value: entry,
+        complete: `${entry} `,
+        code: entry,
+        label: named?.label ?? "",
+        detail: named?.detail ?? "",
+        group: "Recent",
+      };
+    });
+  const own = current
+    ? securityFunctions.slice(0, 8).map((item, index) => ({
+        value: `${current} ${item.code}`,
+        complete: `${current} ${item.code} `,
+        code: item.code,
+        label: item.label,
+        detail: `${index + 1} · ${item.detail}`,
+        group: current,
+      }))
+    : [];
+  const jumps = quickJumps.flatMap((code) => {
+    const found = suggestFunctions(code, 1)[0];
+    return found
+      ? [
+          {
+            value: found.code,
+            complete: `${found.code} `,
+            code: found.code,
+            label: found.label,
+            detail: found.detail,
+            group: "Jump to",
+          },
+        ]
+      : [];
+  });
+  return [...recent, ...own, ...jumps];
+}
+
 export function CommandLine({
   current,
   onCommand,
@@ -57,7 +131,7 @@ export function CommandLine({
   const [debounced, setDebounced] = useState("");
   const [recall, setRecall] = useState(-1);
   useEffect(() => {
-    const timer = setTimeout(() => setDebounced(text.trim()), 220);
+    const timer = setTimeout(() => setDebounced(text.trim()), 160);
     return () => clearTimeout(timer);
   }, [text]);
   const words = text.trim().split(/\s+/).filter(Boolean);
@@ -65,45 +139,107 @@ export function CommandLine({
   const { data } = useSearch(debounced, searching);
 
   useEffect(() => {
-    function focus(event: KeyboardEvent) {
+    function summon(seed: string) {
+      setText(seed.toUpperCase());
+      setActive(-1);
+      setRecall(-1);
+      setOpen(true);
+      input.current?.focus();
+    }
+    function keys(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing) return;
       const target = event.target;
-      const typing =
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-      if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "/" || event.key === "F8") {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+        if (event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          summon("");
+        }
+        return;
+      }
+      if (typingIn(target) || event.altKey || modalOpen()) return;
+      if (event.metaKey || event.ctrlKey) return;
+      if (event.key === "/") {
         event.preventDefault();
-        input.current?.focus();
+        summon("");
+      } else if (!event.shiftKey && seedKey.test(event.key)) {
+        event.preventDefault();
+        summon(event.key);
       }
     }
-    window.addEventListener("keydown", focus);
-    return () => window.removeEventListener("keydown", focus);
+    const external = (event: Event) =>
+      summon(
+        event instanceof CustomEvent && typeof event.detail === "string"
+          ? event.detail
+          : "",
+      );
+    window.addEventListener("keydown", keys);
+    window.addEventListener(openCommandEvent, external);
+    return () => {
+      window.removeEventListener("keydown", keys);
+      window.removeEventListener(openCommandEvent, external);
+    };
   }, []);
 
-  const functionHints: Suggestion[] = suggestFunctions(text).map((item) => {
-    const prefix = words.length > 1 ? `${words.slice(0, -1).join(" ")} ` : "";
+  const lead =
+    words.length === 1 && /\s$/.test(text) ? parseCommand(words[0]) : null;
+  const tickerContext = lead?.kind === "security" ? lead.ticker : undefined;
+  const functionHints: Suggestion[] = (
+    tickerContext
+      ? securityFunctions.map((item) => ({
+          ...item,
+          scope: "security" as const,
+        }))
+      : suggestFunctions(text, 7)
+  ).map((item) => {
+    const prefix = tickerContext
+      ? `${tickerContext} `
+      : words.length > 1
+        ? `${words.slice(0, -1).join(" ")} `
+        : "";
     const ticker =
       item.scope === "security" && !prefix && current ? `${current} ` : prefix;
+    const value = `${ticker}${item.code}`;
     return {
-      value: `${ticker}${item.code}`,
+      value,
+      complete: `${value} `,
       code: item.code,
       label: item.label,
-      detail:
+      detail: item.detail,
+      group:
         item.scope === "security"
-          ? `${ticker.trim() || "Security"} · ${item.detail}`
-          : item.detail,
+          ? ticker.trim() || "Security"
+          : item.scope === "monitor"
+            ? "Monitors"
+            : "Workspace",
     };
   });
   const symbolHints: Suggestion[] = searching
     ? (data?.instruments ?? []).slice(0, 6).map((item) => ({
         value: `${item.symbol} GP`,
+        complete: `${item.symbol} `,
         code: item.symbol,
         label: item.name,
         detail: [item.exchange, item.type].filter(Boolean).join(" · "),
+        group: "Securities",
       }))
     : [];
-  const suggestions = [...functionHints, ...symbolHints].slice(0, 9);
+  const typed = text.trim().length > 0;
+  const suggestions = typed
+    ? [
+        ...functionHints.slice(
+          0,
+          tickerContext ? 12 : symbolHints.length ? 5 : 10,
+        ),
+        ...symbolHints,
+      ].slice(0, 12)
+    : idleSuggestions(current);
+
+  function close() {
+    setText("");
+    setOpen(false);
+    setActive(-1);
+    input.current?.blur();
+  }
 
   function run(value: string) {
     const command = parseCommand(value, current);
@@ -122,19 +258,24 @@ export function CommandLine({
     } catch {}
     setRecall(-1);
     onCommand(command);
-    setText("");
-    setOpen(false);
-    input.current?.blur();
+    close();
   }
 
+  const showList = open && suggestions.length > 0;
   return (
     <form
       className="command-line"
       role="search"
+      data-open={showList || undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        const chosen = open && active >= 0 ? suggestions[active] : undefined;
-        run(chosen ? chosen.value : text);
+        const chosen =
+          showList && active >= 0 ? suggestions[active] : undefined;
+        if (chosen) return run(chosen.value);
+        const parsed = parseCommand(text, current);
+        if (parsed?.kind === "search" && typed && suggestions[0])
+          return run(suggestions[0].value);
+        run(text);
       }}
     >
       <label htmlFor="command-input" className="sr-only">
@@ -148,14 +289,14 @@ export function CommandLine({
         ref={input}
         autoComplete="off"
         spellCheck={false}
-        placeholder="AAPL DES · MOST · HELP"
+        placeholder="Type anywhere · AAPL DES · RISK · PORT"
         value={text}
         maxLength={80}
         role="combobox"
-        aria-expanded={open && suggestions.length > 0}
+        aria-expanded={showList}
         aria-controls="command-suggestions"
         aria-activedescendant={
-          open && suggestions[active] ? `command-${active}` : undefined
+          showList && suggestions[active] ? `command-${active}` : undefined
         }
         onChange={(event) => {
           setText(event.target.value.toUpperCase());
@@ -166,63 +307,95 @@ export function CommandLine({
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 120)}
         onKeyDown={(event) => {
-          const browsing = recall >= 0 || !text.trim();
-          if (
-            browsing &&
-            (event.key === "ArrowUp" || event.key === "ArrowDown")
-          ) {
+          const browsing = recall >= 0 || (!typed && active < 0);
+          if (browsing && event.key === "ArrowUp") {
             event.preventDefault();
             const past = readHistory();
-            const next =
-              event.key === "ArrowUp"
-                ? Math.min(past.length - 1, recall + 1)
-                : recall - 1;
+            const next = Math.min(past.length - 1, recall + 1);
             setRecall(next);
             setText(next >= 0 ? (past[next] ?? "") : "");
             setOpen(false);
+          } else if (recall >= 0 && event.key === "ArrowDown") {
+            event.preventDefault();
+            const next = recall - 1;
+            setRecall(next);
+            setText(next >= 0 ? (readHistory()[next] ?? "") : "");
           } else if (event.key === "ArrowDown") {
             event.preventDefault();
+            setOpen(true);
             setActive((index) => Math.min(suggestions.length - 1, index + 1));
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
             setActive((index) => Math.max(-1, index - 1));
           } else if (event.key === "Escape") {
-            setText("");
-            setOpen(false);
-            input.current?.blur();
-          } else if (event.key === "Tab" && open && suggestions.length) {
             event.preventDefault();
-            setText(`${suggestions[Math.max(0, active)].value} `);
+            close();
+          } else if (event.key === "Tab" && showList) {
+            event.preventDefault();
+            setText(suggestions[Math.max(0, active)].complete);
+            setActive(-1);
+          } else if (event.key === "Backspace" && !text) {
+            close();
           }
         }}
       />
+      <kbd className="command-key" aria-hidden>
+        /
+      </kbd>
       <button type="submit" className="command-go" title="Run (Enter)">
         GO
       </button>
-      {open && text.trim() && suggestions.length ? (
-        <ul
-          id="command-suggestions"
-          className="command-suggestions"
-          role="listbox"
-        >
-          {suggestions.map((item, index) => (
-            <li
-              key={`${item.value}-${index}`}
-              id={`command-${index}`}
-              role="option"
-              aria-selected={index === active}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                run(item.value);
-              }}
-              onMouseEnter={() => setActive(index)}
-            >
-              <b>{item.code}</b>
-              <span>{item.label}</span>
-              <small>{item.detail}</small>
-            </li>
-          ))}
-        </ul>
+      {showList ? (
+        <div className="command-palette">
+          <ul
+            id="command-suggestions"
+            className="command-suggestions"
+            role="listbox"
+          >
+            {suggestions.map((item, index) => {
+              const heading =
+                index === 0 || suggestions[index - 1].group !== item.group
+                  ? item.group
+                  : null;
+              return (
+                <li
+                  key={`${item.group}-${item.value}-${index}`}
+                  id={`command-${index}`}
+                  role="option"
+                  aria-selected={index === active}
+                  data-heading={heading ?? undefined}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    run(item.value);
+                  }}
+                  onMouseEnter={() => setActive(index)}
+                >
+                  <b>{item.code}</b>
+                  <span>{item.label}</span>
+                  <small>{item.detail}</small>
+                </li>
+              );
+            })}
+          </ul>
+          <footer className="command-hints" aria-hidden>
+            <span>
+              <kbd>↵</kbd> run
+            </span>
+            <span>
+              <kbd>Tab</kbd> complete
+            </span>
+            <span>
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> select
+            </span>
+            <span>
+              <kbd>Esc</kbd> close
+            </span>
+            <span>
+              <kbd>?</kbd> all functions
+            </span>
+          </footer>
+        </div>
       ) : null}
     </form>
   );
@@ -285,14 +458,14 @@ export function CommandHelp({
           <DialogDescription>
             Type a ticker, then a function, and press Enter: <kbd>NVDA ANR</kbd>
             . A function on its own applies to the security on screen. Monitors
-            take tickers too: <kbd>CORR AAPL MSFT NVDA</kbd>. Press <kbd>/</kbd>{" "}
-            anywhere to focus the command line; <kbd>↑</kbd> recalls earlier
-            commands, and a function&apos;s number (<kbd>12</kbd>) opens it for
-            the security on screen. On a chart, <kbd>⇧T</kbd> draws a trend
-            line, <kbd>⇧F</kbd> a Fibonacci, <kbd>⇧H</kbd> a level and{" "}
-            <kbd>Esc</kbd> returns to the cursor. Bloomberg-style yellow keys
-            such as <kbd>US EQUITY</kbd> and <kbd>&lt;GO&gt;</kbd> are accepted
-            and ignored.
+            take tickers too: <kbd>CORR AAPL MSFT NVDA</kbd>. Just start typing
+            anywhere to open the command line, or press <kbd>/</kbd>;{" "}
+            <kbd>↑</kbd> recalls earlier commands, and a function&apos;s number
+            (<kbd>12</kbd>) opens it for the security on screen. On a chart,{" "}
+            <kbd>⇧T</kbd> draws a trend line, <kbd>⇧F</kbd> a Fibonacci,{" "}
+            <kbd>⇧H</kbd> a level and <kbd>Esc</kbd> returns to the cursor.
+            Bloomberg-style yellow keys such as <kbd>US EQUITY</kbd> and{" "}
+            <kbd>&lt;GO&gt;</kbd> are accepted and ignored.
           </DialogDescription>
           {onTour ? (
             <button type="button" className="chip help-tour" onClick={onTour}>

@@ -15,14 +15,16 @@ import { Input } from "@/components/ui/input";
 import { symbolPattern } from "@/lib/universes";
 
 export function SearchDialog({
+  initial = "",
   close,
   choose,
 }: {
+  initial?: string;
   close: () => void;
   choose: (ticker: string) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [queryKey, setQueryKey] = useState("");
+  const [query, setQuery] = useState(initial);
+  const [queryKey, setQueryKey] = useState(initial.trim());
   useEffect(() => {
     const timer = setTimeout(() => setQueryKey(query.trim()), 260);
     return () => clearTimeout(timer);

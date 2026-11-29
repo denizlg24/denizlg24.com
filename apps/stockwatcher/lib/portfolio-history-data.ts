@@ -1,5 +1,5 @@
 import "server-only";
-import { majorOf, pairOf } from "./fx-rates";
+import { majorOf, pairOf, unitFactor } from "./fx-rates";
 import { type History, history } from "./market";
 import type { ChartPoint, Trade, Workspace } from "./models";
 import {
@@ -66,10 +66,12 @@ async function fxSeries(currency: string, base: string, years: number) {
   if (major === base) return scale([flat(0, 1)]);
   const bars = async (symbol: string) =>
     (await fetchHistory(symbol, years)).points;
+  // Yahoo rounds FX to four decimals: below 1 the inverse pair is precise.
   const direct = await bars(pairOf(major, base));
-  if (direct.length) return scale(direct);
+  if (direct.length && (direct.at(-1)?.close ?? 0) >= 1) return scale(direct);
   const inverse = await bars(pairOf(base, major));
   if (inverse.length) return scale(invert(inverse));
+  if (direct.length) return scale(direct);
   const legA = major === "USD" ? null : await bars(pairOf(major, "USD"));
   const legB = base === "USD" ? null : await bars(pairOf("USD", base));
   if ((legA && !legA.length) || (legB && !legB.length)) return [];
@@ -85,17 +87,6 @@ async function fxSeries(currency: string, base: string, years: number) {
       return x != null && y != null ? [flat(day, x * y)] : [];
     }),
   );
-}
-
-/**
- * Factor that turns a price quoted in `quoted` into the trade's unit (GBp
- * quote, GBP trade: 1/100), or null when the units are different currencies.
- */
-function unitFactor(quoted: string | null, traded: string) {
-  if (!quoted || quoted === traded) return 1;
-  const q = majorOf(quoted);
-  const t = majorOf(traded);
-  return q.major === t.major ? t.divisor / q.divisor : null;
 }
 
 /** Product of the split factors after `day`: pre-split shares → today's shares. */
@@ -130,7 +121,14 @@ function sample<T>(rows: T[]) {
 
 export async function portfolioHistory(
   workspace: Workspace,
-  options: { bookId?: string; from?: string; to?: string; date?: string },
+  options: {
+    bookId?: string;
+    from?: string;
+    to?: string;
+    date?: string;
+    /** Every trading day, unsampled, for charting and daily statistics. */
+    full?: boolean;
+  },
 ) {
   const books = options.bookId
     ? workspace.books.filter((book) => book.id === options.bookId)
@@ -221,7 +219,9 @@ export async function portfolioHistory(
     throw new Error(
       `No price history is available for these holdings right now${built.missing.length ? ` (missing: ${built.missing.join(", ")})` : ""}.`,
     );
-  const { rows, sampled } = sample(built.days);
+  const { rows, sampled } = options.full
+    ? { rows: built.days, sampled: null }
+    : sample(built.days);
 
   // Cost needs a real purchase date: snapshot positions without one have
   // none, and a snapshot's quantity is already in today's share units.

@@ -22,7 +22,12 @@ import { useQuotes } from "@/components/market-widgets";
 import { api } from "@/components/shared";
 import constituents from "@/data/sp500.json";
 import type { RelationNote } from "@/lib/models";
-import type { Link, OwnDisclosure } from "@/lib/supply-chain-types";
+import type {
+  Link,
+  OwnDisclosure,
+  SupplyContext,
+  WebResearch,
+} from "@/lib/supply-chain-types";
 import { symbolPattern } from "@/lib/universes";
 
 const sectorBySymbol = new Map(
@@ -115,30 +120,51 @@ function useExpansions() {
     if (Object.keys(current).length >= MAX_EXPANSIONS) return;
     latest.current = { ...current, [ticker]: { state: "loading" } };
     setExpansions((now) => ({ ...now, [ticker]: { state: "loading" } }));
-    void api<OwnDisclosure>(
-      `/api/supply-chain?${new URLSearchParams({ symbol: ticker, part: "own" })}`,
-    )
-      .then((result) =>
-        setExpansions((now) =>
-          now[ticker]
-            ? {
-                ...now,
-                [ticker]: {
-                  state: "done",
-                  links: result.links,
-                  name: result.filing.name,
-                },
-              }
-            : now,
-        ),
-      )
-      .catch((error: Error) =>
-        setExpansions((now) =>
-          now[ticker]
-            ? { ...now, [ticker]: { state: "failed", error: error.message } }
-            : now,
-        ),
+    const part = <T,>(name: string) =>
+      api<T>(
+        `/api/supply-chain?${new URLSearchParams({ symbol: ticker, part: name })}`,
       );
+    // The filing needs the model; peers, contracts and cached web research
+    // do not, so a company still expands when its filing cannot be read.
+    void Promise.allSettled([
+      part<OwnDisclosure>("own"),
+      part<SupplyContext>("context"),
+      part<{ research: WebResearch | null }>("web"),
+    ]).then(([own, extra, web]) => {
+      const links = [
+        ...(own.status === "fulfilled" ? own.value.links : []),
+        ...(web.status === "fulfilled"
+          ? (web.value.research?.links ?? [])
+          : []),
+        ...(extra.status === "fulfilled" ? extra.value.links : []),
+      ];
+      const failed = [own, extra, web].every(
+        (result) => result.status === "rejected",
+      );
+      const reason =
+        own.status === "rejected" && own.reason instanceof Error
+          ? own.reason.message
+          : "Nothing could be loaded for this company.";
+      setExpansions((now) =>
+        now[ticker]
+          ? {
+              ...now,
+              [ticker]: failed
+                ? { state: "failed", error: reason }
+                : {
+                    state: "done",
+                    links,
+                    name:
+                      own.status === "fulfilled"
+                        ? own.value.filing.name
+                        : extra.status === "fulfilled" && extra.value.filer
+                          ? extra.value.filer.name
+                          : ticker,
+                  },
+            }
+          : now,
+      );
+    });
   }, []);
   const collapse = useCallback(
     (ticker: string) =>
@@ -920,7 +946,8 @@ export function SupplyGraph({
                       y={-4}
                       className="graph-node-code"
                     >
-                      {node.ticker ?? "PRIVATE"}
+                      {node.ticker ??
+                        (node.government ? "GOVERNMENT" : "PRIVATE")}
                     </text>
                     {color === "shock" ? (
                       hit != null ? (
@@ -1270,7 +1297,8 @@ function Inspector({
   return (
     <div className="term-stack">
       <h3 className="graph-inspector-title">
-        {node.ticker ?? "Private"} <span>{node.name}</span>
+        {node.ticker ?? (node.government ? "Government" : "Private")}{" "}
+        <span>{node.name}</span>
       </h3>
       {quote ? (
         <dl className="term-fields">

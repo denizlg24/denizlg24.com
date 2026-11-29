@@ -20,10 +20,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { type DashboardState, dashboardSchema } from "@/lib/assistant-types";
 import { baseValuation, fxSymbols, resolveFxRates } from "@/lib/fx-rates";
 import { type Trade, type Workspace, workspaceSchema } from "@/lib/models";
 import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
+import type { Holding } from "@/lib/portfolio-analytics";
 import { amount, number, percent, today, tone } from "@/lib/utils";
+import { BookOverview } from "./book/overview";
+import { type OrderTicket, Rebalance } from "./book/rebalance";
 import { BrokerBookNote, BrokerConnect } from "./broker-link";
 import { Field, FormDialog, RemoveDialog, type Save, value } from "./forms";
 import { useQuotes } from "./market-widgets";
@@ -41,6 +45,9 @@ import {
 } from "./shared";
 
 const tradeSchema = workspaceSchema.shape.trades.element;
+export type PortfolioTab = NonNullable<DashboardState["portfolioTab"]>;
+const isPortfolioTab = (value: string): value is PortfolioTab =>
+  dashboardSchema.shape.portfolioTab.unwrap().safeParse(value).success;
 const columns = [
   "date",
   "symbol",
@@ -126,7 +133,11 @@ export function Portfolio({
   select,
   refresh,
   reload,
+  tab,
+  setTab,
 }: {
+  tab?: PortfolioTab;
+  setTab: (tab: PortfolioTab) => void;
   workspace: Workspace;
   save: Save;
   select: (ticker: string) => void;
@@ -251,9 +262,9 @@ export function Portfolio({
     return {
       ...item,
       ...valued,
-      name: quote?.currency === item.currency ? quote.name : undefined,
+      name: valued.price != null ? quote?.name : undefined,
       average: item.cost / item.quantity,
-      dayPercent: quote?.currency === item.currency ? quote.percent : null,
+      dayPercent: valued.price != null ? (quote?.percent ?? null) : null,
       unrealizedPercent:
         valued.unrealized != null && item.cost
           ? (valued.unrealized / item.cost) * 100
@@ -264,6 +275,9 @@ export function Portfolio({
           : null,
     };
   });
+  const unpricedSymbols = data
+    ? rows.filter((row) => row.marketValue == null).map((row) => row.symbol)
+    : [];
   const { sorted, sort, toggle } = useSort(rows, positionSort, {
     key: "weight",
     dir: "desc",
@@ -275,6 +289,54 @@ export function Portfolio({
   const close = () => {
     setDialog(null);
     setTrade(undefined);
+  };
+  const mainCurrency = [...totals].sort((a, b) => b.value - a.value)[0]
+    ?.currency;
+  const holdings: Holding[] = rows.flatMap((row) =>
+    row.currency === mainCurrency &&
+    row.marketValue != null &&
+    row.price != null
+      ? [
+          {
+            symbol: row.symbol,
+            quantity: row.quantity,
+            price: row.price,
+            marketValue: row.marketValue,
+            dayChange: row.dayChange,
+          },
+        ]
+      : [],
+  );
+  const otherCurrencies = totals.filter(
+    (item) => item.currency !== mainCurrency && item.count,
+  );
+  const saveTargets = (targets: Record<string, number>) =>
+    save((next) => ({
+      ...next,
+      books: next.books.map((item) =>
+        item.id === book?.id ? { ...item, targets } : item,
+      ),
+    }));
+  const recordOrders = async (orders: OrderTicket[]) => {
+    if (!book || !mainCurrency) return;
+    const date = today();
+    await save((next) => ({
+      ...next,
+      trades: [
+        ...next.trades,
+        ...orders.map((order) => ({
+          id: crypto.randomUUID(),
+          bookId: book.id,
+          symbol: order.symbol,
+          side: order.side,
+          quantity: order.quantity,
+          price: order.price,
+          fees: 0,
+          currency: mainCurrency,
+          date,
+        })),
+      ],
+    }));
   };
   const exportTrades = () =>
     downloadCsv(
@@ -367,7 +429,9 @@ export function Portfolio({
                 <div className="figure figure-lg">
                   <span className="figure-label">
                     Net value · {nav.currency}
-                    {nav.excludedNoFxRate.length ? " · partial" : ""}
+                    {nav.excludedNoFxRate.length || unpricedSymbols.length
+                      ? " · partial"
+                      : ""}
                   </span>
                   <strong className="figure-value">
                     {amount(nav.marketValue)}
@@ -380,6 +444,9 @@ export function Portfolio({
                       ? ` · excludes ${nav.excludedNoFxRate
                           .map((item) => `${item.positions} ${item.currency}`)
                           .join(", ")} (no FX rate)`
+                      : ""}
+                    {unpricedSymbols.length
+                      ? ` · unpriced: ${unpricedSymbols.join(", ")}`
                       : ""}
                   </span>
                 </div>
@@ -480,10 +547,27 @@ export function Portfolio({
             </Empty>
           ) : null}
           {book ? (
-            <Tabs defaultValue="positions" className="detail-tabs">
+            <Tabs
+              value={
+                tab &&
+                (holdings.length || tab === "positions" || tab === "ledger")
+                  ? tab
+                  : "positions"
+              }
+              onValueChange={(next) => {
+                if (isPortfolioTab(next)) setTab(next);
+              }}
+              className="detail-tabs"
+            >
               <div className="tabs-bar">
                 <TabsList variant="line">
+                  <TabsTrigger value="overview" disabled={!holdings.length}>
+                    Overview
+                  </TabsTrigger>
                   <TabsTrigger value="positions">Positions</TabsTrigger>
+                  <TabsTrigger value="rebalance" disabled={!holdings.length}>
+                    Rebalance
+                  </TabsTrigger>
                   <TabsTrigger value="ledger">
                     {synced ? "Lots" : "Transactions"}
                   </TabsTrigger>
@@ -659,6 +743,43 @@ export function Portfolio({
                   </SectionFoot>
                 ) : null}
               </TabsContent>
+              {holdings.length && mainCurrency ? (
+                <>
+                  <TabsContent value="overview">
+                    {otherCurrencies.length ? (
+                      <p className="book-none">
+                        Analytics cover the {mainCurrency} positions;{" "}
+                        {otherCurrencies
+                          .map((item) => `${item.count} ${item.currency}`)
+                          .join(", ")}{" "}
+                        are left out.
+                      </p>
+                    ) : null}
+                    <BookOverview
+                      bookId={book.id}
+                      holdings={holdings}
+                      currency={mainCurrency}
+                      select={select}
+                    />
+                  </TabsContent>
+                  <TabsContent value="rebalance">
+                    <Rebalance
+                      key={book.id}
+                      holdings={holdings}
+                      currency={mainCurrency}
+                      saved={book.targets ?? {}}
+                      brokerCash={
+                        book.broker?.cash.find(
+                          (item) => item.currency === mainCurrency,
+                        )?.amount ?? null
+                      }
+                      saveTargets={saveTargets}
+                      record={synced ? undefined : recordOrders}
+                      select={select}
+                    />
+                  </TabsContent>
+                </>
+              ) : null}
               <TabsContent value="ledger">
                 {trades.length ? (
                   <Table>

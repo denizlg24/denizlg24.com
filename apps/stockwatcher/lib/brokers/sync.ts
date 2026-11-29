@@ -57,6 +57,7 @@ export function applyStatement(
           }))
           .slice(0, 200),
       },
+      targets: existing >= 0 ? books[existing]!.targets : undefined,
     };
     if (existing >= 0) books[existing] = book;
     else books.push(book);

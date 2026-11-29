@@ -26,6 +26,17 @@ export const pairOf = (from: string, to: string) => `${from}${to}=X`;
 export const majorOf = (code: string) =>
   minorUnits[code] ?? { major: code, divisor: 1 };
 
+/**
+ * Factor that turns a price quoted in `quoted` into the trade's unit (GBp
+ * quote, GBP trade: 1/100), or null when the units are different currencies.
+ */
+export function unitFactor(quoted: string | null | undefined, traded: string) {
+  if (!quoted || quoted === traded) return 1;
+  const q = majorOf(quoted);
+  const t = majorOf(traded);
+  return q.major === t.major ? t.divisor / q.divisor : null;
+}
+
 /** Yahoo FX symbols that could be needed to value `currencies` in `base`. */
 export function fxSymbols(currencies: string[], base: string) {
   const needed = new Set(
@@ -65,9 +76,17 @@ export function resolveFxRates(
     ]),
   );
   const bySymbol = new Map(live.map((quote) => [quote.symbol, quote]));
+  // Yahoo quotes FX to four decimals, so a pair priced below 1 (JPYUSD=X at
+  // 0.0063) loses precision its inverse keeps (USDJPY=X at 159.515): when
+  // both are quoted, read the one above 1 and invert it.
   const leg = (from: string, to: string): { leg: Leg; pair: string } | null => {
     const direct = bySymbol.get(pairOf(from, to));
-    if (direct && direct.price > 0)
+    const inverse = bySymbol.get(pairOf(to, from));
+    const useDirect =
+      direct &&
+      direct.price > 0 &&
+      !(direct.price < 1 && inverse && inverse.price > 1);
+    if (useDirect)
       return {
         pair: pairOf(from, to),
         leg: {
@@ -77,7 +96,6 @@ export function resolveFxRates(
           time: direct.time,
         },
       };
-    const inverse = bySymbol.get(pairOf(to, from));
     if (inverse && inverse.price > 0)
       return {
         pair: `1/${pairOf(to, from)}`,

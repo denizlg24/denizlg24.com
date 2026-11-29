@@ -1,34 +1,32 @@
 import "server-only";
-import { generateText, Output } from "ai";
+import { generateText, isStepCount, Output } from "ai";
 import { addScopedStep, guardScopedSpend } from "@/lib/billing/scope";
-import { briefModel } from "./ai/config";
+import { briefModel, gateway } from "./ai/config";
+import { normaliseName, resolveName } from "./alt/entities";
+import { contractsForTicker } from "./alt/gov/usaspending";
 import { readExtract, writeExtract } from "./db";
+import { quotes } from "./market";
+import { relay } from "./relay-data";
 import { archive, sec, submission } from "./research";
 import { secHeaders, takeSlot } from "./sec-data";
 import {
   type Candidate,
   cachedLinks,
   cachedVerification,
+  cachedWeb,
   extractionSchema,
   type Filing,
   type Link,
   type OwnDisclosure,
+  type SupplyContext,
   type Verified,
   verificationSchema,
+  type WebResearch,
+  webExtractionSchema,
 } from "./supply-chain-types";
+import { evidence, normalizeName, searchResults } from "./supply-web";
 
 type TickerRow = { ticker: string; cik: string; title: string };
-
-const suffix =
-  /\b(incorporated|inc|corporation|corp|company|co|ltd|limited|plc|holdings?|group|sa|ag|nv|se|lp|llc|the)\b\.?/g;
-export const normalizeName = (name: string) =>
-  name
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(/[.,'’()/-]/g, " ")
-    .replace(suffix, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 
 async function tickerIndex() {
   const data = await sec<
@@ -60,12 +58,58 @@ function matchTicker(
   return index.byName.get(key)?.ticker ?? null;
 }
 
-/** Name to search other filings for: specific enough to avoid noise. */
+/**
+ * Name to search other filings for. "NVIDIA CORP" is searched as "NVIDIA":
+ * filings write the brand, almost never the conformed name with its suffix.
+ * A one-word name shorter than four letters is too noisy and keeps the suffix.
+ */
 function searchName(title: string) {
-  const short = title
-    .replace(/\s+(INC|CORP|CORPORATION|CO|LTD|PLC|HOLDINGS?)\.?$/i, "")
-    .trim();
-  return short.split(/\s+/).length > 1 ? short : title;
+  const short = normaliseName(title);
+  if (!short) return title;
+  const words = short.split(" ");
+  const brand = words.length > 1 ? short : words[0];
+  return brand.length >= 4 ? titleCase(brand) : title;
+}
+
+const titleCase = (text: string) =>
+  text.toLowerCase().replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+
+/**
+ * The SEC registrant behind a listing: the ticker itself, the home ticker of
+ * a foreign line whose name agrees (ASML.AS → ASML's 20-F), or the registrant
+ * the listing's company name resolves to (7203.T → Toyota's TM).
+ */
+export async function filerFor(
+  ticker: string,
+): Promise<(TickerRow & { via: "listing" | "name" }) | null> {
+  const index = await tickerIndex();
+  const direct = index.byTicker.get(ticker);
+  if (direct) return { ...direct, via: "listing" };
+  const name = await listingName(ticker);
+  const base = ticker.split(/[.-]/)[0];
+  const home = index.byTicker.get(base);
+  if (home && name && sameCompany(home.title, name))
+    return { ...home, via: "name" };
+  if (!name) return null;
+  const resolved = await resolveName(name);
+  const row = resolved ? index.byTicker.get(resolved.ticker) : undefined;
+  return row ? { ...row, via: "name" } : null;
+}
+
+async function listingName(ticker: string) {
+  try {
+    return (await relay.instrument(ticker)).symbol.name;
+  } catch {
+    const [quote] = await quotes([ticker]).catch(() => []);
+    return quote?.name ?? null;
+  }
+}
+
+function sameCompany(a: string, b: string) {
+  const [first] = normalizeName(a).split(" ");
+  return Boolean(
+    first && first.length >= 3 && normalizeName(b).startsWith(first),
+  );
 }
 
 async function latestAnnual(cik: string, ticker: string | null) {
@@ -184,17 +228,21 @@ const ownPatterns = [
   /(key|principal|significant|major|critical) (suppliers?|vendors?|manufacturers?)/i,
   /customer concentration/i,
   /concentration of (credit )?risk/i,
+  /\b(foundr(y|ies)|contract manufactur\w*|outsourc\w* (assembly|manufactur\w*)|original design manufactur\w*)/i,
+  /\b(distributors?|resellers?|channel partners?)\b[^.]{0,80}(accounted|represented|significant)/i,
+  /\b(customers|suppliers|partners) (include|such as|including)\b/i,
+  /\b(strategic|long-term) (partnership|alliance|supply agreement|collaboration)/i,
 ];
 
 export async function ownDisclosure(
   ticker: string,
 ): Promise<OwnDisclosure | null> {
   const index = await tickerIndex();
-  const row = index.byTicker.get(ticker);
+  const row = await filerFor(ticker);
   if (!row) return null;
-  const filing = await latestAnnual(row.cik, ticker);
+  const filing = await latestAnnual(row.cik, row.ticker);
   if (!filing) return null;
-  const key = `own:v1:${filing.accession}`;
+  const key = `own:v2:${filing.accession}`;
   const cached = cachedLinks.safeParse(await readExtract(key));
   if (cached.success) return { filing, links: cached.data };
   const text = await filingText(filing.url);
@@ -223,6 +271,7 @@ ${context}`,
         period: item.period,
         quote: item.quote,
         source: filing,
+        origin: "filing" as const,
       }));
   }
   await writeExtract(key, links);
@@ -268,7 +317,7 @@ async function fullText(query: string) {
  */
 export async function candidates(ticker: string): Promise<Candidate[]> {
   const index = await tickerIndex();
-  const row = index.byTicker.get(ticker);
+  const row = await filerFor(ticker);
   if (!row) return [];
   const name = searchName(row.title);
   const [customers, suppliers] = await Promise.all([
@@ -318,7 +367,7 @@ export async function candidates(ticker: string): Promise<Candidate[]> {
 
 export async function verify(ticker: string, cik: string): Promise<Verified> {
   const index = await tickerIndex();
-  const target = index.byTicker.get(ticker);
+  const target = await filerFor(ticker);
   const listed = index.byCik.get(cik);
   if (!target || !listed) throw new Error("Unknown company.");
   const filing = await latestAnnual(cik, listed.ticker);
@@ -363,9 +412,277 @@ ${context}`,
         period: output.period,
         quote: output.quote,
         source: filing,
+        origin: "reverse",
       };
     }
   }
   await writeExtract(key, { link });
   return { candidate, link };
+}
+
+const usd = (value: number) =>
+  `$${Math.abs(value) >= 1e9 ? `${(value / 1e9).toFixed(1)}B` : Math.abs(value) >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : Math.round(value).toLocaleString("en-US")}`;
+
+async function settle<T>(work: Promise<T>) {
+  try {
+    return { value: await work };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Unavailable",
+    };
+  }
+}
+
+/**
+ * The relationships that need no model: Yahoo's similar companies as
+ * competitors, and federal agencies as customers from USAspending awards.
+ */
+export async function context(ticker: string): Promise<SupplyContext> {
+  const filer = await filerFor(ticker).catch(() => null);
+  const today = new Date().toISOString().slice(0, 10);
+  const [peers, contracts] = await Promise.all([
+    settle(relay.peers(ticker)),
+    filer
+      ? settle(contractsForTicker(filer.ticker, 2))
+      : Promise.resolve({ error: "Not an SEC registrant" }),
+  ]);
+  const links: Link[] = [];
+  const sources: SupplyContext["sources"] = [];
+
+  if ("value" in peers && peers.value) {
+    const own = peers.value;
+    const candidates = own.peers.map((item) => item.ticker).slice(0, 12);
+    const profiles = await Promise.all(
+      candidates.map(async (peer) => ({
+        peer,
+        profile: (await settle(relay.instrument(peer))).value ?? null,
+      })),
+    );
+    // Yahoo's list is "people also watch": keep only names in the same
+    // industry, or the same sector when the industry leaves too few.
+    const sameIndustry = profiles.filter(
+      (item) => own.industry && item.profile?.profile.industry === own.industry,
+    );
+    const sameSector = profiles.filter(
+      (item) => own.sector && item.profile?.profile.sector === own.sector,
+    );
+    const kept = sameIndustry.length >= 2 ? sameIndustry : sameSector;
+    const symbols = kept.map((item) => item.peer);
+    for (const { peer, profile } of kept) {
+      const industry = profile?.profile.industry;
+      links.push({
+        counterparty: profile?.symbol.name ?? peer,
+        ticker: peer,
+        role: "competitor",
+        share: null,
+        shareOf: "company",
+        period: null,
+        quote:
+          industry && industry === own.industry
+            ? `Same industry as ${ticker}: ${industry}.`
+            : `Same sector as ${ticker}: ${own.sector ?? "—"}${industry ? `, industry ${industry}` : ""}.`,
+        source: {
+          cik: "",
+          name: "Yahoo Finance",
+          ticker: null,
+          form: "Peers",
+          filed: today,
+          accession: `peers:${ticker}`,
+          url: `https://finance.yahoo.com/quote/${encodeURIComponent(peer)}/profile/`,
+        },
+        origin: "peers",
+      });
+    }
+    sources.push({
+      origin: "peers",
+      label: "Industry peers",
+      count: symbols.length,
+    });
+  } else
+    sources.push({
+      origin: "peers",
+      label: "Industry peers",
+      count: 0,
+      error: "error" in peers ? peers.error : undefined,
+    });
+
+  if ("value" in contracts && contracts.value) {
+    const { actions } = contracts.value.data;
+    const byAgency = new Map<
+      string,
+      { amount: number; awards: number; top: (typeof actions)[number] }
+    >();
+    for (const action of actions) {
+      const agency = action.subAgency || action.agency;
+      if (!agency) continue;
+      const entry = byAgency.get(agency);
+      if (!entry)
+        byAgency.set(agency, { amount: action.amount, awards: 1, top: action });
+      else {
+        entry.amount += action.amount;
+        entry.awards += 1;
+        if (action.amount > entry.top.amount) entry.top = action;
+      }
+    }
+    const agencies = [...byAgency.entries()]
+      .sort((a, b) => b[1].amount - a[1].amount)
+      .slice(0, 6);
+    for (const [agency, entry] of agencies)
+      links.push({
+        counterparty: agency,
+        ticker: null,
+        role: "customer",
+        share: null,
+        shareOf: "company",
+        period: `Last ${contracts.value.data.windowDays} days`,
+        quote: `${usd(entry.amount)} obligated to ${contracts.value.data.recipients[0] ?? ticker} across ${entry.awards} contract action${entry.awards === 1 ? "" : "s"}; largest ${usd(entry.top.amount)} on ${entry.top.date}${entry.top.description ? `: ${entry.top.description.slice(0, 140)}` : ""}.`,
+        source: {
+          cik: "",
+          name: "USAspending.gov",
+          ticker: null,
+          form: "Contracts",
+          filed: entry.top.date,
+          accession: entry.top.awardId,
+          url: entry.top.url ?? "https://www.usaspending.gov/search",
+        },
+        origin: "government",
+      });
+    sources.push({
+      origin: "government",
+      label: "Federal contracts",
+      count: agencies.length,
+    });
+  } else
+    sources.push({
+      origin: "government",
+      label: "Federal contracts",
+      count: 0,
+      error: "error" in contracts ? contracts.error : undefined,
+    });
+
+  return {
+    filer: filer
+      ? {
+          ticker: filer.ticker,
+          cik: filer.cik,
+          name: filer.title,
+          via: filer.via,
+        }
+      : null,
+    links,
+    sources,
+  };
+}
+
+const webKey = (ticker: string) => `web:v1:${ticker}`;
+
+/**
+ * Suppliers, customers, partners and competitors gathered from web search.
+ * The model searches, then a second call extracts relationships from the
+ * collected results only; each must cite a result whose own title or snippet
+ * names the counterparty, and that text becomes its evidence. Shared across
+ * users like filing extraction; `refresh` re-runs it.
+ */
+export async function webResearch(
+  ticker: string,
+  mode: "cached" | "run" | "refresh",
+): Promise<WebResearch | null> {
+  const filer = await filerFor(ticker).catch(() => null);
+  const key = webKey(filer?.ticker ?? ticker);
+  if (mode !== "refresh") {
+    const cached = cachedWeb.safeParse(await readExtract(key));
+    if (cached.success) return cached.data;
+    if (mode === "cached") return null;
+  }
+  const name = (await listingName(ticker)) ?? filer?.title ?? ticker;
+  const brief = `Research the supply chain of ${name} (${ticker}). Use the search tool four to six times with focused queries: its major suppliers and contract manufacturers, its largest customers and their share of revenue, key partners and joint ventures, and main competitors. Prefer recent annual reports, investor presentations, reputable press and industry analysis. Only search; do not write an answer.`;
+  await guardScopedSpend(brief);
+  const search = await generateText({
+    onStepEnd: addScopedStep,
+    model: briefModel(),
+    tools: {
+      webSearch: gateway().tools.perplexitySearch({
+        maxResults: 8,
+        maxTokensPerPage: 400,
+        maxTokens: 4000,
+      }),
+    },
+    stopWhen: isStepCount(4),
+    prompt: brief,
+  });
+  const results = searchResults(search.steps);
+  const queries = search.steps.flatMap((step) =>
+    step.toolCalls.flatMap((call) =>
+      call.input && typeof call.input === "object" && "query" in call.input
+        ? [String(call.input.query)]
+        : [],
+    ),
+  );
+  let links: Link[] = [];
+  if (results.length) {
+    const listing = results
+      .map(
+        (item, index) =>
+          `[${index}] ${item.title}${item.date ? ` (${item.date})` : ""}\n${item.url}\n${item.snippet}`,
+      )
+      .join("\n\n");
+    await guardScopedSpend(listing);
+    const { output } = await generateText({
+      onStepEnd: addScopedStep,
+      model: briefModel(),
+      output: Output.object({ schema: webExtractionSchema }),
+      prompt: `These are web search results about ${name} (${ticker}).
+List the companies they show in a commercial relationship with ${name}: suppliers and contract manufacturers (sell to ${name}), customers (buy from ${name}), partners (joint ventures, alliances, co-development) and competitors. Use only what a result states; cite the index of the result that supports each one. Name each counterparty as companies are usually written. Skip ${name} itself, investors, analysts, index providers and generic groups ("hyperscalers", "OEMs").
+
+${listing}`,
+    });
+    const index = await tickerIndex();
+    const seen = new Set<string>();
+    for (const item of output.relationships) {
+      const result = results[item.result];
+      if (!result) continue;
+      const quote = evidence(result, item.counterparty);
+      if (!quote) continue;
+      const id = `${item.relation}:${normalizeName(item.counterparty)}`;
+      if (seen.has(id) || sameCompany(item.counterparty, name)) continue;
+      seen.add(id);
+      const resolved =
+        matchTicker(item.counterparty, index) ??
+        (await resolveName(item.counterparty).catch(() => null))?.ticker ??
+        null;
+      let host = result.url;
+      try {
+        host = new URL(result.url).hostname.replace(/^www\./, "");
+      } catch {}
+      links.push({
+        counterparty: item.counterparty,
+        ticker: resolved,
+        role: item.relation,
+        share: item.share,
+        shareOf: "company",
+        period: null,
+        quote: item.what ? `${item.what}. “${quote}”` : `“${quote}”`,
+        source: {
+          cik: "",
+          name: host,
+          ticker: null,
+          form: "Web",
+          filed:
+            (result.date ?? "").slice(0, 10) ||
+            new Date().toISOString().slice(0, 10),
+          accession: result.url,
+          url: result.url,
+        },
+        origin: "web",
+      });
+    }
+    links = links.slice(0, 40);
+  }
+  const research: WebResearch = {
+    researchedAt: new Date().toISOString(),
+    queries: queries.slice(0, 12),
+    links,
+  };
+  await writeExtract(key, research);
+  return research;
 }

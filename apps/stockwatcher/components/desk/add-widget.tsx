@@ -100,6 +100,11 @@ export const widgetCatalog: Record<
     description: "Local time, session state and countdown per exchange",
     span: 1,
   },
+  catalysts: {
+    label: "Catalysts",
+    description: "Earnings and ex-dividend dates across your holdings",
+    span: 1,
+  },
   fearGreed: {
     label: "Fear & Greed",
     description: "CNN market sentiment gauge, 0 to 100, with its recent trend",
@@ -167,6 +172,8 @@ export function AddWidgetDialog({
       case "alerts":
       case "fearGreed":
         return { ...base, kind };
+      case "catalysts":
+        return { ...base, kind, days: 45 };
       case "holdings":
         return {
           ...base,

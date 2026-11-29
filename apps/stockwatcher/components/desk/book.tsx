@@ -5,7 +5,9 @@ import { useQuotes } from "@/components/market-widgets";
 import { Change, Failure, Tick } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import type { Quote } from "@/lib/models";
-import { amount, compact, number, tone } from "@/lib/utils";
+import { type Catalyst, catalysts } from "@/lib/portfolio-analytics";
+import { amount, compact, number, today, tone } from "@/lib/utils";
+import { useProfiles } from "../book/overview";
 import { firstWatchlist, useHoldings } from "./data";
 import {
   DeskEmpty,
@@ -291,5 +293,118 @@ function MoverColumn({
         <p className="meta desk-none">None today</p>
       )}
     </div>
+  );
+}
+
+export function CatalystsWidget({ widget, ctx }: WidgetProps<"catalysts">) {
+  const { workspace, refresh, onOpenSymbol, onOpenView } = ctx;
+  const { rows, loading } = useHoldings(workspace, refresh);
+  const { profiles, error, isLoading } = useProfiles(
+    rows.map((row) => row.symbol),
+  );
+  const byCurrency = new Map<string, typeof rows>();
+  for (const row of rows)
+    if (row.marketValue != null && row.price != null)
+      byCurrency.set(row.currency, [
+        ...(byCurrency.get(row.currency) ?? []),
+        row,
+      ]);
+  const events: Catalyst[] = [...byCurrency.values()]
+    .flatMap((group) =>
+      catalysts(
+        group.map((row) => ({
+          symbol: row.symbol,
+          quantity: row.quantity,
+          price: row.price ?? 0,
+          marketValue: row.marketValue ?? 0,
+          dayChange: row.dayChange,
+        })),
+        profiles,
+        today(),
+        widget.days,
+      ),
+    )
+    .sort((a, b) => a.date.localeCompare(b.date) || b.weight - a.weight);
+  const limit = widget.span === 2 ? 16 : 9;
+  const start = new Date(`${today()}T00:00:00Z`).getTime();
+  return (
+    <WidgetFrame
+      label="Catalysts"
+      subtitle={`Holdings · next ${widget.days} days`}
+      ask={`Which of my holdings report earnings or go ex-dividend in the next ${widget.days} days, and what should I watch for in each?`}
+      actions={
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() =>
+            onOpenView({ view: "portfolio", portfolioTab: "overview" })
+          }
+        >
+          Analytics
+        </Button>
+      }
+      foot={<span>Company calendars · weights per currency</span>}
+    >
+      <Failure error={error} />
+      {loading || (isLoading && !profiles.size) ? (
+        <SkeletonRows rows={5} label="Loading company calendars" />
+      ) : !rows.length ? (
+        <DeskEmpty title="No open positions">
+          Earnings and ex-dividend dates for your holdings appear here.
+        </DeskEmpty>
+      ) : !events.length ? (
+        <DeskEmpty title="A quiet stretch">
+          No holding reports or goes ex-dividend in the next {widget.days} days.
+        </DeskEmpty>
+      ) : (
+        <div className="desk-table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Symbol</th>
+                <th>Event</th>
+                <th className="num">Wt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.slice(0, limit).map((event) => {
+                const days = Math.round(
+                  (new Date(`${event.date}T00:00:00Z`).getTime() - start) /
+                    864e5,
+                );
+                return (
+                  <tr key={`${event.symbol}-${event.kind}-${event.date}`}>
+                    <td>
+                      {new Date(`${event.date}T00:00:00Z`).toLocaleDateString(
+                        "en-US",
+                        { month: "short", day: "numeric", timeZone: "UTC" },
+                      )}{" "}
+                      <span className="muted">
+                        {days === 0 ? "today" : `${days}d`}
+                      </span>
+                    </td>
+                    <td>
+                      <SymbolButton
+                        symbol={event.symbol}
+                        onOpen={onOpenSymbol}
+                      />
+                    </td>
+                    <td
+                      className={
+                        event.kind === "earnings" ? "desk-earnings" : "muted"
+                      }
+                    >
+                      {event.kind === "earnings" ? "Earnings" : "Ex-div"}
+                    </td>
+                    <td className="num muted">{event.weight.toFixed(1)}%</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </WidgetFrame>
   );
 }

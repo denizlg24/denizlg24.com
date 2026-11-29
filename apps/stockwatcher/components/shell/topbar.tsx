@@ -2,11 +2,9 @@
 
 import {
   Brain,
-  Command,
   LogOut,
   Menu,
   ScanSearch,
-  Search,
   Settings2,
   UserRound,
 } from "lucide-react";
@@ -24,7 +22,6 @@ export function Topbar({
   navOpen,
   onMenu,
   onHome,
-  onSearch,
   onSettings,
   onMemory,
   security,
@@ -37,7 +34,6 @@ export function Topbar({
   navOpen: boolean;
   onMenu: () => void;
   onHome: () => void;
-  onSearch: () => void;
   onSettings: () => void;
   onMemory: () => void;
 }) {
@@ -71,19 +67,6 @@ export function Topbar({
       </div>
       <div className="topbar-command">
         <CommandLine current={security} onCommand={onCommand} />
-        <Button
-          variant="outline"
-          size="sm"
-          className="global-search"
-          aria-label="Search symbols"
-          onClick={onSearch}
-        >
-          <Search />
-          <span className="sr-only">Search</span>
-          <kbd>
-            <Command size={10} />K
-          </kbd>
-        </Button>
       </div>
       <div className="topbar-actions">
         <DropdownMenu.Root>

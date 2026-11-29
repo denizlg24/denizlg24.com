@@ -1,0 +1,544 @@
+/** Holding-level reference data the portfolio cockpit needs, per symbol. */
+export type HoldingProfile = {
+  symbol: string;
+  name: string | null;
+  assetType: string | null;
+  sector: string | null;
+  industry: string | null;
+  country: string | null;
+  marketCap: number | null;
+  beta: number | null;
+  forwardPE: number | null;
+  /** A fraction: 0.012 is 1.2%. */
+  dividendYield: number | null;
+  exDividendDate: string | null;
+  high52: number | null;
+  low52: number | null;
+  average50: number | null;
+  average200: number | null;
+  shortPercentOfFloat: number | null;
+  nextEarnings: { date: string; epsEstimate: number | null } | null;
+  lastSurprise: number | null;
+};
+
+/** One priced position, in a single currency. */
+export type Holding = {
+  symbol: string;
+  quantity: number;
+  price: number;
+  marketValue: number;
+  dayChange: number | null;
+};
+
+export type Bucket = {
+  key: string;
+  value: number;
+  weight: number;
+  symbols: string[];
+};
+
+export type ExposureKey = "sector" | "country" | "asset" | "size";
+
+const fund = (profile?: HoldingProfile) =>
+  Boolean(profile?.assetType && /etf|fund|mutual/i.test(profile.assetType));
+
+export function assetClass(profile?: HoldingProfile): string {
+  const type = profile?.assetType?.toLowerCase() ?? "";
+  if (fund(profile)) return "Funds & ETFs";
+  if (type.includes("crypto")) return "Crypto";
+  if (type.includes("index")) return "Indices";
+  if (type.includes("future")) return "Futures";
+  if (type.includes("currency")) return "FX";
+  return profile?.assetType ? "Equities" : "Unclassified";
+}
+
+export function sizeBand(marketCap: number | null | undefined): string {
+  if (marketCap == null) return "Unclassified";
+  if (marketCap >= 200e9) return "Mega cap · $200B+";
+  if (marketCap >= 10e9) return "Large cap · $10–200B";
+  if (marketCap >= 2e9) return "Mid cap · $2–10B";
+  if (marketCap >= 300e6) return "Small cap · $300M–2B";
+  return "Micro cap · <$300M";
+}
+
+function bucketOf(key: ExposureKey, profile?: HoldingProfile): string {
+  if (key === "asset") return assetClass(profile);
+  if (key === "size")
+    return fund(profile) ? "Funds & ETFs" : sizeBand(profile?.marketCap);
+  if (key === "country")
+    return (
+      profile?.country ?? (fund(profile) ? "Funds & ETFs" : "Unclassified")
+    );
+  return profile?.sector ?? (fund(profile) ? "Funds & ETFs" : "Unclassified");
+}
+
+const navOf = (holdings: Holding[]) =>
+  holdings.reduce((sum, item) => sum + item.marketValue, 0);
+
+export function exposures(
+  holdings: Holding[],
+  profiles: Map<string, HoldingProfile>,
+  key: ExposureKey,
+): Bucket[] {
+  const nav = navOf(holdings);
+  const buckets = new Map<string, Bucket>();
+  for (const item of holdings) {
+    const name = bucketOf(key, profiles.get(item.symbol));
+    const bucket = buckets.get(name) ?? {
+      key: name,
+      value: 0,
+      weight: 0,
+      symbols: [],
+    };
+    bucket.value += item.marketValue;
+    bucket.symbols.push(item.symbol);
+    buckets.set(name, bucket);
+  }
+  return [...buckets.values()]
+    .map((bucket) => ({
+      ...bucket,
+      weight: nav ? (bucket.value / nav) * 100 : 0,
+    }))
+    .sort((a, b) => b.value - a.value);
+}
+
+export type Concentration = {
+  positions: number;
+  /** Percent of the book. */
+  largest: { symbol: string; weight: number } | null;
+  top5: number;
+  top10: number;
+  /** 1 / Σw²: how many equal positions the book behaves like. */
+  effective: number;
+  hhi: number;
+};
+
+export function concentration(holdings: Holding[]): Concentration {
+  const nav = navOf(holdings);
+  const weights = holdings
+    .map((item) => ({
+      symbol: item.symbol,
+      weight: nav ? item.marketValue / nav : 0,
+    }))
+    .sort((a, b) => b.weight - a.weight);
+  const hhi = weights.reduce((sum, item) => sum + item.weight ** 2, 0);
+  const top = (n: number) =>
+    weights.slice(0, n).reduce((sum, item) => sum + item.weight, 0) * 100;
+  return {
+    positions: holdings.length,
+    largest: weights[0]
+      ? { symbol: weights[0].symbol, weight: weights[0].weight * 100 }
+      : null,
+    top5: top(5),
+    top10: top(10),
+    effective: hhi ? 1 / hhi : 0,
+    hhi: hhi * 10_000,
+  };
+}
+
+/** A value-weighted average over the holdings that report the metric. */
+export function weighted(
+  holdings: Holding[],
+  read: (symbol: string) => number | null | undefined,
+): { value: number | null; coverage: number } {
+  const nav = navOf(holdings);
+  let covered = 0;
+  let sum = 0;
+  for (const item of holdings) {
+    const metric = read(item.symbol);
+    if (metric == null || !Number.isFinite(metric)) continue;
+    covered += item.marketValue;
+    sum += item.marketValue * metric;
+  }
+  return {
+    value: covered ? sum / covered : null,
+    coverage: nav ? (covered / nav) * 100 : 0,
+  };
+}
+
+/**
+ * Forward P/E of the book as a holder sees it: the harmonic mean, so a single
+ * 300× name cannot swamp it. Negative or missing multiples are left out.
+ */
+export function harmonicPE(
+  holdings: Holding[],
+  profiles: Map<string, HoldingProfile>,
+): number | null {
+  let weight = 0;
+  let yieldSum = 0;
+  for (const item of holdings) {
+    const pe = profiles.get(item.symbol)?.forwardPE;
+    if (pe == null || !(pe > 0)) continue;
+    weight += item.marketValue;
+    yieldSum += item.marketValue / pe;
+  }
+  return yieldSum ? weight / yieldSum : null;
+}
+
+export type Contribution = {
+  symbol: string;
+  dayChange: number;
+  /** Basis points of the book's prior value. */
+  bps: number;
+};
+
+export function attribution(holdings: Holding[]): {
+  rows: Contribution[];
+  totalBps: number;
+} {
+  const nav = navOf(holdings);
+  const day = holdings.reduce((sum, item) => sum + (item.dayChange ?? 0), 0);
+  const prior = nav - day;
+  const rows = holdings
+    .filter((item) => item.dayChange != null)
+    .map((item) => ({
+      symbol: item.symbol,
+      dayChange: item.dayChange ?? 0,
+      bps: prior ? ((item.dayChange ?? 0) / prior) * 10_000 : 0,
+    }))
+    .sort((a, b) => b.bps - a.bps);
+  return { rows, totalBps: prior ? (day / prior) * 10_000 : 0 };
+}
+
+export type Catalyst = {
+  date: string;
+  symbol: string;
+  kind: "earnings" | "ex-dividend";
+  weight: number;
+  detail: string | null;
+};
+
+export function catalysts(
+  holdings: Holding[],
+  profiles: Map<string, HoldingProfile>,
+  from: string,
+  days: number,
+): Catalyst[] {
+  const nav = navOf(holdings);
+  const end = new Date(`${from}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + days);
+  const until = end.toISOString().slice(0, 10);
+  const within = (date: string | null | undefined): date is string =>
+    Boolean(date && date >= from && date <= until);
+  const events: Catalyst[] = [];
+  for (const item of holdings) {
+    const profile = profiles.get(item.symbol);
+    const weight = nav ? (item.marketValue / nav) * 100 : 0;
+    const earnings = profile?.nextEarnings;
+    if (earnings && within(earnings.date))
+      events.push({
+        date: earnings.date,
+        symbol: item.symbol,
+        kind: "earnings",
+        weight,
+        detail:
+          earnings.epsEstimate != null
+            ? `EPS est. ${earnings.epsEstimate.toFixed(2)}`
+            : null,
+      });
+    if (within(profile?.exDividendDate))
+      events.push({
+        date: profile.exDividendDate,
+        symbol: item.symbol,
+        kind: "ex-dividend",
+        weight,
+        detail:
+          profile.dividendYield != null
+            ? `Yield ${(profile.dividendYield * 100).toFixed(2)}%`
+            : null,
+      });
+  }
+  return events.sort(
+    (a, b) => a.date.localeCompare(b.date) || b.weight - a.weight,
+  );
+}
+
+export type Posture = {
+  above200: number | null;
+  above50: number | null;
+  nearHigh: string[];
+  nearLow: string[];
+  extended: { symbol: string; gap: number }[];
+};
+
+/** Trend posture: share of the book above its moving averages, and names at extremes. */
+export function posture(
+  holdings: Holding[],
+  profiles: Map<string, HoldingProfile>,
+): Posture {
+  const share = (read: (profile: HoldingProfile) => number | null) => {
+    let covered = 0;
+    let above = 0;
+    for (const item of holdings) {
+      const profile = profiles.get(item.symbol);
+      const level = profile ? read(profile) : null;
+      if (level == null) continue;
+      covered += item.marketValue;
+      if (item.price > level) above += item.marketValue;
+    }
+    return covered ? (above / covered) * 100 : null;
+  };
+  const nearHigh: string[] = [];
+  const nearLow: string[] = [];
+  const extended: { symbol: string; gap: number }[] = [];
+  for (const item of holdings) {
+    const profile = profiles.get(item.symbol);
+    if (!profile) continue;
+    if (profile.high52 && item.price >= profile.high52 * 0.97)
+      nearHigh.push(item.symbol);
+    if (profile.low52 && item.price <= profile.low52 * 1.05)
+      nearLow.push(item.symbol);
+    if (profile.average200) {
+      const gap = (item.price / profile.average200 - 1) * 100;
+      if (Math.abs(gap) >= 25) extended.push({ symbol: item.symbol, gap });
+    }
+  }
+  return {
+    above200: share((profile) => profile.average200),
+    above50: share((profile) => profile.average50),
+    nearHigh,
+    nearLow,
+    extended: extended.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap)),
+  };
+}
+
+export type Order = {
+  symbol: string;
+  price: number;
+  shares: number;
+  targetShares: number;
+  delta: number;
+  value: number;
+  currentWeight: number;
+  targetWeight: number | null;
+  postWeight: number;
+};
+
+export type RebalancePlan = {
+  orders: Order[];
+  nav: number;
+  postNav: number;
+  buys: number;
+  sells: number;
+  /** Half of traded value, as a percent of the book. */
+  turnover: number;
+  cashLeft: number;
+  targetSum: number;
+};
+
+/**
+ * Orders that move the book to target weights. `targets` are percents of the
+ * book after `cash` is added (negative to withdraw); a symbol without a target
+ * is held as is, and a priced symbol not yet held is listed with no order.
+ * Whole shares round toward doing less; when the rounded sells then fund less
+ * than the buys need, buys furthest over target are trimmed a share at a time
+ * so the plan never spends cash it does not have.
+ */
+export function rebalance(
+  holdings: Holding[],
+  targets: Record<string, number>,
+  prices: Map<string, number>,
+  cash: number,
+  wholeShares: boolean,
+): RebalancePlan {
+  const nav = navOf(holdings);
+  const postNav = nav + cash;
+  const held = new Map(holdings.map((item) => [item.symbol, item]));
+  const symbols = [
+    ...new Set([...held.keys(), ...Object.keys(targets), ...prices.keys()]),
+  ];
+  const orders: Order[] = [];
+  for (const symbol of symbols) {
+    const holding = held.get(symbol);
+    const price = holding?.price ?? prices.get(symbol);
+    if (!price) continue;
+    const shares = holding?.quantity ?? 0;
+    const target = targets[symbol];
+    const raw = target == null ? 0 : (postNav * target) / 100 / price - shares;
+    const delta = !wholeShares
+      ? raw
+      : target === 0
+        ? -shares
+        : raw >= 0
+          ? Math.floor(raw)
+          : Math.ceil(raw);
+    orders.push({
+      symbol,
+      price,
+      shares,
+      targetShares: shares + delta,
+      delta,
+      value: delta * price,
+      currentWeight: nav ? ((holding?.marketValue ?? 0) / nav) * 100 : 0,
+      targetWeight: target ?? null,
+      postWeight: 0,
+    });
+  }
+  const invested = () =>
+    orders.reduce((sum, order) => sum + order.targetShares * order.price, 0);
+  if (wholeShares) {
+    let shortfall = invested() - postNav;
+    while (shortfall > 1e-9) {
+      const trim = orders
+        .filter((order) => order.delta >= 1)
+        .sort(
+          (a, b) =>
+            (b.targetShares * b.price) / postNav -
+            (b.targetWeight ?? 0) / 100 -
+            ((a.targetShares * a.price) / postNav -
+              (a.targetWeight ?? 0) / 100),
+        )[0];
+      if (!trim) break;
+      trim.delta -= 1;
+      trim.targetShares -= 1;
+      trim.value = trim.delta * trim.price;
+      shortfall -= trim.price;
+    }
+  }
+  const after = invested();
+  const buys = orders.reduce((sum, order) => sum + Math.max(0, order.value), 0);
+  const sells = orders.reduce(
+    (sum, order) => sum + Math.max(0, -order.value),
+    0,
+  );
+  const cashLeft = postNav - after;
+  for (const order of orders)
+    order.postWeight = postNav
+      ? ((order.targetShares * order.price) / postNav) * 100
+      : 0;
+  return {
+    orders: orders.sort(
+      (a, b) =>
+        Math.abs(b.value) - Math.abs(a.value) ||
+        a.symbol.localeCompare(b.symbol),
+    ),
+    nav,
+    postNav,
+    buys,
+    sells,
+    turnover: nav ? ((buys + sells) / 2 / nav) * 100 : 0,
+    cashLeft,
+    targetSum: Object.values(targets).reduce((sum, value) => sum + value, 0),
+  };
+}
+
+/** The holdings a plan leaves behind, for before/after comparisons. */
+export function holdingsAfter(plan: RebalancePlan): Holding[] {
+  return plan.orders
+    .filter((order) => order.targetShares > 1e-9)
+    .map((order) => ({
+      symbol: order.symbol,
+      quantity: order.targetShares,
+      price: order.price,
+      marketValue: order.targetShares * order.price,
+      dayChange: null,
+    }));
+}
+
+export type PerformancePoint = {
+  date: string;
+  book: number;
+  bench: number | null;
+};
+
+export type Performance = {
+  series: PerformancePoint[];
+  bookReturn: number | null;
+  benchReturn: number | null;
+  excess: number | null;
+  /** Annualised, percent. */
+  volatility: number | null;
+  benchVolatility: number | null;
+  trackingError: number | null;
+  maxDrawdown: number | null;
+  beta: number | null;
+  /** Percent of days the book beat the benchmark. */
+  hitRate: number | null;
+  days: number;
+};
+
+const stdev = (values: number[]) => {
+  if (values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+      (values.length - 1),
+  );
+};
+
+/**
+ * Chains the book's daily time-weighted returns and the benchmark's closes on
+ * the book's trading days into cumulative percent series, with the usual
+ * risk-adjusted statistics.
+ */
+export function performance(
+  days: { date: string; changePercent: number | null }[],
+  bench: { date: string; close: number }[],
+): Performance {
+  const closes = new Map(bench.map((point) => [point.date, point.close]));
+  const series: PerformancePoint[] = [];
+  const bookDaily: number[] = [];
+  const paired: [number, number][] = [];
+  let growth = 1;
+  let peak = 1;
+  let drawdown = 0;
+  let base: number | null = null;
+  let lastClose: number | null = null;
+  for (const day of days) {
+    const daily = (day.changePercent ?? 0) / 100;
+    if (series.length) {
+      growth *= 1 + daily;
+      bookDaily.push(daily);
+    }
+    peak = Math.max(peak, growth);
+    drawdown = Math.min(drawdown, growth / peak - 1);
+    const close = closes.get(day.date) ?? null;
+    if (close != null && base == null) base = close;
+    if (series.length && close != null && lastClose != null)
+      paired.push([daily, close / lastClose - 1]);
+    if (close != null) lastClose = close;
+    series.push({
+      date: day.date,
+      book: (growth - 1) * 100,
+      bench: close != null && base ? (close / base - 1) * 100 : null,
+    });
+  }
+  const annual = Math.sqrt(252);
+  const vol = stdev(bookDaily);
+  const benchVol = stdev(paired.map(([, b]) => b));
+  const active = stdev(paired.map(([a, b]) => a - b));
+  let beta: number | null = null;
+  if (paired.length > 10) {
+    const meanA = paired.reduce((sum, [a]) => sum + a, 0) / paired.length;
+    const meanB = paired.reduce((sum, [, b]) => sum + b, 0) / paired.length;
+    let cov = 0;
+    let varB = 0;
+    for (const [a, b] of paired) {
+      cov += (a - meanA) * (b - meanB);
+      varB += (b - meanB) ** 2;
+    }
+    beta = varB ? cov / varB : null;
+  }
+  const last = series.at(-1);
+  const benchLast = [...series].reverse().find((point) => point.bench != null);
+  const bookReturn = last ? last.book : null;
+  const benchReturn = benchLast?.bench ?? null;
+  return {
+    series,
+    bookReturn,
+    benchReturn,
+    excess:
+      bookReturn != null && benchReturn != null
+        ? bookReturn - benchReturn
+        : null,
+    volatility: vol == null ? null : vol * annual * 100,
+    benchVolatility: benchVol == null ? null : benchVol * annual * 100,
+    trackingError: active == null ? null : active * annual * 100,
+    maxDrawdown: series.length ? drawdown * 100 : null,
+    beta,
+    hitRate: paired.length
+      ? (paired.filter(([a, b]) => a > b).length / paired.length) * 100
+      : null,
+    days: Math.max(0, series.length - 1),
+  };
+}

@@ -6,7 +6,7 @@ const origin = { Origin: "http://127.0.0.1:3290" };
 
 async function openPreview(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: "Open preview" }).first().click();
+  await page.getByRole("button", { name: "Preview" }).first().click();
   await expect(
     page.getByRole("heading", { name: "Desk", level: 1 }),
   ).toBeVisible();
@@ -134,7 +134,7 @@ test("workspace writes reject foreign origins, stale revisions, and oversold tra
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Open preview" }).first().click();
+  await page.getByRole("button", { name: "Preview" }).first().click();
   const original = await (await page.request.get("/api/workspace")).json();
   expect(
     (
@@ -191,7 +191,7 @@ test("portfolio trades and notes can be recorded and assistant opens a prepared 
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Open preview" }).first().click();
+  await page.getByRole("button", { name: "Preview" }).first().click();
   await page
     .getByRole("navigation", { name: "Workspace" })
     .getByRole("link", { name: "Portfolio" })
@@ -245,7 +245,7 @@ test("portfolio trades and notes can be recorded and assistant opens a prepared 
     .getByRole("textbox", { name: "Note" })
     .fill("Add to the position here");
   await editor.getByRole("button", { name: "Create alert" }).click();
-  await expect(page.getByRole("cell", { name: "Armed" })).toBeVisible();
+  await expect(page.getByRole("region", { name: /^Armed/ })).toBeVisible();
   await expect(page.getByText("every crossing")).toBeVisible();
   const saved = await (await page.request.get("/api/workspace")).json();
   expect(saved.data.alerts[0]).toMatchObject({
@@ -269,7 +269,7 @@ test("requests build an empty dashboard in place, keep follow-up edits, and prod
   browser,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Open preview" }).first().click();
+  await page.getByRole("button", { name: "Preview" }).first().click();
   await expect(
     page.getByRole("heading", { name: "Desk", level: 1 }),
   ).toBeVisible();
@@ -348,11 +348,18 @@ test("the desk renders the default widgets and keeps added and removed widgets a
 }) => {
   await openPreview(page);
   const desk = page.locator(".desk-grid");
-  for (const label of ["Holdings", "Movers", "Watchlist", "News", "Alerts"])
+  for (const label of [
+    "Holdings",
+    "Movers",
+    "Watchlist",
+    "News",
+    "Catalysts",
+    "Alerts",
+  ])
     await expect(
       desk.getByRole("heading", { name: label, exact: true, level: 2 }),
     ).toBeVisible();
-  await expect(desk.locator(".desk-cell")).toHaveCount(6);
+  await expect(desk.locator(".desk-cell")).toHaveCount(8);
   expect(
     (await (await page.request.get("/api/workspace")).json()).data.desk,
   ).toBeUndefined();
@@ -367,23 +374,23 @@ test("the desk renders the default widgets and keeps added and removed widgets a
     .fill("Capex cycle still early.");
   await dialog.getByRole("button", { name: "Add note" }).click();
   await expect(dialog).toBeHidden();
-  await expect(desk.locator(".desk-cell")).toHaveCount(7);
+  await expect(desk.locator(".desk-cell")).toHaveCount(9);
   await expect
     .poll(
       async () =>
         (await (await page.request.get("/api/workspace")).json()).data.desk
           ?.widgets.length,
     )
-    .toBe(7);
+    .toBe(9);
 
   await page.reload();
   await expect(desk.getByText("Capex cycle still early.")).toBeVisible();
-  await expect(desk.locator(".desk-cell")).toHaveCount(7);
+  await expect(desk.locator(".desk-cell")).toHaveCount(9);
 
   await page.getByRole("button", { name: "Edit desk" }).click();
   await page.getByRole("button", { name: "Remove Note" }).click();
   await page.getByRole("button", { name: "Remove Alerts" }).click();
-  await expect(desk.locator(".desk-cell")).toHaveCount(5);
+  await expect(desk.locator(".desk-cell")).toHaveCount(7);
   await page.getByRole("button", { name: "Done" }).click();
   await expect
     .poll(
@@ -391,9 +398,9 @@ test("the desk renders the default widgets and keeps added and removed widgets a
         (await (await page.request.get("/api/workspace")).json()).data.desk
           ?.widgets.length,
     )
-    .toBe(5);
+    .toBe(7);
   await page.reload();
-  await expect(desk.locator(".desk-cell")).toHaveCount(5);
+  await expect(desk.locator(".desk-cell")).toHaveCount(7);
   await expect(desk.getByText("Capex cycle still early.")).toHaveCount(0);
   await expect(
     desk.getByRole("heading", { name: "Alerts", exact: true }),

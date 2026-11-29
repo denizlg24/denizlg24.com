@@ -20,6 +20,17 @@ export const filingSchema = z.object({
 });
 export type Filing = z.infer<typeof filingSchema>;
 
+/** Where a relationship came from, for filtering and trust. */
+export const linkOrigins = [
+  "filing",
+  "reverse",
+  "web",
+  "government",
+  "peers",
+  "note",
+] as const;
+export type LinkOrigin = (typeof linkOrigins)[number];
+
 export const linkSchema = z.object({
   counterparty: z.string(),
   ticker: z.string().nullable(),
@@ -32,6 +43,7 @@ export const linkSchema = z.object({
   period: z.string().nullable(),
   quote: z.string(),
   source: filingSchema,
+  origin: z.enum(linkOrigins).default("filing"),
 });
 export type Link = z.infer<typeof linkSchema>;
 export const cachedLinks = z.array(linkSchema);
@@ -94,3 +106,63 @@ export const verificationSchema = z.object({
       "Exact sentence copied verbatim from the excerpts; empty if mention",
     ),
 });
+
+export const webExtractionSchema = z.object({
+  relationships: z
+    .array(
+      z.object({
+        counterparty: z
+          .string()
+          .describe(
+            "Company name as commonly written, e.g. 'Taiwan Semiconductor'",
+          ),
+        relation: z
+          .enum(["customer", "supplier", "partner", "competitor"])
+          .describe(
+            "The counterparty's role toward the company being researched",
+          ),
+        share: z
+          .number()
+          .min(0)
+          .max(1)
+          .nullable()
+          .describe(
+            "Fraction of the researched company's revenue or purchases, only if a result states it",
+          ),
+        what: z
+          .string()
+          .max(120)
+          .describe(
+            "What flows, e.g. 'EUV optics', 'iPhone assembly', 'cloud GPUs'",
+          ),
+        result: z
+          .int()
+          .min(0)
+          .describe("Index of the search result that supports it"),
+      }),
+    )
+    .max(40),
+});
+
+export const cachedWeb = z.object({
+  researchedAt: z.string(),
+  queries: z.array(z.string()),
+  links: z.array(linkSchema),
+});
+export type WebResearch = z.infer<typeof cachedWeb>;
+
+export type SupplyContext = {
+  filer: {
+    ticker: string;
+    cik: string;
+    name: string;
+    via: "listing" | "name";
+  } | null;
+  links: Link[];
+  sources: {
+    origin: LinkOrigin;
+    label: string;
+    count: number;
+    error?: string;
+  }[];
+};

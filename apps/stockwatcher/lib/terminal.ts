@@ -283,6 +283,18 @@ export const workspaceFunctions = [
     view: "portfolio",
   },
   {
+    code: "PA",
+    label: "Portfolio analytics",
+    detail: "Exposure, attribution, catalysts and posture",
+    view: "portfolio",
+  },
+  {
+    code: "REBAL",
+    label: "Rebalance",
+    detail: "Target weights, drift and an order list",
+    view: "portfolio",
+  },
+  {
     code: "W",
     label: "Watchlists",
     detail: "Quote monitors",
@@ -306,7 +318,25 @@ export const workspaceFunctions = [
 type WorkspaceCode = (typeof workspaceFunctions)[number]["code"];
 export type WorkspaceView = (typeof workspaceFunctions)[number]["view"];
 
+export type PortfolioTab = "overview" | "positions" | "rebalance" | "ledger";
+const portfolioTabs = new Map<string, PortfolioTab>([
+  ["PA", "overview"],
+  ["EXPO", "overview"],
+  ["EXPOSURE", "overview"],
+  ["ATTR", "overview"],
+  ["CATS", "overview"],
+  ["REBAL", "rebalance"],
+  ["REB", "rebalance"],
+  ["PREB", "rebalance"],
+  ["TARGETS", "rebalance"],
+  ["ORDERS", "rebalance"],
+  ["POS", "positions"],
+  ["TRAN", "ledger"],
+  ["TRADES", "ledger"],
+]);
+
 export type Command =
+  | { kind: "portfolio"; tab: PortfolioTab }
   | { kind: "security"; ticker: string; fn: SecurityFunction }
   | { kind: "monitor"; fn: MonitorFunction; symbols?: string[] }
   | { kind: "overlay"; series: string[] }
@@ -506,6 +536,8 @@ export function parseCommand(input: string, current?: string): Command | null {
       return { kind: "security", ticker: current, fn: numbered };
     const monitor = monitorCodes.get(word);
     if (monitor) return { kind: "monitor", fn: monitor };
+    const tab = portfolioTabs.get(word);
+    if (tab) return { kind: "portfolio", tab };
     const view = workspaceCodes.get(word);
     if (view) return { kind: "view", view };
     const fn = securityFunction(word);
@@ -539,12 +571,12 @@ export const functionKeys: { key: string; command: string; label: string }[] = [
 ];
 
 export const shortcuts: { keys: string; label: string }[] = [
-  { keys: "/ or F8 in a field", label: "Focus the command line" },
+  { keys: "Just type", label: "Any letter or digit opens the command line" },
+  { keys: "/ or ⌘/Ctrl K", label: "Open the command line" },
   { keys: "↑ ↓ (empty command line)", label: "Recall earlier commands" },
   { keys: "Tab", label: "Complete the highlighted suggestion" },
   { keys: "12 <GO>", label: "Open the security function by number" },
   { keys: "?", label: "Keyboard map and function directory" },
-  { keys: "⌘/Ctrl K", label: "Search securities" },
   { keys: "⌘/Ctrl J", label: "Toggle the assistant" },
   { keys: "Alt T / Alt W", label: "New panel tab / close tab" },
   { keys: "Alt ← → / Alt 1–9", label: "Switch panel tabs" },
@@ -557,22 +589,91 @@ export const shortcuts: { keys: string; label: string }[] = [
   { keys: "Wheel / drag / double-click", label: "Zoom, pan and reset a chart" },
 ];
 
-export function suggestFunctions(input: string) {
+export type FunctionScope = "security" | "monitor" | "workspace";
+export type FunctionEntry = {
+  code: string;
+  label: string;
+  detail: string;
+  scope: FunctionScope;
+};
+
+const aliasesFor = (code: string, scope: FunctionScope): string[] => {
+  if (scope === "security")
+    return Object.entries(aliases)
+      .filter(([, target]) => target === code)
+      .map(([alias]) => alias);
+  if (scope === "monitor")
+    return [...monitorCodes]
+      .filter(([alias, target]) => target === code && alias !== code)
+      .map(([alias]) => alias);
+  const tab = portfolioTabs.get(code);
+  if (tab)
+    return [...portfolioTabs]
+      .filter(([alias, target]) => target === tab && alias !== code)
+      .map(([alias]) => alias);
+  return [...workspaceCodes]
+    .filter(
+      ([alias, view]) =>
+        alias !== code &&
+        workspaceFunctions.some(
+          (item) => item.code === code && item.view === view,
+        ),
+    )
+    .map(([alias]) => alias);
+};
+
+const directory: (FunctionEntry & { aliases: string[]; words: string[] })[] = [
+  ...securityFunctions.map((item) => ({ ...item, scope: "security" as const })),
+  ...monitorFunctions.map((item) => ({ ...item, scope: "monitor" as const })),
+  { ...overlayFunction, scope: "monitor" as const },
+  ...workspaceFunctions.map((item) => ({
+    code: item.code,
+    label: item.label,
+    detail: item.detail,
+    scope: "workspace" as const,
+  })),
+].map((item) => ({
+  ...item,
+  aliases: aliasesFor(item.code, item.scope),
+  words: `${item.label} ${item.detail}`.toUpperCase().split(/[^A-Z0-9&]+/),
+}));
+
+function score(entry: (typeof directory)[number], word: string): number {
+  if (entry.code === word) return 100;
+  if (entry.code.startsWith(word)) return 90 - entry.code.length;
+  if (entry.aliases.includes(word)) return 75;
+  if (entry.aliases.some((alias) => alias.startsWith(word))) return 60;
+  if (word.length < 2) return 0;
+  if (entry.label.toUpperCase().startsWith(word)) return 55;
+  if (entry.words.some((part) => part.startsWith(word)))
+    return entry.label.toUpperCase().includes(word) ? 45 : 30;
+  return 0;
+}
+
+/**
+ * Ranks every function against the last word typed: code, then alias, then
+ * a word of its label or description, so `RISK`, `NEWS` or `YIELD` find
+ * PRSK, CN and GC.
+ */
+export function suggestFunctions(input: string, limit = 6): FunctionEntry[] {
   const word = input.trim().toUpperCase().split(/\s+/).at(-1) ?? "";
   if (!word) return [];
-  const all = [
-    ...securityFunctions.map((item) => ({
-      ...item,
-      scope: "security" as const,
-    })),
-    ...monitorFunctions.map((item) => ({ ...item, scope: "monitor" as const })),
-    { ...overlayFunction, scope: "monitor" as const },
-    ...workspaceFunctions.map((item) => ({
-      code: item.code,
-      label: item.label,
-      detail: item.detail,
-      scope: "workspace" as const,
-    })),
-  ];
-  return all.filter((item) => item.code.startsWith(word)).slice(0, 6);
+  const seen = new Set<string>();
+  return directory
+    .map((entry) => ({ entry, score: score(entry, word) }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(({ entry }) => ({
+      code: entry.code,
+      label: entry.label,
+      detail: entry.detail,
+      scope: entry.scope,
+    }))
+    .filter((item) => {
+      const key = `${item.scope}:${item.code}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, limit);
 }

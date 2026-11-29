@@ -23,6 +23,9 @@ export const dashboardSchema = z.object({
     .regex(/^[A-Z]{1,5}$/)
     .optional(),
   researchTab: z.enum(["company", "filings", "social", "journal"]).optional(),
+  portfolioTab: z
+    .enum(["overview", "positions", "rebalance", "ledger"])
+    .optional(),
   ticker: ticker.optional(),
   symbols: z.array(ticker).max(120).optional(),
   universe: group.optional(),
@@ -45,6 +48,7 @@ export function dashboardLink(state: DashboardState) {
   const query = new URLSearchParams();
   for (const key of [
     "researchTab",
+    "portfolioTab",
     "ticker",
     "universe",
     "since",

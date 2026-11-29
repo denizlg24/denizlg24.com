@@ -1,0 +1,391 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import useSWR from "swr";
+import {
+  attribution,
+  type Catalyst,
+  catalysts,
+  concentration,
+  type ExposureKey,
+  exposures,
+  type Holding,
+  type HoldingProfile,
+  harmonicPE,
+  posture,
+  weighted,
+} from "@/lib/portfolio-analytics";
+import { amount, compact, today, tone } from "@/lib/utils";
+import { api, Failure, SymbolLink, signed } from "../shared";
+import { BookPerformance } from "./performance";
+
+export type ProfilesData = { profiles: HoldingProfile[]; fetchedAt: string };
+
+export function useProfiles(symbols: string[]) {
+  const key = [...new Set(symbols)].sort().slice(0, 60).join(",");
+  const { data, error, isLoading } = useSWR<ProfilesData>(
+    key ? `/api/profiles?symbols=${encodeURIComponent(key)}` : null,
+    api,
+    { revalidateOnFocus: false, dedupingInterval: 10 * 60_000 },
+  );
+  const profiles = useMemo(
+    () => new Map(data?.profiles.map((item) => [item.symbol, item])),
+    [data],
+  );
+  return { profiles, error, isLoading, fetchedAt: data?.fetchedAt };
+}
+
+const exposureTabs: { key: ExposureKey; label: string }[] = [
+  { key: "sector", label: "Sector" },
+  { key: "country", label: "Country" },
+  { key: "asset", label: "Asset" },
+  { key: "size", label: "Size" },
+];
+const windows = [14, 30, 60, 90] as const;
+
+const pct = (value: number | null | undefined, digits = 1) =>
+  value == null ? "—" : `${value.toFixed(digits)}%`;
+const bps = (value: number) =>
+  `${value > 0 ? "+" : ""}${Math.round(value).toLocaleString("en-US")} bp`;
+
+function Metric({
+  label,
+  value,
+  sub,
+  className,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  className?: string;
+}) {
+  return (
+    <div className="book-metric">
+      <dt>{label}</dt>
+      <dd className={className}>{value}</dd>
+      {sub ? <small>{sub}</small> : null}
+    </div>
+  );
+}
+
+function daysUntil(date: string) {
+  const start = new Date(`${today()}T00:00:00Z`).getTime();
+  return Math.round((new Date(`${date}T00:00:00Z`).getTime() - start) / 864e5);
+}
+
+function CatalystRow({
+  item,
+  select,
+}: {
+  item: Catalyst;
+  select: (symbol: string) => void;
+}) {
+  const days = daysUntil(item.date);
+  const when = new Date(`${item.date}T00:00:00Z`).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return (
+    <li className="book-event" data-kind={item.kind}>
+      <time dateTime={item.date}>
+        {when}
+        <small>{days === 0 ? "today" : `in ${days}d`}</small>
+      </time>
+      <SymbolLink symbol={item.symbol} select={select} />
+      <span className="book-event-kind">
+        {item.kind === "earnings" ? "Earnings" : "Ex-dividend"}
+      </span>
+      <span className="book-event-detail">{item.detail ?? ""}</span>
+      <span className="num">{pct(item.weight)}</span>
+    </li>
+  );
+}
+
+export function BookOverview({
+  bookId,
+  holdings,
+  currency,
+  select,
+}: {
+  bookId?: string;
+  holdings: Holding[];
+  currency: string;
+  select: (symbol: string) => void;
+}) {
+  const { profiles, error, isLoading, fetchedAt } = useProfiles(
+    holdings.map((item) => item.symbol),
+  );
+  const [lens, setLens] = useState<ExposureKey>("sector");
+  const [horizon, setHorizon] = useState<(typeof windows)[number]>(60);
+  const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
+  const shape = concentration(holdings);
+  const beta = weighted(holdings, (symbol) => profiles.get(symbol)?.beta);
+  const dividend = weighted(
+    holdings,
+    (symbol) => profiles.get(symbol)?.dividendYield,
+  );
+  const pe = harmonicPE(holdings, profiles);
+  const trend = posture(holdings, profiles);
+  const day = attribution(holdings);
+  const buckets = exposures(holdings, profiles, lens);
+  const events = catalysts(holdings, profiles, today(), horizon);
+  const widest = Math.max(1, ...day.rows.map((row) => Math.abs(row.bps)));
+  const topBucket = Math.max(1, ...buckets.map((item) => item.weight));
+  const income =
+    dividend.value != null
+      ? nav * dividend.value * (dividend.coverage / 100)
+      : null;
+  const ready = profiles.size > 0;
+
+  return (
+    <div className="book-overview">
+      <dl className="book-metrics">
+        <Metric
+          label="Beta"
+          value={beta.value == null ? "—" : beta.value.toFixed(2)}
+          sub={ready ? `${Math.round(beta.coverage)}% covered` : "…"}
+        />
+        <Metric
+          label="Effective positions"
+          value={shape.effective ? shape.effective.toFixed(1) : "—"}
+          sub={`of ${shape.positions} held`}
+        />
+        <Metric
+          label="Top 5"
+          value={pct(shape.top5)}
+          sub={
+            shape.largest
+              ? `${shape.largest.symbol} ${pct(shape.largest.weight)}`
+              : undefined
+          }
+        />
+        <Metric
+          label="Fwd P/E"
+          value={pe == null ? "—" : `${pe.toFixed(1)}×`}
+          sub="Harmonic, ex negative"
+        />
+        <Metric
+          label="Dividend yield"
+          value={dividend.value == null ? "—" : pct(dividend.value * 100, 2)}
+          sub={
+            income != null
+              ? `≈ ${compact(income)} ${currency} a year`
+              : undefined
+          }
+        />
+        <Metric
+          label="Above 200-day"
+          value={pct(trend.above200, 0)}
+          sub={`50-day ${pct(trend.above50, 0)}`}
+          className={
+            trend.above200 == null
+              ? undefined
+              : trend.above200 >= 50
+                ? "positive"
+                : "negative"
+          }
+        />
+      </dl>
+      <Failure error={error} />
+
+      <BookPerformance bookId={bookId} select={select} />
+
+      <div className="book-split">
+        <section className="book-section">
+          <header>
+            <h3>Today’s attribution</h3>
+            <span className={tone(day.totalBps)}>
+              {bps(day.totalBps)} ·{" "}
+              {signed(
+                holdings.reduce((sum, item) => sum + (item.dayChange ?? 0), 0),
+              )}
+            </span>
+          </header>
+          {day.rows.length ? (
+            <ol className="book-bars book-diverging">
+              {day.rows.map((row) => (
+                <li key={row.symbol}>
+                  <SymbolLink symbol={row.symbol} select={select} />
+                  <span className="book-track" aria-hidden>
+                    <i
+                      className={row.bps >= 0 ? "gain" : "loss"}
+                      style={{
+                        width: `${(Math.abs(row.bps) / widest) * 50}%`,
+                        [row.bps >= 0 ? "left" : "right"]: "50%",
+                      }}
+                    />
+                  </span>
+                  <span className={`num ${tone(row.bps)}`}>{bps(row.bps)}</span>
+                  <span className={`num muted ${tone(row.dayChange)}`}>
+                    {signed(row.dayChange)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="book-none">No priced moves yet today.</p>
+          )}
+        </section>
+
+        <section className="book-section">
+          <header>
+            <h3>Exposure</h3>
+            <div className="seg" role="group" aria-label="Exposure by">
+              {exposureTabs.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={lens === item.key}
+                  onClick={() => setLens(item.key)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </header>
+          {!ready && isLoading ? (
+            <p className="book-none">Classifying holdings…</p>
+          ) : (
+            <ol className="book-bars">
+              {buckets.map((bucket) => (
+                <li key={bucket.key} title={bucket.symbols.join(", ")}>
+                  <span className="book-label">{bucket.key}</span>
+                  <span className="book-track" aria-hidden>
+                    <i
+                      className={bucket.weight > 25 ? "heavy" : undefined}
+                      style={{ width: `${(bucket.weight / topBucket) * 100}%` }}
+                    />
+                  </span>
+                  <span className="num">{pct(bucket.weight)}</span>
+                  <span className="num muted">{compact(bucket.value)}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      </div>
+
+      <div className="book-split">
+        <section className="book-section">
+          <header>
+            <h3>Catalysts</h3>
+            <div className="seg" role="group" aria-label="Window">
+              {windows.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  aria-pressed={horizon === days}
+                  onClick={() => setHorizon(days)}
+                >
+                  {days}d
+                </button>
+              ))}
+            </div>
+          </header>
+          {events.length ? (
+            <ol className="book-events">
+              {events.map((item) => (
+                <CatalystRow
+                  key={`${item.symbol}-${item.kind}-${item.date}`}
+                  item={item}
+                  select={select}
+                />
+              ))}
+            </ol>
+          ) : (
+            <p className="book-none">
+              {ready
+                ? `No earnings or ex-dividend dates in the next ${horizon} days.`
+                : "Loading dates…"}
+            </p>
+          )}
+        </section>
+
+        <section className="book-section">
+          <header>
+            <h3>Posture</h3>
+            <span className="muted">Price vs 52-week range and averages</span>
+          </header>
+          <div className="book-gauges">
+            {(
+              [
+                ["Above 50-day", trend.above50],
+                ["Above 200-day", trend.above200],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="book-gauge">
+                <span>{label}</span>
+                <span className="book-track" aria-hidden>
+                  <i
+                    className={value != null && value < 50 ? "loss" : "gain"}
+                    style={{ width: `${value ?? 0}%` }}
+                  />
+                </span>
+                <strong className="num">{pct(value, 0)}</strong>
+              </div>
+            ))}
+          </div>
+          <dl className="book-flags">
+            <div>
+              <dt>Near 52-week high</dt>
+              <dd>
+                {trend.nearHigh.length
+                  ? trend.nearHigh.map((symbol) => (
+                      <SymbolLink
+                        key={symbol}
+                        symbol={symbol}
+                        select={select}
+                      />
+                    ))
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Near 52-week low</dt>
+              <dd>
+                {trend.nearLow.length
+                  ? trend.nearLow.map((symbol) => (
+                      <SymbolLink
+                        key={symbol}
+                        symbol={symbol}
+                        select={select}
+                      />
+                    ))
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Stretched vs 200-day</dt>
+              <dd>
+                {trend.extended.length
+                  ? trend.extended.slice(0, 6).map((item) => (
+                      <span key={item.symbol} className="book-flag">
+                        <SymbolLink symbol={item.symbol} select={select} />
+                        <small className={tone(item.gap)}>
+                          {item.gap > 0 ? "+" : ""}
+                          {item.gap.toFixed(0)}%
+                        </small>
+                      </span>
+                    ))
+                  : "—"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+      <footer className="section-foot">
+        <span>
+          Market data and company profiles
+          {fetchedAt
+            ? ` · as of ${new Date(fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+            : ""}
+        </span>
+        <span>
+          {currency} book · {amount(nav)} · weights of priced positions
+        </span>
+      </footer>
+    </div>
+  );
+}

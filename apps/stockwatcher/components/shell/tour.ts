@@ -22,7 +22,7 @@ const steps: Step[] = [
     element: ".command-line",
     title: "Command line",
     description:
-      "Everything starts here. Type a ticker and a function, then Enter: <kbd>NVDA DES</kbd>, <kbd>AAPL GP</kbd>. Monitors take tickers too: <kbd>CORR SPY TLT GLD</kbd>. A function's number (<kbd>12</kbd>) opens it for the security on screen, ↑ recalls earlier commands, and <kbd>/</kbd> focuses it from anywhere.",
+      "Everything starts here, and you never need to click it: just start typing anywhere. A ticker and a function, then Enter: <kbd>NVDA DES</kbd>, <kbd>AAPL GP</kbd>. Plain words work too — <kbd>RISK</kbd>, <kbd>YIELD</kbd>, <kbd>NEWS</kbd> — and company names find their tickers. <kbd>/</kbd> or <kbd>⌘/Ctrl K</kbd> opens it with your recent commands, a ticker followed by a space lists its functions, and ↑ recalls earlier commands.",
     side: "bottom",
   },
   {
@@ -37,13 +37,6 @@ const steps: Step[] = [
     title: "Ticker",
     description:
       "Your symbols scrolling under the top bar, live when the feed is on. Hover to pause, click a symbol to open it, and use the slider button at the end to choose and order the symbols.",
-    side: "bottom",
-  },
-  {
-    element: ".global-search",
-    title: "Search",
-    description:
-      "Find any stock, ETF, index, future, currency or crypto by name or ticker. <kbd>⌘/Ctrl K</kbd>.",
     side: "bottom",
   },
   {
@@ -179,7 +172,7 @@ const steps: Step[] = [
     element: '.sidebar a[href="#portfolio"]',
     title: "Portfolio",
     description:
-      "Books of trades with average cost, realised and unrealised P&L per currency.",
+      "Books of trades with average cost and P&L per currency. Overview (<kbd>PA</kbd>) shows exposure, concentration, today's attribution and upcoming earnings; Rebalance (<kbd>REBAL</kbd>) turns target weights into an order list.",
     side: "right",
   },
   {

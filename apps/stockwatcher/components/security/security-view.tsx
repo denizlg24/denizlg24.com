@@ -1205,6 +1205,8 @@ export function SecurityView({
   createAlert,
   relations,
   saveRelations,
+  hiddenLinks,
+  saveHiddenLinks,
   templates,
   saveTemplates,
 }: {
@@ -1229,6 +1231,8 @@ export function SecurityView({
   ) => void;
   relations?: RelationNote[];
   saveRelations?: (next: RelationNote[]) => void;
+  hiddenLinks?: string[];
+  saveHiddenLinks?: (next: string[]) => void;
   templates?: ChartTemplate[];
   saveTemplates?: (next: ChartTemplate[]) => void;
 }) {
@@ -1285,6 +1289,8 @@ export function SecurityView({
           openFunction={openFunction}
           notes={relations}
           saveNotes={saveRelations}
+          hidden={hiddenLinks}
+          saveHidden={saveHiddenLinks}
         />
       ) : null}
     </section>
