@@ -23,6 +23,7 @@ import {
   parseCommand,
   type SecurityFunction,
   securityFunctions,
+  type TradeTicket,
 } from "@/lib/terminal";
 import type { Universe } from "@/lib/universes";
 import type { AlertDraft } from "./alerts/alert-editor";
@@ -158,6 +159,7 @@ export function Dashboard({
     initial.data.watchlists[0]?.id ?? "",
   );
   const [search, setSearch] = useState<string | null>(null);
+  const [ticket, setTicket] = useState<TradeTicket | null>(null);
   const [tickerEditing, setTickerEditing] = useState(false);
   const [help, setHelp] = useState(false);
   const liveStatus = useLiveStatus();
@@ -332,7 +334,10 @@ export function Dashboard({
     else if (command.kind === "tour") beginTour();
     else if (command.kind === "search") setSearch(command.query);
     else if (command.kind === "view") go(command.view);
-    else if (command.kind === "portfolio")
+    else if (command.kind === "trade") {
+      setTicket(command.ticket);
+      if (view !== "portfolio") go("portfolio");
+    } else if (command.kind === "portfolio")
       link({ view: "portfolio", portfolioTab: command.tab });
     else if (command.kind === "monitor")
       link({ view: "monitor", fn: command.fn, symbols: command.symbols });
@@ -770,6 +775,8 @@ export function Dashboard({
           ) : null}
           {view === "portfolio" ? (
             <Portfolio
+              ticket={ticket}
+              clearTicket={() => setTicket(null)}
               tab={viewState?.portfolioTab}
               setTab={(portfolioTab) =>
                 link({ view: "portfolio", portfolioTab })

@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Papa from "papaparse";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -23,9 +23,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type DashboardState, dashboardSchema } from "@/lib/assistant-types";
 import { driftNote } from "@/lib/drift-signal";
 import { baseValuation, fxSymbols, resolveFxRates } from "@/lib/fx-rates";
-import { type Trade, type Workspace, workspaceSchema } from "@/lib/models";
+import {
+  type Quote,
+  type Trade,
+  type Workspace,
+  workspaceSchema,
+} from "@/lib/models";
 import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
 import type { Holding } from "@/lib/portfolio-analytics";
+import type { TradeTicket } from "@/lib/terminal";
 import { amount, number, percent, today, tone } from "@/lib/utils";
 import { BookOverview, useProfiles } from "./book/overview";
 import { PositionTags, RangeBar } from "./book/position-tags";
@@ -138,9 +144,13 @@ export function Portfolio({
   reload,
   tab,
   setTab,
+  ticket,
+  clearTicket,
 }: {
   tab?: PortfolioTab;
   setTab: (tab: PortfolioTab) => void;
+  ticket?: TradeTicket | null;
+  clearTicket?: () => void;
   workspace: Workspace;
   save: Save;
   select: (ticker: string) => void;
@@ -164,6 +174,7 @@ export function Portfolio({
     | null
   >(null);
   const [trade, setTrade] = useState<Trade>();
+  const [draft, setDraft] = useState<Partial<Trade> & { note?: string }>();
   const trades = useMemo(
     () => workspace.trades.filter((item) => item.bookId === book?.id),
     [workspace.trades, book?.id],
@@ -293,7 +304,47 @@ export function Portfolio({
   const close = () => {
     setDialog(null);
     setTrade(undefined);
+    setDraft(undefined);
   };
+  const manual = book?.broker
+    ? workspace.books.find((item) => !item.broker)
+    : book;
+  useEffect(() => {
+    if (!ticket) return;
+    clearTicket?.();
+    if (!manual) {
+      setDialog("book");
+      return;
+    }
+    if (manual.id !== book?.id) setSelected(manual.id);
+    const fill = (price?: number, currency?: string, note?: string) => {
+      setTrade(undefined);
+      setDraft({
+        side: ticket.side,
+        symbol: ticket.symbol ?? undefined,
+        quantity: ticket.quantity ?? undefined,
+        price: ticket.price ?? price,
+        currency,
+        note,
+      });
+      setDialog("trade");
+    };
+    if (!ticket.symbol) return fill();
+    void api<{ quotes: Quote[] }>(
+      `/api/market?symbols=${encodeURIComponent(ticket.symbol)}`,
+    )
+      .then(({ quotes }) => {
+        const quote = quotes[0];
+        fill(
+          quote?.price,
+          quote?.currency,
+          quote && !ticket.price
+            ? `Last ${quote.price} ${quote.currency} · ${quoteTime(quote.time)}`
+            : undefined,
+        );
+      })
+      .catch(() => fill());
+  }, [ticket, clearTicket, manual, book?.id]);
   const mainCurrency = [...totals].sort((a, b) => b.value - a.value)[0]
     ?.currency;
   const holdings: Holding[] = rows.flatMap((row) =>
@@ -908,7 +959,11 @@ export function Portfolio({
       {book && !synced && dialog === "trade" ? (
         <FormDialog
           title={trade ? "Edit transaction" : "Record a trade"}
-          description={`Update the transaction ledger for ${book.name}.`}
+          description={
+            draft?.note
+              ? `${book.name} · ${draft.note}`
+              : `Update the transaction ledger for ${book.name}.`
+          }
           close={close}
           label={trade ? "Save changes" : "Record trade"}
           submit={async (fields) => {
@@ -936,11 +991,14 @@ export function Portfolio({
                 required
                 maxLength={20}
                 placeholder="AAPL"
-                defaultValue={trade?.symbol}
+                defaultValue={trade?.symbol ?? draft?.symbol}
               />
             </Field>
             <Field label="Side">
-              <select name="side" defaultValue={trade?.side ?? "buy"}>
+              <select
+                name="side"
+                defaultValue={trade?.side ?? draft?.side ?? "buy"}
+              >
                 <option value="buy">Buy</option>
                 <option value="sell">Sell</option>
               </select>
@@ -960,7 +1018,7 @@ export function Portfolio({
                 min=".00000001"
                 step="any"
                 required
-                defaultValue={trade?.quantity}
+                defaultValue={trade?.quantity ?? draft?.quantity}
               />
             </Field>
             <Field label="Price per share">
@@ -970,7 +1028,7 @@ export function Portfolio({
                 min=".00000001"
                 step="any"
                 required
-                defaultValue={trade?.price}
+                defaultValue={trade?.price ?? draft?.price}
               />
             </Field>
             <Field label="Quote currency">
@@ -979,7 +1037,7 @@ export function Portfolio({
                 required
                 minLength={3}
                 maxLength={3}
-                defaultValue={trade?.currency ?? "USD"}
+                defaultValue={trade?.currency ?? draft?.currency ?? "USD"}
               />
             </Field>
             <Field label="Fees">

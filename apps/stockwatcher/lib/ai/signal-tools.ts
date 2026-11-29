@@ -44,6 +44,19 @@ type Reading = SignalReading & {
   missing: number;
 };
 
+/** JSON with object keys sorted: Postgres JSONB does not keep key order. */
+export function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
+            a.localeCompare(b),
+          ),
+        )
+      : item,
+  );
+}
+
 export const storedData = (request: z.input<typeof dataRequest> | undefined) =>
   z
     .record(z.string(), z.json())
@@ -333,8 +346,7 @@ export function signalTools({ user }: { user: Identity }) {
           const data = input.data ? storedData(input.data) : prior.data;
           const code = input.code ?? prior.code;
           const sameAs = (item: Signal) =>
-            item.code === code &&
-            JSON.stringify(item.data) === JSON.stringify(data);
+            item.code === code && stableJson(item.data) === stableJson(data);
           const scriptChanged = !sameAs(prior);
           const reading = scriptChanged
             ? await probe(userId, data, code)

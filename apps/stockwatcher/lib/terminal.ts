@@ -335,7 +335,53 @@ const portfolioTabs = new Map<string, PortfolioTab>([
   ["TRADES", "ledger"],
 ]);
 
+export type TradeTicket = {
+  side: "buy" | "sell";
+  quantity: number | null;
+  symbol: string | null;
+  price: number | null;
+};
+
+export const tradeFunctions = [
+  {
+    code: "BUY",
+    label: "Record a buy",
+    detail: "BUY 100 AAPL @ 180, or without a price for the last trade",
+  },
+  {
+    code: "SELL",
+    label: "Record a sale",
+    detail: "SELL 50 NVDA @ 150, or without a price for the last trade",
+  },
+] as const;
+
+const tradePattern =
+  /^(BUY|SELL|B|S)(?: ([\d,]*\.?\d+))?(?: ([A-Z0-9.^=-]{1,24}))?(?: ?@ ?([\d,]*\.?\d+))?$/;
+
+/** `BUY 100 AAPL @ 180`, `SELL 50 NVDA`, or a bare `BUY` for an empty ticket. */
+export function parseTrade(input: string): TradeTicket | null {
+  const match = tradePattern.exec(
+    input.trim().toUpperCase().replace(/\s+/g, " "),
+  );
+  if (!match) return null;
+  const [, verb, quantity, symbol, price] = match;
+  if ((verb === "B" || verb === "S") && !quantity) return null;
+  if (symbol && !symbolPattern.test(symbol)) return null;
+  const number = (text: string | undefined) => {
+    if (!text) return null;
+    const value = Number(text.replace(/,/g, ""));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
+  return {
+    side: verb.startsWith("B") ? "buy" : "sell",
+    quantity: number(quantity),
+    symbol: symbol ?? null,
+    price: number(price),
+  };
+}
+
 export type Command =
+  | { kind: "trade"; ticket: TradeTicket }
   | { kind: "portfolio"; tab: PortfolioTab }
   | { kind: "security"; ticker: string; fn: SecurityFunction }
   | { kind: "monitor"; fn: MonitorFunction; symbols?: string[] }
@@ -494,6 +540,8 @@ const securityFunction = (word: string) =>
  * or a bare function such as `ANR`, which applies to the current security.
  */
 export function parseCommand(input: string, current?: string): Command | null {
+  const ticket = parseTrade(input);
+  if (ticket) return { kind: "trade", ticket };
   const words = input
     .trim()
     .toUpperCase()
@@ -576,6 +624,10 @@ export const shortcuts: { keys: string; label: string }[] = [
   { keys: "↑ ↓ (empty command line)", label: "Recall earlier commands" },
   { keys: "Tab", label: "Complete the highlighted suggestion" },
   { keys: "12 <GO>", label: "Open the security function by number" },
+  {
+    keys: "BUY 100 AAPL @ 180",
+    label: "Record a trade in the open portfolio; the price is optional",
+  },
   { keys: "?", label: "Keyboard map and function directory" },
   { keys: "⌘/Ctrl J", label: "Toggle the assistant" },
   { keys: "Alt T / Alt W", label: "New panel tab / close tab" },
@@ -632,6 +684,7 @@ const directory: (FunctionEntry & { aliases: string[]; words: string[] })[] = [
     detail: item.detail,
     scope: "workspace" as const,
   })),
+  ...tradeFunctions.map((item) => ({ ...item, scope: "workspace" as const })),
 ].map((item) => ({
   ...item,
   aliases: aliasesFor(item.code, item.scope),
