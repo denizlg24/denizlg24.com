@@ -35,6 +35,7 @@ const tabs = [
   ["BOARD", "Board"],
   ["CURVE", "Treasury curve"],
   ["CRED", "Credit"],
+  ["RATE", "Ratings"],
   ["REAL", "Real yields"],
   ["WORLD", "Policy and global"],
   ["AUCT", "Auctions"],
@@ -152,6 +153,21 @@ export function BondsView({
           unit="option-adjusted spread over Treasuries, percent"
           series={creditSeries}
         />
+      ) : null}
+      {current === "RATE" ? (
+        <>
+          <RatingLadder />
+          <FredPanel
+            title="Spreads by rating"
+            unit="option-adjusted spread over Treasuries, percent"
+            series={ratingSpreads}
+          />
+          <FredPanel
+            title="Yields by rating"
+            unit="effective yield, percent"
+            series={ratingYields}
+          />
+        </>
       ) : null}
       {current === "REAL" ? (
         <FredPanel
@@ -437,6 +453,23 @@ const creditSeries: FredSeries[] = [
   { id: "BAMLH0A3HYC", label: "CCC and lower" },
   { id: "BAMLEMCBPIOAS", label: "Emerging-market corporates" },
 ];
+const ratings = [
+  { grade: "AAA", oas: "BAMLC0A1CAAA", investment: true },
+  { grade: "AA", oas: "BAMLC0A2CAA", investment: true },
+  { grade: "A", oas: "BAMLC0A3CA", investment: true },
+  { grade: "BBB", oas: "BAMLC0A4CBBB", investment: true },
+  { grade: "BB", oas: "BAMLH0A1HYBB", investment: false },
+  { grade: "B", oas: "BAMLH0A2HYB", investment: false },
+  { grade: "CCC and lower", oas: "BAMLH0A3HYC", investment: false },
+] as const;
+const ratingSpreads: FredSeries[] = ratings.map((rating) => ({
+  id: rating.oas,
+  label: rating.grade,
+}));
+const ratingYields: FredSeries[] = ratings.map((rating) => ({
+  id: `${rating.oas}EY`,
+  label: rating.grade,
+}));
 const realSeries: FredSeries[] = [
   { id: "DFII5", label: "5-year TIPS real yield" },
   { id: "DFII10", label: "10-year TIPS real yield" },
@@ -660,6 +693,121 @@ function FredPanel({
           ? ` · not loaded: ${failed.map((item) => item.id).join(", ")}`
           : ""}
         . Click a series to hide it.
+      </p>
+    </section>
+  );
+}
+
+function seriesStats(
+  history: FredResult["history"] | undefined,
+  days: number[],
+) {
+  const points = history?.observations ?? [];
+  const last = points.at(-1);
+  if (!last) return null;
+  const values = points.map((point) => point.value);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const changes = days.map((window) => {
+    const cutoff = shiftDate(last.date, window);
+    const then = points.findLast((point) => point.date <= cutoff);
+    return then ? (last.value - then.value) * 100 : null;
+  });
+  return {
+    last,
+    changes,
+    rank: high > low ? ((last.value - low) / (high - low)) * 100 : null,
+  };
+}
+
+function RatingLadder() {
+  const from = useMemo(
+    () =>
+      new Date(Date.now() - 3 * 365.25 * 86_400_000).toISOString().slice(0, 10),
+    [],
+  );
+  const spreads = useFred(ratingSpreads, from);
+  const yields = useFred(ratingYields, from);
+  if (spreads.error)
+    return (
+      <Failure error={spreads.error} retry={() => void spreads.mutate()} />
+    );
+  if (spreads.isLoading && !spreads.data)
+    return <Loading message="Loading ratings" />;
+  const spreadOf = new Map(
+    spreads.data?.map((item) => [item.id, item.history]),
+  );
+  const yieldOf = new Map(yields.data?.map((item) => [item.id, item.history]));
+  const rows = ratings.map((rating, index) => {
+    const spread = seriesStats(spreadOf.get(rating.oas), [30, 365]);
+    const above = index
+      ? spreadOf.get(ratings[index - 1].oas)?.observations.at(-1)?.value
+      : undefined;
+    const value = spread?.last.value;
+    return {
+      rating,
+      spread,
+      yld: seriesStats(yieldOf.get(`${rating.oas}EY`), [30]),
+      step: value != null && above != null ? (value - above) * 100 : null,
+    };
+  });
+  return (
+    <section className="term-block">
+      <h3>
+        Corporate bonds by rating{" "}
+        <small className="muted">ICE BofA US indices, percent</small>
+      </h3>
+      <div className="desk-table-wrap">
+        <table className="data-table term-table">
+          <thead>
+            <tr>
+              <th>Rating</th>
+              <th>Grade</th>
+              <th className="num">OAS</th>
+              <th className="num">Step bp</th>
+              <th className="num">1M bp</th>
+              <th className="num">1Y bp</th>
+              <th className="num">3Y rank</th>
+              <th className="num">Yield</th>
+              <th className="num">1M bp</th>
+              <th className="num">As of</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ rating, spread, yld, step }) => (
+              <tr key={rating.grade}>
+                <td>{rating.grade}</td>
+                <td className="muted">
+                  {rating.investment ? "Investment" : "High yield"}
+                </td>
+                <td className="num">{yieldText(spread?.last.value)}</td>
+                <td className="num muted">{bp(step)}</td>
+                <td className={`num ${tone(spread?.changes[0] ?? null)}`}>
+                  {bp(spread?.changes[0])}
+                </td>
+                <td className={`num ${tone(spread?.changes[1] ?? null)}`}>
+                  {bp(spread?.changes[1])}
+                </td>
+                <td className="num muted">
+                  {spread?.rank == null ? "—" : spread.rank.toFixed(0)}
+                </td>
+                <td className="num">{yieldText(yld?.last.value)}</td>
+                <td className={`num ${tone(yld?.changes[0] ?? null)}`}>
+                  {bp(yld?.changes[0])}
+                </td>
+                <td className="num muted">
+                  {spread ? dateLabel(spread.last.date) : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="term-source">
+        Federal Reserve Bank of St. Louis (FRED); ICE BofA US Corporate and High
+        Yield indices by composite rating. Step is the extra spread over the
+        rating above. 3Y rank places the latest spread between its three-year
+        low (0) and high (100).
       </p>
     </section>
   );
