@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, mock, test } from "bun:test";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import Stripe from "stripe";
+import type { CheckoutSessionLike, WebhookDeps } from "./webhook-core";
 
 const url = process.env.STOCKWATCHER_TEST_DATABASE_URL;
 
@@ -7,6 +9,7 @@ const url = process.env.STOCKWATCHER_TEST_DATABASE_URL;
 //   STOCKWATCHER_TEST_DATABASE_URL=postgres://… bun test lib/billing
 describe.skipIf(!url)("credits ledger", () => {
   let credits: typeof import("./credits");
+  let webhook: typeof import("./webhook-core");
 
   beforeAll(async () => {
     process.env.DATABASE_URL = url;
@@ -17,41 +20,75 @@ describe.skipIf(!url)("credits ledger", () => {
     process.env.CREDIT_MARKUP = "2";
     mock.module("server-only", () => ({}));
     credits = await import("./credits");
-    polar = await import("./polar");
+    webhook = await import("./webhook-core");
   });
 
-  let polar: typeof import("./polar");
-  const secret = `whsec_${Buffer.from("stockwatcher-test-secret").toString("base64")}`;
+  const secret = "whsec_stockwatcher_integration";
+  const stripe = new Stripe("sk_test_stockwatcher_integration");
+  const sessions = new Map<string, CheckoutSessionLike>();
 
-  function signed(payload: unknown, key = secret) {
-    const body = JSON.stringify(payload);
-    const id = `msg_${randomUUID()}`;
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = createHmac("sha256", Buffer.from(key.slice(6), "base64"))
-      .update(`${id}.${timestamp}.${body}`)
-      .digest("base64");
-    return {
+  // The real ledger; only Stripe lookups and the key sync are stubbed.
+  const deps = (): WebhookDeps => ({
+    adjustPaid: credits.adjustPaid,
+    reverseOrder: credits.reverseOrder,
+    syncUserKey: async () => undefined,
+    sessionForPaymentIntent: async (intent) => sessions.get(intent) ?? null,
+    invalidateCustomer: async () => undefined,
+  });
+
+  async function deliver(type: string, object: unknown, key = secret) {
+    const body = JSON.stringify({
+      id: `evt_${randomUUID().replaceAll("-", "")}`,
+      object: "event",
+      type,
+      created: Math.floor(Date.now() / 1000),
+      data: { object },
+    });
+    const signature = await stripe.webhooks.generateTestHeaderStringAsync({
+      payload: body,
+      secret: key,
+    });
+    return webhook.handleStripeWebhook(
       body,
-      headers: new Headers({
-        "webhook-id": id,
-        "webhook-timestamp": timestamp,
-        "webhook-signature": `v1,${signature}`,
-      }),
-    };
+      signature,
+      { secret, verifier: stripe.webhooks },
+      deps(),
+    );
   }
 
-  const order = (userId: string, orderId: string, refunded = 0) => ({
-    id: orderId,
-    total_amount: 1000,
-    net_amount: 1000,
-    refunded_amount: refunded,
+  const checkout = (
+    userId: string,
+    overrides: Partial<CheckoutSessionLike> = {},
+  ): CheckoutSessionLike => {
+    const id = `cs_test_${randomUUID().replaceAll("-", "")}`;
+    const session: CheckoutSessionLike = {
+      id,
+      mode: "payment",
+      payment_status: "paid",
+      client_reference_id: userId,
+      metadata: { user_id: userId, credits: "1200" },
+      amount_total: 1000,
+      currency: "eur",
+      customer: "cus_test",
+      payment_intent: `pi_${id}`,
+      invoice: null,
+      ...overrides,
+    };
+    sessions.set(session.payment_intent as string, session);
+    return session;
+  };
+
+  const refunded = (
+    session: CheckoutSessionLike,
+    amountRefunded: number,
+    amount = 1000,
+  ) => ({
+    id: `ch_${session.id}`,
+    object: "charge",
+    amount,
+    amount_refunded: amountRefunded,
     currency: "eur",
-    metadata: { user_id: userId, credits: 1200 },
-    customer: { external_id: userId },
-    product: {
-      name: "Stockwatcher 1,200 credits",
-      metadata: { credits: 1200 },
-    },
+    payment_intent: session.payment_intent,
   });
 
   const user = () => ({ id: `test|${randomUUID()}`, demo: false });
@@ -87,7 +124,7 @@ describe.skipIf(!url)("credits ledger", () => {
       userId: someone.id,
       amountMc: 10_000,
       kind: "purchase",
-      ref: `polar:order:${randomUUID()}`,
+      ref: `stripe:session:${randomUUID()}`,
       meta: {},
     });
     const ref = `run:${randomUUID()}`;
@@ -101,7 +138,7 @@ describe.skipIf(!url)("credits ledger", () => {
 
   test("a purchase replayed with the same ref grants once", async () => {
     const someone = user();
-    const ref = `polar:order:${randomUUID()}`;
+    const ref = `stripe:session:${randomUUID()}`;
     const grant = () =>
       credits.adjustPaid({
         userId: someone.id,
@@ -121,7 +158,7 @@ describe.skipIf(!url)("credits ledger", () => {
       userId: someone.id,
       amountMc: 9_000,
       kind: "purchase",
-      ref: `polar:order:${randomUUID()}`,
+      ref: `stripe:session:${randomUUID()}`,
       meta: {},
     });
     const results = await Promise.all(
@@ -140,7 +177,7 @@ describe.skipIf(!url)("credits ledger", () => {
       userId: someone.id,
       amountMc: 19_000,
       kind: "purchase",
-      ref: `polar:order:${randomUUID()}`,
+      ref: `stripe:session:${randomUUID()}`,
       meta: {},
     });
     const other = await credits.reserve(someone, 4_000);
@@ -167,130 +204,96 @@ describe.skipIf(!url)("credits ledger", () => {
     if (!result.ok) expect(result.requiredCredits).toBe(25);
   });
 
-  test("a signed order.paid grants its credits once", async () => {
-    process.env.POLAR_WEBHOOK_SECRET = secret;
+  test("a signed paid checkout grants its credits once", async () => {
     const someone = user();
-    const orderId = randomUUID();
-    const event = {
-      type: "order.paid",
-      timestamp: new Date().toISOString(),
-      data: order(someone.id, orderId),
-    };
-    const first = signed(event);
-    expect(await polar.handleWebhook(first.body, first.headers)).toEqual({
-      status: 202,
+    const session = checkout(someone.id);
+    expect(await deliver("checkout.session.completed", session)).toEqual({
+      status: 200,
       result: "granted",
     });
-    const replay = signed(event);
-    expect(await polar.handleWebhook(replay.body, replay.headers)).toEqual({
-      status: 202,
+    expect(await deliver("checkout.session.completed", session)).toEqual({
+      status: 200,
       result: "duplicate",
     });
     expect((await credits.balance(someone.id)).paid).toBe(1200);
 
-    const half = signed({
-      type: "order.refunded",
-      timestamp: new Date().toISOString(),
-      data: order(someone.id, orderId, 500),
-    });
-    expect((await polar.handleWebhook(half.body, half.headers)).status).toBe(
-      202,
-    );
+    await deliver("charge.refunded", refunded(session, 500));
     expect((await credits.balance(someone.id)).paid).toBe(600);
-    const full = signed({
-      type: "order.refunded",
-      timestamp: new Date().toISOString(),
-      data: order(someone.id, orderId, 1000),
-    });
-    await polar.handleWebhook(full.body, full.headers);
-    await polar.handleWebhook(full.body, full.headers);
+    await deliver("charge.refunded", refunded(session, 1000));
+    await deliver("charge.refunded", refunded(session, 1000));
     expect((await credits.balance(someone.id)).paid).toBe(0);
   });
 
-  test("a full refund of a taxed order reverses every credit", async () => {
-    process.env.POLAR_WEBHOOK_SECRET = secret;
+  test("an unpaid checkout grants only once its payment succeeds", async () => {
     const someone = user();
-    const orderId = randomUUID();
-    const taxed = (refunded: number) => ({
-      ...order(someone.id, orderId, refunded),
-      net_amount: 1000,
-      total_amount: 1200,
+    const session = checkout(someone.id, { payment_status: "unpaid" });
+    expect(await deliver("checkout.session.completed", session)).toEqual({
+      status: 200,
+      result: "awaiting payment",
     });
-    const paid = signed({
-      type: "order.paid",
-      timestamp: new Date().toISOString(),
-      data: taxed(0),
+    expect((await credits.balance(someone.id)).paid).toBe(0);
+    await deliver("checkout.session.async_payment_succeeded", {
+      ...session,
+      payment_status: "paid",
     });
-    await polar.handleWebhook(paid.body, paid.headers);
-    const refund = signed({
-      type: "order.refunded",
-      timestamp: new Date().toISOString(),
-      data: taxed(1000),
-    });
-    await polar.handleWebhook(refund.body, refund.headers);
+    expect((await credits.balance(someone.id)).paid).toBe(1200);
+  });
+
+  test("a full refund of a taxed charge reverses every credit", async () => {
+    const someone = user();
+    const session = checkout(someone.id, { amount_total: 1230 });
+    await deliver("checkout.session.completed", session);
+    await deliver("charge.refunded", refunded(session, 1230, 1230));
     expect((await credits.balance(someone.id)).paid).toBe(0);
   });
 
   test("overlapping deliveries of growing refunds reverse only the total", async () => {
-    process.env.POLAR_WEBHOOK_SECRET = secret;
     const someone = user();
-    const orderId = randomUUID();
-    const paid = signed({
-      type: "order.paid",
-      timestamp: new Date().toISOString(),
-      data: order(someone.id, orderId),
-    });
-    await polar.handleWebhook(paid.body, paid.headers);
-    const deliveries = [250, 500, 500, 250].map((refunded) =>
-      signed({
-        type: "order.refunded",
-        timestamp: new Date().toISOString(),
-        data: order(someone.id, orderId, refunded),
-      }),
-    );
+    const session = checkout(someone.id);
+    await deliver("checkout.session.completed", session);
     await Promise.all(
-      deliveries.map((delivery) =>
-        polar.handleWebhook(delivery.body, delivery.headers),
+      [250, 500, 500, 250].map((amount) =>
+        deliver("charge.refunded", refunded(session, amount)),
       ),
     );
     expect((await credits.balance(someone.id)).paid).toBe(600);
   });
 
-  test("an order fully covered by a promo code still grants the pack", async () => {
-    process.env.POLAR_WEBHOOK_SECRET = secret;
+  test("a checkout a promotion code made free still grants the pack", async () => {
     const someone = user();
-    const free = {
-      ...order(someone.id, randomUUID()),
-      total_amount: 0,
-      net_amount: 0,
-    };
-    const paid = signed({
-      type: "order.paid",
-      timestamp: new Date().toISOString(),
-      data: free,
+    const session = checkout(someone.id, {
+      payment_status: "no_payment_required",
+      amount_total: 0,
     });
-    expect(await polar.handleWebhook(paid.body, paid.headers)).toEqual({
-      status: 202,
+    expect(await deliver("checkout.session.completed", session)).toEqual({
+      status: 200,
       result: "granted",
     });
     expect((await credits.balance(someone.id)).paid).toBe(1200);
   });
 
   test("a forged webhook is refused and grants nothing", async () => {
-    process.env.POLAR_WEBHOOK_SECRET = secret;
     const someone = user();
-    const forged = signed(
-      {
-        type: "order.paid",
-        timestamp: new Date().toISOString(),
-        data: order(someone.id, randomUUID()),
-      },
-      `whsec_${Buffer.from("not-the-secret").toString("base64")}`,
+    const forged = await deliver(
+      "checkout.session.completed",
+      checkout(someone.id),
+      "whsec_not_the_secret",
     );
-    expect(
-      (await polar.handleWebhook(forged.body, forged.headers)).status,
-    ).toBe(403);
+    expect(forged.status).toBe(403);
     expect((await credits.balance(someone.id)).paid).toBe(0);
+  });
+
+  test("purchases booked through Polar stay in the balance", async () => {
+    const someone = user();
+    await credits.adjustPaid({
+      userId: someone.id,
+      amountMc: 500_000,
+      kind: "purchase",
+      ref: `polar:order:${randomUUID()}`,
+      meta: { orderId: randomUUID(), credits: 500 },
+    });
+    await deliver("checkout.session.completed", checkout(someone.id));
+    expect((await credits.balance(someone.id)).paid).toBe(1700);
   });
 
   test("preview sessions bypass billing", async () => {
