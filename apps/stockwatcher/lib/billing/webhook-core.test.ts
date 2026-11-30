@@ -36,6 +36,7 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     { userId: string; kind: string; amountMc: number; orderId?: string }
   >();
   const invalidated: string[] = [];
+  const forgotten: string[] = [];
   const synced: string[] = [];
   let failSync = false;
   const deps: WebhookDeps = {
@@ -72,6 +73,9 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     async invalidateCustomer(customerId) {
       invalidated.push(customerId);
     },
+    async forgetCustomer(customerId) {
+      forgotten.push(customerId);
+    },
     async chargeAmounts(chargeId) {
       return charges.get(chargeId) ?? { amount: 1000, amount_refunded: 0 };
     },
@@ -90,6 +94,7 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     charges,
     paid,
     invalidated,
+    forgotten,
     synced,
     failSyncs() {
       failSync = true;
@@ -381,6 +386,21 @@ describe("stripe webhook", () => {
       }),
     );
     expect(ledger.invalidated).toEqual(["cus_1", "cus_2", "cus_3"]);
+  });
+
+  test("a customer deleted in Stripe is forgotten", async () => {
+    const ledger = fakeLedger();
+    expect(
+      await run(
+        ledger,
+        signed({
+          type: "customer.deleted",
+          data: { object: { id: "cus_9", object: "customer", deleted: true } },
+        }),
+      ),
+    ).toEqual({ status: 200, result: "forgotten" });
+    expect(ledger.forgotten).toEqual(["cus_9"]);
+    expect(ledger.invalidated).toEqual(["cus_9"]);
   });
 
   test("other events are acknowledged and ignored", async () => {

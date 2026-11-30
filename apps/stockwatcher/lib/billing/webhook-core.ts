@@ -59,6 +59,8 @@ export type WebhookDeps = {
   ): Promise<CheckoutSessionLike | null>;
   /** Drops cached portal data for a customer. */
   invalidateCustomer(customerId: string): Promise<void>;
+  /** Drops the user mapping of a customer deleted in Stripe. */
+  forgetCustomer(customerId: string): Promise<void>;
 };
 
 export type WebhookOutcome =
@@ -140,6 +142,10 @@ export async function handleStripeWebhook(
       if (customer) await deps.invalidateCustomer(customer);
       return { status: 200, result: "invalidated" };
     }
+    case "customer.deleted":
+      await deps.forgetCustomer(event.data.object.id);
+      await deps.invalidateCustomer(event.data.object.id);
+      return { status: 200, result: "forgotten" };
     case "customer.updated":
     case "customer.tax_id.created":
     case "customer.tax_id.deleted":

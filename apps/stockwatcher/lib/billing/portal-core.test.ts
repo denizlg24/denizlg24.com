@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import {
   addTaxId,
   type BillingDocument,
+  CustomerGone,
   cardAdded,
   listCards,
   listDocuments,
@@ -290,6 +291,38 @@ describe("payment methods", () => {
       "pm_mine_1",
     );
     expect(calls.some(([name]) => name === "customers.update")).toBe(false);
+  });
+});
+
+describe("a customer deleted in Stripe", () => {
+  test("is reported as gone, deleted or missing", async () => {
+    const { s, customers } = fakeStripe();
+    customers[MINE] = {
+      id: MINE,
+      deleted: true,
+    } as unknown as Stripe.Customer;
+    const deleted = await portalSummary(s, MINE).catch((error) => error);
+    expect(deleted).toBeInstanceOf(CustomerGone);
+    expect((deleted as CustomerGone).customerId).toBe(MINE);
+
+    s.customers.retrieve = async () => {
+      throw Object.assign(new Error("No such customer"), {
+        code: "resource_missing",
+        param: "id",
+      });
+    };
+    expect(await portalSummary(s, MINE).catch((error) => error)).toBeInstanceOf(
+      CustomerGone,
+    );
+  });
+
+  test("other Stripe failures are not mistaken for a deleted customer", async () => {
+    const { s } = fakeStripe();
+    s.customers.retrieve = async () => {
+      throw Object.assign(new Error("rate limited"), { code: "rate_limit" });
+    };
+    const error = await portalSummary(s, MINE).catch((reason) => reason);
+    expect(error).not.toBeInstanceOf(PortalError);
   });
 });
 

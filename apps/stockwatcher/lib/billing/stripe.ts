@@ -2,12 +2,13 @@ import "server-only";
 import Stripe from "stripe";
 import { z } from "zod";
 import { remember } from "../redis";
-import { saveCustomerId, storedCustomerId } from "./customers";
+import { forgetCustomer, saveCustomerId, storedCustomerId } from "./customers";
 import {
   type CreditPack,
   type PriceLike,
   packSchema,
   packsFromPrices,
+  stripeMissing,
 } from "./stripe-core";
 
 export type { CreditPack } from "./stripe-core";
@@ -69,14 +70,14 @@ export async function ensureCustomer(user: {
 }): Promise<string> {
   const existing = await storedCustomerId(user.id);
   if (existing) return existing;
-  const customer = await stripe().customers.create(
-    {
-      name: user.name || undefined,
-      email: user.email ?? undefined,
-      metadata: { user_id: user.id },
-    },
-    { idempotencyKey: `stockwatcher-customer:${user.id}` },
-  );
+  // No fixed idempotency key: one per user would replay a deleted customer,
+  // or refuse a retry whose name changed, for a day. The SDK keys its own
+  // network retries, and saveCustomerId settles two concurrent creates.
+  const customer = await stripe().customers.create({
+    name: user.name || undefined,
+    email: user.email ?? undefined,
+    metadata: { user_id: user.id },
+  });
   return saveCustomerId(user.id, customer.id);
 }
 
@@ -90,7 +91,22 @@ export async function createCheckout(input: {
 }): Promise<{ clientSecret: string; sessionId: string } | null> {
   const pack = (await creditPacks()).find((item) => item.id === input.priceId);
   if (!pack) return null;
-  const customer = await ensureCustomer(input.user);
+  try {
+    return await openCheckout(input, pack, await ensureCustomer(input.user));
+  } catch (error) {
+    // The stored customer was deleted in Stripe: forget it and start over once.
+    if (!stripeMissing(error, "customer")) throw error;
+    const stale = await storedCustomerId(input.user.id);
+    if (stale) await forgetCustomer(stale);
+    return openCheckout(input, pack, await ensureCustomer(input.user));
+  }
+}
+
+async function openCheckout(
+  input: { user: { id: string }; origin: string },
+  pack: CreditPack,
+  customer: string,
+) {
   const metadata = {
     user_id: input.user.id,
     credits: String(pack.credits),

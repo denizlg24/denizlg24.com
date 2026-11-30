@@ -22,6 +22,7 @@ export const webhookEvents = [
   "payment_method.attached",
   "payment_method.detached",
   "customer.updated",
+  "customer.deleted",
   "customer.tax_id.created",
   "customer.tax_id.updated",
   "customer.tax_id.deleted",

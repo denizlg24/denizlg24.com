@@ -6,7 +6,7 @@
  */
 import type Stripe from "stripe";
 import type { DetailsInput } from "./stripe-core";
-import { customerOf, ownedBy } from "./stripe-core";
+import { customerOf, ownedBy, stripeMissing } from "./stripe-core";
 
 export class PortalError extends Error {
   constructor(
@@ -18,6 +18,13 @@ export class PortalError extends Error {
 }
 
 const notFound = () => new PortalError(404, "Not found.");
+
+/** The stored customer was deleted in Stripe; the mapping should be dropped. */
+export class CustomerGone extends PortalError {
+  constructor(readonly customerId: string) {
+    super(404, "There is no billing profile on this account yet.");
+  }
+}
 
 type List<T> = Promise<{ data: T[] }>;
 
@@ -81,10 +88,13 @@ export type BillingDetails = {
 export type PortalSummary = { cards: Card[]; details: BillingDetails };
 
 async function liveCustomer(s: PortalStripe, customerId: string) {
-  const customer = await s.customers.retrieve(customerId, {
-    expand: ["tax_ids"],
-  });
-  if ("deleted" in customer && customer.deleted) throw notFound();
+  const customer = await s.customers
+    .retrieve(customerId, { expand: ["tax_ids"] })
+    .catch((error: unknown) => {
+      throw stripeMissing(error) ? new CustomerGone(customerId) : error;
+    });
+  if ("deleted" in customer && customer.deleted)
+    throw new CustomerGone(customerId);
   return customer as Stripe.Customer;
 }
 

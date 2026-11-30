@@ -58,3 +58,16 @@ export async function userForCustomer(
     .get(customerId);
   return row ? String(row.user_id) : null;
 }
+
+/** Drops a mapping whose customer no longer exists in Stripe. */
+export async function forgetCustomer(customerId: string) {
+  const s = await store();
+  if (s.kind === "pg") {
+    await s.sql`
+      DELETE FROM stockwatcher_stripe_customers WHERE customer_id = ${customerId}`;
+    return;
+  }
+  s.db
+    .prepare("DELETE FROM stripe_customers WHERE customer_id = ?")
+    .run(customerId);
+}

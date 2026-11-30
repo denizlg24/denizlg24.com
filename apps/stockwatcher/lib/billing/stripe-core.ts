@@ -182,3 +182,10 @@ export const refundRef = (sessionId: string, amountRefunded: number) =>
 /** Ledger ref for a chargeback's withdrawal or reinstatement; once each. */
 export const disputeRef = (disputeId: string, reinstated: boolean) =>
   `stripe:dispute:${disputeId}:${reinstated ? "reinstated" : "withdrawn"}`;
+
+/** A Stripe error for an object that does not exist, optionally for one parameter. */
+export function stripeMissing(error: unknown, param?: string) {
+  if (!error || typeof error !== "object") return false;
+  const { code, param: field } = error as { code?: unknown; param?: unknown };
+  return code === "resource_missing" && (!param || field === param);
+}

@@ -98,7 +98,9 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   origin for writes, no previews, `allow` rate limit) and resolves the
   customer from `stockwatcher_stripe_customers`, never from the request;
   `lib/billing/portal-core.ts` checks that each card or tax ID belongs to
-  it. Cards and details are cached a minute (`stripe-portal:v1:<customer>`)
+  it. A customer deleted in Stripe is forgotten (`customer.deleted`, or the
+  first portal or checkout call that finds it gone) and re-created on next
+  need. Cards and details are cached a minute (`stripe-portal:v1:<customer>`)
   and dropped on every change and by the webhook. Refunds are by email.
 - **Routines are scheduled chat turns.** `workspace.routines` holds a prompt
   and a daily/weekly/monthly local-hour schedule (`lib/routines.ts`, IANA

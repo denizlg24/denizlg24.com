@@ -4,8 +4,8 @@ import { currentUser, json, sameOrigin } from "@/lib/auth";
 import type { Identity } from "@/lib/db";
 import { allow } from "@/lib/redis";
 import { billingEnabled } from "./credits";
-import { storedCustomerId } from "./customers";
-import { PortalError } from "./portal-core";
+import { forgetCustomer, storedCustomerId } from "./customers";
+import { CustomerGone, PortalError } from "./portal-core";
 import { ensureCustomer, stripeReady } from "./stripe";
 
 type Guarded =
@@ -46,7 +46,7 @@ export async function billingGuard(
       : await storedCustomerId(user.id);
     return { ok: true, user, customerId };
   } catch (error) {
-    return { ok: false, response: billingFailure(error, "customer") };
+    return { ok: false, response: await billingFailure(error, "customer") };
   }
 }
 
@@ -58,8 +58,16 @@ export async function readJson<S extends z.ZodType>(
   return parsed.success ? parsed.data : null;
 }
 
-/** Portal errors keep their own message; anything else is logged by name only. */
-export function billingFailure(error: unknown, action: string) {
+/**
+ * Portal errors keep their own message; anything else is logged by name only.
+ * A customer deleted in Stripe is forgotten, so the next purchase or card
+ * creates a new one.
+ */
+export async function billingFailure(error: unknown, action: string) {
+  if (error instanceof CustomerGone) {
+    await forgetCustomer(error.customerId).catch(() => undefined);
+    return json({ error: error.message }, error.status);
+  }
   if (error instanceof PortalError)
     return json({ error: error.message }, error.status);
   console.warn(`Stripe ${action} failed`, {
