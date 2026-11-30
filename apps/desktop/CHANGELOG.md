@@ -7,6 +7,15 @@ under `### Added`, `### Changed`, `### Fixed`; inside a release only bullets,
 paragraphs, **bold**, `code` and links are understood. `bun run bump:desktop
 <patch|minor|major>` opens the entry for the next version.
 
+## 3.8.3 — 2026-11-30
+
+### Changed
+- Monthly budgets reset the day the salary lands instead of on the 1st. The budget totals, unbudgeted spend and their alerts follow the same pay cycle, and the budget header shows its dates.
+- A monthly envelope no longer asks for a start day; quarterly and yearly ones still do.
+
+### Fixed
+- A salary that lands early or further off the estimate still starts a new budget cycle.
+
 ## 3.8.2 — 2026-11-26
 
 ### Added

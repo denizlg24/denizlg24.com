@@ -11,6 +11,7 @@ import { connectDB } from "@/lib/mongodb";
 import {
   FinanceEnvelope,
   FinanceLedgerEntry as FinanceLedgerEntryModel,
+  FinanceRecurringRule,
   type IFinanceEnvelope,
 } from "@/models/Finance";
 import { deduplicateLinkedLedger } from "./core";
@@ -23,6 +24,7 @@ import {
   prepaidCoverage,
   previousPeriod,
   reversalPairIds,
+  salaryPaydays,
 } from "./envelope-math";
 import { type FinanceFxConverter, loadFinanceFxConverter } from "./fx";
 import { getFinanceSettings } from "./settings";
@@ -148,6 +150,21 @@ export async function createFinanceEnvelope(input: FinanceEnvelopeInput) {
   });
   const settings = await getFinanceSettings();
   const highest = await FinanceEnvelope.findOne().sort({ sortOrder: -1 });
+  const today = new Date().toISOString().slice(0, 10);
+  // The start anchors the period grid, so defaulting it to today would make
+  // a monthly envelope created on the 14th run 14th-to-13th by accident.
+  const startDate =
+    input.startDate ??
+    periodBounds({
+      period: input.period,
+      date: today,
+      startDay: input.periodStartDay,
+      anchorDate: today,
+      paydays:
+        input.period === "monthly"
+          ? (await loadBudgetLedger()).paydays
+          : undefined,
+    }).start;
   return FinanceEnvelope.create({
     name: input.name,
     kind: input.kind,
@@ -164,16 +181,7 @@ export async function createFinanceEnvelope(input: FinanceEnvelopeInput) {
     period: input.period,
     periodStartDay: input.periodStartDay,
     rollover: input.rollover,
-    // The start anchors the period grid, so defaulting it to today would make
-    // a monthly envelope created on the 14th run 14th-to-13th by accident.
-    startDate:
-      input.startDate ??
-      periodBounds({
-        period: input.period,
-        date: new Date().toISOString().slice(0, 10),
-        startDay: input.periodStartDay,
-        anchorDate: new Date().toISOString().slice(0, 10),
-      }).start,
+    startDate,
     targetDate: input.targetDate,
     status: input.status,
     sortOrder: input.sortOrder ?? (highest?.sortOrder ?? 0) + 1,
@@ -303,6 +311,8 @@ export interface BudgetLedger {
   prepaid: Map<string, string>;
   /** What no rate could convert, kept out of the totals rather than at par. */
   unconvertedByCurrency: Array<{ currency: string; amountMinor: number }>;
+  /** Salary paydays, landed then expected; monthly periods reset on each. */
+  paydays: string[];
   windowFrom: string;
   windowTo: string;
 }
@@ -330,14 +340,30 @@ export async function loadBudgetLedger(
   windowEndDate.setUTCFullYear(windowEndDate.getUTCFullYear() + 1);
   const windowTo = windowEndDate.toISOString().slice(0, 10);
 
-  const [rows, converter] = await Promise.all([
+  const [rows, converter, salaryRules] = await Promise.all([
     FinanceLedgerEntryModel.find({
       effectiveDate: { $gte: windowFrom, $lte: windowTo },
     }).sort({ effectiveDate: -1, createdAt: -1 }),
     loadFinanceFxConverter(),
+    FinanceRecurringRule.find({
+      status: "active",
+      direction: "income",
+      payout: { $exists: true },
+    })
+      .select({ _id: 1, merchantFingerprint: 1 })
+      .lean(),
   ]);
 
   const serialized = rows.map(serializeFinanceLedgerEntry);
+  const paydays = salaryPaydays({
+    rows: serialized,
+    ruleIds: new Set(salaryRules.map((rule) => rule._id.toString())),
+    fingerprints: new Set(
+      salaryRules.flatMap((rule) =>
+        rule.merchantFingerprint ? [rule.merchantFingerprint] : [],
+      ),
+    ),
+  });
   const reversals = reversalPairIds(serialized);
   const prepaid = prepaidCoverage(serialized);
   const unconverted = new Map<string, number>();
@@ -374,6 +400,7 @@ export async function loadBudgetLedger(
       currency,
       amountMinor,
     })),
+    paydays,
     windowFrom,
     windowTo,
   };
@@ -403,7 +430,12 @@ export async function draftFinanceEnvelopes(
   const existing = await listFinanceEnvelopes();
   const claimed = new Set(existing.flatMap((envelope) => envelope.categories));
 
-  const grid = { period, startDay: 1, anchorDate: asOf };
+  const grid = {
+    period,
+    startDay: 1,
+    anchorDate: asOf,
+    paydays: ledger.paydays,
+  };
   // The period in progress is excluded: a half-finished month would look like
   // a spending drop and pull every median down with it.
   const windows: PeriodBounds[] = [];

@@ -9,12 +9,14 @@ import { computeFinanceForecast } from "./core";
 import { selectDisplayBalances } from "./dashboard";
 import {
   computeEnvelopeStatus,
+  daysBetween,
   envelopeClaimsRow,
   incomeInWindow,
   isCommittedRow,
   isCountableSpendRow,
   monthlyEquivalentMinor,
   type PeriodBounds,
+  payCycleBounds,
   unbudgetedSpend,
 } from "./envelope-math";
 import {
@@ -31,13 +33,19 @@ import type { FinanceFxConverter } from "./fx";
  * Each envelope keeps its own cadence, so a weekly and a yearly envelope are
  * both reported on their own current period. The totals cannot simply add
  * those up — that would compare a week's limit against a year's — so they are
- * stated on one **calendar month**: limits become their monthly equivalent, and
- * spend, income and commitments are the calendar month's actuals. That makes
- * `plannedMinor` directly comparable to `incomeMinor`, which is the question
- * the number exists to answer.
+ * stated on one **budget month**: the pay cycle, from the day the salary
+ * landed to the day before the next one (the calendar month only while no
+ * salary is known). Limits become their monthly equivalent, and spend, income
+ * and commitments are the cycle's actuals. That makes `plannedMinor` directly
+ * comparable to `incomeMinor`, which is the question the number exists to
+ * answer.
  */
 
-export function currentMonthBounds(asOfDate: string): PeriodBounds {
+export function currentBudgetMonth(
+  asOfDate: string,
+  paydays: readonly string[],
+): PeriodBounds {
+  if (paydays.length) return payCycleBounds(paydays, asOfDate);
   const start = `${asOfDate.slice(0, 7)}-01`;
   const [year, month] = [
     Number(asOfDate.slice(0, 4)),
@@ -53,8 +61,9 @@ export function computeBudgetTotals(input: {
   statuses: FinanceEnvelopeStatus[];
   ledger: BudgetLedger["rows"];
   asOfDate: string;
+  paydays: readonly string[];
 }): FinanceBudgetTotals {
-  const month = currentMonthBounds(input.asOfDate);
+  const month = currentBudgetMonth(input.asOfDate, input.paydays);
   const statusById = new Map(
     input.statuses.map((status) => [status.envelopeId, status]),
   );
@@ -106,11 +115,8 @@ export function computeBudgetTotals(input: {
     0,
   );
 
-  const elapsedDays = Math.max(
-    1,
-    Number(input.asOfDate.slice(8, 10)) - Number(month.start.slice(8, 10)) + 1,
-  );
-  const monthDays = Number(month.end.slice(8, 10));
+  const elapsedDays = Math.max(1, daysBetween(month.start, input.asOfDate) + 1);
+  const monthDays = daysBetween(month.start, month.end) + 1;
   const runRate = spentMinor / elapsedDays;
   const projectedMinor = Math.round(
     spentMinor +
@@ -120,6 +126,8 @@ export function computeBudgetTotals(input: {
 
   return {
     currency: input.currency,
+    periodStart: month.start,
+    periodEnd: month.end,
     plannedMinor,
     spentMinor,
     committedMinor,
@@ -231,6 +239,7 @@ export async function getBudgetSnapshot(
       ledger: ledger.rows,
       asOfDate,
       recurringRowIds: ledger.recurringRowIds,
+      paydays: ledger.paydays,
     }),
   );
   const balanceMinor = await aggregateBalanceMinor(
@@ -255,7 +264,7 @@ export async function getBudgetSnapshot(
     unbudgeted: unbudgetedSpend({
       envelopes,
       ledger: ledger.rows,
-      bounds: currentMonthBounds(asOfDate),
+      bounds: currentBudgetMonth(asOfDate, ledger.paydays),
     }),
     totals: computeBudgetTotals({
       currency: ledger.currency,
@@ -263,6 +272,7 @@ export async function getBudgetSnapshot(
       statuses,
       ledger: ledger.rows,
       asOfDate,
+      paydays: ledger.paydays,
     }),
     ledger,
   };

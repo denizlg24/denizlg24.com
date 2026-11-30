@@ -14,11 +14,7 @@ import {
   FinanceRecurringRule,
   type IFinanceBudgetAlert,
 } from "@/models/Finance";
-import {
-  type BudgetSnapshot,
-  currentMonthBounds,
-  getBudgetSnapshot,
-} from "./budget-overview";
+import { type BudgetSnapshot, getBudgetSnapshot } from "./budget-overview";
 import {
   daysBetween,
   describePeriod,
@@ -298,7 +294,10 @@ export function deriveFinanceBudgetAlerts(input: {
     }
   }
 
-  const month = currentMonthBounds(snapshot.asOfDate);
+  const month = {
+    start: snapshot.totals.periodStart,
+    end: snapshot.totals.periodEnd,
+  };
   const monthSpend =
     snapshot.totals.spentMinor + snapshot.totals.unbudgetedMinor;
   for (const row of snapshot.unbudgeted) {
@@ -315,7 +314,7 @@ export function deriveFinanceBudgetAlerts(input: {
       kind: "unbudgeted_spend",
       severity: "info",
       title: `${money(row.spentMinor)} on ${label} with no envelope`,
-      detail: `${row.entryCount} ${row.entryCount === 1 ? "entry" : "entries"} this month, ${monthSpend > 0 ? pct(row.spentMinor / monthSpend) : "all"} of total spend, covered by no budget.`,
+      detail: `${row.entryCount} ${row.entryCount === 1 ? "entry" : "entries"} this cycle, ${monthSpend > 0 ? pct(row.spentMinor / monthSpend) : "all"} of total spend, covered by no budget.`,
       category: row.category ?? undefined,
       currency: snapshot.currency,
       periodStart: month.start,

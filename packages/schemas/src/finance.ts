@@ -813,8 +813,9 @@ export const financeEnvelopeSchema = z.object({
   /** Per-period cap for `capped`, total target for `sinking`. */
   limitMinor: z.number().int().nonnegative(),
   period: financeEnvelopePeriodSchema,
-  /** Day the monthly/quarterly/yearly grid starts on, for payday alignment.
-   *  Capped at 28 so every month has one. Ignored for `weekly`. */
+  /** Day the quarterly/yearly grid starts on, capped at 28 so every month has
+   *  one. A monthly envelope follows the pay cycle instead and reads this only
+   *  while no salary is known. Ignored for `weekly`. */
   periodStartDay: z.number().int().min(1).max(28),
   rollover: financeEnvelopeRolloverSchema,
   /** No period before this counts, and it floors the rollover walk-back. */
@@ -1091,6 +1092,10 @@ export type FinanceBudgetSuggestionDecision = z.infer<
 
 export const financeBudgetTotalsSchema = z.object({
   currency: financeCurrencySchema,
+  /** The budget month: the pay cycle, from payday to the day before the next,
+   *  or the calendar month while no salary is known. Inclusive. */
+  periodStart: isoDateSchema,
+  periodEnd: isoDateSchema,
   /** Sum of capped limits plus this period's required sinking contributions. */
   plannedMinor: z.number().int().nonnegative(),
   spentMinor: z.number().int(),
