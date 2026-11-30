@@ -42,6 +42,10 @@ export type PortalStripe = {
   paymentMethods: {
     list(params: Stripe.PaymentMethodListParams): List<Stripe.PaymentMethod>;
     retrieve(id: string): Promise<Stripe.PaymentMethod>;
+    update(
+      id: string,
+      params: Stripe.PaymentMethodUpdateParams,
+    ): Promise<Stripe.PaymentMethod>;
     detach(id: string): Promise<Stripe.PaymentMethod>;
   };
   setupIntents: {
@@ -165,6 +169,28 @@ async function ownMethod(
     .catch(() => null);
   if (!method || !ownedBy(method.customer, customerId)) throw notFound();
   return method;
+}
+
+/**
+ * Finishes adding a card the browser confirmed: checks it is the user's own,
+ * lets Checkout offer it (`allow_redisplay: "always"`), and makes it the
+ * default when there is none yet.
+ */
+export async function cardAdded(
+  s: PortalStripe,
+  customerId: string,
+  paymentMethodId: string,
+) {
+  const method = await ownMethod(s, customerId, paymentMethodId);
+  if (method.allow_redisplay !== "always")
+    await s.paymentMethods.update(paymentMethodId, {
+      allow_redisplay: "always",
+    });
+  const customer = await liveCustomer(s, customerId);
+  if (!defaultMethod(customer))
+    await s.customers.update(customerId, {
+      invoice_settings: { default_payment_method: paymentMethodId },
+    });
 }
 
 export async function setDefaultCard(

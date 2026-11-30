@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import {
   addTaxId,
   type BillingDocument,
+  cardAdded,
   listCards,
   listDocuments,
   PortalError,
@@ -107,6 +108,13 @@ function fakeStripe() {
         calls.push(["paymentMethods.retrieve", id]);
         const found = methods.find((method) => method.id === id);
         if (!found) throw new Error("No such payment method");
+        return found;
+      },
+      async update(id, params) {
+        calls.push(["paymentMethods.update", id, params]);
+        const found = methods.find((method) => method.id === id);
+        if (!found) throw new Error("No such payment method");
+        Object.assign(found, params);
         return found;
       },
       async detach(id) {
@@ -215,6 +223,39 @@ describe("payment methods", () => {
     expect(calls.some(([name]) => name === "paymentMethods.detach")).toBe(
       false,
     );
+  });
+
+  test("a card added in the portal is offered at checkout", async () => {
+    const { s, methods, customers } = fakeStripe();
+    await cardAdded(s, MINE, "pm_mine_2");
+    expect(
+      methods.find((method) => method.id === "pm_mine_2")?.allow_redisplay,
+    ).toBe("always");
+    expect(customers[MINE].invoice_settings.default_payment_method).toBe(
+      "pm_mine_1",
+    );
+  });
+
+  test("the first card added becomes the default", async () => {
+    const { s, customers } = fakeStripe();
+    Object.assign(customers[MINE].invoice_settings, {
+      default_payment_method: null,
+    });
+    await cardAdded(s, MINE, "pm_mine_2");
+    expect(customers[MINE].invoice_settings.default_payment_method).toBe(
+      "pm_mine_2",
+    );
+  });
+
+  test("another customer's card is never finished as added", async () => {
+    const { s, calls } = fakeStripe();
+    await rejectsWith(cardAdded(s, MINE, "pm_theirs"), 404);
+    expect(
+      calls.some(
+        ([name]) =>
+          name === "paymentMethods.update" || name === "customers.update",
+      ),
+    ).toBe(false);
   });
 
   test("sets the default on the stored customer", async () => {

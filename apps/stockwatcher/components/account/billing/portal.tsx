@@ -74,6 +74,8 @@ function AddCardForm({
       redirect: "if_required",
       confirmParams: {
         return_url: `${window.location.origin}/account#billing`,
+        // Checkout only offers saved cards marked "always".
+        payment_method_data: { allow_redisplay: "always" },
       },
     });
     setWorking(false);
@@ -172,9 +174,11 @@ function PaymentMethods({ publishableKey }: { publishableKey: string }) {
   async function added(paymentMethod: string | null) {
     setSetupSecret(null);
     if (!paymentMethod) return;
-    const fresh = await mutate();
-    if (fresh && !fresh.cards.some((card) => card.isDefault))
-      await makeDefault(paymentMethod);
+    // The server checks the card, makes it the default if there is none and
+    // drops the cached list before it is fetched again.
+    await act(paymentMethod, () =>
+      send(`/api/billing/cards/${paymentMethod}`, { method: "POST" }),
+    );
   }
 
   return (
@@ -183,7 +187,7 @@ function PaymentMethods({ publishableKey }: { publishableKey: string }) {
         <div>
           <h3>Payment methods</h3>
           <p>
-            Saved cards for future purchases. The default card is used first.
+            Cards saved here or at checkout are offered when you buy credits.
           </p>
         </div>
         {setupSecret ? null : (

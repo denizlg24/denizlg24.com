@@ -108,6 +108,12 @@ export async function createCheckout(input: {
     redirect_on_completion: "if_required",
     return_url: `${input.origin}/account?checkout={CHECKOUT_SESSION_ID}`,
     allow_promotion_codes: true,
+    // Lists the cards saved in the portal (allow_redisplay "always") and
+    // offers to save a new one; removing cards stays in the portal.
+    saved_payment_method_options: {
+      allow_redisplay_filters: ["always"],
+      payment_method_save: "enabled",
+    },
     invoice_creation: {
       enabled: true,
       invoice_data: {
