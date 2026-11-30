@@ -179,3 +179,6 @@ export const sessionRef = (sessionId: string) => `stripe:session:${sessionId}`;
 /** Ledger ref per cumulative refunded amount, so each growth is applied once. */
 export const refundRef = (sessionId: string, amountRefunded: number) =>
   `stripe:refund:${sessionId}:${amountRefunded}`;
+/** Ledger ref for a chargeback's withdrawal or reinstatement; once each. */
+export const disputeRef = (disputeId: string, reinstated: boolean) =>
+  `stripe:dispute:${disputeId}:${reinstated ? "reinstated" : "withdrawn"}`;

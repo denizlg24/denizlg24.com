@@ -267,10 +267,11 @@ export async function adjustPaid(input: PaidChange & { amountMc: number }) {
 /**
  * Brings an order's reversed credits up to `targetMc` in total. The prior
  * total is read under the account lock, so overlapping refund deliveries for
- * one order cannot each reverse the same share.
+ * one order cannot each reverse the same share. With `restore`, a target below
+ * the reversed total gives the difference back (a chargeback that was won).
  */
 export async function reverseOrder(
-  input: PaidChange & { orderId: string; targetMc: number },
+  input: PaidChange & { orderId: string; targetMc: number; restore?: boolean },
 ) {
   const sql = await pg();
   return sql.begin(async (tx) => {
@@ -280,7 +281,7 @@ export async function reverseOrder(
       WHERE user_id = ${input.userId} AND kind = 'refund'
         AND meta->>'orderId' = ${input.orderId}`;
     const owed = input.targetMc - Number(row?.total ?? 0);
-    if (owed <= 0) return false;
+    if (owed === 0 || (owed < 0 && !input.restore)) return false;
     return writePaid(tx, input, -owed);
   });
 }

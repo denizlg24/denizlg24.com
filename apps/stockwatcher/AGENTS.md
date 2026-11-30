@@ -86,7 +86,10 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   (`lib/billing/webhook-core.ts`, dependencies injected for tests) grants
   `stripe:session:<id>` only when the session is paid or a promotion code
   made it free, and reverses refunds proportionally to `amount_refunded`
-  against the charge amount under `stripe:refund:<session>:<amount>`. The
+  against the charge amount under `stripe:refund:<session>:<amount>`. Stripe,
+  unlike Polar, leaves chargebacks to us: `charge.dispute.funds_withdrawn`
+  reverses the whole pack (`stripe:dispute:<id>:withdrawn`) and
+  `funds_reinstated` brings the order back to its refunded share. The
   portal is our own UI on the Stripe API, never the hosted portal and never
   a redirect or new tab: cards (SetupIntent + Payment Element), billing
   details and tax IDs, invoices and receipts (Stripe-hosted document links

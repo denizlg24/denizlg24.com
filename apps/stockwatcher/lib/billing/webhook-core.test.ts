@@ -49,7 +49,8 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
         .filter((row) => row.kind === "refund" && row.orderId === input.orderId)
         .reduce((sum, row) => sum - row.amountMc, 0);
       const owed = input.targetMc - done;
-      if (owed <= 0 || rows.has(input.ref)) return false;
+      if (owed === 0 || (owed < 0 && !input.restore) || rows.has(input.ref))
+        return false;
       rows.set(input.ref, {
         userId: input.userId,
         kind: "refund",
@@ -71,7 +72,14 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     async invalidateCustomer(customerId) {
       invalidated.push(customerId);
     },
+    async chargeAmounts(chargeId) {
+      return charges.get(chargeId) ?? { amount: 1000, amount_refunded: 0 };
+    },
   };
+  const charges = new Map<
+    string,
+    { amount: number; amount_refunded: number }
+  >();
   const paid = (userId: string) =>
     [...rows.values()]
       .filter((row) => row.userId === userId)
@@ -79,6 +87,7 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
   return {
     deps,
     rows,
+    charges,
     paid,
     invalidated,
     synced,
@@ -241,6 +250,48 @@ describe("stripe webhook", () => {
       }),
     );
     expect(ledger.paid("user-1")).toBe(0);
+  });
+
+  test("a chargeback reverses the pack once; a won dispute restores it", async () => {
+    const paid = session();
+    const ledger = fakeLedger([paid]);
+    await run(
+      ledger,
+      signed({ type: "checkout.session.completed", data: { object: paid } }),
+    );
+    await run(
+      ledger,
+      signed({ type: "charge.refunded", data: { object: charge(250) } }),
+    );
+    expect(ledger.paid("user-1")).toBe(900);
+    ledger.charges.set("ch_1", { amount: 1000, amount_refunded: 250 });
+    const dispute = (type: string) =>
+      signed({
+        type,
+        data: {
+          object: {
+            id: "dp_1",
+            object: "dispute",
+            amount: 750,
+            currency: "eur",
+            charge: "ch_1",
+            payment_intent: "pi_1",
+          },
+        },
+      });
+
+    expect(
+      await run(ledger, dispute("charge.dispute.funds_withdrawn")),
+    ).toEqual({ status: 200, result: "reversed" });
+    await run(ledger, dispute("charge.dispute.funds_withdrawn"));
+    expect(ledger.paid("user-1")).toBe(0);
+    expect(ledger.rows.has("stripe:dispute:dp_1:withdrawn")).toBe(true);
+
+    expect(
+      await run(ledger, dispute("charge.dispute.funds_reinstated")),
+    ).toEqual({ status: 200, result: "reinstated" });
+    await run(ledger, dispute("charge.dispute.funds_reinstated"));
+    expect(ledger.paid("user-1")).toBe(900);
   });
 
   test("a refund for a charge that sold no credits is ignored", async () => {

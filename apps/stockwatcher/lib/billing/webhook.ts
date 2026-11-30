@@ -17,6 +17,7 @@ const deps: WebhookDeps = {
     return data[0] ?? null;
   },
   invalidateCustomer: invalidatePortal,
+  chargeAmounts: (chargeId) => stripe().charges.retrieve(chargeId),
 };
 
 export function handleWebhook(body: string, signature: string | null) {

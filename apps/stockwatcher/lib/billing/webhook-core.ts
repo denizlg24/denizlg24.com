@@ -6,6 +6,7 @@
 import type Stripe from "stripe";
 import {
   customerOf,
+  disputeRef,
   packCredits,
   refundRef,
   refundTargetMc,
@@ -44,7 +45,13 @@ export type WebhookDeps = {
     kind: "refund";
     ref: string;
     meta: Meta;
+    /** Lets a target below the reversed total give credits back. */
+    restore?: boolean;
   }): Promise<boolean>;
+  /** A charge's amounts, for a dispute that only carries its id. */
+  chargeAmounts(
+    chargeId: string,
+  ): Promise<Pick<Stripe.Charge, "amount" | "amount_refunded">>;
   syncUserKey(userId: string): Promise<unknown>;
   /** The Checkout Session that created a payment intent, if any. */
   sessionForPaymentIntent(
@@ -112,6 +119,13 @@ export async function handleStripeWebhook(
       return { status: 200, result: "payment failed" };
     case "charge.refunded":
       return refund(event.data.object, deps);
+    case "charge.dispute.funds_withdrawn":
+    case "charge.dispute.funds_reinstated":
+      return dispute(
+        event.data.object,
+        event.type === "charge.dispute.funds_reinstated",
+        deps,
+      );
     case "payment_method.attached":
     case "payment_method.detached": {
       const method = event.data.object;
@@ -226,6 +240,59 @@ async function refund(
   });
   if (reversed) await keepKeyInStep(userId, deps);
   return { status: 200, result: reversed ? "reversed" : "duplicate" };
+}
+
+/**
+ * A chargeback takes the whole pack back when the funds leave the balance.
+ * If the dispute is won and the funds come back, the order returns to what
+ * its refunds alone reversed.
+ */
+async function dispute(
+  dispute: Pick<
+    Stripe.Dispute,
+    "id" | "amount" | "currency" | "charge" | "payment_intent"
+  >,
+  reinstated: boolean,
+  deps: WebhookDeps,
+): Promise<WebhookOutcome> {
+  const paymentIntent = idOf(dispute.payment_intent);
+  const chargeId = idOf(dispute.charge);
+  if (!paymentIntent || !chargeId)
+    return { status: 200, result: "not a credit order" };
+  const session = await deps.sessionForPaymentIntent(paymentIntent);
+  const userId = session ? sessionUser(session) : null;
+  const credits = session ? packCredits(session.metadata) : null;
+  if (!session || !userId || !credits)
+    return { status: 200, result: "not a credit order" };
+  const packMc = credits * MC_PER_CREDIT;
+  let target = packMc;
+  if (reinstated) {
+    const charge = await deps.chargeAmounts(chargeId);
+    target = refundTargetMc(packMc, charge.amount_refunded, charge.amount);
+  }
+  const changed = await deps.reverseOrder({
+    userId,
+    orderId: session.id,
+    targetMc: target,
+    kind: "refund",
+    ref: disputeRef(dispute.id, reinstated),
+    restore: reinstated,
+    meta: {
+      orderId: session.id,
+      provider: "stripe",
+      dispute: dispute.id,
+      disputeOutcome: reinstated ? "reinstated" : "withdrawn",
+      charge: chargeId,
+      paymentIntent,
+      disputedAmount: dispute.amount,
+      currency: dispute.currency,
+    },
+  });
+  if (changed) await keepKeyInStep(userId, deps);
+  return {
+    status: 200,
+    result: changed ? (reinstated ? "reinstated" : "reversed") : "duplicate",
+  };
 }
 
 /** A failed key sync must not fail the webhook: the credits are already booked. */

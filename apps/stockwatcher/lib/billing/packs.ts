@@ -17,6 +17,8 @@ export const webhookEvents = [
   "checkout.session.async_payment_succeeded",
   "checkout.session.async_payment_failed",
   "charge.refunded",
+  "charge.dispute.funds_withdrawn",
+  "charge.dispute.funds_reinstated",
   "payment_method.attached",
   "payment_method.detached",
   "customer.updated",

@@ -366,7 +366,7 @@ type LedgerLike = {
 
 export type Purchase = {
   id: string;
-  kind: "purchase" | "refund";
+  kind: "purchase" | "refund" | "chargeback" | "chargeback reversed";
   credits: number;
   createdAt: string;
   product: string | null;
@@ -442,13 +442,21 @@ export function purchaseHistory(
             : "other";
       const invoiceId = text(entry.meta.invoice);
       const intent = text(entry.meta.paymentIntent);
+      const dispute = text(entry.meta.dispute);
       return {
         id: entry.id,
-        kind: entry.kind,
+        kind: dispute
+          ? entry.meta.disputeOutcome === "reinstated"
+            ? ("chargeback reversed" as const)
+            : ("chargeback" as const)
+          : entry.kind,
         credits: entry.credits,
         createdAt: entry.createdAt,
         product: text(entry.meta.product),
-        amount: num(entry.meta.amount) ?? refunded.get(entry.id) ?? null,
+        amount:
+          num(entry.meta.amount) ??
+          refunded.get(entry.id) ??
+          num(entry.meta.disputedAmount),
         currency: text(entry.meta.currency),
         provider,
         invoice: invoiceId ? (invoices.get(invoiceId) ?? null) : null,

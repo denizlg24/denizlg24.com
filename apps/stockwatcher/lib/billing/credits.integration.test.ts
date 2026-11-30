@@ -34,7 +34,13 @@ describe.skipIf(!url)("credits ledger", () => {
     syncUserKey: async () => undefined,
     sessionForPaymentIntent: async (intent) => sessions.get(intent) ?? null,
     invalidateCustomer: async () => undefined,
+    chargeAmounts: async (id) =>
+      charges.get(id) ?? { amount: 1000, amount_refunded: 0 },
   });
+  const charges = new Map<
+    string,
+    { amount: number; amount_refunded: number }
+  >();
 
   async function deliver(type: string, object: unknown, key = secret) {
     const body = JSON.stringify({
@@ -257,6 +263,29 @@ describe.skipIf(!url)("credits ledger", () => {
       ),
     );
     expect((await credits.balance(someone.id)).paid).toBe(600);
+  });
+
+  test("a chargeback takes the pack back and a won dispute returns it", async () => {
+    const someone = user();
+    const session = checkout(someone.id);
+    await deliver("checkout.session.completed", session);
+    await deliver("charge.refunded", refunded(session, 250));
+    expect((await credits.balance(someone.id)).paid).toBe(900);
+    charges.set(`ch_${session.id}`, { amount: 1000, amount_refunded: 250 });
+    const dispute = {
+      id: `dp_${session.id}`,
+      object: "dispute",
+      amount: 750,
+      currency: "eur",
+      charge: `ch_${session.id}`,
+      payment_intent: session.payment_intent,
+    };
+    await deliver("charge.dispute.funds_withdrawn", dispute);
+    await deliver("charge.dispute.funds_withdrawn", dispute);
+    expect((await credits.balance(someone.id)).paid).toBe(0);
+    await deliver("charge.dispute.funds_reinstated", dispute);
+    await deliver("charge.dispute.funds_reinstated", dispute);
+    expect((await credits.balance(someone.id)).paid).toBe(900);
   });
 
   test("a checkout a promotion code made free still grants the pack", async () => {

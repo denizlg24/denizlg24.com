@@ -665,9 +665,13 @@ function Purchases({
                 <tr key={purchase.id}>
                   <td>{dateFormat.format(new Date(purchase.createdAt))}</td>
                   <td>
-                    {purchase.kind === "refund"
-                      ? "Refund"
-                      : (purchase.product ?? "Credit pack")}
+                    {purchase.kind === "purchase"
+                      ? (purchase.product ?? "Credit pack")
+                      : purchase.kind === "refund"
+                        ? "Refund"
+                        : purchase.kind === "chargeback"
+                          ? "Chargeback"
+                          : "Chargeback reversed"}
                   </td>
                   <td
                     className={`num ${purchase.credits >= 0 ? "positive" : "negative"}`}
