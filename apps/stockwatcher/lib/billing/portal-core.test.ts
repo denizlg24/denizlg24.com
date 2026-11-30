@@ -407,4 +407,30 @@ describe("documents and purchase history", () => {
     expect(history[1].invoice).toBeNull();
     expect(history[1].receipt).toBeNull();
   });
+
+  test("each refund row shows its own share, not the running total", () => {
+    const refund = (id: string, refundedAmount: number, createdAt: string) => ({
+      id,
+      kind: "refund",
+      credits: -100,
+      createdAt,
+      meta: {
+        orderId: "cs_1",
+        provider: "stripe",
+        refundedAmount,
+        currency: "eur",
+      },
+    });
+    const history = purchaseHistory(
+      [
+        refund("r2", 700, "2026-11-30T12:00:00.000Z"),
+        refund("r1", 300, "2026-11-30T11:00:00.000Z"),
+      ],
+      [],
+    );
+    expect(history.map((item) => [item.id, item.amount])).toEqual([
+      ["r2", 400],
+      ["r1", 300],
+    ]);
+  });
 });

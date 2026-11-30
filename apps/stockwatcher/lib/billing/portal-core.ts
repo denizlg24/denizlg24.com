@@ -382,6 +382,32 @@ const num = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
 /**
+ * What each refund row returned. `refundedAmount` is the order's cumulative
+ * refund at the time, so a row's own share is its growth over the previous
+ * row of the same order.
+ */
+function refundShares(entries: readonly LedgerLike[]) {
+  const byOrder = new Map<string, { id: string; total: number }[]>();
+  for (const entry of entries) {
+    const order = text(entry.meta.orderId);
+    const total = num(entry.meta.refundedAmount);
+    if (entry.kind !== "refund" || !order || total === null) continue;
+    const rows = byOrder.get(order) ?? [];
+    rows.push({ id: entry.id, total });
+    byOrder.set(order, rows);
+  }
+  const shares = new Map<string, number>();
+  for (const rows of byOrder.values()) {
+    let previous = 0;
+    for (const row of rows.sort((a, b) => a.total - b.total)) {
+      shares.set(row.id, row.total - previous);
+      previous = row.total;
+    }
+  }
+  return shares;
+}
+
+/**
  * Purchases and refunds from the credits ledger, each joined to its Stripe
  * invoice (by id) and receipt (by payment intent). Older Polar purchases keep
  * their rows and show without documents.
@@ -400,6 +426,7 @@ export function purchaseHistory(
       .filter((doc) => doc.kind === "receipt" && doc.paymentIntent)
       .map((doc) => [doc.paymentIntent as string, doc]),
   );
+  const refunded = refundShares(entries);
   return entries
     .filter(
       (entry): entry is LedgerLike & { kind: "purchase" | "refund" } =>
@@ -421,7 +448,7 @@ export function purchaseHistory(
         credits: entry.credits,
         createdAt: entry.createdAt,
         product: text(entry.meta.product),
-        amount: num(entry.meta.amount) ?? num(entry.meta.refundedAmount),
+        amount: num(entry.meta.amount) ?? refunded.get(entry.id) ?? null,
         currency: text(entry.meta.currency),
         provider,
         invoice: invoiceId ? (invoices.get(invoiceId) ?? null) : null,
