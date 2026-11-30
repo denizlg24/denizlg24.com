@@ -2,8 +2,10 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type postgres from "postgres";
 import { type Identity, store } from "@/lib/db";
+import { MC_PER_CREDIT } from "./units";
 
-export const MC_PER_CREDIT = 1000;
+export { MC_PER_CREDIT };
+
 const MC_PER_USD = 100 * MC_PER_CREDIT;
 const HOLD_MINUTES = 10;
 

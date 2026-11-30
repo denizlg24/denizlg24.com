@@ -1,18 +1,13 @@
 import "server-only";
 import { creditConfig, credits } from "./billing/credits";
-import { creditPacks } from "./billing/polar";
+import { proposedPacks } from "./billing/packs";
+import { creditPacks } from "./billing/stripe";
 
 export type PricedPack = {
   credits: number;
   price: string;
   per100: string;
 };
-
-const proposed = [
-  { credits: 500, amount: 900, currency: "eur" },
-  { credits: 2000, amount: 2900, currency: "eur" },
-  { credits: 6000, amount: 6900, currency: "eur" },
-];
 
 const money = (minor: number, currency: string) =>
   new Intl.NumberFormat("en-IE", {
@@ -22,7 +17,7 @@ const money = (minor: number, currency: string) =>
     maximumFractionDigits: 2,
   }).format(minor / 100);
 
-/** Live Polar credit packs, or the proposed packs while Polar is not configured. */
+/** Live Stripe credit packs, or the proposed packs while Stripe is not configured. */
 export async function pricedPacks(): Promise<PricedPack[]> {
   let packs: { credits: number; amount: number; currency: string }[] = [];
   try {
@@ -34,7 +29,7 @@ export async function pricedPacks(): Promise<PricedPack[]> {
   } catch {
     packs = [];
   }
-  if (!packs.length) packs = proposed;
+  if (!packs.length) packs = [...proposedPacks];
   return packs.map((pack) => ({
     credits: pack.credits,
     price: money(pack.amount, pack.currency),

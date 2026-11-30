@@ -1,76 +1,184 @@
 "use client";
 
-import { useState } from "react";
+import {
+  EmbeddedCheckout,
+  EmbeddedCheckoutProvider,
+} from "@stripe/react-stripe-js";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { mutate } from "swr";
+import {
+  arrivalMessage,
+  awaitCredits,
+  errorText,
+  send,
+  stripeFor,
+} from "@/components/account/billing/client";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
-async function redirectFrom(path: string, body?: unknown) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = (await response.json().catch(() => ({}))) as {
-    url?: string;
-    error?: string;
-  };
-  if (!response.ok || !data.url)
-    throw new Error(data.error ?? "Something went wrong. Try again.");
-  window.location.assign(data.url);
+export type PackRow = {
+  id: string;
+  name: string;
+  credits: string;
+  price: string;
+  per100: string;
+};
+
+type Started = { client_secret: string; session_id: string };
+
+/** Waits for the purchased credits and refreshes the page's figures in place. */
+function useArrival() {
+  const router = useRouter();
+  const [notice, setNotice] = useState<string | null>(null);
+  const track = useCallback(
+    async (sessionId: string) => {
+      setNotice("Confirming your payment…");
+      const arrival = await awaitCredits(sessionId);
+      setNotice(arrivalMessage(arrival));
+      router.refresh();
+      void mutate("/api/billing/documents");
+      void mutate("/api/billing/cards");
+    },
+    [router],
+  );
+  return { notice, track };
 }
 
-function useRedirect() {
-  const [working, setWorking] = useState(false);
+/** Credit packs sold through Stripe's embedded Checkout in a dialog on this page. */
+export function BuyCredits({
+  packs,
+  publishableKey,
+  returnedSession,
+}: {
+  packs: PackRow[];
+  publishableKey: string;
+  returnedSession: string | null;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [pack, setPack] = useState<PackRow | null>(null);
+  const [checkout, setCheckout] = useState<Started | null>(null);
+  const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const run = async (path: string, body?: unknown) => {
-    setWorking(true);
+  const { notice, track } = useArrival();
+  const handled = useRef(false);
+
+  // A payment method that had to leave the page returns here with the session id.
+  useEffect(() => {
+    if (!returnedSession || handled.current) return;
+    handled.current = true;
+    router.replace(`${pathname}#credits`, { scroll: false });
+    void track(returnedSession);
+  }, [returnedSession, pathname, router, track]);
+
+  async function start(row: PackRow) {
+    setWorking(row.id);
     setError("");
     try {
-      await redirectFrom(path, body);
+      const started = await send<Started>("/api/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ priceId: row.id }),
+      });
+      setPack(row);
+      setCheckout(started);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      setWorking(false);
+      setError(errorText(reason));
+    } finally {
+      setWorking(null);
     }
+  }
+
+  const close = () => {
+    setPack(null);
+    setCheckout(null);
   };
-  return { working, error, run };
-}
 
-export function BuyButton({ productId }: { productId: string }) {
-  const { working, error, run } = useRedirect();
-  return (
-    <span className="billing-action">
-      <Button
-        size="xs"
-        disabled={working}
-        onClick={() => run("/api/billing/checkout", { productId })}
-      >
-        {working ? "Opening…" : "Buy"}
-      </Button>
-      {error ? (
-        <span className="billing-error" role="alert">
-          {error}
-        </span>
-      ) : null}
-    </span>
-  );
-}
+  const complete = () => {
+    const sessionId = checkout?.session_id;
+    close();
+    if (sessionId) void track(sessionId);
+  };
 
-export function PortalButton() {
-  const { working, error, run } = useRedirect();
   return (
-    <span className="billing-action">
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={working}
-        onClick={() => run("/api/billing/portal")}
-      >
-        {working ? "Opening…" : "Receipts and billing"}
-      </Button>
-      {error ? (
-        <span className="billing-error" role="alert">
-          {error}
-        </span>
+    <>
+      {notice ? (
+        <p className="account-notice" role="status">
+          {notice}
+        </p>
       ) : null}
-    </span>
+      {error ? (
+        <p className="billing-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="overflow-x-auto">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Pack</th>
+              <th className="num">Credits</th>
+              <th className="num">Price</th>
+              <th className="num">Per 100 credits</th>
+              <th aria-label="Buy" />
+            </tr>
+          </thead>
+          <tbody>
+            {packs.map((row) => (
+              <tr key={row.id}>
+                <td>{row.name}</td>
+                <td className="num">{row.credits}</td>
+                <td className="num">{row.price}</td>
+                <td className="num">{row.per100}</td>
+                <td className="num">
+                  <Button
+                    size="xs"
+                    disabled={working !== null}
+                    onClick={() => start(row)}
+                  >
+                    {working === row.id ? "Opening…" : "Buy"}
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Dialog
+        open={checkout !== null}
+        onOpenChange={(open) => !open && close()}
+      >
+        <DialogContent className="billing-checkout-dialog">
+          <DialogHeader>
+            <DialogTitle>{pack?.name ?? "Buy credits"}</DialogTitle>
+            <DialogDescription>
+              {pack
+                ? `${pack.credits} credits for ${pack.price}. Paid securely through Stripe; card details never reach Stockwatcher.`
+                : null}
+            </DialogDescription>
+          </DialogHeader>
+          {checkout ? (
+            <div className="billing-checkout">
+              <EmbeddedCheckoutProvider
+                key={checkout.session_id}
+                stripe={stripeFor(publishableKey)}
+                options={{
+                  clientSecret: checkout.client_secret,
+                  onComplete: complete,
+                }}
+              >
+                <EmbeddedCheckout />
+              </EmbeddedCheckoutProvider>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
