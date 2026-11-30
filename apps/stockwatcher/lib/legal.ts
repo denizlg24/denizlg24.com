@@ -3,5 +3,5 @@ export const legal = {
   contact: "geral@oceaninformatix.com",
   country: "Portugal",
   courts: "the courts of Portugal",
-  updated: "2026-11-27",
+  updated: "2026-11-30",
 } as const;

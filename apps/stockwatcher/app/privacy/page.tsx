@@ -80,8 +80,10 @@ export default function PrivacyPage() {
           answer them.
         </li>
         <li>
-          <strong>Polar</strong> (merchant of record) handles checkout, payment,
-          receipts and tax for credit packs.
+          <strong>Stripe</strong> processes payments for credit packs and keeps
+          your billing details, saved cards, invoices and receipts. Card numbers
+          go straight to Stripe and never reach Stockwatcher, which stores only
+          your Stripe customer id.
         </li>
         <li>
           <strong>Resend</strong> sends alert and account emails.

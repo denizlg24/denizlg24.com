@@ -55,11 +55,12 @@ export default function TermsPage() {
           exchanged for money, and are one-time purchases, not a subscription.
         </li>
         <li>
-          Packs are sold by Polar as merchant of record, under its terms.
-          Because credits are digital content available immediately, you agree
-          at checkout that the 14-day withdrawal right ends once you start using
-          them. Unused packs can be refunded on request within 14 days; a refund
-          removes the credits it paid for.
+          Packs are sold by {legal.operator}; Stripe processes the payment, and
+          card details are entered into Stripe's own fields, never ours. Because
+          credits are digital content available immediately, you agree at
+          checkout that the 14-day withdrawal right ends once you start using
+          them. Unused packs can be refunded on request within 14 days by
+          writing to us; a refund removes the credits it paid for.
         </li>
         <li>
           Prices may change; a change never affects credits already bought.

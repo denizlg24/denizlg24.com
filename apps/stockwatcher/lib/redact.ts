@@ -30,7 +30,12 @@ const rules: ReadonlyArray<
 > = [
   [/\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/g, "[secret]"],
   [
-    /\b(?:sk|pk|rk|polar_[a-z]+|re|xox[abp])[-_][A-Za-z0-9_-]{16,}\b/g,
+    /\b(?:sk|pk|rk|whsec|polar_[a-z]+|re|xox[abp])[-_][A-Za-z0-9_-]{16,}\b/g,
+    "[secret]",
+  ],
+  // Stripe client secrets for Checkout Sessions, SetupIntents and PaymentIntents.
+  [
+    /\b(?:cs|seti|pi)_(?:test_|live_)?[A-Za-z0-9]{10,}_secret_[A-Za-z0-9]{10,}\b/g,
     "[secret]",
   ],
   [
