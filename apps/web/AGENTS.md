@@ -471,9 +471,20 @@ Things worth knowing before touching this:
   aside is not a bank transaction, so nothing can infer it. Spend in the fund's
   categories draws it back down, which is what makes buying the thing you saved
   for show up correctly.
-- **Totals are stated per calendar month, envelopes on their own cadence.**
+- **A budget month is the pay cycle, not the calendar month.** It resets the
+  day the salary lands and runs to the day before the next one
+  (`salaryPaydays` + `payCycleBounds` in `envelope-math.ts`, loaded into
+  `BudgetLedger.paydays`). The salary is every active income rule with a
+  `payout`; a payday is a bank row one of its projections linked or that
+  carries its fingerprint, so a salary the reconciler refused (October 2026
+  landed two days early and 30% over the estimate) still resets the cycle.
+  Future paydays are the rule's `expected` projections, then monthly
+  repeats. Monthly envelopes, the totals, unbudgeted spend and the
+  cycle-keyed alerts all use it; `periodStartDay` now only drives quarterly
+  and yearly grids, and monthly ones only while no salary rule exists.
+- **Totals are stated per budget month, envelopes on their own cadence.**
   Adding a weekly limit to a yearly one is meaningless, so `plannedMinor` is
-  the monthly equivalent of every limit plus this month's required sinking
+  the monthly equivalent of every limit plus this cycle's required sinking
   contributions — which is what makes it comparable to `incomeMinor`.
 - **Alerts are derived and idempotent.** Each carries a `key` stable for
   (kind, envelope, period); re-running updates instead of duplicating, and

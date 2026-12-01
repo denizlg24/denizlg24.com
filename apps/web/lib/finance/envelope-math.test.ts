@@ -4,10 +4,12 @@ import {
   annotateRecurringLedger,
   carryInMinor,
   computeEnvelopeStatus,
+  payCycleBounds,
   periodBounds,
   periodsBetween,
   prepaidCoverage,
   reversalPairIds,
+  salaryPaydays,
   unbudgetedSpend,
 } from "./envelope-math";
 
@@ -634,5 +636,172 @@ describe("prepaidCoverage", () => {
     expect(annotated.rows.find((row) => row.id === "lump")?.category).toBe(
       undefined,
     );
+  });
+});
+
+type BankLedgerEntry = Extract<FinanceLedgerEntry, { origin: "bank" }>;
+
+function salaryRow(
+  id: string,
+  effectiveDate: string,
+  merchantFingerprint = "salary",
+): BankLedgerEntry {
+  return {
+    id,
+    origin: "bank",
+    state: "booked",
+    accountId: "account-1",
+    amountMinor: 1_200_000,
+    currency: "DKK",
+    effectiveDate,
+    descriptor: "LØNOVERFØRSEL",
+    normalizedDescriptor: "l noverf rsel",
+    merchantFingerprint,
+    identityKind: "provider",
+    providerTxnId: id,
+    syntheticKey: id,
+    bookingDate: effectiveDate,
+    valueDate: effectiveDate,
+    firstSeenAt: timestamp,
+    lastSeenAt: timestamp,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+function salaryProjection(
+  id: string,
+  effectiveDate: string,
+  state: ProjectedLedgerEntry["state"],
+  linkedLedgerId?: string,
+): ProjectedLedgerEntry {
+  return {
+    ...projected(id, 1_000_000, effectiveDate),
+    state,
+    recurringRuleId: "salary-rule",
+    linkedLedgerId,
+  };
+}
+
+describe("salaryPaydays", () => {
+  const ruleIds = new Set(["salary-rule"]);
+  const fingerprints = new Set(["salary"]);
+
+  test("a salary the reconciler missed still starts a cycle", () => {
+    const rows: FinanceLedgerEntry[] = [
+      salaryRow("sep", "2026-09-25", "other"),
+      salaryProjection("p-sep", "2026-09-25", "linked", "sep"),
+      // Two days early and 30% over the estimate: the projection missed.
+      salaryRow("oct", "2026-10-23"),
+      salaryProjection("p-oct", "2026-10-25", "missed"),
+      salaryRow("nov", "2026-11-25"),
+      salaryProjection("p-nov", "2026-11-25", "linked", "nov"),
+      salaryProjection("p-dec", "2026-12-25", "expected"),
+    ];
+    expect(salaryPaydays({ rows, ruleIds, fingerprints })).toEqual([
+      "2026-09-25",
+      "2026-10-23",
+      "2026-11-25",
+      "2026-12-25",
+    ]);
+  });
+
+  test("an expected occurrence the salary already landed for is dropped", () => {
+    const rows: FinanceLedgerEntry[] = [
+      salaryRow("dec", "2026-12-22"),
+      salaryProjection("p-dec", "2026-12-25", "expected"),
+      salaryProjection("p-jan", "2027-01-25", "expected"),
+    ];
+    expect(salaryPaydays({ rows, ruleIds, fingerprints })).toEqual([
+      "2026-12-22",
+      "2027-01-25",
+    ]);
+  });
+
+  test("other income is not a payday", () => {
+    const rows: FinanceLedgerEntry[] = [salaryRow("su", "2026-11-30", "su")];
+    expect(salaryPaydays({ rows, ruleIds, fingerprints })).toEqual([]);
+  });
+});
+
+describe("pay cycles", () => {
+  const paydays = ["2026-09-25", "2026-10-23", "2026-11-25", "2026-12-25"];
+
+  test("a cycle runs from a payday to the day before the next", () => {
+    expect(payCycleBounds(paydays, "2026-11-01")).toEqual({
+      start: "2026-10-23",
+      end: "2026-11-24",
+    });
+    expect(payCycleBounds(paydays, "2026-11-25")).toEqual({
+      start: "2026-11-25",
+      end: "2026-12-24",
+    });
+  });
+
+  test("outside the known paydays cycles repeat monthly", () => {
+    expect(payCycleBounds(paydays, "2026-08-01")).toEqual({
+      start: "2026-07-25",
+      end: "2026-08-24",
+    });
+    expect(payCycleBounds(paydays, "2027-02-10")).toEqual({
+      start: "2027-01-25",
+      end: "2027-02-24",
+    });
+  });
+
+  test("a monthly envelope resets on payday, other cadences do not", () => {
+    const grid = { startDay: 1, anchorDate: "2026-09-01", paydays };
+    expect(
+      periodBounds({ ...grid, period: "monthly", date: "2026-11-30" }),
+    ).toEqual({ start: "2026-11-25", end: "2026-12-24" });
+    expect(
+      periodBounds({ ...grid, period: "quarterly", date: "2026-11-30" }),
+    ).toEqual({ start: "2026-09-01", end: "2026-11-30" });
+  });
+
+  test("spend before payday belongs to the previous cycle", () => {
+    const status = computeEnvelopeStatus({
+      envelope: envelope({ startDate: "2026-09-25" }),
+      ledger: [
+        manual("before", -10_000, "2026-11-24", "Groceries"),
+        manual("after", -4_000, "2026-11-26", "Groceries"),
+      ],
+      asOfDate: "2026-11-30",
+      paydays,
+    });
+    expect(status.periodStart).toBe("2026-11-25");
+    expect(status.spentMinor).toBe(4_000);
+  });
+
+  test("rollover walks back over pay cycles", () => {
+    expect(
+      carryInMinor({
+        envelope: {
+          period: "monthly",
+          periodStartDay: 1,
+          startDate: "2026-10-23",
+          limitMinor: 10_000,
+          categories: ["Groceries"],
+          includeUncategorized: false,
+          rollover: "surplus",
+        },
+        ledger: [manual("a", -6_000, "2026-11-20", "Groceries")],
+        bounds: { start: "2026-11-25", end: "2026-12-24" },
+        paydays,
+      }),
+    ).toBe(4_000);
+  });
+
+  test("periods left to a target count paydays", () => {
+    expect(
+      periodsBetween({
+        period: "monthly",
+        startDay: 1,
+        anchorDate: "2026-09-25",
+        paydays,
+        from: "2026-11-30",
+        to: "2027-03-01",
+      }),
+    ).toBe(3);
   });
 });

@@ -539,7 +539,7 @@ export function FinanceBudgetPage({
           <Stat
             label="Planned"
             value={money(totals.plannedMinor, totals.currency)}
-            hint="per month"
+            hint={`${shortDay(totals.periodStart)} – ${shortDay(totals.periodEnd)}`}
           />
           <Stat
             label="Spent"
@@ -563,7 +563,7 @@ export function FinanceBudgetPage({
                 ? "critical"
                 : "default"
             }
-            hint="month end"
+            hint={`by ${shortDay(totals.periodEnd)}`}
           />
           <Stat
             label="Unbudgeted"

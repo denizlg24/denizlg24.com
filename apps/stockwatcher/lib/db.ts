@@ -135,6 +135,10 @@ function sqlite() {
       user_id TEXT PRIMARY KEY, mime TEXT NOT NULL, image BLOB NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS stripe_customers (
+      user_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
+    );
   `);
   try {
     db.exec(
@@ -325,6 +329,10 @@ function pg(url: string) {
       await sql`CREATE TABLE IF NOT EXISTS stockwatcher_profile_pictures (
         user_id TEXT PRIMARY KEY, mime TEXT NOT NULL, image BYTEA NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL
+      )`;
+      await sql`CREATE TABLE IF NOT EXISTS stockwatcher_stripe_customers (
+        user_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL UNIQUE,
+        created_at TIMESTAMPTZ NOT NULL
       )`;
     });
     return db;

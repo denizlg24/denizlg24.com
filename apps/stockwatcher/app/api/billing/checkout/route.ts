@@ -1,34 +1,31 @@
-import { z } from "zod";
-import { appOrigin, currentUser, json, sameOrigin } from "@/lib/auth";
-import { billingEnabled } from "@/lib/billing/credits";
-import { createCheckout, polarReady } from "@/lib/billing/polar";
-
-const bodySchema = z.object({ productId: z.uuid() });
+import { appOrigin, json } from "@/lib/auth";
+import { billingFailure, billingGuard, readJson } from "@/lib/billing/route";
+import { createCheckout } from "@/lib/billing/stripe";
+import { checkoutInput } from "@/lib/billing/stripe-core";
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) return json({ error: "Origin not allowed" }, 403);
-  const user = await currentUser();
-  if (!user) return json({ error: "Sign in to buy credits." }, 401);
-  if (user.demo)
-    return json({ error: "Preview sessions cannot buy credits." }, 403);
-  if (!billingEnabled() || !polarReady())
-    return json({ error: "Purchases are not open yet." }, 503);
-  const input = bodySchema.safeParse(await request.json().catch(() => null));
-  if (!input.success) return json({ error: "Choose a credit pack." }, 400);
+  const guard = await billingGuard(request, { write: true, limit: 10 });
+  if (!guard.ok) return guard.response;
+  const input = await readJson(request, checkoutInput);
+  if (!input) return json({ error: "Choose a credit pack." }, 400);
+  const { user } = guard;
   try {
-    const url = await createCheckout({
-      userId: user.id,
-      email: user.emailVerified ? user.email : null,
-      productId: input.data.productId,
+    const checkout = await createCheckout({
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.emailVerified ? user.email : null,
+      },
+      priceId: input.priceId,
       origin: appOrigin(request),
     });
-    return url
-      ? json({ url })
+    return checkout
+      ? json({
+          client_secret: checkout.clientSecret,
+          session_id: checkout.sessionId,
+        })
       : json({ error: "That credit pack is no longer offered." }, 404);
   } catch (error) {
-    console.warn("Polar checkout failed", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
-    return json({ error: "Checkout could not be started. Try again." }, 502);
+    return billingFailure(error, "checkout");
   }
 }

@@ -53,7 +53,7 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
 - Dev runs on port 3013 (`bun run dev:stockwatcher` at the root). The tenant
   client needs `http://localhost:3013/auth/callback` registered for local
   sign-in; preview mode works without it.
-- **Credits are a Postgres ledger, Polar only takes the money.** Polar never
+- **Credits are a Postgres ledger, Stripe only takes the money.** Stripe never
   blocks usage, so `lib/billing/credits.ts` is the hard limit: reserve a hold
   before any model call, settle at the gateway's reported cost
   (`providerMetadata.gateway.cost`, a decimal string per step) after. Every
@@ -76,6 +76,38 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   prompt: $0.134 written, $0.009 read). Brief and filing extraction are
   one-shot and stay uncached on purpose. Plan:
   `docs/internal/plans/035-stockwatcher-multi-user.md`.
+- **Billing is Stripe Managed Payments: Stripe is merchant of record.**
+  Polar refused the account (its terms bar market research) in November
+  2026; old `polar:` ledger rows stay valid and untouched. Checkout Sessions
+  carry `managed_payments: { enabled: true }`, so Link is the seller: Stripe
+  computes and remits tax, emails receipts and invoices, fights disputes,
+  answers payment support (and may refund within 60 days without asking), and
+  keeps the buyer's payment methods and billing address in their Link
+  account. That is why the session sends no `automatic_tax`,
+  `tax_id_collection`, `invoice_creation`, `customer_update`, payment-method
+  or statement-descriptor parameters: Stripe refuses them. Packs are active
+  one-time prices with `metadata.credits` on products with an eligible tax
+  code (`packTaxCode`, `txcd_10105001`) (`lib/billing/stripe.ts`, cached as
+  `stripe-packs:v1`, created by `scripts/stripe-setup.ts` from
+  `lib/billing/packs.ts`). Checkout is embedded (`ui_mode: "embedded_page"`,
+  `redirect_on_completion: "if_required"`) in a dialog; the webhook
+  (`lib/billing/webhook-core.ts`, dependencies injected for tests) grants
+  `stripe:session:<id>` only when the session is paid or a promotion code
+  made it free, and reverses refunds proportionally to `amount_refunded`
+  against the charge amount under `stripe:refund:<session>:<amount>`, so the
+  tax on a charge never skews the share. Disputes are Stripe's to
+  fight but the money still moves, so `charge.dispute.funds_withdrawn`
+  reverses the whole pack (`stripe:dispute:<id>:withdrawn`) and
+  `funds_reinstated` brings the order back to its refunded share. `/account`
+  shows only the ledger's purchases joined to the customer's invoices and
+  receipts (`lib/billing/portal-core.ts`); cards, billing details and tax IDs
+  belong to the buyer's Link account and are managed at link.com, which is
+  why the in-app card, details and tax-ID manager was removed. Every route goes through `billingGuard`
+  (`lib/billing/route.ts`: same origin for writes, no previews, `allow` rate
+  limit) and resolves the customer from `stockwatcher_stripe_customers`,
+  never from the request. A customer deleted in Stripe is forgotten
+  (`customer.deleted`, or the first checkout or history read that finds it
+  gone) and re-created on next need.
 - **Routines are scheduled chat turns.** `workspace.routines` holds a prompt
   and a daily/weekly/monthly local-hour schedule (`lib/routines.ts`, IANA
   zone, monthly days capped at 28). `lib/routine-runner.ts` runs them every
@@ -94,7 +126,7 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   scripts/routines-e2e.ts` runs one for a throwaway user against the real
   gateway (a few cents).
 - **Per-user gateway keys are a backstop, not the meter.** With
-  `VERCEL_API_TOKEN` and `AI_GATEWAY_TEAM_ID`, the Polar webhook creates a
+  `VERCEL_API_TOKEN` and `AI_GATEWAY_TEAM_ID`, the Stripe webhook creates a
   user's own AI Gateway key on their first purchase (name is a hash of the
   user id, team-attributed, sealed at rest) and re-fits its budget after every
   purchase or refund to all credits ever granted at cost plus $0.50, refresh
@@ -134,7 +166,7 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   `remember`/`cacheGet`/`cacheSet` and a fixed-window `allow` limiter shared
   by every container and the worker: relay responses (`relayGet`, keyed by
   URL for the call's `revalidate`), coverage, RELS results, the assistant's
-  bars and quotes, model rates, Polar packs, news-source cooldowns, and the
+  bars and quotes, model rates, Stripe packs, news-source cooldowns, and the
   MCP, enquiry and test-message rate limits. The pi-cloud Redis account may
   only touch `proj_stockwatcher:*`; `REDIS_KEY_PREFIX=proj_stockwatcher` is
   set on the target and ioredis prepends it, so never build a key with the

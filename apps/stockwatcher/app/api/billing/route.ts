@@ -5,7 +5,7 @@ import {
   ledger,
   usageByDay,
 } from "@/lib/billing/credits";
-import { creditPacks, polarReady } from "@/lib/billing/polar";
+import { creditPacks, stripeReady } from "@/lib/billing/stripe";
 
 export async function GET() {
   const user = await currentUser();
@@ -16,9 +16,9 @@ export async function GET() {
       balance(user.id),
       ledger(user.id, 100),
       usageByDay(user.id, 30),
-      polarReady()
+      stripeReady()
         ? creditPacks().catch((error: unknown) => {
-            console.warn("Polar products unavailable", {
+            console.warn("Stripe prices unavailable", {
               name: error instanceof Error ? error.name : "UnknownError",
             });
             return [];
@@ -27,7 +27,7 @@ export async function GET() {
     ]);
     return json({
       enabled: true,
-      purchasable: polarReady(),
+      purchasable: stripeReady(),
       balance: current,
       ledger: entries,
       days,

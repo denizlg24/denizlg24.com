@@ -2,7 +2,8 @@ import { ArrowUpRight } from "lucide-react";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { AccessTokens } from "@/components/account/access-tokens";
-import { BuyButton, PortalButton } from "@/components/account/billing-actions";
+import { BillingPortal } from "@/components/account/billing/portal";
+import { BuyCredits } from "@/components/account/billing-actions";
 import { ProfilePicture } from "@/components/account/profile-picture";
 import { appOrigin, authAccountUrl, authAppUrl, currentUser } from "@/lib/auth";
 import {
@@ -12,7 +13,8 @@ import {
   ledger,
   usageByDay,
 } from "@/lib/billing/credits";
-import { creditPacks, polarReady } from "@/lib/billing/polar";
+import { creditPacks, publishableKey, stripeReady } from "@/lib/billing/stripe";
+import { legal } from "@/lib/legal";
 import { listTokens } from "@/lib/mcp/tokens";
 import { listThreads } from "@/lib/memory";
 import { pictureUrl } from "@/lib/profile-picture";
@@ -79,7 +81,7 @@ function AuthLink({ href, children }: { href: string; children: ReactNode }) {
 type Credits = Awaited<ReturnType<typeof loadCredits>>;
 
 async function loadCredits(userId: string) {
-  const purchasable = polarReady();
+  const purchasable = stripeReady();
   const [current, entries, days, threads, packs] = await Promise.all([
     balance(userId),
     ledger(userId, 100),
@@ -89,6 +91,7 @@ async function loadCredits(userId: string) {
   ]);
   return {
     purchasable,
+    publishableKey: publishableKey() ?? "",
     current,
     entries,
     days,
@@ -100,13 +103,15 @@ async function loadCredits(userId: string) {
 
 function CreditSections({
   purchasable,
+  publishableKey,
+  returnedSession,
   current,
   entries,
   days,
   packs,
   titles,
   spent30,
-}: Credits) {
+}: Credits & { returnedSession: string | null }) {
   return (
     <>
       <section className="section" id="credits" aria-labelledby="credits-title">
@@ -167,13 +172,10 @@ function CreditSections({
         <header className="section-head">
           <div>
             <h2 id="buy">Buy credits</h2>
-            <p>One-time packs. Checkout and receipts by Polar.</p>
+            <p>
+              One-time packs, paid through Stripe without leaving this page.
+            </p>
           </div>
-          {purchasable ? (
-            <div className="row-actions">
-              <PortalButton />
-            </div>
-          ) : null}
         </header>
         {!purchasable ? (
           <p className="empty">
@@ -181,45 +183,48 @@ function CreditSections({
             credits still work.
           </p>
         ) : packs.length ? (
-          <div className="overflow-x-auto">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Pack</th>
-                  <th className="num">Credits</th>
-                  <th className="num">Price</th>
-                  <th className="num">Per 100 credits</th>
-                  <th aria-label="Buy" />
-                </tr>
-              </thead>
-              <tbody>
-                {packs.map((pack) => (
-                  <tr key={pack.id}>
-                    <td>{pack.name}</td>
-                    <td className="num">{creditFormat.format(pack.credits)}</td>
-                    <td className="num">
-                      {money(pack.priceAmount, pack.currency)}
-                    </td>
-                    <td className="num">
-                      {money(
-                        Math.round((pack.priceAmount * 100) / pack.credits),
-                        pack.currency,
-                      )}
-                    </td>
-                    <td className="num">
-                      <BuyButton productId={pack.id} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <BuyCredits
+            publishableKey={publishableKey}
+            returnedSession={returnedSession}
+            packs={packs.map((pack) => ({
+              id: pack.id,
+              name: pack.name,
+              credits: creditFormat.format(pack.credits),
+              price: money(pack.priceAmount, pack.currency),
+              per100: money(
+                Math.round((pack.priceAmount * 100) / pack.credits),
+                pack.currency,
+              ),
+            }))}
+          />
         ) : (
           <p className="empty">
             <strong>No packs are on sale right now.</strong> Try again later.
           </p>
         )}
       </section>
+
+      {purchasable ? (
+        <section
+          className="section"
+          id="billing"
+          aria-labelledby="billing-title"
+        >
+          <header className="section-head">
+            <div>
+              <h2 id="billing-title">Billing</h2>
+              <p>
+                Purchases, receipts and invoices. Card numbers are entered into
+                Stripe's own fields and never reach Stockwatcher.
+              </p>
+            </div>
+          </header>
+          <BillingPortal
+            available={current.available}
+            contact={legal.contact}
+          />
+        </section>
+      ) : null}
 
       <section className="section" aria-labelledby="usage">
         <header className="section-head">
@@ -313,6 +318,7 @@ export default async function AccountPage({
     { id: "profile", label: "Profile" },
     ...(user.demo ? [] : [{ id: "security", label: "Security" }]),
     { id: "credits", label: "Plan & credits" },
+    ...(credits?.purchasable ? [{ id: "billing", label: "Billing" }] : []),
     ...(tokensAvailable ? [{ id: "mcp", label: "MCP access" }] : []),
   ];
 
@@ -328,13 +334,6 @@ export default async function AccountPage({
           </a>
         ))}
       </nav>
-
-      {checkout ? (
-        <p className="account-notice" role="status">
-          Payment received. Credits appear here as soon as Polar confirms the
-          order, usually within a minute. Refresh to see them.
-        </p>
-      ) : null}
 
       <section className="section" id="profile" aria-labelledby="profile-title">
         <header className="section-head">
@@ -444,7 +443,14 @@ export default async function AccountPage({
       )}
 
       {credits ? (
-        <CreditSections {...credits} />
+        <CreditSections
+          {...credits}
+          returnedSession={
+            typeof checkout === "string" && checkout.startsWith("cs_")
+              ? checkout
+              : null
+          }
+        />
       ) : (
         <section
           className="section"

@@ -138,3 +138,22 @@
   height: 100%;
   object-fit: cover;
 }
+
+/* Billing: embedded Checkout dialog and the in-app portal. */
+.billing-checkout-dialog {
+  width: min(100vw - 2rem, 34rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+.billing-checkout {
+  min-height: 24rem;
+}
+.billing-portal {
+  display: grid;
+  gap: var(--stack);
+}
+.billing-block {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
