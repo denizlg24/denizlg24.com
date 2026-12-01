@@ -83,9 +83,11 @@ export default function PrivacyPage() {
           <strong>Stripe</strong> sells credit packs as merchant of record
           through Link: it collects your billing address to work out sales tax,
           keeps the cards you save with Link, and sends invoices and receipts.
-          Link's own privacy policy covers that data. Card numbers go straight
-          to Stripe and never reach Stockwatcher, which stores only your Stripe
-          customer id.
+          Link's own privacy policy covers that data. Cards you save under
+          Purchases, and the billing name, email, phone and address you enter
+          there, are kept by Stripe on your customer record. Card numbers go
+          straight to Stripe and never reach Stockwatcher, which stores only
+          your Stripe customer id.
         </li>
         <li>
           <strong>Resend</strong> sends alert and account emails.

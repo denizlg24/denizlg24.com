@@ -131,7 +131,7 @@ export default async function PricingPage() {
             <div className="tier-cta">
               {user ? (
                 <Button asChild size="lg" variant="outline">
-                  <Link href="/account">
+                  <Link href="/purchases#buy">
                     Buy credits <ArrowRight />
                   </Link>
                 </Button>

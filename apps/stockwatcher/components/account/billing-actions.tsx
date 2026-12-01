@@ -1,27 +1,12 @@
 "use client";
 
-import {
-  EmbeddedCheckout,
-  EmbeddedCheckoutProvider,
-} from "@stripe/react-stripe-js";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { mutate } from "swr";
-import {
-  arrivalMessage,
-  awaitCredits,
-  errorText,
-  send,
-  stripeFor,
-} from "@/components/account/billing/client";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { awaitCredits } from "@/components/account/billing/client";
+import { buttonVariants } from "@/components/ui/button";
+import { type ArrivalNotice, arrivalNotice } from "@/lib/billing/arrival";
 
 export type PackRow = {
   id: string;
@@ -31,90 +16,45 @@ export type PackRow = {
   per100: string;
 };
 
-type Started = { client_secret: string; session_id: string };
-
-/** Waits for the purchased credits and refreshes the page's figures in place. */
-function useArrival() {
-  const router = useRouter();
-  const [notice, setNotice] = useState<string | null>(null);
-  const track = useCallback(
-    async (sessionId: string) => {
-      setNotice("Confirming your payment…");
-      const arrival = await awaitCredits(sessionId);
-      setNotice(arrivalMessage(arrival));
-      router.refresh();
-      void mutate("/api/billing/documents");
-    },
-    [router],
-  );
-  return { notice, track };
-}
-
-/** Credit packs sold through Stripe's embedded Checkout in a dialog on this page. */
+/**
+ * The packs on sale, each opening its own checkout page. A checkout that
+ * completes, in the page or after a redirect, returns here with its session
+ * id, and this waits for the webhook's credits before saying anything.
+ */
 export function BuyCredits({
   packs,
-  publishableKey,
   returnedSession,
 }: {
   packs: PackRow[];
-  publishableKey: string;
   returnedSession: string | null;
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [pack, setPack] = useState<PackRow | null>(null);
-  const [checkout, setCheckout] = useState<Started | null>(null);
-  const [working, setWorking] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const { notice, track } = useArrival();
+  const [notice, setNotice] = useState<ArrivalNotice | null>(null);
   const handled = useRef(false);
 
-  // A payment method that had to leave the page returns here with the session id.
   useEffect(() => {
     if (!returnedSession || handled.current) return;
     handled.current = true;
-    router.replace(`${pathname}#credits`, { scroll: false });
-    void track(returnedSession);
-  }, [returnedSession, pathname, router, track]);
-
-  async function start(row: PackRow) {
-    setWorking(row.id);
-    setError("");
-    try {
-      const started = await send<Started>("/api/billing/checkout", {
-        method: "POST",
-        body: JSON.stringify({ priceId: row.id }),
-      });
-      setPack(row);
-      setCheckout(started);
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setWorking(null);
-    }
-  }
-
-  const close = () => {
-    setPack(null);
-    setCheckout(null);
-  };
-
-  const complete = () => {
-    const sessionId = checkout?.session_id;
-    close();
-    if (sessionId) void track(sessionId);
-  };
+    router.replace(`${pathname}#buy`, { scroll: false });
+    setNotice({ tone: "info", text: "Confirming your order…" });
+    void awaitCredits(returnedSession).then((arrival) => {
+      setNotice(arrivalNotice(arrival));
+      router.refresh();
+      void mutate("/api/billing/documents");
+    });
+  }, [returnedSession, pathname, router]);
 
   return (
     <>
       {notice ? (
-        <p className="account-notice" role="status">
-          {notice}
-        </p>
-      ) : null}
-      {error ? (
-        <p className="billing-error" role="alert">
-          {error}
+        <p
+          className={
+            notice.tone === "error" ? "billing-error" : "account-notice"
+          }
+          role={notice.tone === "error" ? "alert" : "status"}
+        >
+          {notice.text}
         </p>
       ) : null}
       <div className="overflow-x-auto">
@@ -136,48 +76,19 @@ export function BuyCredits({
                 <td className="num">{row.price}</td>
                 <td className="num">{row.per100}</td>
                 <td className="num">
-                  <Button
-                    size="xs"
-                    disabled={working !== null}
-                    onClick={() => start(row)}
+                  <Link
+                    href={`/purchases/checkout?pack=${encodeURIComponent(row.id)}`}
+                    prefetch={false}
+                    className={buttonVariants({ size: "xs" })}
                   >
-                    {working === row.id ? "Opening…" : "Buy"}
-                  </Button>
+                    Buy
+                  </Link>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <Dialog
-        open={checkout !== null}
-        onOpenChange={(open) => !open && close()}
-      >
-        <DialogContent className="billing-checkout-dialog">
-          <DialogHeader>
-            <DialogTitle>{pack?.name ?? "Buy credits"}</DialogTitle>
-            <DialogDescription>
-              {pack
-                ? `${pack.credits} credits for ${pack.price}, plus any sales tax or VAT for your country. Sold through Link, Stripe's checkout, which sends the receipt; card details never reach Stockwatcher.`
-                : null}
-            </DialogDescription>
-          </DialogHeader>
-          {checkout ? (
-            <div className="billing-checkout">
-              <EmbeddedCheckoutProvider
-                key={checkout.session_id}
-                stripe={stripeFor(publishableKey)}
-                options={{
-                  clientSecret: checkout.client_secret,
-                  onComplete: complete,
-                }}
-              >
-                <EmbeddedCheckout />
-              </EmbeddedCheckoutProvider>
-            </div>
-          ) : null}
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

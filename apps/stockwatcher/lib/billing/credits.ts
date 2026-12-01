@@ -297,7 +297,20 @@ export type LedgerEntry = {
   meta: Record<string, unknown>;
 };
 
-export async function ledger(userId: string, limit = 100) {
+/** True once a row with this ref is booked for this user (e.g. a session grant). */
+export async function hasEntry(userId: string, ref: string) {
+  const sql = await pg();
+  const [row] = await sql<{ found: number }[]>`
+    SELECT 1 AS found FROM stockwatcher_credit_ledger
+    WHERE user_id = ${userId} AND ref = ${ref} LIMIT 1`;
+  return Boolean(row);
+}
+
+export async function ledger(
+  userId: string,
+  limit = 100,
+  kinds?: readonly string[],
+) {
   const sql = await pg();
   const rows = await sql<
     {
@@ -312,6 +325,7 @@ export async function ledger(userId: string, limit = 100) {
   >`
     SELECT id, kind, amount_mc, thread_id, model, meta, created_at
     FROM stockwatcher_credit_ledger WHERE user_id = ${userId}
+      ${kinds ? sql`AND kind = ANY(${kinds as string[]})` : sql``}
     ORDER BY created_at DESC LIMIT ${limit}`;
   return rows.map(
     (row): LedgerEntry => ({

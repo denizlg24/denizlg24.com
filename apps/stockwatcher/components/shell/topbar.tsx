@@ -2,6 +2,7 @@
 
 import {
   Brain,
+  CreditCard,
   LogOut,
   Menu,
   ScanSearch,
@@ -108,6 +109,13 @@ export function Topbar({
                 <DropdownMenu.Item className="menu-item" asChild>
                   <a href="/account">
                     <UserRound /> Account
+                  </a>
+                </DropdownMenu.Item>
+              )}
+              {account.demo ? null : (
+                <DropdownMenu.Item className="menu-item" asChild>
+                  <a href="/purchases">
+                    <CreditCard /> Purchases
                   </a>
                 </DropdownMenu.Item>
               )}

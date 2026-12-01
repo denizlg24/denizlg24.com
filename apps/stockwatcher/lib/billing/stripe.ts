@@ -2,6 +2,7 @@ import "server-only";
 import Stripe from "stripe";
 import { z } from "zod";
 import { remember } from "../redis";
+import type { CheckoutState } from "./arrival";
 import { forgetCustomer, saveCustomerId, storedCustomerId } from "./customers";
 import {
   type CreditPack,
@@ -120,7 +121,7 @@ async function openCheckout(
     // Cards complete in the page (onComplete); only a method that must leave
     // the page comes back through return_url.
     redirect_on_completion: "if_required",
-    return_url: `${input.origin}/account?checkout={CHECKOUT_SESSION_ID}`,
+    return_url: `${input.origin}/purchases?checkout={CHECKOUT_SESSION_ID}`,
     allow_promotion_codes: true,
     // Stripe sells the pack as merchant of record (Link): it collects the
     // billing address, charges and remits tax, sends receipts and invoices,
@@ -134,11 +135,7 @@ async function openCheckout(
   return { clientSecret: session.client_secret, sessionId: session.id };
 }
 
-export type CheckoutState = {
-  status: "open" | "complete" | "expired";
-  paymentStatus: "paid" | "unpaid" | "no_payment_required";
-  credits: number | null;
-};
+export type { CheckoutState } from "./arrival";
 
 /** A checkout's state for its own user only; null for anyone else's session. */
 export async function checkoutState(

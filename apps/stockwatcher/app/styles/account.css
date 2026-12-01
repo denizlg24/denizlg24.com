@@ -1,4 +1,4 @@
-/* ── Account (/account) ──────────────────────────────────────── */
+/* ── Account (/account) and Purchases (/purchases) ─────────── */
 /* Credits, buy and MCP styles predate this file and stay in admin.css. */
 
 .account-index {
@@ -139,14 +139,87 @@
   object-fit: cover;
 }
 
-/* Billing: embedded Checkout dialog and the in-app portal. */
-.billing-checkout-dialog {
-  width: min(100vw - 2rem, 34rem);
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
+/* Billing: the checkout page and the in-app portal. */
+.checkout-page {
+  display: grid;
+  grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr);
+  gap: var(--stack);
+  align-items: start;
 }
-.billing-checkout {
-  min-height: 24rem;
+.checkout-summary {
+  position: sticky;
+  top: var(--sp-4);
+  display: grid;
+  gap: var(--sp-3);
+  padding-right: var(--stack);
+  border-right: 1px solid var(--border);
+}
+.checkout-summary .billing-subhead {
+  margin: 0;
+}
+.checkout-lines {
+  display: grid;
+  margin: 0;
+}
+.checkout-lines > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.checkout-lines dt {
+  color: var(--muted-foreground);
+}
+.checkout-lines dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.checkout-lines .checkout-total {
+  border-bottom: 0;
+  font-weight: 650;
+}
+.checkout-lines .checkout-total dt {
+  color: var(--foreground);
+}
+.checkout-notes {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+.checkout-back {
+  color: var(--secondary-foreground);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+}
+.checkout-pay {
+  min-width: 0;
+}
+.checkout-frame {
+  min-height: 36rem;
+}
+.checkout-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  padding: var(--sp-4) 0;
+}
+@media (max-width: 900px) {
+  .checkout-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .checkout-summary {
+    position: static;
+    padding-right: 0;
+    padding-bottom: var(--stack);
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
 .billing-portal {
   display: grid;
@@ -156,4 +229,76 @@
   display: grid;
   gap: var(--sp-2);
   min-width: 0;
+}
+.billing-subhead {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  font-weight: 650;
+}
+.billing-dialog {
+  width: min(100vw - 2rem, 32rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+.billing-refund {
+  display: grid;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+}
+.billing-refund p {
+  margin: 0;
+}
+.billing-cards {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.billing-cards > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-sm);
+}
+.billing-cards > li:last-child {
+  border-bottom: 0;
+}
+.billing-cards .row-actions-end {
+  margin-left: auto;
+}
+.billing-card-name {
+  font-variant-numeric: tabular-nums;
+}
+.billing-card-form,
+.billing-form {
+  display: grid;
+  gap: var(--sp-3);
+  max-width: 34rem;
+}
+.billing-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.billing-form > label {
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--muted-foreground);
+}
+.billing-form > :is(.billing-error, .row-actions) {
+  grid-column: 1 / -1;
+}
+.billing-address-line {
+  display: block;
+}
+.admin-masthead nav a[aria-current="page"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 640px) {
+  .billing-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

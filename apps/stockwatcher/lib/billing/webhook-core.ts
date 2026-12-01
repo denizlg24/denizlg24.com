@@ -5,6 +5,7 @@
  */
 import type Stripe from "stripe";
 import {
+  customerOf,
   disputeRef,
   packCredits,
   refundRef,
@@ -58,6 +59,8 @@ export type WebhookDeps = {
   ): Promise<CheckoutSessionLike | null>;
   /** Drops the user mapping of a customer deleted in Stripe. */
   forgetCustomer(customerId: string): Promise<void>;
+  /** Drops the cached cards and billing details of a customer. */
+  invalidateCustomer(customerId: string): Promise<void>;
 };
 
 export type WebhookOutcome =
@@ -127,7 +130,25 @@ export async function handleStripeWebhook(
       );
     case "customer.deleted":
       await deps.forgetCustomer(event.data.object.id);
+      await deps.invalidateCustomer(event.data.object.id);
       return { status: 200, result: "forgotten" };
+    // Cards and details changed outside this app (Checkout saving a card,
+    // the Dashboard, Link): drop the cached portal so the next read is fresh.
+    case "customer.updated":
+      await deps.invalidateCustomer(event.data.object.id);
+      return { status: 200, result: "invalidated" };
+    case "payment_method.attached":
+    case "payment_method.detached": {
+      const previous = event.data.previous_attributes as
+        | { customer?: string | null }
+        | undefined;
+      const customer =
+        customerOf(event.data.object.customer) ??
+        customerOf(previous?.customer ?? null);
+      if (!customer) return { status: 200, result: "ignored" };
+      await deps.invalidateCustomer(customer);
+      return { status: 200, result: "invalidated" };
+    }
     default:
       return { status: 200, result: "ignored" };
   }
@@ -193,6 +214,10 @@ async function refund(
   const credits = session ? packCredits(session.metadata) : null;
   if (!session || !userId || !credits)
     return { status: 200, result: "not a credit order" };
+  // A pack a promotion code made free was never charged: no refund of a
+  // charge can take its credits back.
+  if (session.amount_total === 0)
+    return { status: 200, result: "nothing to refund" };
   const target = refundTargetMc(
     credits * MC_PER_CREDIT,
     charge.amount_refunded,
