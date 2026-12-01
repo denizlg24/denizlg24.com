@@ -139,27 +139,87 @@
   object-fit: cover;
 }
 
-/* Billing: inline embedded Checkout and the in-app portal. */
-.billing-pack-chosen > td {
-  background: var(--muted);
-}
-.billing-checkout {
+/* Billing: the checkout page and the in-app portal. */
+.checkout-page {
   display: grid;
-  gap: var(--sp-2);
-  max-width: 34rem;
-  scroll-margin-block: var(--sp-4);
+  grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr);
+  gap: var(--stack);
+  align-items: start;
 }
-.billing-checkout-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-2);
+.checkout-summary {
+  position: sticky;
+  top: var(--sp-4);
+  display: grid;
+  gap: var(--sp-3);
+  padding-right: var(--stack);
+  border-right: 1px solid var(--border);
 }
-.billing-checkout-head .billing-subhead {
+.checkout-summary .billing-subhead {
   margin: 0;
 }
-.billing-checkout-frame {
-  min-height: 24rem;
+.checkout-lines {
+  display: grid;
+  margin: 0;
+}
+.checkout-lines > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.checkout-lines dt {
+  color: var(--muted-foreground);
+}
+.checkout-lines dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.checkout-lines .checkout-total {
+  border-bottom: 0;
+  font-weight: 650;
+}
+.checkout-lines .checkout-total dt {
+  color: var(--foreground);
+}
+.checkout-notes {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+.checkout-back {
+  color: var(--secondary-foreground);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+}
+.checkout-pay {
+  min-width: 0;
+}
+.checkout-frame {
+  min-height: 36rem;
+}
+.checkout-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  padding: var(--sp-4) 0;
+}
+@media (max-width: 900px) {
+  .checkout-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .checkout-summary {
+    position: static;
+    padding-right: 0;
+    padding-bottom: var(--stack);
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
 .billing-portal {
   display: grid;

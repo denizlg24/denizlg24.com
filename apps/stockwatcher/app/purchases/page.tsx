@@ -202,7 +202,7 @@ export default async function PurchasesPage({
 
       <section className="section" aria-labelledby="buy">
         <SectionHead id="buy" title="Buy credits">
-          One-time packs, paid through Stripe without leaving this page. A
+          One-time packs, paid through Stripe on a checkout page of their own. A
           promotion code is entered at checkout.
         </SectionHead>
         {!purchasable ? (
@@ -212,7 +212,6 @@ export default async function PurchasesPage({
           </p>
         ) : packs.length ? (
           <BuyCredits
-            publishableKey={publishableKey() ?? ""}
             returnedSession={returned.success ? returned.data.id : null}
             packs={packs.map((pack) => ({
               id: pack.id,
