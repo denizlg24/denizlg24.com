@@ -81,8 +81,6 @@ export async function ensureCustomer(user: {
   return saveCustomerId(user.id, customer.id);
 }
 
-const automaticTax = () => process.env.STRIPE_AUTOMATIC_TAX === "1";
-
 /** An embedded Checkout Session for one credit pack; null when it is not on sale. */
 export async function createCheckout(input: {
   user: { id: string; name: string; email: string | null };
@@ -124,28 +122,13 @@ async function openCheckout(
     redirect_on_completion: "if_required",
     return_url: `${input.origin}/account?checkout={CHECKOUT_SESSION_ID}`,
     allow_promotion_codes: true,
-    // Lists the cards saved in the portal (allow_redisplay "always") and
-    // offers to save a new one; removing cards stays in the portal.
-    saved_payment_method_options: {
-      allow_redisplay_filters: ["always"],
-      payment_method_save: "enabled",
-    },
-    invoice_creation: {
-      enabled: true,
-      invoice_data: {
-        description: pack.name,
-        metadata: { user_id: input.user.id, credits: String(pack.credits) },
-      },
-    },
+    // Stripe sells the pack as merchant of record (Link): it collects the
+    // billing address, charges and remits tax, sends receipts and invoices,
+    // and keeps the buyer's saved payment methods. Tax, invoice, customer
+    // update and payment-method parameters are refused alongside it.
+    managed_payments: { enabled: true },
     payment_intent_data: { metadata },
     metadata,
-    ...(automaticTax()
-      ? {
-          automatic_tax: { enabled: true },
-          customer_update: { address: "auto", name: "auto" },
-          tax_id_collection: { enabled: true },
-        }
-      : {}),
   });
   if (!session.client_secret) throw new Error("Checkout has no client secret.");
   return { clientSecret: session.client_secret, sessionId: session.id };

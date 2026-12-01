@@ -1,6 +1,6 @@
 "use client";
 
-import { type Appearance, loadStripe, type Stripe } from "@stripe/stripe-js";
+import { loadStripe, type Stripe } from "@stripe/stripe-js";
 
 const loaders = new Map<string, Promise<Stripe | null>>();
 
@@ -13,19 +13,6 @@ export function stripeFor(publishableKey: string) {
   }
   return loader;
 }
-
-export const appearance: Appearance = {
-  theme: "stripe",
-  variables: {
-    colorPrimary: "#174e3a",
-    colorDanger: "#b0342f",
-    colorText: "#121814",
-    colorBackground: "#fbfbf7",
-    borderRadius: "3px",
-    fontFamily: '"Inter Variable", Inter, system-ui, sans-serif',
-    fontSizeBase: "14px",
-  },
-};
 
 /** JSON request to a billing route; throws the route's own error message. */
 export async function send<T>(path: string, init?: RequestInit): Promise<T> {

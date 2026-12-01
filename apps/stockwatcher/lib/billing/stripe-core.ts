@@ -121,58 +121,6 @@ export const stripeId = (prefix: string) =>
 
 export const checkoutInput = z.object({ priceId: stripeId("price") });
 export const sessionInput = z.object({ id: stripeId("cs") });
-export const paymentMethodInput = z.object({ id: stripeId("pm") });
-export const taxIdInput = z.object({ id: stripeId("txi") });
-
-export const taxIdTypes = [
-  "eu_vat",
-  "gb_vat",
-  "ch_vat",
-  "no_vat",
-  "us_ein",
-  "ca_bn",
-  "au_abn",
-  "br_cnpj",
-  "br_cpf",
-  "in_gst",
-] as const;
-
-export const newTaxIdInput = z.object({
-  type: z.enum(taxIdTypes),
-  value: z
-    .string()
-    .trim()
-    .min(2)
-    .max(40)
-    .regex(/^[A-Za-z0-9 .\-/]+$/),
-});
-
-const line = (max: number) =>
-  z
-    .string()
-    .trim()
-    .max(max)
-    .transform((value) => value || null)
-    .nullable()
-    .optional();
-
-export const detailsInput = z.object({
-  name: z.string().trim().min(1).max(200),
-  email: z.email().max(254),
-  address: z.object({
-    line1: z.string().trim().min(1).max(200),
-    line2: line(200),
-    city: z.string().trim().min(1).max(100),
-    postal_code: line(20),
-    state: line(100),
-    country: z
-      .string()
-      .trim()
-      .regex(/^[A-Za-z]{2}$/)
-      .transform((value) => value.toUpperCase()),
-  }),
-});
-export type DetailsInput = z.infer<typeof detailsInput>;
 
 /** Ledger ref for a paid Checkout Session; one grant per session. */
 export const sessionRef = (sessionId: string) => `stripe:session:${sessionId}`;

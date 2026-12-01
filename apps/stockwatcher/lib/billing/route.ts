@@ -6,7 +6,7 @@ import { allow } from "@/lib/redis";
 import { billingEnabled } from "./credits";
 import { forgetCustomer, storedCustomerId } from "./customers";
 import { CustomerGone, PortalError } from "./portal-core";
-import { ensureCustomer, stripeReady } from "./stripe";
+import { stripeReady } from "./stripe";
 
 type Guarded =
   | { ok: true; user: Identity; customerId: string | null }
@@ -19,7 +19,7 @@ type Guarded =
  */
 export async function billingGuard(
   request: Request,
-  options: { write: boolean; createCustomer?: boolean; limit?: number },
+  options: { write: boolean; limit?: number },
 ): Promise<Guarded> {
   const fail = (error: string, status: number) => ({
     ok: false as const,
@@ -41,10 +41,7 @@ export async function billingGuard(
   )
     return fail("Too many requests. Try again in a minute.", 429);
   try {
-    const customerId = options.createCustomer
-      ? await ensureCustomer(user)
-      : await storedCustomerId(user.id);
-    return { ok: true, user, customerId };
+    return { ok: true, user, customerId: await storedCustomerId(user.id) };
   } catch (error) {
     return { ok: false, response: await billingFailure(error, "customer") };
   }
@@ -60,8 +57,8 @@ export async function readJson<S extends z.ZodType>(
 
 /**
  * Portal errors keep their own message; anything else is logged by name only.
- * A customer deleted in Stripe is forgotten, so the next purchase or card
- * creates a new one.
+ * A customer deleted in Stripe is forgotten, so the next purchase creates a
+ * new one.
  */
 export async function billingFailure(error: unknown, action: string) {
   if (error instanceof CustomerGone) {
@@ -75,6 +72,3 @@ export async function billingFailure(error: unknown, action: string) {
   });
   return json({ error: "Billing is unavailable right now. Try again." }, 502);
 }
-
-export const noCustomer = () =>
-  json({ error: "There is no billing profile on this account yet." }, 404);

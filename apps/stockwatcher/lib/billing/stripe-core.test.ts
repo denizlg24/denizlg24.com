@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   checkoutInput,
-  detailsInput,
-  newTaxIdInput,
   type PriceLike,
   packCredits,
   packsFromPrices,
-  paymentMethodInput,
   refundRef,
   refundTargetMc,
+  sessionInput,
   sessionRef,
 } from "./stripe-core";
 
@@ -149,36 +147,7 @@ describe("inputs", () => {
     expect(checkoutInput.safeParse({ priceId: "prod_1AbCdEf" }).success).toBe(
       false,
     );
-    expect(paymentMethodInput.safeParse({ id: "pm_1Abc/../x" }).success).toBe(
-      false,
-    );
-  });
-
-  test("billing details are trimmed and the country upper-cased", () => {
-    const parsed = detailsInput.parse({
-      name: " Ana ",
-      email: "ana@example.com",
-      address: { line1: "Rua A 1", city: "Lisboa", country: "pt", line2: "" },
-    });
-    expect(parsed.name).toBe("Ana");
-    expect(parsed.address.country).toBe("PT");
-    expect(parsed.address.line2).toBeNull();
-    expect(
-      detailsInput.safeParse({
-        name: "Ana",
-        email: "not-an-email",
-        address: { line1: "x", city: "y", country: "PT" },
-      }).success,
-    ).toBe(false);
-  });
-
-  test("tax ids accept known types only", () => {
-    expect(
-      newTaxIdInput.safeParse({ type: "eu_vat", value: "PT123456789" }).success,
-    ).toBe(true);
-    expect(
-      newTaxIdInput.safeParse({ type: "xx_vat", value: "PT123456789" }).success,
-    ).toBe(false);
+    expect(sessionInput.safeParse({ id: "cs_1Abc/../x" }).success).toBe(false);
   });
 
   test("ledger refs", () => {

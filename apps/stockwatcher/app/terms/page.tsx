@@ -55,12 +55,15 @@ export default function TermsPage() {
           exchanged for money, and are one-time purchases, not a subscription.
         </li>
         <li>
-          Packs are sold by {legal.operator}; Stripe processes the payment, and
-          card details are entered into Stripe's own fields, never ours. Because
-          credits are digital content available immediately, you agree at
-          checkout that the 14-day withdrawal right ends once you start using
-          them. Unused packs can be refunded on request within 14 days by
-          writing to us; a refund removes the credits it paid for.
+          Packs are sold through Link, Stripe's checkout, which is the merchant
+          of record: it is the seller on your receipt, charges and remits any
+          sales tax or VAT, and handles payment support. {legal.operator}{" "}
+          provides the service and the credits. Card details are entered into
+          Stripe's own fields, never ours. Because credits are digital content
+          available immediately, you agree at checkout that the 14-day
+          withdrawal right ends once you start using them. Unused packs can be
+          refunded on request within 14 days by writing to us or to Link
+          support; a refund removes the credits it paid for.
         </li>
         <li>
           Prices may change; a change never affects credits already bought.

@@ -214,14 +214,12 @@ function CreditSections({
             <div>
               <h2 id="billing-title">Billing</h2>
               <p>
-                Purchases, receipts, saved cards and invoice details. Card
-                numbers are entered into Stripe's own fields and never reach
-                Stockwatcher.
+                Purchases, receipts and invoices. Card numbers are entered into
+                Stripe's own fields and never reach Stockwatcher.
               </p>
             </div>
           </header>
           <BillingPortal
-            publishableKey={publishableKey}
             available={current.available}
             contact={legal.contact}
           />

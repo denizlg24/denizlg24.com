@@ -5,7 +5,6 @@
  */
 import type Stripe from "stripe";
 import {
-  customerOf,
   disputeRef,
   packCredits,
   refundRef,
@@ -57,8 +56,6 @@ export type WebhookDeps = {
   sessionForPaymentIntent(
     paymentIntentId: string,
   ): Promise<CheckoutSessionLike | null>;
-  /** Drops cached portal data for a customer. */
-  invalidateCustomer(customerId: string): Promise<void>;
   /** Drops the user mapping of a customer deleted in Stripe. */
   forgetCustomer(customerId: string): Promise<void>;
 };
@@ -128,36 +125,9 @@ export async function handleStripeWebhook(
         event.type === "charge.dispute.funds_reinstated",
         deps,
       );
-    case "payment_method.attached":
-    case "payment_method.detached": {
-      const method = event.data.object;
-      const customer =
-        customerOf(method.customer) ??
-        (event.type === "payment_method.detached"
-          ? customerOf(
-              (event.data.previous_attributes as { customer?: string } | null)
-                ?.customer,
-            )
-          : null);
-      if (customer) await deps.invalidateCustomer(customer);
-      return { status: 200, result: "invalidated" };
-    }
     case "customer.deleted":
       await deps.forgetCustomer(event.data.object.id);
-      await deps.invalidateCustomer(event.data.object.id);
       return { status: 200, result: "forgotten" };
-    case "customer.updated":
-    case "customer.tax_id.created":
-    case "customer.tax_id.deleted":
-    case "customer.tax_id.updated": {
-      const object = event.data.object as { id: string; customer?: unknown };
-      const customer =
-        event.type === "customer.updated"
-          ? object.id
-          : customerOf(object.customer as string | null);
-      if (customer) await deps.invalidateCustomer(customer);
-      return { status: 200, result: "invalidated" };
-    }
     default:
       return { status: 200, result: "ignored" };
   }

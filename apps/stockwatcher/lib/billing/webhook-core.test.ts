@@ -35,7 +35,6 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     string,
     { userId: string; kind: string; amountMc: number; orderId?: string }
   >();
-  const invalidated: string[] = [];
   const forgotten: string[] = [];
   const synced: string[] = [];
   let failSync = false;
@@ -70,9 +69,6 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
         null
       );
     },
-    async invalidateCustomer(customerId) {
-      invalidated.push(customerId);
-    },
     async forgetCustomer(customerId) {
       forgotten.push(customerId);
     },
@@ -93,7 +89,6 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     rows,
     charges,
     paid,
-    invalidated,
     forgotten,
     synced,
     failSyncs() {
@@ -357,37 +352,6 @@ describe("stripe webhook", () => {
     expect(ledger.paid("user-1")).toBe(0);
   });
 
-  test("card and customer changes drop the portal cache", async () => {
-    const ledger = fakeLedger();
-    await run(
-      ledger,
-      signed({
-        type: "payment_method.attached",
-        data: {
-          object: { id: "pm_1", object: "payment_method", customer: "cus_1" },
-        },
-      }),
-    );
-    await run(
-      ledger,
-      signed({
-        type: "payment_method.detached",
-        data: {
-          object: { id: "pm_1", object: "payment_method", customer: null },
-          previous_attributes: { customer: "cus_2" },
-        },
-      }),
-    );
-    await run(
-      ledger,
-      signed({
-        type: "customer.updated",
-        data: { object: { id: "cus_3", object: "customer" } },
-      }),
-    );
-    expect(ledger.invalidated).toEqual(["cus_1", "cus_2", "cus_3"]);
-  });
-
   test("a customer deleted in Stripe is forgotten", async () => {
     const ledger = fakeLedger();
     expect(
@@ -400,7 +364,6 @@ describe("stripe webhook", () => {
       ),
     ).toEqual({ status: 200, result: "forgotten" });
     expect(ledger.forgotten).toEqual(["cus_9"]);
-    expect(ledger.invalidated).toEqual(["cus_9"]);
   });
 
   test("other events are acknowledged and ignored", async () => {

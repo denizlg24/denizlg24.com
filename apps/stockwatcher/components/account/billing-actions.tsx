@@ -44,7 +44,6 @@ function useArrival() {
       setNotice(arrivalMessage(arrival));
       router.refresh();
       void mutate("/api/billing/documents");
-      void mutate("/api/billing/cards");
     },
     [router],
   );
@@ -159,7 +158,7 @@ export function BuyCredits({
             <DialogTitle>{pack?.name ?? "Buy credits"}</DialogTitle>
             <DialogDescription>
               {pack
-                ? `${pack.credits} credits for ${pack.price}. Paid securely through Stripe; card details never reach Stockwatcher.`
+                ? `${pack.credits} credits for ${pack.price}, plus any sales tax or VAT for your country. Sold through Link, Stripe's checkout, which sends the receipt; card details never reach Stockwatcher.`
                 : null}
             </DialogDescription>
           </DialogHeader>

@@ -8,6 +8,10 @@ export const proposedPacks = [
   { credits: 6000, amount: 6900, currency: "eur" },
 ] as const;
 
+/** Artificial Intelligence as a Service, cloud based, personal use: eligible
+ *  for Managed Payments, and what a pack buys (assistant usage). */
+export const packTaxCode = "txcd_10105001";
+
 export const packName = (credits: number) =>
   `Stockwatcher ${credits.toLocaleString("en-US")} credits`;
 
@@ -19,11 +23,5 @@ export const webhookEvents = [
   "charge.refunded",
   "charge.dispute.funds_withdrawn",
   "charge.dispute.funds_reinstated",
-  "payment_method.attached",
-  "payment_method.detached",
-  "customer.updated",
   "customer.deleted",
-  "customer.tax_id.created",
-  "customer.tax_id.updated",
-  "customer.tax_id.deleted",
 ] as const;

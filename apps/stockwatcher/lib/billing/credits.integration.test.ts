@@ -33,7 +33,6 @@ describe.skipIf(!url)("credits ledger", () => {
     reverseOrder: credits.reverseOrder,
     syncUserKey: async () => undefined,
     sessionForPaymentIntent: async (intent) => sessions.get(intent) ?? null,
-    invalidateCustomer: async () => undefined,
     forgetCustomer: async () => undefined,
     chargeAmounts: async (id) =>
       charges.get(id) ?? { amount: 1000, amount_refunded: 0 },

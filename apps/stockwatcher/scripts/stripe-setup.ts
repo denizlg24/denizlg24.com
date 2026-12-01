@@ -3,12 +3,18 @@
  * STRIPE_SECRET_KEY (a test key for test mode). Idempotent: a product is
  * found by `metadata.stockwatcher_pack`, and a price is added only when no
  * active one-time price with the same amount and currency exists. Existing
- * prices are never changed; archive one in Stripe to stop selling it.
+ * prices are never changed; archive one in Stripe to stop selling it. Every
+ * pack carries the Managed Payments tax code, set on existing ones too.
  *
  *   STRIPE_SECRET_KEY=sk_test_… APP_URL=https://… bun scripts/stripe-setup.ts
  */
 import Stripe from "stripe";
-import { packName, proposedPacks, webhookEvents } from "../lib/billing/packs";
+import {
+  packName,
+  packTaxCode,
+  proposedPacks,
+  webhookEvents,
+} from "../lib/billing/packs";
 
 const key = process.env.STRIPE_SECRET_KEY;
 if (!key) throw new Error("Set STRIPE_SECRET_KEY.");
@@ -30,17 +36,26 @@ for (const pack of proposedPacks) {
         name: packName(pack.credits),
         description,
         metadata: { credits: tag, stockwatcher_pack: tag },
+        tax_code: packTaxCode,
         default_price_data: {
           currency: pack.currency,
           unit_amount: pack.amount,
         },
       },
       {
-        idempotencyKey: `stockwatcher-pack:${tag}:${pack.amount}:${pack.currency}`,
+        idempotencyKey: `stockwatcher-pack:${tag}:${pack.amount}:${pack.currency}:${packTaxCode}`,
       },
     );
     console.log(`created ${product.name} (${product.id})`);
     continue;
+  }
+  const taxCode =
+    typeof existing.tax_code === "string"
+      ? existing.tax_code
+      : existing.tax_code?.id;
+  if (taxCode !== packTaxCode) {
+    await stripe.products.update(existing.id, { tax_code: packTaxCode });
+    console.log(`taxed   ${existing.name} (${existing.id}, ${packTaxCode})`);
   }
   const prices = await stripe.prices.list({
     product: existing.id,
@@ -67,6 +82,9 @@ for (const pack of proposedPacks) {
 
 const origin = process.env.APP_URL?.replace(/\/$/, "") ?? "<APP_URL>";
 console.log(`\nStripe ${mode} mode: ${proposedPacks.length} packs in place.`);
+console.log(
+  "Turn on Managed Payments under Settings → Managed Payments before selling.",
+);
 console.log(`\nAdd a webhook endpoint in Stripe (Developers → Webhooks):`);
 console.log(`  URL:    ${origin}/api/billing/webhook`);
 console.log(`  Events: ${webhookEvents.join(", ")}`);

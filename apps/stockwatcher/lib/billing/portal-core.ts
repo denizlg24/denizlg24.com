@@ -1,11 +1,12 @@
 /**
- * The in-app billing portal over the Stripe API. Every function takes the
- * signed-in user's stored customer id and checks that each object it is
- * handed belongs to it; ids from the browser are never trusted. The Stripe
+ * Purchase history over the Stripe API. Stripe sells each pack as merchant of
+ * record through Link, which keeps the buyer's payment methods and billing
+ * details, so all this reads is the customer's own invoices and receipts. It
+ * takes the signed-in user's stored customer id and drops anything that is
+ * not that customer's; ids from the browser are never trusted. The Stripe
  * client is injected so ownership is tested without the network.
  */
 import type Stripe from "stripe";
-import type { DetailsInput } from "./stripe-core";
 import { customerOf, ownedBy, stripeMissing } from "./stripe-core";
 
 export class PortalError extends Error {
@@ -17,8 +18,6 @@ export class PortalError extends Error {
   }
 }
 
-const notFound = () => new PortalError(404, "Not found.");
-
 /** The stored customer was deleted in Stripe; the mapping should be dropped. */
 export class CustomerGone extends PortalError {
   constructor(readonly customerId: string) {
@@ -28,273 +27,11 @@ export class CustomerGone extends PortalError {
 
 type List<T> = Promise<{ data: T[] }>;
 
-/** The slice of the Stripe SDK the portal uses. */
+/** The slice of the Stripe SDK the purchase history uses. */
 export type PortalStripe = {
-  customers: {
-    retrieve(
-      id: string,
-      params?: { expand?: string[] },
-    ): Promise<Stripe.Customer | Stripe.DeletedCustomer>;
-    update(
-      id: string,
-      params: Stripe.CustomerUpdateParams,
-    ): Promise<Stripe.Customer>;
-    createTaxId(
-      id: string,
-      params: Stripe.TaxIdCreateParams,
-    ): Promise<Stripe.TaxId>;
-    retrieveTaxId(id: string, taxId: string): Promise<Stripe.TaxId>;
-    deleteTaxId(id: string, taxId: string): Promise<unknown>;
-  };
-  paymentMethods: {
-    list(params: Stripe.PaymentMethodListParams): List<Stripe.PaymentMethod>;
-    retrieve(id: string): Promise<Stripe.PaymentMethod>;
-    update(
-      id: string,
-      params: Stripe.PaymentMethodUpdateParams,
-    ): Promise<Stripe.PaymentMethod>;
-    detach(id: string): Promise<Stripe.PaymentMethod>;
-  };
-  setupIntents: {
-    create(params: Stripe.SetupIntentCreateParams): Promise<Stripe.SetupIntent>;
-  };
   invoices: { list(params: Stripe.InvoiceListParams): List<Stripe.Invoice> };
   charges: { list(params: Stripe.ChargeListParams): List<Stripe.Charge> };
 };
-
-export type Card = {
-  id: string;
-  brand: string;
-  last4: string;
-  expMonth: number;
-  expYear: number;
-  isDefault: boolean;
-};
-
-export type BillingDetails = {
-  name: string | null;
-  email: string | null;
-  address: {
-    line1: string | null;
-    line2: string | null;
-    city: string | null;
-    postal_code: string | null;
-    state: string | null;
-    country: string | null;
-  } | null;
-  taxIds: { id: string; type: string; value: string; status: string | null }[];
-};
-
-export type PortalSummary = { cards: Card[]; details: BillingDetails };
-
-async function liveCustomer(s: PortalStripe, customerId: string) {
-  const customer = await s.customers
-    .retrieve(customerId, { expand: ["tax_ids"] })
-    .catch((error: unknown) => {
-      throw stripeMissing(error) ? new CustomerGone(customerId) : error;
-    });
-  if ("deleted" in customer && customer.deleted)
-    throw new CustomerGone(customerId);
-  return customer as Stripe.Customer;
-}
-
-const defaultMethod = (customer: Stripe.Customer) =>
-  customerOf(customer.invoice_settings?.default_payment_method ?? null);
-
-export async function listCards(
-  s: PortalStripe,
-  customerId: string,
-  customer?: Stripe.Customer,
-): Promise<Card[]> {
-  const [owner, methods] = await Promise.all([
-    customer ?? liveCustomer(s, customerId),
-    s.paymentMethods.list({ customer: customerId, type: "card", limit: 20 }),
-  ]);
-  const preferred = defaultMethod(owner);
-  return methods.data
-    .filter((method) => ownedBy(method.customer, customerId) && method.card)
-    .map((method) => ({
-      id: method.id,
-      brand: method.card?.brand ?? "card",
-      last4: method.card?.last4 ?? "····",
-      expMonth: method.card?.exp_month ?? 0,
-      expYear: method.card?.exp_year ?? 0,
-      isDefault: method.id === preferred,
-    }));
-}
-
-export function detailsOf(customer: Stripe.Customer): BillingDetails {
-  const address = customer.address;
-  return {
-    name: customer.name ?? null,
-    email: customer.email ?? null,
-    address: address
-      ? {
-          line1: address.line1 ?? null,
-          line2: address.line2 ?? null,
-          city: address.city ?? null,
-          postal_code: address.postal_code ?? null,
-          state: address.state ?? null,
-          country: address.country ?? null,
-        }
-      : null,
-    taxIds: (customer.tax_ids?.data ?? []).map((taxId) => ({
-      id: taxId.id,
-      type: taxId.type,
-      value: taxId.value,
-      status: taxId.verification?.status ?? null,
-    })),
-  };
-}
-
-export async function portalSummary(
-  s: PortalStripe,
-  customerId: string,
-): Promise<PortalSummary> {
-  const customer = await liveCustomer(s, customerId);
-  return {
-    cards: await listCards(s, customerId, customer),
-    details: detailsOf(customer),
-  };
-}
-
-/** A SetupIntent for adding a card in-page; the card never reaches our server. */
-export async function startCardSetup(s: PortalStripe, customerId: string) {
-  const intent = await s.setupIntents.create({
-    customer: customerId,
-    usage: "off_session",
-    allowed_payment_method_types: ["card"],
-  });
-  if (!intent.client_secret) throw new Error("Setup has no client secret.");
-  return intent.client_secret;
-}
-
-async function ownMethod(
-  s: PortalStripe,
-  customerId: string,
-  paymentMethodId: string,
-) {
-  const method = await s.paymentMethods
-    .retrieve(paymentMethodId)
-    .catch(() => null);
-  if (!method || !ownedBy(method.customer, customerId)) throw notFound();
-  return method;
-}
-
-/**
- * Finishes adding a card the browser confirmed: checks it is the user's own,
- * lets Checkout offer it (`allow_redisplay: "always"`), and makes it the
- * default when there is none yet.
- */
-export async function cardAdded(
-  s: PortalStripe,
-  customerId: string,
-  paymentMethodId: string,
-) {
-  const method = await ownMethod(s, customerId, paymentMethodId);
-  if (method.allow_redisplay !== "always")
-    await s.paymentMethods.update(paymentMethodId, {
-      allow_redisplay: "always",
-    });
-  const customer = await liveCustomer(s, customerId);
-  if (!defaultMethod(customer))
-    await s.customers.update(customerId, {
-      invoice_settings: { default_payment_method: paymentMethodId },
-    });
-}
-
-export async function setDefaultCard(
-  s: PortalStripe,
-  customerId: string,
-  paymentMethodId: string,
-) {
-  await ownMethod(s, customerId, paymentMethodId);
-  await s.customers.update(customerId, {
-    invoice_settings: { default_payment_method: paymentMethodId },
-  });
-}
-
-/**
- * Removes a card. The default card is only removed when the caller confirms
- * it, and another saved card, if any, becomes the default.
- */
-export async function removeCard(
-  s: PortalStripe,
-  customerId: string,
-  paymentMethodId: string,
-  confirmDefault: boolean,
-) {
-  await ownMethod(s, customerId, paymentMethodId);
-  const customer = await liveCustomer(s, customerId);
-  const wasDefault = defaultMethod(customer) === paymentMethodId;
-  if (wasDefault && !confirmDefault)
-    throw new PortalError(
-      409,
-      "This is your default card. Confirm to remove it.",
-    );
-  await s.paymentMethods.detach(paymentMethodId);
-  if (!wasDefault) return;
-  const next = (await listCards(s, customerId, customer)).find(
-    (card) => card.id !== paymentMethodId,
-  );
-  await s.customers.update(customerId, {
-    invoice_settings: { default_payment_method: next?.id ?? "" },
-  });
-}
-
-export async function updateDetails(
-  s: PortalStripe,
-  customerId: string,
-  input: DetailsInput,
-) {
-  await liveCustomer(s, customerId);
-  const customer = await s.customers.update(customerId, {
-    name: input.name,
-    email: input.email,
-    address: {
-      line1: input.address.line1,
-      line2: input.address.line2 ?? "",
-      city: input.address.city,
-      postal_code: input.address.postal_code ?? "",
-      state: input.address.state ?? "",
-      country: input.address.country,
-    },
-    expand: ["tax_ids"],
-  });
-  return detailsOf(customer);
-}
-
-export async function addTaxId(
-  s: PortalStripe,
-  customerId: string,
-  input: { type: Stripe.TaxIdCreateParams.Type; value: string },
-) {
-  await liveCustomer(s, customerId);
-  const taxId = await s.customers
-    .createTaxId(customerId, { type: input.type, value: input.value })
-    .catch(() => {
-      throw new PortalError(400, "That tax ID was not accepted.");
-    });
-  return {
-    id: taxId.id,
-    type: taxId.type,
-    value: taxId.value,
-    status: taxId.verification?.status ?? null,
-  };
-}
-
-export async function removeTaxId(
-  s: PortalStripe,
-  customerId: string,
-  taxId: string,
-) {
-  const found = await s.customers
-    .retrieveTaxId(customerId, taxId)
-    .catch(() => null);
-  if (!found || !ownedBy(found.customer as string | null, customerId))
-    throw notFound();
-  await s.customers.deleteTaxId(customerId, taxId);
-}
 
 export type BillingDocument = {
   id: string;
@@ -322,7 +59,11 @@ export async function listDocuments(
   const [invoices, charges] = await Promise.all([
     s.invoices.list({ customer: customerId, limit: 50 }),
     s.charges.list({ customer: customerId, limit: 50 }),
-  ]);
+  ]).catch((error: unknown) => {
+    throw stripeMissing(error, "customer")
+      ? new CustomerGone(customerId)
+      : error;
+  });
   const docs: BillingDocument[] = [];
   for (const invoice of invoices.data) {
     if (!invoice.id || !ownedBy(invoice.customer, customerId)) continue;

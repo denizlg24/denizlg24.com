@@ -2,7 +2,6 @@ import "server-only";
 import { syncUserKey } from "./ai-keys";
 import { adjustPaid, reverseOrder } from "./credits";
 import { forgetCustomer } from "./customers";
-import { invalidatePortal } from "./portal";
 import { stripe } from "./stripe";
 import { handleStripeWebhook, type WebhookDeps } from "./webhook-core";
 
@@ -17,7 +16,6 @@ const deps: WebhookDeps = {
     });
     return data[0] ?? null;
   },
-  invalidateCustomer: invalidatePortal,
   forgetCustomer,
   chargeAmounts: (chargeId) => stripe().charges.retrieve(chargeId),
 };
