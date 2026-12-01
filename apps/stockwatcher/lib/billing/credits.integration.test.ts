@@ -302,6 +302,55 @@ describe.skipIf(!url)("credits ledger", () => {
     expect((await credits.balance(someone.id)).paid).toBe(1200);
   });
 
+  test("a granted session is found by its ref for its own user only", async () => {
+    const someone = user();
+    const session = checkout(someone.id, {
+      payment_status: "no_payment_required",
+      amount_total: 0,
+    });
+    const ref = `stripe:session:${session.id}`;
+    expect(await credits.hasEntry(someone.id, ref)).toBe(false);
+    await deliver("checkout.session.completed", session);
+    expect(await credits.hasEntry(someone.id, ref)).toBe(true);
+    expect(await credits.hasEntry(user().id, ref)).toBe(false);
+  });
+
+  test("a ledger read by kind keeps purchases behind newer usage", async () => {
+    const someone = user();
+    const ref = `stripe:session:${randomUUID()}`;
+    await credits.adjustPaid({
+      userId: someone.id,
+      amountMc: 10_000,
+      kind: "purchase",
+      ref,
+      meta: {},
+    });
+    await credits.adjustPaid({
+      userId: someone.id,
+      amountMc: -2_000,
+      kind: "refund",
+      ref: `stripe:refund:${randomUUID()}:200`,
+      meta: {},
+    });
+    for (let run = 0; run < 3; run++) {
+      const hold = await credits.reserve(someone);
+      if (!hold.ok) throw new Error("should pass");
+      await credits.settle(someone, hold, {
+        ref: `run:${randomUUID()}`,
+        costUsd: 0.001,
+        source: "chat",
+      });
+    }
+    const newest = await credits.ledger(someone.id, 2);
+    expect(newest.map((entry) => entry.kind)).toEqual(["usage", "usage"]);
+    const bought = await credits.ledger(someone.id, 2, ["purchase", "refund"]);
+    expect(bought.map((entry) => entry.kind).sort()).toEqual([
+      "purchase",
+      "refund",
+    ]);
+    expect(await credits.ledger(someone.id, 10, ["adjust"])).toEqual([]);
+  });
+
   test("a forged webhook is refused and grants nothing", async () => {
     const someone = user();
     const forged = await deliver(
