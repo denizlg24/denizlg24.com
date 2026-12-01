@@ -611,7 +611,7 @@ export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
       "",
       `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
     );
-    void (async () => {
+    (async () => {
       const stripe = await stripeFor(publishableKey);
       const result = await stripe?.retrieveSetupIntent(secret);
       const intent = result?.setupIntent;
@@ -627,7 +627,7 @@ export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
             "The card was not saved.",
         );
       }
-    })();
+    })().catch((reason) => setProblem(errorText(reason)));
   }, [publishableKey]);
 
   return (
