@@ -23,5 +23,8 @@ export const webhookEvents = [
   "charge.refunded",
   "charge.dispute.funds_withdrawn",
   "charge.dispute.funds_reinstated",
+  "customer.updated",
   "customer.deleted",
+  "payment_method.attached",
+  "payment_method.detached",
 ] as const;

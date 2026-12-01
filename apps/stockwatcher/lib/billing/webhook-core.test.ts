@@ -36,6 +36,7 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     { userId: string; kind: string; amountMc: number; orderId?: string }
   >();
   const forgotten: string[] = [];
+  const invalidated: string[] = [];
   const synced: string[] = [];
   let failSync = false;
   const deps: WebhookDeps = {
@@ -72,6 +73,9 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     async forgetCustomer(customerId) {
       forgotten.push(customerId);
     },
+    async invalidateCustomer(customerId) {
+      invalidated.push(customerId);
+    },
     async chargeAmounts(chargeId) {
       return charges.get(chargeId) ?? { amount: 1000, amount_refunded: 0 };
     },
@@ -90,6 +94,7 @@ function fakeLedger(sessions: CheckoutSessionLike[] = []) {
     charges,
     paid,
     forgotten,
+    invalidated,
     synced,
     failSyncs() {
       failSync = true;
@@ -452,6 +457,54 @@ describe("stripe webhook", () => {
       ),
     ).toEqual({ status: 200, result: "forgotten" });
     expect(ledger.forgotten).toEqual(["cus_9"]);
+  });
+
+  test("card and customer changes drop the cached portal", async () => {
+    const ledger = fakeLedger();
+    const method = (customer: string | null) => ({
+      id: "pm_1",
+      object: "payment_method",
+      type: "card",
+      customer,
+    });
+    expect(
+      await run(
+        ledger,
+        signed({
+          type: "customer.updated",
+          data: { object: { id: "cus_1", object: "customer" } },
+        }),
+      ),
+    ).toEqual({ status: 200, result: "invalidated" });
+    await run(
+      ledger,
+      signed({
+        type: "payment_method.attached",
+        data: { object: method("cus_2") },
+      }),
+    );
+    // A detached card no longer names its customer; the previous one does.
+    await run(
+      ledger,
+      signed({
+        type: "payment_method.detached",
+        data: {
+          object: method(null),
+          previous_attributes: { customer: "cus_3" },
+        },
+      }),
+    );
+    expect(
+      await run(
+        ledger,
+        signed({
+          type: "payment_method.detached",
+          data: { object: method(null) },
+        }),
+      ),
+    ).toEqual({ status: 200, result: "ignored" });
+    expect(ledger.invalidated).toEqual(["cus_1", "cus_2", "cus_3"]);
+    expect(ledger.paid("user-1")).toBe(0);
   });
 
   test("other events are acknowledged and ignored", async () => {

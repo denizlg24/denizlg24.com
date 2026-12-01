@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect } from "react";
 import {
+  accountPages,
   assistantNav,
   preferenceViews,
   type View,
@@ -80,6 +81,23 @@ function AssistantLink({
   );
 }
 
+/** Account and Purchases are their own pages, so these are plain links. */
+function AccountLinks() {
+  return (
+    <nav aria-label="Account" className="sidebar-account">
+      <span className="sidebar-group" aria-hidden>
+        Account
+      </span>
+      {accountPages.map(({ href, label, icon: Icon }) => (
+        <a key={href} href={href} title={label}>
+          <Icon aria-hidden />
+          <span>{label}</span>
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 export function Sidebar({
   inert = false,
   view,
@@ -88,6 +106,7 @@ export function Sidebar({
   go,
   close,
   assistant,
+  accountLinks = false,
 }: {
   inert?: boolean;
   view: View;
@@ -96,6 +115,8 @@ export function Sidebar({
   go: (view: View) => void;
   close: () => void;
   assistant: { active: boolean; toggle: () => void };
+  /** Signed-in (non-preview) users get the Account group. */
+  accountLinks?: boolean;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -129,13 +150,16 @@ export function Sidebar({
         >
           <AssistantLink active={assistant.active} toggle={assistant.toggle} />
         </NavLinks>
-        <NavLinks
-          label="Preferences"
-          items={preferenceViews}
-          view={view}
-          badges={badges}
-          go={go}
-        />
+        <div className="sidebar-foot">
+          <NavLinks
+            label="Preferences"
+            items={preferenceViews}
+            view={view}
+            badges={badges}
+            go={go}
+          />
+          {accountLinks ? <AccountLinks /> : null}
+        </div>
       </aside>
     </>
   );

@@ -1,8 +1,43 @@
 "use client";
 
+import {
+  Elements,
+  PaymentElement,
+  useElements,
+  useStripe,
+} from "@stripe/react-stripe-js";
+import { ArrowUpRight, Download, FileText } from "lucide-react";
+import { type FormEvent, useState } from "react";
 import useSWR from "swr";
-import type { BillingDocument, Purchase } from "@/lib/billing/portal-core";
-import { dateFormat, errorText, fetcher, money } from "./client";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import type {
+  BillingDocument,
+  Purchase,
+  RefundState,
+} from "@/lib/billing/portal-core";
+import {
+  type BillingDetails,
+  type Card,
+  detailsInput,
+} from "@/lib/billing/stripe-core";
+import {
+  appearanceFor,
+  dateFormat,
+  errorText,
+  fetcher,
+  money,
+  send,
+  stripeFor,
+} from "./client";
 
 const creditFormat = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
@@ -16,67 +51,292 @@ function Problem({ text }: { text: string }) {
   ) : null;
 }
 
-// ── Purchases, invoices and receipts ───────────────────────────────
+const DOCUMENTS = "/api/billing/documents";
 
-/** Free packs have nothing to refund; paid ones show how far they were refunded. */
-function refundText(purchase: Purchase) {
-  const refund = purchase.refund;
-  if (!refund) return "—";
+// ── Purchase history ───────────────────────────────────────────────
+
+const kindLabel: Record<Purchase["kind"], string> = {
+  purchase: "Credit pack",
+  refund: "Refund",
+  chargeback: "Chargeback",
+  "chargeback reversed": "Chargeback reversed",
+};
+
+const what = (purchase: Purchase) =>
+  purchase.kind === "purchase"
+    ? (purchase.product ?? kindLabel.purchase)
+    : kindLabel[purchase.kind];
+
+const amountText = (purchase: Purchase) =>
+  purchase.free
+    ? "No charge"
+    : purchase.amount !== null && purchase.currency
+      ? money(purchase.amount, purchase.currency)
+      : "—";
+
+/** A short refund state for the table; the dialog explains it in full. */
+function RefundBadge({ refund }: { refund: RefundState | null }) {
+  if (!refund) return <span className="meta">—</span>;
   switch (refund.status) {
     case "free":
-      return "Free · nothing to refund";
+      return <Badge variant="secondary">Free</Badge>;
     case "refunded":
-      return "Refunded";
+      return <Badge variant="outline">Refunded</Badge>;
     case "partial":
-      return "Partly refunded";
+      return <Badge variant="outline">Partly refunded</Badge>;
     case "none":
-      return refund.eligible && refund.until
-        ? `Refundable until ${dateFormat.format(new Date(refund.until))}`
-        : "—";
+      return refund.eligible && refund.until ? (
+        <span className="meta">
+          Refundable until {dateFormat.format(new Date(refund.until))}
+        </span>
+      ) : (
+        <span className="meta">—</span>
+      );
   }
 }
 
-/** Stripe-hosted invoice and receipt pages; the portal's only external links. */
-function DocumentLinks({
-  invoice,
-  receipt,
+function refundRequestHref(contact: string, purchase: Purchase) {
+  const lines = [
+    "Please refund this Stockwatcher credit pack.",
+    "",
+    `Pack: ${what(purchase)}`,
+    `Bought: ${dateFormat.format(new Date(purchase.createdAt))}`,
+    `Amount: ${amountText(purchase)}`,
+    `Order: ${purchase.orderId ?? purchase.id}`,
+    purchase.invoice?.number ? `Invoice: ${purchase.invoice.number}` : "",
+  ].filter((line, index) => index < 2 || line);
+  return `mailto:${contact}?subject=${encodeURIComponent("Stockwatcher refund request")}&body=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+/** What can happen about a refund for one purchase, in plain words. */
+function RefundPanel({
+  purchase,
+  contact,
 }: {
-  invoice: BillingDocument | null;
-  receipt: BillingDocument | null;
+  purchase: Purchase;
+  contact: string;
 }) {
-  const links = [
-    invoice?.url ? { href: invoice.url, label: "Invoice" } : null,
-    invoice?.pdf ? { href: invoice.pdf, label: "PDF" } : null,
-    receipt?.url ? { href: receipt.url, label: "Receipt" } : null,
-  ].filter((link) => link !== null);
-  if (!links.length) return <span className="meta">—</span>;
+  const refund = purchase.refund;
+  if (!refund) return null;
+  const refunded =
+    refund.refundedAmount && purchase.currency
+      ? money(refund.refundedAmount, purchase.currency)
+      : null;
+  let text: string;
+  switch (refund.status) {
+    case "free":
+      text =
+        "A promotion code covered this pack, so nothing was charged and there is nothing to refund.";
+      break;
+    case "refunded":
+      text = `Refunded${refunded ? ` (${refunded})` : ""}. ${creditFormat.format(refund.reversedCredits)} credits were taken back.`;
+      break;
+    case "partial":
+      text = `Partly refunded${refunded ? ` (${refunded} so far)` : ""}. ${creditFormat.format(refund.reversedCredits)} credits were taken back.`;
+      break;
+    case "none":
+      text =
+        !refund.eligible && purchase.provider === "stripe"
+          ? "Not refunded. Packs can be refunded within 14 days of purchase."
+          : "Not refunded.";
+  }
   return (
-    <span className="row-actions row-actions-end">
-      {links.map((link) => (
-        <a
-          key={link.label}
-          className="account-auth-link"
-          href={link.href}
-          rel="noreferrer"
-        >
-          {link.label}
-        </a>
-      ))}
-    </span>
+    <div className="billing-refund">
+      <p>{text}</p>
+      {refund.eligible && refund.until ? (
+        <p className="account-hint">
+          <span>
+            {`You can ask for a refund until ${dateFormat.format(new Date(refund.until))}. We refund unused credits to the card you paid with; the credits are taken back from your balance.`}
+          </span>
+          <a
+            className="account-auth-link"
+            href={refundRequestHref(contact, purchase)}
+          >
+            Request a refund
+          </a>
+        </p>
+      ) : null}
+    </div>
   );
 }
 
-function Purchases({
-  available,
+function DocumentRows({ doc }: { doc: BillingDocument }) {
+  return (
+    <div>
+      <dt>{doc.kind === "invoice" ? "Invoice" : "Receipt"}</dt>
+      <dd>
+        <span className="account-value">
+          {doc.number ?? "—"}
+          <span className="meta">{` · ${doc.status}`}</span>
+        </span>
+        <span className="account-hint">
+          {money(doc.amount, doc.currency)}
+          {doc.amountRefunded > 0
+            ? ` · ${money(doc.amountRefunded, doc.currency)} refunded`
+            : ""}
+        </span>
+      </dd>
+    </div>
+  );
+}
+
+/** Opens one of the user's invoice PDFs through the app, never Stripe's link. */
+function InvoiceActions({ invoice }: { invoice: BillingDocument }) {
+  if (!invoice.pdf) return null;
+  const href = `/api/billing/invoices/${encodeURIComponent(invoice.id)}`;
+  return (
+    <>
+      <Button asChild size="sm" variant="outline">
+        <a href={href} target="_blank" rel="noopener">
+          <FileText aria-hidden /> View invoice PDF
+        </a>
+      </Button>
+      <Button asChild size="sm" variant="ghost">
+        <a href={`${href}?download=1`} download>
+          <Download aria-hidden /> Download
+        </a>
+      </Button>
+    </>
+  );
+}
+
+function ReceiptAction({ receipt }: { receipt: BillingDocument }) {
+  if (!receipt.url) return null;
+  return (
+    <Button asChild size="sm" variant="ghost">
+      <a href={receipt.url} target="_blank" rel="noreferrer">
+        Stripe receipt <ArrowUpRight aria-hidden />
+      </a>
+    </Button>
+  );
+}
+
+/** One purchase in full: amounts, documents and its refund state. */
+function PurchaseDialog({
+  purchase,
   contact,
+  onClose,
 }: {
-  available: number;
+  purchase: Purchase | null;
   contact: string;
+  onClose: () => void;
 }) {
+  return (
+    <Dialog
+      open={purchase !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <DialogContent className="billing-dialog">
+        {purchase ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{what(purchase)}</DialogTitle>
+              <DialogDescription>
+                {dateFormat.format(new Date(purchase.createdAt))}
+                {purchase.provider === "polar"
+                  ? " · bought before Stockwatcher moved to Stripe"
+                  : ""}
+              </DialogDescription>
+            </DialogHeader>
+            <dl className="account-rows">
+              <div>
+                <dt>Credits</dt>
+                <dd>
+                  <span className="account-value">
+                    {`${purchase.credits >= 0 ? "+" : "−"}${creditFormat.format(Math.abs(purchase.credits))}`}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>{purchase.kind === "purchase" ? "Paid" : "Amount"}</dt>
+                <dd>
+                  <span className="account-value">{amountText(purchase)}</span>
+                  {purchase.free ? (
+                    <span className="account-hint">Promotion code</span>
+                  ) : null}
+                </dd>
+              </div>
+              {purchase.invoice ? (
+                <DocumentRows doc={purchase.invoice} />
+              ) : null}
+              {purchase.receipt ? (
+                <DocumentRows doc={purchase.receipt} />
+              ) : null}
+            </dl>
+            <RefundPanel purchase={purchase} contact={contact} />
+            {purchase.invoice || purchase.receipt ? (
+              <div className="row-actions">
+                {purchase.invoice ? (
+                  <InvoiceActions invoice={purchase.invoice} />
+                ) : null}
+                {purchase.receipt ? (
+                  <ReceiptAction receipt={purchase.receipt} />
+                ) : null}
+              </div>
+            ) : purchase.kind === "purchase" && !purchase.free ? (
+              <p className="meta">
+                Stripe emailed the receipt for this purchase. Its invoice shows
+                here once Stripe lists it.
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** An invoice or receipt with no ledger row, e.g. one Stripe issued separately. */
+function DocumentDialog({
+  doc,
+  onClose,
+}: {
+  doc: BillingDocument | null;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open={doc !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="billing-dialog">
+        {doc ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {doc.kind === "invoice" ? "Invoice" : "Receipt"}
+                {doc.number ? ` ${doc.number}` : ""}
+              </DialogTitle>
+              <DialogDescription>
+                {dateFormat.format(new Date(doc.created))}
+                {doc.description ? ` · ${doc.description}` : ""}
+              </DialogDescription>
+            </DialogHeader>
+            <dl className="account-rows">
+              <DocumentRows doc={doc} />
+            </dl>
+            <div className="row-actions">
+              {doc.kind === "invoice" ? (
+                <InvoiceActions invoice={doc} />
+              ) : (
+                <ReceiptAction receipt={doc} />
+              )}
+            </div>
+          </>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Every pack bought, refunded or charged back, joined to its invoice and
+ * receipt, with refund status and requests. Documents open in a dialog.
+ */
+export function PurchaseHistory({ contact }: { contact: string }) {
   const { data, error, isLoading } = useSWR<{
     documents: BillingDocument[];
     purchases: Purchase[];
-  }>("/api/billing/documents", fetcher);
+  }>(DOCUMENTS, fetcher);
+  const [open, setOpen] = useState<Purchase | null>(null);
+  const [openDoc, setOpenDoc] = useState<BillingDocument | null>(null);
   const purchases = data?.purchases ?? [];
   const linked = new Set(
     purchases.flatMap((purchase) =>
@@ -87,14 +347,6 @@ function Purchases({
 
   return (
     <div className="billing-block">
-      <header className="section-head">
-        <div>
-          <h3>Purchases</h3>
-          <p>
-            {`Every credit pack bought and refunded, with its invoice and receipt. Balance now: ${creditFormat.format(available)} credits.`}
-          </p>
-        </div>
-      </header>
       <Problem text={error ? errorText(error) : ""} />
       {isLoading ? (
         <p className="meta">Loading purchases…</p>
@@ -108,40 +360,31 @@ function Purchases({
                 <th className="num">Credits</th>
                 <th className="num">Amount</th>
                 <th>Refund</th>
-                <th className="num">Documents</th>
+                <th aria-label="Details" />
               </tr>
             </thead>
             <tbody>
               {purchases.map((purchase) => (
                 <tr key={purchase.id}>
                   <td>{dateFormat.format(new Date(purchase.createdAt))}</td>
-                  <td>
-                    {purchase.kind === "purchase"
-                      ? (purchase.product ?? "Credit pack")
-                      : purchase.kind === "refund"
-                        ? "Refund"
-                        : purchase.kind === "chargeback"
-                          ? "Chargeback"
-                          : "Chargeback reversed"}
-                  </td>
+                  <td>{what(purchase)}</td>
                   <td
                     className={`num ${purchase.credits >= 0 ? "positive" : "negative"}`}
                   >
                     {`${purchase.credits >= 0 ? "+" : "−"}${creditFormat.format(Math.abs(purchase.credits))}`}
                   </td>
-                  <td className="num">
-                    {purchase.free
-                      ? "No charge"
-                      : purchase.amount !== null && purchase.currency
-                        ? money(purchase.amount, purchase.currency)
-                        : "—"}
+                  <td className="num">{amountText(purchase)}</td>
+                  <td>
+                    <RefundBadge refund={purchase.refund} />
                   </td>
-                  <td>{refundText(purchase)}</td>
                   <td className="num">
-                    <DocumentLinks
-                      invoice={purchase.invoice}
-                      receipt={purchase.receipt}
-                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setOpen(purchase)}
+                    >
+                      Details
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -151,104 +394,538 @@ function Purchases({
       ) : (
         <p className="empty">
           <strong>No purchases yet.</strong> Packs you buy appear here with
-          their receipts.
+          their invoices and receipts.
         </p>
       )}
       {other.length ? (
-        <div className="overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Document</th>
-                <th>Status</th>
-                <th className="num">Amount</th>
-                <th className="num">View</th>
-              </tr>
-            </thead>
-            <tbody>
-              {other.map((doc) => (
-                <tr key={doc.id}>
-                  <td>{dateFormat.format(new Date(doc.created))}</td>
-                  <td>
-                    {doc.kind === "invoice" ? "Invoice" : "Receipt"}
-                    {doc.number ? ` ${doc.number}` : ""}
-                  </td>
-                  <td>{doc.status}</td>
-                  <td className="num">{money(doc.amount, doc.currency)}</td>
-                  <td className="num">
-                    <DocumentLinks
-                      invoice={doc.kind === "invoice" ? doc : null}
-                      receipt={doc.kind === "receipt" ? doc : null}
-                    />
-                  </td>
+        <>
+          <h3 className="billing-subhead">Other documents</h3>
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Document</th>
+                  <th>Status</th>
+                  <th className="num">Amount</th>
+                  <th aria-label="Details" />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {other.map((doc) => (
+                  <tr key={doc.id}>
+                    <td>{dateFormat.format(new Date(doc.created))}</td>
+                    <td>
+                      {doc.kind === "invoice" ? "Invoice" : "Receipt"}
+                      {doc.number ? ` ${doc.number}` : ""}
+                    </td>
+                    <td>{doc.status}</td>
+                    <td className="num">{money(doc.amount, doc.currency)}</td>
+                    <td className="num">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setOpenDoc(doc)}
+                      >
+                        View
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : null}
-      <dl className="account-rows">
-        <div>
-          <dt>Refunds</dt>
-          <dd>
-            <span className="account-value account-note">
-              Unused packs can be refunded within 14 days of purchase. Write to
-              us with the date of the purchase, or ask Link support, who can
-              refund on our behalf.
-            </span>
-            <span className="account-hint">
-              <a
-                className="account-auth-link"
-                href={`mailto:${contact}?subject=${encodeURIComponent("Stockwatcher refund request")}`}
-              >
-                Request a refund
-              </a>
-            </span>
-          </dd>
-        </div>
-      </dl>
+      <PurchaseDialog
+        purchase={open}
+        contact={contact}
+        onClose={() => setOpen(null)}
+      />
+      <DocumentDialog doc={openDoc} onClose={() => setOpenDoc(null)} />
     </div>
   );
 }
 
-/**
- * Purchases with their receipts and invoices. Payment methods, billing
- * address and tax IDs belong to the buyer's Link account: Stripe sells each
- * pack as merchant of record, so they are managed at link.com, not here.
- */
-export function BillingPortal({
-  available,
-  contact,
+// ── Payment methods ────────────────────────────────────────────────
+
+const CARDS = "/api/billing/cards";
+
+function AddCardForm({
+  onDone,
 }: {
-  available: number;
-  contact: string;
+  onDone: (paymentMethod: string | null) => void;
 }) {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!stripe || !elements) return;
+    setWorking(true);
+    setError("");
+    const result = await stripe.confirmSetup({
+      elements,
+      redirect: "if_required",
+      confirmParams: {
+        return_url: `${window.location.origin}/purchases#cards`,
+        // Checkout only offers saved cards marked "always".
+        payment_method_data: { allow_redisplay: "always" },
+      },
+    });
+    setWorking(false);
+    if (result.error) {
+      setError(result.error.message ?? "The card was not saved.");
+      return;
+    }
+    const method = result.setupIntent.payment_method;
+    onDone(typeof method === "string" ? method : (method?.id ?? null));
+  }
+
   return (
-    <div className="billing-portal">
-      <Purchases available={available} contact={contact} />
-      <dl className="account-rows">
-        <div>
-          <dt>Payment methods and billing address</dt>
-          <dd>
-            <span className="account-value account-note">
-              Packs are sold through Link, Stripe's checkout. Link keeps the
-              cards and billing address you use at checkout, emails every
-              receipt, and lists your orders.
-            </span>
-            <span className="account-hint">
-              <a
-                className="account-auth-link"
-                href="https://app.link.com"
-                rel="noreferrer"
-                target="_blank"
-              >
-                Manage them at link.com
-              </a>
-            </span>
-          </dd>
+    <form className="billing-card-form" onSubmit={submit}>
+      <PaymentElement options={{ layout: "tabs" }} />
+      <Problem text={error} />
+      <div className="row-actions">
+        <Button type="submit" size="sm" disabled={!stripe || working}>
+          {working ? "Saving…" : "Save card"}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={working}
+          onClick={() => onDone(null)}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const expiry = (card: Card) =>
+  `${String(card.expMonth).padStart(2, "0")}/${String(card.expYear).slice(-2)}`;
+
+/** Saved cards with the Stripe Payment Element for adding one. */
+export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
+  const { data, error, isLoading, mutate } = useSWR<{ cards: Card[] }>(
+    CARDS,
+    fetcher,
+  );
+  const [setupSecret, setSetupSecret] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<Card | null>(null);
+  const [problem, setProblem] = useState("");
+  const [notice, setNotice] = useState("");
+  const cards = data?.cards ?? [];
+
+  async function act(id: string, run: () => Promise<unknown>, done: string) {
+    setBusy(id);
+    setProblem("");
+    setNotice("");
+    try {
+      await run();
+      await mutate();
+      setNotice(done);
+      return true;
+    } catch (reason) {
+      setProblem(errorText(reason));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const makeDefault = (card: Card) =>
+    act(
+      card.id,
+      () =>
+        send(`${CARDS}/${card.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ default: true }),
+        }),
+      `${card.brand.toUpperCase()} ending ${card.last4} is now your default card.`,
+    );
+
+  const remove = (card: Card, confirmDefault: boolean) =>
+    act(
+      card.id,
+      () =>
+        send(`${CARDS}/${card.id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ confirmDefault }),
+        }),
+      `${card.brand.toUpperCase()} ending ${card.last4} was removed.`,
+    );
+
+  async function startAdd() {
+    setBusy("new");
+    setProblem("");
+    setNotice("");
+    try {
+      const started = await send<{ client_secret: string }>(CARDS, {
+        method: "POST",
+      });
+      setSetupSecret(started.client_secret);
+    } catch (reason) {
+      setProblem(errorText(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function added(paymentMethod: string | null) {
+    setSetupSecret(null);
+    if (!paymentMethod) return;
+    // The server checks the card is this account's, makes it the default if
+    // there is none and drops the cached list before it is fetched again.
+    await act(
+      paymentMethod,
+      () => send(`${CARDS}/${paymentMethod}`, { method: "POST" }),
+      "Card saved. It is offered the next time you buy credits.",
+    );
+  }
+
+  return (
+    <div className="billing-block">
+      <div className="row-actions">
+        {setupSecret ? null : (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            onClick={startAdd}
+          >
+            {busy === "new" ? "Opening…" : "Add card"}
+          </Button>
+        )}
+      </div>
+      {notice ? (
+        <p className="account-notice" role="status">
+          {notice}
+        </p>
+      ) : null}
+      <Problem text={problem || (error ? errorText(error) : "")} />
+      {isLoading ? (
+        <p className="meta">Loading cards…</p>
+      ) : cards.length ? (
+        <ul className="billing-cards">
+          {cards.map((card) => (
+            <li key={card.id}>
+              <span className="billing-card-name">
+                <strong>{card.brand.toUpperCase()}</strong> ···· {card.last4}
+              </span>
+              <span className="meta">Expires {expiry(card)}</span>
+              {card.isDefault ? (
+                <Badge variant="secondary">Default</Badge>
+              ) : null}
+              <span className="row-actions row-actions-end">
+                {card.isDefault ? null : (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    onClick={() => makeDefault(card)}
+                  >
+                    Make default
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    card.isDefault ? setConfirming(card) : remove(card, false)
+                  }
+                >
+                  {busy === card.id ? "Working…" : "Remove"}
+                </Button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="empty">
+          <strong>No saved cards.</strong> Add one here, or save one at
+          checkout, to pay for credits faster.
+        </p>
+      )}
+      {setupSecret ? (
+        <Elements
+          stripe={stripeFor(publishableKey)}
+          options={{ clientSecret: setupSecret, appearance: appearanceFor() }}
+        >
+          <AddCardForm onDone={added} />
+        </Elements>
+      ) : null}
+      <Dialog
+        open={confirming !== null}
+        onOpenChange={(open) => !open && setConfirming(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove your default card?</DialogTitle>
+            <DialogDescription>
+              {confirming
+                ? `${confirming.brand.toUpperCase()} ending ${confirming.last4} is your default card. ${cards.length > 1 ? "Your next saved card becomes the default." : "You will have no saved card; checkout asks for one next time."}`
+                : null}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="row-actions">
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy !== null}
+              onClick={async () => {
+                const card = confirming;
+                setConfirming(null);
+                if (card) await remove(card, true);
+              }}
+            >
+              Remove card
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirming(null)}
+            >
+              Keep it
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+// ── Billing details ────────────────────────────────────────────────
+
+const DETAILS = "/api/billing/details";
+
+type DetailsForm = {
+  name: string;
+  email: string;
+  phone: string;
+  line1: string;
+  line2: string;
+  city: string;
+  postal_code: string;
+  state: string;
+  country: string;
+};
+
+const formFrom = (details: BillingDetails | null): DetailsForm => ({
+  name: details?.name ?? "",
+  email: details?.email ?? "",
+  phone: details?.phone ?? "",
+  line1: details?.address?.line1 ?? "",
+  line2: details?.address?.line2 ?? "",
+  city: details?.address?.city ?? "",
+  postal_code: details?.address?.postal_code ?? "",
+  state: details?.address?.state ?? "",
+  country: details?.address?.country ?? "",
+});
+
+const fields: {
+  key: keyof DetailsForm;
+  label: string;
+  auto: string;
+  type?: string;
+  max: number;
+}[] = [
+  { key: "name", label: "Name or company", auto: "name", max: 200 },
+  {
+    key: "email",
+    label: "Billing email",
+    auto: "email",
+    type: "email",
+    max: 254,
+  },
+  {
+    key: "phone",
+    label: "Phone (optional)",
+    auto: "tel",
+    type: "tel",
+    max: 32,
+  },
+  { key: "line1", label: "Address", auto: "address-line1", max: 200 },
+  {
+    key: "line2",
+    label: "Address line 2 (optional)",
+    auto: "address-line2",
+    max: 200,
+  },
+  { key: "city", label: "City", auto: "address-level2", max: 100 },
+  { key: "postal_code", label: "Postal code", auto: "postal-code", max: 20 },
+  { key: "state", label: "State or region", auto: "address-level1", max: 100 },
+  {
+    key: "country",
+    label: "Country (2-letter code, e.g. PT)",
+    auto: "country",
+    max: 2,
+  },
+];
+
+function addressLines(details: BillingDetails) {
+  const address = details.address;
+  if (!address) return [];
+  return [
+    address.line1,
+    address.line2,
+    [address.postal_code, address.city].filter(Boolean).join(" "),
+    [address.state, address.country].filter(Boolean).join(", "),
+  ].filter((line): line is string => Boolean(line));
+}
+
+/** Name, email, phone and address on the billing profile, edited in place. */
+export function BillingDetailsPanel() {
+  const { data, error, isLoading, mutate } = useSWR<{
+    details: BillingDetails | null;
+  }>(DETAILS, fetcher);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState<DetailsForm>(() => formFrom(null));
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [saved, setSaved] = useState(false);
+  const details = data?.details ?? null;
+
+  function edit() {
+    setForm(formFrom(details));
+    setProblem("");
+    setSaved(false);
+    setEditing(true);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = detailsInput.safeParse({
+      name: form.name,
+      email: form.email,
+      phone: form.phone,
+      address: {
+        line1: form.line1,
+        line2: form.line2,
+        city: form.city,
+        postal_code: form.postal_code,
+        state: form.state,
+        country: form.country,
+      },
+    });
+    if (!parsed.success) {
+      setProblem(
+        "Fill in a name, a valid email, the first address line, the city and a two-letter country code. A phone number may use digits, spaces, +, - and brackets.",
+      );
+      return;
+    }
+    setWorking(true);
+    setProblem("");
+    try {
+      const result = await send<{ details: BillingDetails }>(DETAILS, {
+        method: "PUT",
+        body: JSON.stringify(parsed.data),
+      });
+      await mutate(result, { revalidate: false });
+      setEditing(false);
+      setSaved(true);
+    } catch (reason) {
+      setProblem(errorText(reason));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  if (editing)
+    return (
+      <form className="billing-form" onSubmit={save}>
+        {fields.map((field) => (
+          <label key={field.key}>
+            {field.label}
+            <Input
+              value={form[field.key]}
+              type={field.type ?? "text"}
+              autoComplete={field.auto}
+              maxLength={field.max}
+              onChange={(event) =>
+                setForm((current) => ({
+                  ...current,
+                  [field.key]: event.target.value,
+                }))
+              }
+            />
+          </label>
+        ))}
+        <Problem text={problem} />
+        <div className="row-actions">
+          <Button type="submit" size="sm" disabled={working}>
+            {working ? "Saving…" : "Save details"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={working}
+            onClick={() => setEditing(false)}
+          >
+            Cancel
+          </Button>
         </div>
-      </dl>
+      </form>
+    );
+
+  return (
+    <div className="billing-block">
+      {saved ? (
+        <p className="account-notice" role="status">
+          Billing details saved.
+        </p>
+      ) : null}
+      <Problem text={error ? errorText(error) : ""} />
+      {isLoading ? (
+        <p className="meta">Loading billing details…</p>
+      ) : (
+        <dl className="account-rows">
+          <div>
+            <dt>Name</dt>
+            <dd>
+              <span className="account-value">{details?.name ?? "—"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Email</dt>
+            <dd>
+              <span className="account-value">{details?.email ?? "—"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Phone</dt>
+            <dd>
+              <span className="account-value">{details?.phone ?? "—"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Address</dt>
+            <dd>
+              <span className="account-value">
+                {details && addressLines(details).length
+                  ? addressLines(details).map((line) => (
+                      <span key={line} className="billing-address-line">
+                        {line}
+                      </span>
+                    ))
+                  : "—"}
+              </span>
+            </dd>
+          </div>
+        </dl>
+      )}
+      <div className="row-actions">
+        <Button size="sm" variant="outline" disabled={isLoading} onClick={edit}>
+          {details ? "Edit details" : "Add details"}
+        </Button>
+      </div>
     </div>
   );
 }

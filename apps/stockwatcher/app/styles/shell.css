@@ -490,6 +490,17 @@
   width: 2px;
   background: var(--primary);
 }
+.sidebar-foot {
+  display: grid;
+  gap: 6px;
+}
+.sidebar-account {
+  padding-top: 6px;
+  border-top: 1px solid var(--rule);
+}
+.sidebar-group {
+  display: none;
+}
 .nav-count {
   position: absolute;
   top: 3px;
@@ -672,6 +683,21 @@
   .sidebar nav a.active::before,
   .sidebar nav button.active::before {
     inset: 8px auto 8px 0;
+  }
+  .sidebar-foot {
+    gap: 16px;
+  }
+  .sidebar-account {
+    padding-top: 12px;
+  }
+  .sidebar-group {
+    display: block;
+    padding: 0 10px 4px;
+    color: var(--muted-foreground);
+    font-size: var(--fs-2xs);
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
   }
   .nav-count {
     position: static;

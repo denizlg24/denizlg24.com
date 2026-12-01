@@ -1,6 +1,6 @@
 "use client";
 
-import { loadStripe, type Stripe } from "@stripe/stripe-js";
+import { type Appearance, loadStripe, type Stripe } from "@stripe/stripe-js";
 import {
   type Arrival,
   awaitArrival,
@@ -17,6 +17,36 @@ export function stripeFor(publishableKey: string) {
     loaders.set(publishableKey, loader);
   }
   return loader;
+}
+
+/** True while the page renders dark (dark or terminal theme, or the OS asks). */
+function darkPage() {
+  if (typeof document === "undefined") return false;
+  const theme = document.documentElement.dataset.theme;
+  if (theme === "dark" || theme === "terminal") return true;
+  if (theme === "light") return false;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
+
+/** Stripe Elements styled to the page's theme; read when an element mounts. */
+export function appearanceFor(): Appearance {
+  const shared = {
+    borderRadius: "3px",
+    fontFamily: '"Inter Variable", Inter, system-ui, sans-serif',
+    fontSizeBase: "14px",
+  };
+  return darkPage()
+    ? { theme: "night", variables: { ...shared, colorPrimary: "#5fbf94" } }
+    : {
+        theme: "stripe",
+        variables: {
+          ...shared,
+          colorPrimary: "#174e3a",
+          colorDanger: "#b0342f",
+          colorText: "#121814",
+          colorBackground: "#fbfbf7",
+        },
+      };
 }
 
 /** JSON request to a billing route; throws the route's own error message. */

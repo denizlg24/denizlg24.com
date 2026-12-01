@@ -72,7 +72,7 @@ export function BuyCredits({
   useEffect(() => {
     if (!returnedSession || handled.current) return;
     handled.current = true;
-    router.replace(`${pathname}#credits`, { scroll: false });
+    router.replace(`${pathname}#buy`, { scroll: false });
     void track(returnedSession);
   }, [returnedSession, pathname, router, track]);
 

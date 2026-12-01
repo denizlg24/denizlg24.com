@@ -98,11 +98,31 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   tax on a charge never skews the share. Disputes are Stripe's to
   fight but the money still moves, so `charge.dispute.funds_withdrawn`
   reverses the whole pack (`stripe:dispute:<id>:withdrawn`) and
-  `funds_reinstated` brings the order back to its refunded share. `/account`
-  shows only the ledger's purchases joined to the customer's invoices and
-  receipts (`lib/billing/portal-core.ts`); cards, billing details and tax IDs
-  belong to the buyer's Link account and are managed at link.com, which is
-  why the in-app card, details and tax-ID manager was removed. Every route goes through `billingGuard`
+  `funds_reinstated` brings the order back to its refunded share. A refund
+  can never reverse a pack a promotion code made free (`amount_total` 0).
+  Only the webhook grants: the page polls `/api/billing/session`, which
+  returns Stripe's state plus whether `stripe:session:<id>` is booked, and
+  the pure `lib/billing/arrival.ts` decides the message. `no_payment_required`
+  is a success ("Promotion applied, nothing was charged"), only `expired` is
+  a failure, and an unreadable status is answered from the ledger, never with
+  "nothing was charged". Session ids are `cs_test_…`/`cs_live_…`, so
+  `stripeId` allows underscores; a stricter pattern made every poll a 400 and
+  every 100%-discount purchase read as failed (2026-12-01). Billing lives at
+  `/purchases` (sidebar Account group, avatar menu): balance, packs,
+  embedded Checkout, the purchase history (`lib/billing/portal-core.ts`:
+  ledger purchases joined to invoices and receipts, free packs marked, refund
+  state and eligibility: a paid Stripe pack within 14 days not fully
+  reversed), documents in a dialog with invoice PDFs streamed through
+  `/api/billing/invoices/[id]`, saved cards (Payment Element over a
+  server-created SetupIntent; the default is removed only when confirmed),
+  billing details (name, email, phone, address on the Stripe customer), usage
+  and the credit history. `/account` keeps profile, security and MCP tokens
+  and a balance row, and forwards `?checkout=` to `/purchases`. Cards and
+  details are cached a minute (`stripe-portal:v2:<customer>`) and dropped on
+  every change and on `customer.updated` / `payment_method.*` webhooks. Under
+  Managed Payments Link also keeps cards in the buyer's Link account; which
+  of the customer's saved cards Checkout offers is Stripe's call and has not
+  been checked against live Checkout. Every route goes through `billingGuard`
   (`lib/billing/route.ts`: same origin for writes, no previews, `allow` rate
   limit) and resolves the customer from `stockwatcher_stripe_customers`,
   never from the request. A customer deleted in Stripe is forgotten

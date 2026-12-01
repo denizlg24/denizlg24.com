@@ -89,3 +89,6 @@ console.log(`\nAdd a webhook endpoint in Stripe (Developers → Webhooks):`);
 console.log(`  URL:    ${origin}/api/billing/webhook`);
 console.log(`  Events: ${webhookEvents.join(", ")}`);
 console.log("Set its signing secret as STRIPE_WEBHOOK_SECRET.");
+console.log(
+  "An endpoint made before the in-app card manager also needs customer.updated, payment_method.attached and payment_method.detached.",
+);

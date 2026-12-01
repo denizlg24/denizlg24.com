@@ -602,6 +602,7 @@ export function Dashboard({
         go={go}
         close={() => setNavOpen(false)}
         assistant={{ active: assistantOpen, toggle: toggleAssistant }}
+        accountLinks={!account.demo}
       />
       <main
         className="shell-main"

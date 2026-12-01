@@ -93,9 +93,9 @@ test("a chat reply is charged at gateway cost and shown on the reply", async ({
     2,
   );
 
-  await page.goto("/account");
+  await page.goto("/purchases");
   await expect(
-    page.getByRole("heading", { name: "Plan & credits", level: 2 }),
+    page.getByRole("heading", { name: "Balance", level: 2 }),
   ).toBeVisible();
   await expect(
     page

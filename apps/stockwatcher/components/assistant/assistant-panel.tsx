@@ -753,7 +753,7 @@ export function AssistantPanel({
                               the 1st of the month.
                             </span>
                             <Button variant="ghost" size="xs" asChild>
-                              <a href="/account">Buy credits</a>
+                              <a href="/purchases#buy">Buy credits</a>
                             </Button>
                           </div>
                         ) : error ? (
@@ -886,7 +886,7 @@ function CreditMeter({
     >
       <ContextTrigger asChild>
         <a
-          href="/account"
+          href="/purchases"
           className={`meta chat-credit-balance${left <= 0 ? " negative" : ""}`}
         >
           <ContextIcon />
@@ -913,7 +913,7 @@ function CreditMeter({
         </ContextContentBody>
         <ContextContentFooter className="justify-end">
           <Button variant="link" size="xs" asChild>
-            <a href="/account">Buy credits</a>
+            <a href="/purchases#buy">Buy credits</a>
           </Button>
         </ContextContentFooter>
       </ContextContent>
@@ -1026,7 +1026,7 @@ function Answer({
             Stopped here: this turn used the credits left on your account.
           </span>
           <Button variant="ghost" size="xs" asChild>
-            <a href="/account">Buy credits</a>
+            <a href="/purchases#buy">Buy credits</a>
           </Button>
         </div>
       ) : null}

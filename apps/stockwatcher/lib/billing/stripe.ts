@@ -121,7 +121,7 @@ async function openCheckout(
     // Cards complete in the page (onComplete); only a method that must leave
     // the page comes back through return_url.
     redirect_on_completion: "if_required",
-    return_url: `${input.origin}/account?checkout={CHECKOUT_SESSION_ID}`,
+    return_url: `${input.origin}/purchases?checkout={CHECKOUT_SESSION_ID}`,
     allow_promotion_codes: true,
     // Stripe sells the pack as merchant of record (Link): it collects the
     // billing address, charges and remits tax, sends receipts and invoices,

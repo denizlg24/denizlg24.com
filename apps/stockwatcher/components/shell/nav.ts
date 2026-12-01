@@ -5,6 +5,7 @@ import {
   Brain,
   ChartCandlestick,
   ChartSpline,
+  CreditCard,
   FileText,
   Landmark,
   LayoutGrid,
@@ -14,6 +15,7 @@ import {
   Newspaper,
   Settings2,
   Star,
+  UserRound,
   Wallet,
 } from "lucide-react";
 import type { Workspace } from "@/lib/models";
@@ -43,6 +45,16 @@ export type View = (typeof views)[number]["view"];
 
 export const workspaceViews = views.filter((item) => item.view !== "settings");
 export const preferenceViews = views.filter((item) => item.view === "settings");
+
+/** Pages outside the dashboard, in the sidebar's Account group and the avatar menu. */
+export const accountPages = [
+  { href: "/account", label: "Account", icon: UserRound },
+  { href: "/purchases", label: "Purchases", icon: CreditCard },
+] as const satisfies readonly {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}[];
 
 export const assistantNav = {
   label: "Assistant",

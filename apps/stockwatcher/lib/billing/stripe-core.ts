@@ -124,6 +124,82 @@ export const stripeId = (prefix: string) =>
 
 export const checkoutInput = z.object({ priceId: stripeId("price") });
 export const sessionInput = z.object({ id: stripeId("cs") });
+export const paymentMethodInput = z.object({ id: stripeId("pm") });
+export const invoiceInput = z.object({ id: stripeId("in") });
+export const makeDefaultInput = z.object({ default: z.literal(true) });
+export const removeCardInput = z.object({
+  confirmDefault: z.boolean().default(false),
+});
+
+const optionalLine = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((value) => value || null)
+    .nullable()
+    .optional();
+
+/** Name, email, phone and address on the Stripe customer, edited in place. */
+export const detailsInput = z.object({
+  name: z.string().trim().min(1).max(200),
+  email: z.email().max(254),
+  phone: z
+    .string()
+    .trim()
+    .max(32)
+    .regex(/^[+0-9 ()\-.]*$/)
+    .transform((value) => value || null)
+    .nullable()
+    .optional(),
+  address: z.object({
+    line1: z.string().trim().min(1).max(200),
+    line2: optionalLine(200),
+    city: z.string().trim().min(1).max(100),
+    postal_code: optionalLine(20),
+    state: optionalLine(100),
+    country: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{2}$/)
+      .transform((value) => value.toUpperCase()),
+  }),
+});
+export type DetailsInput = z.infer<typeof detailsInput>;
+
+export const cardSchema = z.object({
+  id: z.string(),
+  brand: z.string(),
+  last4: z.string(),
+  expMonth: z.number(),
+  expYear: z.number(),
+  isDefault: z.boolean(),
+});
+export type Card = z.infer<typeof cardSchema>;
+
+export const billingDetailsSchema = z.object({
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  address: z
+    .object({
+      line1: z.string().nullable(),
+      line2: z.string().nullable(),
+      city: z.string().nullable(),
+      postal_code: z.string().nullable(),
+      state: z.string().nullable(),
+      country: z.string().nullable(),
+    })
+    .nullable(),
+});
+export type BillingDetails = z.infer<typeof billingDetailsSchema>;
+
+/** Cards and billing details of one customer, as cached and served. */
+export const portalSummarySchema = z.object({
+  cards: z.array(cardSchema),
+  details: billingDetailsSchema,
+});
+export type PortalSummary = z.infer<typeof portalSummarySchema>;
 
 /** Ledger ref for a paid Checkout Session; one grant per session. */
 export const sessionRef = (sessionId: string) => `stripe:session:${sessionId}`;
@@ -133,6 +209,25 @@ export const refundRef = (sessionId: string, amountRefunded: number) =>
 /** Ledger ref for a chargeback's withdrawal or reinstatement; once each. */
 export const disputeRef = (disputeId: string, reinstated: boolean) =>
   `stripe:dispute:${disputeId}:${reinstated ? "reinstated" : "withdrawn"}`;
+
+/**
+ * True for an https URL on a Stripe host (`pay.stripe.com`, `files.stripe.com`,
+ * …). The invoice route fetches only these, so a tampered `invoice_pdf` can
+ * never point the server at anything else.
+ */
+export function stripeFileUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      (url.hostname === "stripe.com" || url.hostname.endsWith(".stripe.com"))
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** A Stripe error for an object that does not exist, optionally for one parameter. */
 export function stripeMissing(error: unknown, param?: string) {

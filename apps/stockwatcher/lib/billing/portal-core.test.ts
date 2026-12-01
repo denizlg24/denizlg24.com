@@ -3,41 +3,124 @@ import type Stripe from "stripe";
 import {
   type BillingDocument,
   CustomerGone,
+  cardAdded,
+  invoicePdf,
+  listCards,
   listDocuments,
   PortalError,
   type PortalStripe,
   purchaseHistory,
+  removeCard,
+  setDefaultCard,
+  startCardSetup,
 } from "./portal-core";
+import { stripeFileUrl } from "./stripe-core";
 
 const MINE = "cus_mine";
 const THEIRS = "cus_theirs";
 
 type Call = [string, ...unknown[]];
 
-/** A Stripe double holding two customers' invoices and receipts. */
+/** A Stripe double holding two customers' cards, invoices and receipts. */
 function fakeStripe() {
   const calls: Call[] = [];
+  const methods = new Map<string, { customer: string | null; last4: string }>([
+    ["pm_mine_1", { customer: MINE, last4: "4242" }],
+    ["pm_mine_2", { customer: MINE, last4: "1881" }],
+    ["pm_theirs", { customer: THEIRS, last4: "0005" }],
+  ]);
+  let defaultMethod: string | null = "pm_mine_1";
+  const method = (id: string) => {
+    const found = methods.get(id);
+    if (!found)
+      throw Object.assign(new Error("No such"), { code: "resource_missing" });
+    return {
+      id,
+      customer: found.customer,
+      allow_redisplay: "unspecified",
+      card: { brand: "visa", last4: found.last4, exp_month: 4, exp_year: 2031 },
+    } as unknown as Stripe.PaymentMethod;
+  };
+  const invoice = (id: string, customer: string, extra = {}) =>
+    ({
+      id,
+      customer,
+      status: "paid",
+      total: 900,
+      currency: "eur",
+      created: 1_764_000_000,
+      number: "SW-0001",
+      hosted_invoice_url: "https://invoice.stripe.com/i/1",
+      invoice_pdf: "https://pay.stripe.com/invoice/1/pdf",
+      ...extra,
+    }) as unknown as Stripe.Invoice;
   const s: PortalStripe = {
+    customers: {
+      async retrieve(id) {
+        calls.push(["customers.retrieve", id]);
+        return {
+          id,
+          name: "Ana",
+          email: "ana@example.com",
+          phone: null,
+          address: null,
+          invoice_settings: { default_payment_method: defaultMethod },
+        } as unknown as Stripe.Customer;
+      },
+      async update(id, params) {
+        calls.push(["customers.update", id, params]);
+        const next = params.invoice_settings?.default_payment_method;
+        if (next !== undefined) defaultMethod = next || null;
+        return { id, ...params } as unknown as Stripe.Customer;
+      },
+    },
+    paymentMethods: {
+      async list(params) {
+        calls.push(["paymentMethods.list", params.customer]);
+        // A misbehaving list still returns someone else's card; it is dropped.
+        return { data: [...methods.keys()].map(method) };
+      },
+      async retrieve(id) {
+        calls.push(["paymentMethods.retrieve", id]);
+        return method(id);
+      },
+      async update(id, params) {
+        calls.push(["paymentMethods.update", id, params]);
+        return method(id);
+      },
+      async detach(id) {
+        calls.push(["paymentMethods.detach", id]);
+        const found = methods.get(id);
+        if (found) found.customer = null;
+        return method(id);
+      },
+    },
+    setupIntents: {
+      async create(params) {
+        calls.push(["setupIntents.create", params.customer]);
+        return { client_secret: "seti_secret" } as Stripe.SetupIntent;
+      },
+    },
     invoices: {
       async list(params) {
         calls.push(["invoices.list", params.customer]);
         return {
           data: [
-            {
-              id: "in_1",
-              customer: params.customer,
-              status: "paid",
-              total: 900,
-              currency: "eur",
-              created: 1_764_000_000,
-              number: "SW-0001",
-              hosted_invoice_url: "https://invoice.stripe.com/i/1",
-              invoice_pdf: "https://pay.stripe.com/invoice/1/pdf",
-            },
+            invoice("in_1", params.customer as string),
             { id: "in_draft", customer: params.customer, status: "draft" },
             { id: "in_other", customer: THEIRS, status: "paid" },
           ] as unknown as Stripe.Invoice[],
         };
+      },
+      async retrieve(id) {
+        calls.push(["invoices.retrieve", id]);
+        if (id === "in_1") return invoice(id, MINE);
+        if (id === "in_theirs") return invoice(id, THEIRS);
+        if (id === "in_draft")
+          return invoice(id, MINE, { status: "draft", invoice_pdf: null });
+        throw Object.assign(new Error("No such invoice"), {
+          code: "resource_missing",
+        });
       },
     },
     charges: {
@@ -64,7 +147,7 @@ function fakeStripe() {
       },
     },
   };
-  return { s, calls };
+  return { s, calls, methods, defaultOf: () => defaultMethod };
 }
 
 const missingCustomer = () =>
@@ -342,5 +425,100 @@ describe("refund state", () => {
       now,
     );
     expect(row.refund).toMatchObject({ status: "none", refundedAmount: 300 });
+  });
+});
+
+describe("cards", () => {
+  test("lists only the customer's own cards, default flagged", async () => {
+    const { s } = fakeStripe();
+    expect(
+      (await listCards(s, MINE)).map((card) => [card.last4, card.isDefault]),
+    ).toEqual([
+      ["4242", true],
+      ["1881", false],
+    ]);
+  });
+
+  test("another customer's card cannot be made default, added or removed", async () => {
+    const { s, calls } = fakeStripe();
+    for (const action of [
+      () => setDefaultCard(s, MINE, "pm_theirs"),
+      () => cardAdded(s, MINE, "pm_theirs"),
+      () => removeCard(s, MINE, "pm_theirs", true),
+      () => removeCard(s, MINE, "pm_missing", true),
+    ])
+      await expect(action()).rejects.toMatchObject({ status: 404 });
+    expect(
+      calls.filter(([name]) =>
+        [
+          "customers.update",
+          "paymentMethods.detach",
+          "paymentMethods.update",
+        ].includes(name),
+      ),
+    ).toEqual([]);
+  });
+
+  test("the default card is removed only when confirmed; the next one takes over", async () => {
+    const { s, defaultOf } = fakeStripe();
+    await expect(
+      removeCard(s, MINE, "pm_mine_1", false),
+    ).rejects.toBeInstanceOf(PortalError);
+    expect(defaultOf()).toBe("pm_mine_1");
+    await removeCard(s, MINE, "pm_mine_1", true);
+    expect(defaultOf()).toBe("pm_mine_2");
+  });
+
+  test("a non-default card is removed without confirmation", async () => {
+    const { s, methods, defaultOf } = fakeStripe();
+    await removeCard(s, MINE, "pm_mine_2", false);
+    expect(methods.get("pm_mine_2")?.customer).toBeNull();
+    expect(defaultOf()).toBe("pm_mine_1");
+  });
+
+  test("a confirmed new card is offered at checkout and set default if none", async () => {
+    const { s, calls, defaultOf } = fakeStripe();
+    await setDefaultCard(s, MINE, "pm_mine_2");
+    expect(defaultOf()).toBe("pm_mine_2");
+    await cardAdded(s, MINE, "pm_mine_1");
+    expect(calls).toContainEqual([
+      "paymentMethods.update",
+      "pm_mine_1",
+      { allow_redisplay: "always" },
+    ]);
+    expect(defaultOf()).toBe("pm_mine_2");
+  });
+
+  test("setup intents are created for the stored customer only", async () => {
+    const { s, calls } = fakeStripe();
+    expect(await startCardSetup(s, MINE)).toBe("seti_secret");
+    expect(calls).toContainEqual(["setupIntents.create", MINE]);
+  });
+});
+
+describe("invoice PDFs", () => {
+  test("only the customer's own finalised invoice is served", async () => {
+    const { s } = fakeStripe();
+    expect(await invoicePdf(s, MINE, "in_1")).toEqual({
+      url: "https://pay.stripe.com/invoice/1/pdf",
+      number: "SW-0001",
+    });
+    for (const id of ["in_theirs", "in_draft", "in_missing"])
+      await expect(invoicePdf(s, MINE, id)).rejects.toMatchObject({
+        status: 404,
+      });
+  });
+
+  test("files are fetched from Stripe hosts only", () => {
+    expect(stripeFileUrl("https://pay.stripe.com/invoice/1/pdf")).toBe(true);
+    expect(stripeFileUrl("https://files.stripe.com/x")).toBe(true);
+    for (const url of [
+      "http://pay.stripe.com/invoice/1/pdf",
+      "https://stripe.com.evil.test/pdf",
+      "https://evilstripe.com/pdf",
+      "https://user:pw@pay.stripe.com/pdf",
+      "not a url",
+    ])
+      expect(stripeFileUrl(url)).toBe(false);
   });
 });
