@@ -229,6 +229,39 @@ export function stripeFileUrl(value: string) {
   }
 }
 
+/**
+ * Fetches a Stripe file, following at most `maxRedirects` redirects by hand
+ * and checking every hop with `stripeFileUrl` before requesting it, so a
+ * redirect can never make the server contact another host. Null when a hop
+ * leaves Stripe, a redirect has no usable `Location`, or there are too many.
+ */
+export async function fetchStripeFile(
+  url: string,
+  init: { signal?: AbortSignal } = {},
+  fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  maxRedirects = 3,
+): Promise<Response | null> {
+  let next = url;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!stripeFileUrl(next)) return null;
+    const response = await fetcher(next, {
+      ...init,
+      redirect: "manual",
+      cache: "no-store",
+    });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (!location) return null;
+    try {
+      next = new URL(location, next).toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /** A Stripe error for an object that does not exist, optionally for one parameter. */
 export function stripeMissing(error: unknown, param?: string) {
   if (!error || typeof error !== "object") return false;

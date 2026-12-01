@@ -14,7 +14,7 @@ import {
   setDefaultCard,
   startCardSetup,
 } from "./portal-core";
-import { stripeFileUrl } from "./stripe-core";
+import { fetchStripeFile, stripeFileUrl } from "./stripe-core";
 
 const MINE = "cus_mine";
 const THEIRS = "cus_theirs";
@@ -520,5 +520,79 @@ describe("invoice PDFs", () => {
       "not a url",
     ])
       expect(stripeFileUrl(url)).toBe(false);
+  });
+
+  /** A fetch stub answering each URL from a table and logging what it was asked. */
+  const hops = (table: Record<string, Response>) => {
+    const asked: string[] = [];
+    const fetcher = async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe("manual");
+      asked.push(url);
+      return table[url] ?? new Response("missing", { status: 404 });
+    };
+    return { asked, fetcher };
+  };
+  const redirect = (location: string) =>
+    new Response(null, { status: 302, headers: { location } });
+
+  test("a file is followed through Stripe redirects", async () => {
+    const { asked, fetcher } = hops({
+      "https://pay.stripe.com/invoice/1/pdf": redirect(
+        "https://files.stripe.com/links/abc",
+      ),
+      "https://files.stripe.com/links/abc": redirect("/files/abc.pdf"),
+      "https://files.stripe.com/files/abc.pdf": new Response("%PDF"),
+    });
+    const response = await fetchStripeFile(
+      "https://pay.stripe.com/invoice/1/pdf",
+      {},
+      fetcher,
+    );
+    expect(await response?.text()).toBe("%PDF");
+    expect(asked).toEqual([
+      "https://pay.stripe.com/invoice/1/pdf",
+      "https://files.stripe.com/links/abc",
+      "https://files.stripe.com/files/abc.pdf",
+    ]);
+  });
+
+  test("a redirect off Stripe is refused before it is requested", async () => {
+    const { asked, fetcher } = hops({
+      "https://pay.stripe.com/invoice/1/pdf": redirect(
+        "https://storage.example.com/abc.pdf",
+      ),
+    });
+    expect(
+      await fetchStripeFile(
+        "https://pay.stripe.com/invoice/1/pdf",
+        {},
+        fetcher,
+      ),
+    ).toBeNull();
+    expect(asked).toEqual(["https://pay.stripe.com/invoice/1/pdf"]);
+    expect(
+      await fetchStripeFile("https://evil.test/pdf", {}, fetcher),
+    ).toBeNull();
+    expect(asked).toHaveLength(1);
+  });
+
+  test("redirects stop after three hops or without a location", async () => {
+    const loop = hops({
+      "https://pay.stripe.com/a": redirect("https://pay.stripe.com/b"),
+      "https://pay.stripe.com/b": redirect("https://pay.stripe.com/c"),
+      "https://pay.stripe.com/c": redirect("https://pay.stripe.com/d"),
+      "https://pay.stripe.com/d": redirect("https://pay.stripe.com/e"),
+      "https://pay.stripe.com/e": new Response("%PDF"),
+    });
+    expect(
+      await fetchStripeFile("https://pay.stripe.com/a", {}, loop.fetcher),
+    ).toBeNull();
+    expect(loop.asked).toHaveLength(4);
+    const bare = hops({
+      "https://pay.stripe.com/a": new Response(null, { status: 302 }),
+    });
+    expect(
+      await fetchStripeFile("https://pay.stripe.com/a", {}, bare.fetcher),
+    ).toBeNull();
   });
 });

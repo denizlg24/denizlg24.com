@@ -2,7 +2,11 @@ import { json } from "@/lib/auth";
 import { portalStripe } from "@/lib/billing/portal";
 import { invoicePdf } from "@/lib/billing/portal-core";
 import { billingFailure, billingGuard, noCustomer } from "@/lib/billing/route";
-import { invoiceInput, stripeFileUrl } from "@/lib/billing/stripe-core";
+import {
+  fetchStripeFile,
+  invoiceInput,
+  stripeFileUrl,
+} from "@/lib/billing/stripe-core";
 
 /**
  * Streams the PDF of one of the user's own invoices from Stripe, so the
@@ -21,12 +25,10 @@ export async function GET(
   try {
     const pdf = await invoicePdf(portalStripe(), guard.customerId, id.data.id);
     if (!stripeFileUrl(pdf.url)) return json({ error: "Not found." }, 404);
-    const upstream = await fetch(pdf.url, {
-      redirect: "follow",
+    const upstream = await fetchStripeFile(pdf.url, {
       signal: AbortSignal.timeout(20_000),
-      cache: "no-store",
     });
-    if (!upstream.ok || !upstream.body || !stripeFileUrl(upstream.url))
+    if (!upstream?.ok || !upstream.body)
       return json(
         { error: "The invoice could not be loaded. Try again." },
         502,
