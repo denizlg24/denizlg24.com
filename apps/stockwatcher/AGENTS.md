@@ -90,7 +90,11 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   code (`packTaxCode`, `txcd_10105001`) (`lib/billing/stripe.ts`, cached as
   `stripe-packs:v1`, created by `scripts/stripe-setup.ts` from
   `lib/billing/packs.ts`). Checkout is embedded (`ui_mode: "embedded_page"`,
-  `redirect_on_completion: "if_required"`) in a dialog; the webhook
+  `redirect_on_completion: "if_required"`), mounted inline under the pack
+  table on `/purchases`, not in a dialog. It cannot be built on Elements:
+  Managed Payments refuses Elements with Checkout Sessions (`ui_mode:
+  "elements"`) and Payment Intents integrations, so the form stays Stripe's
+  as long as Stripe is merchant of record (decided 2026-12-01). The webhook
   (`lib/billing/webhook-core.ts`, dependencies injected for tests) grants
   `stripe:session:<id>` only when the session is paid or a promotion code
   made it free, and reverses refunds proportionally to `amount_refunded`
@@ -109,7 +113,7 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   `stripeId` allows underscores; a stricter pattern made every poll a 400 and
   every 100%-discount purchase read as failed (2026-12-01). Billing lives at
   `/purchases` (sidebar Account group, avatar menu): balance, packs,
-  embedded Checkout, the purchase history (`lib/billing/portal-core.ts`:
+  inline embedded Checkout, the purchase history (`lib/billing/portal-core.ts`:
   ledger purchases joined to invoices and receipts, free packs marked, refund
   state and eligibility: a paid Stripe pack within 14 days not fully
   reversed), documents in a dialog with invoice PDFs streamed through

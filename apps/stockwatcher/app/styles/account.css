@@ -139,13 +139,26 @@
   object-fit: cover;
 }
 
-/* Billing: embedded Checkout dialog and the in-app portal. */
-.billing-checkout-dialog {
-  width: min(100vw - 2rem, 34rem);
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
+/* Billing: inline embedded Checkout and the in-app portal. */
+.billing-pack-chosen > td {
+  background: var(--muted);
 }
 .billing-checkout {
+  display: grid;
+  gap: var(--sp-2);
+  max-width: 34rem;
+  scroll-margin-block: var(--sp-4);
+}
+.billing-checkout-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.billing-checkout-head .billing-subhead {
+  margin: 0;
+}
+.billing-checkout-frame {
   min-height: 24rem;
 }
 .billing-portal {
