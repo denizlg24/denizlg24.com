@@ -183,3 +183,164 @@ describe("documents and purchase history", () => {
     ]);
   });
 });
+
+describe("refund state", () => {
+  const now = new Date("2026-12-01T12:00:00.000Z");
+  const bought = (
+    id: string,
+    createdAt: string,
+    meta: Record<string, unknown> = {},
+  ) => ({
+    id,
+    kind: "purchase",
+    credits: 1200,
+    createdAt,
+    meta: {
+      orderId: `cs_test_${id}`,
+      provider: "stripe",
+      product: "Stockwatcher 1,200 credits",
+      amount: 900,
+      currency: "usd",
+      ...meta,
+    },
+  });
+  const refunded = (
+    order: string,
+    credits: number,
+    refundedAmount: number,
+    meta: Record<string, unknown> = {},
+  ) => ({
+    id: `r-${order}-${refundedAmount}`,
+    kind: "refund",
+    credits: -credits,
+    createdAt: "2026-11-30T12:00:00.000Z",
+    meta: {
+      orderId: `cs_test_${order}`,
+      provider: "stripe",
+      refundedAmount,
+      currency: "usd",
+      ...meta,
+    },
+  });
+  const byId = (rows: ReturnType<typeof purchaseHistory>) =>
+    new Map(rows.map((row) => [row.id, row]));
+
+  test("a free pack is marked free, with nothing to refund", () => {
+    const [free] = purchaseHistory(
+      [bought("free", "2026-11-30T12:00:00.000Z", { amount: 0 })],
+      [],
+      now,
+    );
+    expect(free.free).toBe(true);
+    expect(free.amount).toBe(0);
+    expect(free.refund).toEqual({
+      status: "free",
+      reversedCredits: 0,
+      refundedAmount: null,
+      eligible: false,
+      until: null,
+    });
+  });
+
+  test("a paid Stripe pack is eligible within 14 days and not after", () => {
+    const rows = byId(
+      purchaseHistory(
+        [
+          bought("fresh", "2026-11-30T12:00:00.000Z"),
+          bought("edge", "2026-11-17T12:00:00.000Z"),
+          bought("old", "2026-11-17T11:59:00.000Z"),
+          {
+            ...bought("polar", "2026-11-30T12:00:00.000Z"),
+            meta: { orderId: "0b5c6a9e-1111", amount: 900, currency: "usd" },
+          },
+        ],
+        [],
+        now,
+      ),
+    );
+    expect(rows.get("fresh")?.refund).toMatchObject({
+      status: "none",
+      eligible: true,
+      until: "2026-12-14T12:00:00.000Z",
+    });
+    expect(rows.get("edge")?.refund?.eligible).toBe(true);
+    expect(rows.get("old")?.refund).toMatchObject({
+      eligible: false,
+      until: null,
+    });
+    expect(rows.get("polar")?.provider).toBe("polar");
+    expect(rows.get("polar")?.refund?.eligible).toBe(false);
+  });
+
+  test("partial and full reversals, including a chargeback", () => {
+    const rows = byId(
+      purchaseHistory(
+        [
+          refunded("half", 600, 450),
+          bought("half", "2026-11-29T12:00:00.000Z"),
+          refunded("all", 300, 225),
+          refunded("all", 900, 900),
+          bought("all", "2026-11-29T12:00:00.000Z"),
+          {
+            ...refunded("disputed", 1200, 0, {
+              dispute: "dp_1",
+              disputeOutcome: "withdrawn",
+              refundedAmount: undefined,
+              disputedAmount: 900,
+            }),
+            id: "dispute-row",
+          },
+          bought("disputed", "2026-11-29T12:00:00.000Z"),
+        ],
+        [],
+        now,
+      ),
+    );
+    expect(rows.get("half")?.refund).toMatchObject({
+      status: "partial",
+      reversedCredits: 600,
+      refundedAmount: 450,
+      eligible: true,
+    });
+    expect(rows.get("all")?.refund).toMatchObject({
+      status: "refunded",
+      reversedCredits: 1200,
+      refundedAmount: 900,
+      eligible: false,
+    });
+    expect(rows.get("disputed")?.refund).toMatchObject({
+      status: "refunded",
+      eligible: false,
+    });
+    expect(rows.get("dispute-row")?.kind).toBe("chargeback");
+    expect(rows.get("dispute-row")?.refund).toBeNull();
+  });
+
+  test("the receipt's refunded amount fills in before the webhook lands", () => {
+    const [row] = purchaseHistory(
+      [
+        bought("pending", "2026-11-30T12:00:00.000Z", {
+          paymentIntent: "pi_9",
+        }),
+      ],
+      [
+        {
+          id: "ch_9",
+          kind: "receipt",
+          number: null,
+          status: "partially refunded",
+          amount: 900,
+          amountRefunded: 300,
+          currency: "usd",
+          created: "2026-11-30T12:00:00.000Z",
+          url: null,
+          pdf: null,
+          paymentIntent: "pi_9",
+          description: null,
+        },
+      ],
+      now,
+    );
+    expect(row.refund).toMatchObject({ status: "none", refundedAmount: 300 });
+  });
+});

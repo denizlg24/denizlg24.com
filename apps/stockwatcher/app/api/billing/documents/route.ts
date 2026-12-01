@@ -26,7 +26,8 @@ export async function GET(request: Request) {
             },
           )
         : Promise.resolve<BillingDocument[]>([]),
-      ledger(guard.user.id, 500),
+      // Orders only, so a busy assistant's usage rows never push them out.
+      ledger(guard.user.id, 500, ["purchase", "refund"]),
     ]);
     return json({ documents, purchases: purchaseHistory(entries, documents) });
   } catch (error) {

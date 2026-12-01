@@ -115,17 +115,42 @@ type LedgerLike = {
   meta: Record<string, unknown>;
 };
 
+/** Days after purchase a paid pack can still be refunded (terms, `/terms`). */
+export const REFUND_WINDOW_DAYS = 14;
+
+export type RefundState = {
+  /**
+   * `free`: a promotion code covered the pack, so nothing was charged and
+   * there is nothing to refund. `partial`/`refunded`: credits taken back so
+   * far, by refunds or a chargeback.
+   */
+  status: "free" | "none" | "partial" | "refunded";
+  reversedCredits: number;
+  /** Money returned so far, in the charge's minor unit, when known. */
+  refundedAmount: number | null;
+  /** A paid Stripe pack, within the window, not fully reversed. */
+  eligible: boolean;
+  /** Last day a refund can be requested; null when none can be. */
+  until: string | null;
+};
+
 export type Purchase = {
   id: string;
   kind: "purchase" | "refund" | "chargeback" | "chargeback reversed";
+  /** The Checkout Session (or Polar order) the row belongs to. */
+  orderId: string | null;
   credits: number;
   createdAt: string;
   product: string | null;
   amount: number | null;
   currency: string | null;
   provider: "stripe" | "polar" | "other";
+  /** A pack bought for nothing (a full promotion code). */
+  free: boolean;
   invoice: BillingDocument | null;
   receipt: BillingDocument | null;
+  /** Refund state of a purchase row; null on refund and chargeback rows. */
+  refund: RefundState | null;
 };
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -158,14 +183,82 @@ function refundShares(entries: readonly LedgerLike[]) {
   return shares;
 }
 
+/** Credits each order has had reversed (refunds and chargebacks, net). */
+function reversedByOrder(entries: readonly LedgerLike[]) {
+  const reversed = new Map<string, number>();
+  for (const entry of entries) {
+    const order = text(entry.meta.orderId);
+    if (entry.kind !== "refund" || !order) continue;
+    reversed.set(order, (reversed.get(order) ?? 0) - entry.credits);
+  }
+  return reversed;
+}
+
+/** The highest cumulative refunded amount any refund row of the order recorded. */
+function refundedByOrder(entries: readonly LedgerLike[]) {
+  const refunded = new Map<string, number>();
+  for (const entry of entries) {
+    const order = text(entry.meta.orderId);
+    const total = num(entry.meta.refundedAmount);
+    if (entry.kind !== "refund" || !order || total === null) continue;
+    refunded.set(order, Math.max(refunded.get(order) ?? 0, total));
+  }
+  return refunded;
+}
+
+const DAY_MS = 86_400_000;
+
+function refundState(input: {
+  provider: Purchase["provider"];
+  free: boolean;
+  credits: number;
+  createdAt: string;
+  reversed: number;
+  refundedAmount: number | null;
+  now: Date;
+}): RefundState {
+  if (input.free)
+    return {
+      status: "free",
+      reversedCredits: 0,
+      refundedAmount: null,
+      eligible: false,
+      until: null,
+    };
+  // Compare at millicredit precision so rounding never leaves a phantom share.
+  const reversed = Math.round(input.reversed * 1000);
+  const bought = Math.round(input.credits * 1000);
+  const status =
+    reversed >= bought && bought > 0
+      ? ("refunded" as const)
+      : reversed > 0
+        ? ("partial" as const)
+        : ("none" as const);
+  const deadline = Date.parse(input.createdAt) + REFUND_WINDOW_DAYS * DAY_MS;
+  const eligible =
+    input.provider === "stripe" &&
+    status !== "refunded" &&
+    Number.isFinite(deadline) &&
+    input.now.getTime() <= deadline;
+  return {
+    status,
+    reversedCredits: input.reversed,
+    refundedAmount: input.refundedAmount,
+    eligible,
+    until: eligible ? new Date(deadline).toISOString() : null,
+  };
+}
+
 /**
  * Purchases and refunds from the credits ledger, each joined to its Stripe
  * invoice (by id) and receipt (by payment intent). Older Polar purchases keep
- * their rows and show without documents.
+ * their rows and show without documents. Each purchase carries its refund
+ * state as of `now`; a free pack has nothing to refund.
  */
 export function purchaseHistory(
   entries: readonly LedgerLike[],
   documents: readonly BillingDocument[],
+  now: Date = new Date(),
 ): Purchase[] {
   const invoices = new Map(
     documents
@@ -178,13 +271,16 @@ export function purchaseHistory(
       .map((doc) => [doc.paymentIntent as string, doc]),
   );
   const refunded = refundShares(entries);
+  const reversed = reversedByOrder(entries);
+  const refundedTotals = refundedByOrder(entries);
   return entries
     .filter(
       (entry): entry is LedgerLike & { kind: "purchase" | "refund" } =>
         entry.kind === "purchase" || entry.kind === "refund",
     )
-    .map((entry) => {
-      const ref = text(entry.meta.orderId) ?? "";
+    .map((entry): Purchase => {
+      const orderId = text(entry.meta.orderId);
+      const ref = orderId ?? "";
       const provider =
         entry.meta.provider === "stripe" || ref.startsWith("cs_")
           ? "stripe"
@@ -194,24 +290,44 @@ export function purchaseHistory(
       const invoiceId = text(entry.meta.invoice);
       const intent = text(entry.meta.paymentIntent);
       const dispute = text(entry.meta.dispute);
+      const amount =
+        num(entry.meta.amount) ??
+        refunded.get(entry.id) ??
+        num(entry.meta.disputedAmount);
+      const receipt = intent ? (receipts.get(intent) ?? null) : null;
+      const free = entry.kind === "purchase" && amount === 0;
       return {
         id: entry.id,
         kind: dispute
           ? entry.meta.disputeOutcome === "reinstated"
-            ? ("chargeback reversed" as const)
-            : ("chargeback" as const)
+            ? "chargeback reversed"
+            : "chargeback"
           : entry.kind,
+        orderId,
         credits: entry.credits,
         createdAt: entry.createdAt,
         product: text(entry.meta.product),
-        amount:
-          num(entry.meta.amount) ??
-          refunded.get(entry.id) ??
-          num(entry.meta.disputedAmount),
+        amount,
         currency: text(entry.meta.currency),
         provider,
+        free,
         invoice: invoiceId ? (invoices.get(invoiceId) ?? null) : null,
-        receipt: intent ? (receipts.get(intent) ?? null) : null,
+        receipt,
+        refund:
+          entry.kind === "purchase"
+            ? refundState({
+                provider,
+                free,
+                credits: entry.credits,
+                createdAt: entry.createdAt,
+                reversed: orderId ? (reversed.get(orderId) ?? 0) : 0,
+                refundedAmount:
+                  (orderId ? refundedTotals.get(orderId) : undefined) ??
+                  receipt?.amountRefunded ??
+                  null,
+                now,
+              })
+            : null,
       };
     });
 }

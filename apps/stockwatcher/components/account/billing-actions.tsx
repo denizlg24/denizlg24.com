@@ -8,7 +8,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mutate } from "swr";
 import {
-  arrivalMessage,
   awaitCredits,
   errorText,
   send,
@@ -22,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { type ArrivalNotice, arrivalNotice } from "@/lib/billing/arrival";
 
 export type PackRow = {
   id: string;
@@ -36,12 +36,11 @@ type Started = { client_secret: string; session_id: string };
 /** Waits for the purchased credits and refreshes the page's figures in place. */
 function useArrival() {
   const router = useRouter();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ArrivalNotice | null>(null);
   const track = useCallback(
     async (sessionId: string) => {
-      setNotice("Confirming your payment…");
-      const arrival = await awaitCredits(sessionId);
-      setNotice(arrivalMessage(arrival));
+      setNotice({ tone: "info", text: "Confirming your order…" });
+      setNotice(arrivalNotice(await awaitCredits(sessionId)));
       router.refresh();
       void mutate("/api/billing/documents");
     },
@@ -108,8 +107,13 @@ export function BuyCredits({
   return (
     <>
       {notice ? (
-        <p className="account-notice" role="status">
-          {notice}
+        <p
+          className={
+            notice.tone === "error" ? "billing-error" : "account-notice"
+          }
+          role={notice.tone === "error" ? "alert" : "status"}
+        >
+          {notice.text}
         </p>
       ) : null}
       {error ? (

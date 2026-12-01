@@ -193,6 +193,10 @@ async function refund(
   const credits = session ? packCredits(session.metadata) : null;
   if (!session || !userId || !credits)
     return { status: 200, result: "not a credit order" };
+  // A pack a promotion code made free was never charged: no refund of a
+  // charge can take its credits back.
+  if (session.amount_total === 0)
+    return { status: 200, result: "nothing to refund" };
   const target = refundTargetMc(
     credits * MC_PER_CREDIT,
     charge.amount_refunded,

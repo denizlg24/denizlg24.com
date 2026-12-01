@@ -2,6 +2,7 @@ import "server-only";
 import Stripe from "stripe";
 import { z } from "zod";
 import { remember } from "../redis";
+import type { CheckoutState } from "./arrival";
 import { forgetCustomer, saveCustomerId, storedCustomerId } from "./customers";
 import {
   type CreditPack,
@@ -134,11 +135,7 @@ async function openCheckout(
   return { clientSecret: session.client_secret, sessionId: session.id };
 }
 
-export type CheckoutState = {
-  status: "open" | "complete" | "expired";
-  paymentStatus: "paid" | "unpaid" | "no_payment_required";
-  credits: number | null;
-};
+export type { CheckoutState } from "./arrival";
 
 /** A checkout's state for its own user only; null for anyone else's session. */
 export async function checkoutState(

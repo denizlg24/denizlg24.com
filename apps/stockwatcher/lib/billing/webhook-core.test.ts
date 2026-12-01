@@ -210,6 +210,94 @@ describe("stripe webhook", () => {
     expect(ledger.paid("user-1")).toBe(1200);
   });
 
+  test("a zero-amount session grants once across redeliveries, with its amount booked as 0", async () => {
+    const ledger = fakeLedger();
+    const free = session({
+      id: "cs_test_b1Free_0",
+      payment_status: "no_payment_required",
+      amount_total: 0,
+      payment_intent: null,
+      invoice: null,
+    });
+    const event = {
+      type: "checkout.session.completed",
+      data: { object: free },
+    };
+    const results = await Promise.all([
+      run(ledger, signed(event)),
+      run(ledger, signed(event)),
+    ]);
+    expect(
+      results.map((outcome) => "result" in outcome && outcome.result).sort(),
+    ).toEqual(["duplicate", "granted"]);
+    expect(await run(ledger, signed(event))).toEqual({
+      status: 200,
+      result: "duplicate",
+    });
+    expect(ledger.paid("user-1")).toBe(1200);
+    expect([...ledger.rows.keys()]).toEqual([
+      "stripe:session:cs_test_b1Free_0",
+    ]);
+    expect(ledger.synced).toEqual(["user-1"]);
+  });
+
+  test("completed and async_payment_succeeded for one paid session grant once", async () => {
+    const ledger = fakeLedger();
+    const paid = session();
+    for (const type of [
+      "checkout.session.completed",
+      "checkout.session.async_payment_succeeded",
+      "checkout.session.completed",
+    ])
+      await run(ledger, signed({ type, data: { object: paid } }));
+    expect(ledger.paid("user-1")).toBe(1200);
+    expect(ledger.rows.size).toBe(1);
+
+    // The other order: a delayed method succeeds first, then completed replays.
+    const late = fakeLedger();
+    const delayed = session({ id: "cs_live_c2" });
+    expect(
+      await run(
+        late,
+        signed({
+          type: "checkout.session.async_payment_succeeded",
+          data: { object: delayed },
+        }),
+      ),
+    ).toEqual({ status: 200, result: "granted" });
+    expect(
+      await run(
+        late,
+        signed({
+          type: "checkout.session.completed",
+          data: { object: delayed },
+        }),
+      ),
+    ).toEqual({ status: 200, result: "duplicate" });
+    expect(late.paid("user-1")).toBe(1200);
+  });
+
+  test("a refund cannot take back a pack a promotion code made free", async () => {
+    const free = session({
+      payment_status: "no_payment_required",
+      amount_total: 0,
+    });
+    const ledger = fakeLedger([free]);
+    await run(
+      ledger,
+      signed({ type: "checkout.session.completed", data: { object: free } }),
+    );
+    for (const refunded of [charge(0, 0), charge(500)])
+      expect(
+        await run(
+          ledger,
+          signed({ type: "charge.refunded", data: { object: refunded } }),
+        ),
+      ).toEqual({ status: 200, result: "nothing to refund" });
+    expect(ledger.paid("user-1")).toBe(1200);
+    expect([...ledger.rows.keys()]).toEqual(["stripe:session:cs_test_a1"]);
+  });
+
   test("refunds reverse proportionally and only up to the total", async () => {
     const paid = session();
     const ledger = fakeLedger([paid]);

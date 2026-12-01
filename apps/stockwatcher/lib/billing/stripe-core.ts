@@ -115,9 +115,12 @@ export const ownedBy = (
   customerId: string,
 ) => customerOf(value) === customerId;
 
-// Inputs. Every id is shape-checked before it reaches Stripe.
+// Inputs. Every id is shape-checked before it reaches Stripe. Ids may carry
+// underscores after the prefix: Checkout Sessions are `cs_test_…`/`cs_live_…`,
+// and a session id refused here made every post-checkout poll fail (a 100%
+// promotion code read as "did not complete" while the webhook had granted).
 export const stripeId = (prefix: string) =>
-  z.string().regex(new RegExp(`^${prefix}_[A-Za-z0-9]{6,250}$`));
+  z.string().regex(new RegExp(`^${prefix}_[A-Za-z0-9_]{6,250}$`));
 
 export const checkoutInput = z.object({ priceId: stripeId("price") });
 export const sessionInput = z.object({ id: stripeId("cs") });

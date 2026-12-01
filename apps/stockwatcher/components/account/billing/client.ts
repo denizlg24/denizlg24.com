@@ -1,6 +1,11 @@
 "use client";
 
 import { loadStripe, type Stripe } from "@stripe/stripe-js";
+import {
+  type Arrival,
+  awaitArrival,
+  type SessionRead,
+} from "@/lib/billing/arrival";
 
 const loaders = new Map<string, Promise<Stripe | null>>();
 
@@ -49,59 +54,18 @@ export const dateFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-type SessionState = {
-  status: "open" | "complete" | "expired";
-  paymentStatus: "paid" | "unpaid" | "no_payment_required";
-  credits: number | null;
-};
-
-type Overview = {
-  ledger?: { meta: Record<string, unknown> }[];
-};
-
-export type Arrival =
-  | { state: "added"; credits: number | null }
-  | { state: "processing" }
-  | { state: "pending" }
-  | { state: "failed" };
+const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /**
- * After a checkout completes: waits for Stripe to report it paid, then for
- * the webhook to book the credits in the ledger (about a minute at most).
+ * After a checkout completes: polls the session until the webhook books the
+ * credits, the session fails, or about a minute passes. `lib/billing/arrival`
+ * decides; this only fetches.
  */
-export async function awaitCredits(sessionId: string): Promise<Arrival> {
-  const query = `/api/billing/session?id=${encodeURIComponent(sessionId)}`;
-  let session: SessionState | null = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    session = await send<SessionState>(query).catch(() => null);
-    if (session?.status === "complete") break;
-    await wait(1500);
-  }
-  if (!session || session.status === "expired") return { state: "failed" };
-  if (session.status !== "complete") return { state: "pending" };
-  if (session.paymentStatus === "unpaid") return { state: "processing" };
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const overview = await send<Overview>("/api/billing").catch(() => null);
-    if (overview?.ledger?.some((entry) => entry.meta.orderId === sessionId))
-      return { state: "added", credits: session.credits };
-    await wait(3000);
-  }
-  return { state: "pending" };
-}
-
-export function arrivalMessage(arrival: Arrival) {
-  switch (arrival.state) {
-    case "added":
-      return arrival.credits
-        ? `Payment received. ${arrival.credits.toLocaleString("en-US")} credits were added to your balance.`
-        : "Payment received. Your credits were added to your balance.";
-    case "processing":
-      return "Your payment is processing. Credits are added as soon as it clears, which can take a few days for bank payments.";
-    case "pending":
-      return "Payment received. Credits usually appear within a minute; they will show here once Stripe confirms the order.";
-    case "failed":
-      return "That checkout did not complete. Nothing was charged.";
-  }
-}
+export const awaitCredits = (sessionId: string): Promise<Arrival> =>
+  awaitArrival(
+    () =>
+      send<SessionRead>(
+        `/api/billing/session?id=${encodeURIComponent(sessionId)}`,
+      ),
+    wait,
+  );

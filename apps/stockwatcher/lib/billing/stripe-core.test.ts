@@ -150,6 +150,16 @@ describe("inputs", () => {
     expect(sessionInput.safeParse({ id: "cs_1Abc/../x" }).success).toBe(false);
   });
 
+  test("real Checkout Session ids, with their test/live underscore, are accepted", () => {
+    for (const id of [
+      "cs_test_a1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ0123456789abcdefghij",
+      "cs_live_b1Xy7Qp0aZ",
+    ])
+      expect(sessionInput.safeParse({ id }).success).toBe(true);
+    for (const id of ["cs_", "cs_test", "cs_test_a?b=1", "pi_test_abcdef", ""])
+      expect(sessionInput.safeParse({ id }).success).toBe(false);
+  });
+
   test("ledger refs", () => {
     expect(sessionRef("cs_1")).toBe("stripe:session:cs_1");
     expect(refundRef("cs_1", 500)).toBe("stripe:refund:cs_1:500");

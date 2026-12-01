@@ -18,6 +18,24 @@ function Problem({ text }: { text: string }) {
 
 // ── Purchases, invoices and receipts ───────────────────────────────
 
+/** Free packs have nothing to refund; paid ones show how far they were refunded. */
+function refundText(purchase: Purchase) {
+  const refund = purchase.refund;
+  if (!refund) return "—";
+  switch (refund.status) {
+    case "free":
+      return "Free · nothing to refund";
+    case "refunded":
+      return "Refunded";
+    case "partial":
+      return "Partly refunded";
+    case "none":
+      return refund.eligible && refund.until
+        ? `Refundable until ${dateFormat.format(new Date(refund.until))}`
+        : "—";
+  }
+}
+
 /** Stripe-hosted invoice and receipt pages; the portal's only external links. */
 function DocumentLinks({
   invoice,
@@ -89,6 +107,7 @@ function Purchases({
                 <th>What</th>
                 <th className="num">Credits</th>
                 <th className="num">Amount</th>
+                <th>Refund</th>
                 <th className="num">Documents</th>
               </tr>
             </thead>
@@ -111,10 +130,13 @@ function Purchases({
                     {`${purchase.credits >= 0 ? "+" : "−"}${creditFormat.format(Math.abs(purchase.credits))}`}
                   </td>
                   <td className="num">
-                    {purchase.amount !== null && purchase.currency
-                      ? money(purchase.amount, purchase.currency)
-                      : "—"}
+                    {purchase.free
+                      ? "No charge"
+                      : purchase.amount !== null && purchase.currency
+                        ? money(purchase.amount, purchase.currency)
+                        : "—"}
                   </td>
+                  <td>{refundText(purchase)}</td>
                   <td className="num">
                     <DocumentLinks
                       invoice={purchase.invoice}
