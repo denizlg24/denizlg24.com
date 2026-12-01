@@ -246,15 +246,26 @@ export default async function PurchasesPage({
           <section className="section" aria-labelledby="cards">
             <SectionHead id="cards" title="Payment methods">
               Cards are entered into Stripe's own fields and never reach
-              Stockwatcher. Saved cards are offered when you buy credits.
+              Stockwatcher; Stripe keeps them on your customer record. Checkout
+              runs through Link, which keeps its own saved cards.{" "}
+              <a
+                className="account-auth-link"
+                href="https://app.link.com"
+                rel="noreferrer"
+                target="_blank"
+              >
+                Manage those at link.com
+              </a>
+              .
             </SectionHead>
             <PaymentMethods publishableKey={publishableKey() ?? ""} />
           </section>
 
           <section className="section" aria-labelledby="details">
             <SectionHead id="details" title="Billing details">
-              The name, email, phone and address Stripe puts on your invoices
-              and receipts.
+              The name, email, phone and address Stripe keeps on your customer
+              record. Checkout asks for the billing address it uses for tax, and
+              Link may use the one saved with it.
             </SectionHead>
             <BillingDetailsPanel />
           </section>
@@ -300,30 +311,37 @@ export default async function PurchasesPage({
         <SectionHead id="ledger" title="Credit history">
           Latest 100 entries · UTC
         </SectionHead>
-        <div className="overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>When</th>
-                <th>What</th>
-                <th className="num">Credits</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((entry) => (
-                <tr key={entry.id}>
-                  <td>{stampFormat.format(new Date(entry.createdAt))}</td>
-                  <td>{describe(entry, titles)}</td>
-                  <td
-                    className={`num ${entry.credits > 0 ? "positive" : entry.credits < 0 ? "negative" : "neutral"}`}
-                  >
-                    {signed(entry.credits)}
-                  </td>
+        {entries.length ? (
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>What</th>
+                  <th className="num">Credits</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {entries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{stampFormat.format(new Date(entry.createdAt))}</td>
+                    <td>{describe(entry, titles)}</td>
+                    <td
+                      className={`num ${entry.credits > 0 ? "positive" : entry.credits < 0 ? "negative" : "neutral"}`}
+                    >
+                      {signed(entry.credits)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="empty">
+            <strong>No credit history yet.</strong> Monthly credits, packs and
+            usage appear here as they happen.
+          </p>
+        )}
       </section>
     </>
   );

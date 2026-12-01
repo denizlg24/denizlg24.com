@@ -121,11 +121,13 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   details are cached a minute (`stripe-portal:v2:<customer>`) and dropped on
   every change and on `customer.updated` / `payment_method.*` webhooks. Under
   Managed Payments Link also keeps cards in the buyer's Link account; which
-  of the customer's saved cards Checkout offers is Stripe's call and has not
-  been checked against live Checkout. Every route goes through `billingGuard`
-  (`lib/billing/route.ts`: same origin for writes, no previews, `allow` rate
-  limit) and resolves the customer from `stockwatcher_stripe_customers`,
-  never from the request. A customer deleted in Stripe is forgotten
+  of the customer's saved cards Checkout offers is Stripe's call, and
+  whether an invoice takes the customer's address or the one entered at
+  Checkout, have not been checked against live Checkout; the page promises
+  neither and points at link.com for Link's cards. Every route goes through
+  `billingGuard` (`lib/billing/route.ts`: same origin for writes, no
+  previews, `allow` rate limit) and resolves the customer from
+  `stockwatcher_stripe_customers`, never from the request. A customer deleted in Stripe is forgotten
   (`customer.deleted`, or the first checkout or history read that finds it
   gone) and re-created on next need.
 - **Routines are scheduled chat turns.** `workspace.routines` holds a prompt

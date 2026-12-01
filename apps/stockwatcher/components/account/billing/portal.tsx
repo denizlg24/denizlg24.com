@@ -7,7 +7,7 @@ import {
   useStripe,
 } from "@stripe/react-stripe-js";
 import { ArrowUpRight, Download, FileText } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -471,7 +471,7 @@ function AddCardForm({
       redirect: "if_required",
       confirmParams: {
         return_url: `${window.location.origin}/purchases#cards`,
-        // Checkout only offers saved cards marked "always".
+        // Stripe shows a saved card to its customer again only when "always".
         payment_method_data: { allow_redisplay: "always" },
       },
     });
@@ -585,9 +585,50 @@ export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
     await act(
       paymentMethod,
       () => send(`${CARDS}/${paymentMethod}`, { method: "POST" }),
-      "Card saved. It is offered the next time you buy credits.",
+      "Card saved.",
     );
   }
+
+  // A confirmation that had to leave the page (a bank's 3-D Secure check)
+  // comes back to /purchases with the SetupIntent in the query. Finish it as
+  // the in-page path does, once, and drop the parameters from the address.
+  const returned = useRef(false);
+  useEffect(() => {
+    if (returned.current || !publishableKey) return;
+    const params = new URLSearchParams(window.location.search);
+    const secret = params.get("setup_intent_client_secret");
+    if (!secret) return;
+    returned.current = true;
+    for (const key of [
+      "setup_intent",
+      "setup_intent_client_secret",
+      "redirect_status",
+    ])
+      params.delete(key);
+    const query = params.toString();
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+    );
+    void (async () => {
+      const stripe = await stripeFor(publishableKey);
+      const result = await stripe?.retrieveSetupIntent(secret);
+      const intent = result?.setupIntent;
+      if (intent?.status === "succeeded") {
+        const method = intent.payment_method;
+        await added(typeof method === "string" ? method : (method?.id ?? null));
+      } else if (intent?.status === "processing") {
+        setNotice("Your bank is still confirming the card.");
+      } else {
+        setProblem(
+          result?.error?.message ??
+            intent?.last_setup_error?.message ??
+            "The card was not saved.",
+        );
+      }
+    })();
+  }, [publishableKey]);
 
   return (
     <div className="billing-block">
@@ -649,8 +690,8 @@ export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
         </ul>
       ) : (
         <p className="empty">
-          <strong>No saved cards.</strong> Add one here, or save one at
-          checkout, to pay for credits faster.
+          <strong>No saved cards.</strong> Cards you add here are kept on your
+          Stripe customer record.
         </p>
       )}
       {setupSecret ? (
@@ -670,7 +711,7 @@ export function PaymentMethods({ publishableKey }: { publishableKey: string }) {
             <DialogTitle>Remove your default card?</DialogTitle>
             <DialogDescription>
               {confirming
-                ? `${confirming.brand.toUpperCase()} ending ${confirming.last4} is your default card. ${cards.length > 1 ? "Your next saved card becomes the default." : "You will have no saved card; checkout asks for one next time."}`
+                ? `${confirming.brand.toUpperCase()} ending ${confirming.last4} is your default card. ${cards.length > 1 ? "Your next saved card becomes the default." : "You will have no saved card left here."}`
                 : null}
             </DialogDescription>
           </DialogHeader>
