@@ -24,6 +24,7 @@ import {
   Tick,
 } from "@/components/shared";
 import { correlationMatrix } from "@/lib/analytics";
+import { type BondRating, gradeBand, ratingTitle } from "@/lib/bond-ratings";
 import { downloadCsv } from "@/lib/export";
 import { fxSymbols, resolveFxRates } from "@/lib/fx-rates";
 import type { Quote } from "@/lib/models";
@@ -126,17 +127,34 @@ export const cryptoBoard: BoardGroup[] = [
   },
 ];
 
+function RatingTag({ rating }: { rating: BondRating | undefined }) {
+  if (!rating) return <span className="muted">—</span>;
+  return (
+    <span
+      className="tag rating-tag"
+      data-band={gradeBand(rating.average)}
+      title={ratingTitle(rating)}
+    >
+      {rating.kind === "fund" ? `Avg ${rating.average}` : rating.average}
+    </span>
+  );
+}
+
 export function QuoteBoard({
   groups,
   refresh,
   select,
   source,
+  ratings,
 }: {
   groups: BoardGroup[];
   refresh: boolean;
   select: (symbol: string) => void;
   source: string;
+  /** Credit ratings by symbol; adds a Rating column when given. */
+  ratings?: Map<string, BondRating>;
 }) {
+  const columns = ratings ? 11 : 10;
   const symbols = groups.flatMap((group) =>
     group.items.map(([symbol]) => symbol),
   );
@@ -160,6 +178,7 @@ export function QuoteBoard({
             <tr>
               <th>Instrument</th>
               <th>Ticker</th>
+              {ratings ? <th>Rating</th> : null}
               <th className="num">Last</th>
               <th className="num">Net</th>
               <th className="num">%Chg</th>
@@ -173,7 +192,7 @@ export function QuoteBoard({
           {groups.map((group) => (
             <tbody key={group.title}>
               <tr className="group-row">
-                <th colSpan={10}>{group.title}</th>
+                <th colSpan={columns}>{group.title}</th>
               </tr>
               {group.items.map(([symbol, label, unit]) => {
                 const quote = quotes.get(symbol);
@@ -197,6 +216,11 @@ export function QuoteBoard({
                       </button>
                     </td>
                     <td className="security-code">{symbol}</td>
+                    {ratings ? (
+                      <td>
+                        <RatingTag rating={ratings.get(symbol)} />
+                      </td>
+                    ) : null}
                     <td className="num">
                       <Tick value={quote?.price} />
                     </td>
