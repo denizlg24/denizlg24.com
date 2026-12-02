@@ -153,6 +153,12 @@ export type CurrencyTotal = {
   cost: number;
   unrealized: number;
   dayChange: number;
+  /** Shares held at the previous close, valued at it. */
+  previousValue: number;
+  /** Money put in this session: purchases less sale proceeds. */
+  netFlow: number;
+  /** Previous close value plus this session's purchases. */
+  dayBase: number;
 };
 
 const digits = (value: number, places = 2) => {
@@ -169,8 +175,9 @@ export function baseValuation(
   let marketValue = 0;
   let cost = 0;
   let unrealized = 0;
-  let dayChange = 0;
   let previousValue = 0;
+  let flow = 0;
+  let dayBase = 0;
   let included = 0;
   const excluded: { currency: string; positions: number }[] = [];
   for (const item of totals) {
@@ -187,11 +194,14 @@ export function baseValuation(
     marketValue += item.marketValue * fx.rate;
     cost += item.cost * fx.rate;
     unrealized += item.unrealized * fx.rate;
-    dayChange += item.dayChange * fx.rate;
-    previousValue +=
-      (item.marketValue - item.dayChange) * (fx.previousRate ?? fx.rate);
+    const before = item.previousValue * (fx.previousRate ?? fx.rate);
+    previousValue += before;
+    flow += item.netFlow * fx.rate;
+    dayBase += before + (item.dayBase - item.previousValue) * fx.rate;
   }
-  const fxMove = marketValue - dayChange - previousValue;
+  // Start of session at the previous close and FX rate, end at live ones; the
+  // session's own trades are converted at the live rate.
+  const dayChange = marketValue - previousValue - flow;
   return {
     rates,
     block: {
@@ -199,10 +209,8 @@ export function baseValuation(
       marketValue: digits(marketValue),
       unrealized: digits(unrealized),
       unrealizedPercent: cost ? digits((unrealized / cost) * 100) : null,
-      dayChange: digits(dayChange + fxMove),
-      dayChangePercent: previousValue
-        ? digits(((dayChange + fxMove) / previousValue) * 100)
-        : null,
+      dayChange: digits(dayChange),
+      dayChangePercent: dayBase ? digits((dayChange / dayBase) * 100) : null,
       pricedPositions: included,
       excludedNoFxRate: excluded,
       fx: [...rates.values()].map((fx) => ({
@@ -213,7 +221,7 @@ export function baseValuation(
         source: fx.source,
       })),
       method:
-        "Market value and day change convert each currency's total at the live rate (day change also includes the FX move since the previous close). Unrealized is local-currency P&L converted at the live rate, so it excludes FX gains or losses since purchase. Positions whose currency has no FX rate are excluded, not converted at 1.",
+        "Market value converts each currency's total at the live rate. Day change is the session's P&L: the live value less the previous close's value at the previous FX rate and less money put in by today's trades, so it includes the FX move and counts shares bought or sold today from their fill price; its percent is over the previous close's value plus today's purchases. Unrealized is local-currency P&L converted at the live rate, so it excludes FX gains or losses since purchase. Positions whose currency has no FX rate are excluded, not converted at 1.",
     },
   };
 }

@@ -34,7 +34,14 @@ import {
   type Workspace,
   workspaceSchema,
 } from "@/lib/models";
-import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
+import {
+  activeToday,
+  type Position,
+  positionsFor,
+  quotedSymbols,
+  recentCutoff,
+  valuePosition,
+} from "@/lib/portfolio";
 import type { Holding } from "@/lib/portfolio-analytics";
 import { type HoldingProfile, scaleProfile } from "@/lib/portfolio-analytics";
 import type { TradeTicket } from "@/lib/terminal";
@@ -197,27 +204,37 @@ export function Portfolio({
   );
   const positions = useMemo(() => positionsFor(trades), [trades]);
   const open = positions.filter((item) => item.quantity > 0);
-  const { data, error, mutate } = useQuotes(
-    open.map((item) => item.symbol).slice(0, 120),
-    refresh,
+  const quoted = useMemo(
+    () => quotedSymbols(positions, recentCutoff()).slice(0, 120),
+    [positions],
   );
+  const { data, error, mutate } = useQuotes(quoted, refresh);
   const quoteBySymbol = new Map(
     data?.quotes.map((item) => [item.symbol, item]),
   );
   const totals = [...new Set(positions.map((item) => item.currency))].map(
     (currency) => {
-      const match = open
-        .filter((item) => item.currency === currency)
+      const active = positions
+        .filter(
+          (item) =>
+            item.currency === currency &&
+            activeToday(item, quoteBySymbol.get(item.symbol)),
+        )
         .map((item) => ({
           ...item,
           ...valuePosition(item, quoteBySymbol.get(item.symbol)),
         }));
+      const match = active.filter((item) => item.quantity > 0);
       const priced = match.filter((item) => item.marketValue != null);
       const value = priced.reduce(
         (sum, item) => sum + (item.marketValue ?? 0),
         0,
       );
-      const day = match.reduce((sum, item) => sum + (item.dayChange ?? 0), 0);
+      const moved = active.filter((item) => item.dayChange != null);
+      const sum = (read: (item: (typeof moved)[number]) => number | null) =>
+        moved.reduce((total, item) => total + (read(item) ?? 0), 0);
+      const day = sum((item) => item.dayChange);
+      const dayBase = sum((item) => item.dayBase);
       const pricedCost = priced.reduce((sum, item) => sum + item.cost, 0);
       const unrealized = priced.reduce(
         (sum, item) => sum + (item.unrealized ?? 0),
@@ -230,8 +247,10 @@ export function Portfolio({
         missing: match.length - priced.length,
         count: match.length,
         day,
-        dayPercent:
-          priced.length && value - day ? (day / (value - day)) * 100 : null,
+        dayBase,
+        previousValue: sum((item) => item.previousValue),
+        netFlow: sum((item) => item.netFlow),
+        dayPercent: dayBase ? (day / dayBase) * 100 : null,
         unrealized,
         unrealizedPercent:
           priced.length && pricedCost ? (unrealized / pricedCost) * 100 : null,
@@ -272,6 +291,9 @@ export function Portfolio({
               cost: item.value - item.unrealized,
               unrealized: item.unrealized,
               dayChange: item.day,
+              previousValue: item.previousValue,
+              netFlow: item.netFlow,
+              dayBase: item.dayBase,
             })),
             rates,
             baseCurrency,
@@ -294,7 +316,6 @@ export function Portfolio({
       ...valued,
       name: valued.price != null ? quote?.name : undefined,
       average: item.cost / item.quantity,
-      dayPercent: valued.price != null ? (quote?.percent ?? null) : null,
       unrealizedPercent:
         valued.unrealized != null && item.cost
           ? (valued.unrealized / item.cost) * 100

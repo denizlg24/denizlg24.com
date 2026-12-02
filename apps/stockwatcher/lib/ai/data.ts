@@ -3,7 +3,14 @@ import { fxRates } from "@/lib/fx";
 import { baseValuation } from "@/lib/fx-rates";
 import { quotes, search, series } from "@/lib/market";
 import type { News, Quote, Workspace } from "@/lib/models";
-import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
+import {
+  activeToday,
+  type Position,
+  positionsFor,
+  quotedSymbols,
+  recentCutoff,
+  valuePosition,
+} from "@/lib/portfolio";
 import type { Range } from "@/lib/universes";
 import { describeRule } from "../alerts";
 
@@ -92,6 +99,9 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
         current.quantity += position.quantity;
         current.cost += position.cost;
         current.realized += position.realized;
+        current.fills = [...current.fills, ...position.fills].toSorted((a, b) =>
+          a.date.localeCompare(b.date),
+        );
         current.books.add(book.name);
       } else {
         aggregate.set(key, { ...position, books: new Set([book.name]) });
@@ -99,15 +109,16 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
     }
   }
   const open = [...aggregate.values()].filter((item) => item.quantity > 0);
-  const live = open.length
-    ? await quotes(open.map((item) => item.symbol)).catch(() => [])
-    : [];
+  const wanted = quotedSymbols([...aggregate.values()], recentCutoff());
+  const live = wanted.length ? await quotes(wanted).catch(() => []) : [];
   const bySymbol = new Map(live.map((quote) => [quote.symbol, quote]));
-  const valued = open.map((position) => {
+  const active = [...aggregate.values()].flatMap((position) => {
     const quote = bySymbol.get(position.symbol);
-    const value = valuePosition(position, quote);
-    return { position, quote, value };
+    return activeToday(position, quote)
+      ? [{ position, quote, value: valuePosition(position, quote) }]
+      : [];
   });
+  const valued = active.filter(({ position }) => position.quantity > 0);
   const currencyValue = new Map<string, number>();
   for (const { position, value } of valued)
     if (value.marketValue != null)
@@ -117,9 +128,6 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       );
   const positions = valued
     .map(({ position, quote, value }) => {
-      const base = value.marketValue
-        ? value.marketValue - (value.dayChange ?? 0)
-        : null;
       const totalInCurrency = currencyValue.get(position.currency);
       return {
         symbol: position.symbol,
@@ -136,10 +144,7 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
             ? round((value.unrealized / position.cost) * 100)
             : null,
         dayChange: round(value.dayChange),
-        dayChangePercent:
-          value.dayChange != null && base
-            ? round((value.dayChange / base) * 100)
-            : null,
+        dayChangePercent: round(value.dayPercent),
         weightInCurrencyPercent:
           value.marketValue != null && totalInCurrency
             ? round((value.marketValue / totalInCurrency) * 100)
@@ -158,6 +163,9 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       cost: number;
       unrealized: number;
       dayChange: number;
+      previousValue: number;
+      netFlow: number;
+      dayBase: number;
       realized: number;
       unpriced: number;
     }
@@ -170,14 +178,25 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       cost: 0,
       unrealized: 0,
       dayChange: 0,
+      previousValue: 0,
+      netFlow: 0,
+      dayBase: 0,
       realized: 0,
       unpriced: 0,
     };
     entry.realized += position.realized;
     totals.set(position.currency, entry);
   }
-  for (const { position, value } of valued) {
-    const entry = totals.get(position.currency)!;
+  for (const { position, value } of active) {
+    const entry = totals.get(position.currency);
+    if (!entry) continue;
+    if (value.dayChange != null) {
+      entry.dayChange += value.dayChange;
+      entry.previousValue += value.previousValue ?? 0;
+      entry.netFlow += value.netFlow ?? 0;
+      entry.dayBase += value.dayBase ?? 0;
+    }
+    if (position.quantity <= 0) continue;
     entry.positions += 1;
     if (value.marketValue == null) {
       entry.unpriced += 1;
@@ -186,7 +205,6 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
     entry.marketValue += value.marketValue;
     entry.cost += position.cost;
     entry.unrealized += value.unrealized ?? 0;
-    entry.dayChange += value.dayChange ?? 0;
   }
   const baseCurrency = workspace.settings.baseCurrency;
   const rates = await fxRates([...totals.keys()], baseCurrency);
@@ -199,6 +217,9 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       cost: entry.cost,
       unrealized: entry.unrealized,
       dayChange: entry.dayChange,
+      previousValue: entry.previousValue,
+      netFlow: entry.netFlow,
+      dayBase: entry.dayBase,
     })),
     rates,
     baseCurrency,
@@ -233,12 +254,9 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
         ? round((entry.unrealized / entry.cost) * 100)
         : null,
       dayChange: round(entry.dayChange),
-      dayChangePercent:
-        entry.marketValue - entry.dayChange
-          ? round(
-              (entry.dayChange / (entry.marketValue - entry.dayChange)) * 100,
-            )
-          : null,
+      dayChangePercent: entry.dayBase
+        ? round((entry.dayChange / entry.dayBase) * 100)
+        : null,
       realized: round(entry.realized),
       unpricedPositions: entry.unpriced,
     })),

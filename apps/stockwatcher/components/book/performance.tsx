@@ -5,6 +5,7 @@ import useSWR from "swr";
 import type { Performance as PerformanceData } from "@/lib/portfolio-analytics";
 import { compact, tone } from "@/lib/utils";
 import { api, Failure, SymbolLink } from "../shared";
+import { BookIntraday } from "./intraday";
 
 type Response = PerformanceData & {
   range: string;
@@ -23,7 +24,7 @@ type Response = PerformanceData & {
   asOf: string | null;
 };
 
-const ranges = ["1M", "3M", "YTD", "1Y", "3Y"] as const;
+const ranges = ["1D", "1M", "3M", "YTD", "1Y", "3Y"] as const;
 const benchmarks = [
   { symbol: "SPY", label: "S&P 500" },
   { symbol: "QQQ", label: "Nasdaq 100" },
@@ -186,10 +187,11 @@ export function BookPerformance({
 }) {
   const [range, setRange] = useState<(typeof ranges)[number]>("1Y");
   const [benchmark, setBenchmark] = useState<string>("SPY");
+  const intraday = range === "1D";
   const query = new URLSearchParams({ range, benchmark });
   if (bookId) query.set("bookId", bookId);
   const { data, error, isLoading } = useSWR<Response>(
-    `/api/performance?${query}`,
+    intraday ? null : `/api/performance?${query}`,
     api,
     { revalidateOnFocus: false, keepPreviousData: true },
   );
@@ -230,8 +232,9 @@ export function BookPerformance({
           </div>
         </div>
       </header>
-      <Failure error={error} />
-      {!data && isLoading ? (
+      {intraday ? <BookIntraday bookId={bookId} benchmark={benchmark} /> : null}
+      {intraday ? null : <Failure error={error} />}
+      {intraday ? null : !data && isLoading ? (
         <p className="book-none">Rebuilding the book day by day…</p>
       ) : data ? (
         <div
