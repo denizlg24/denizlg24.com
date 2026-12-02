@@ -55,8 +55,22 @@ describe("fx rates", () => {
         quantity: 1000,
         cost: 700,
         realized: 0,
+        fills: [
+          {
+            date: "2026-01-05",
+            side: "buy",
+            quantity: 1000,
+            price: 0.7,
+            fees: 0,
+          },
+        ],
       },
-      { ...quote("VOD.L", 103.95, "GBp"), change: 2 },
+      {
+        ...quote("VOD.L", 103.95, "GBp"),
+        previous: 101.95,
+        change: 2,
+        session: "2026-12-02",
+      },
     );
     expect(valued.marketValue).toBeCloseTo(1039.5, 6);
     expect(valued.dayChange).toBeCloseTo(20, 6);

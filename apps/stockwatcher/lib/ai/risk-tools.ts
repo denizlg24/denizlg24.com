@@ -12,7 +12,12 @@ import {
 import { history, quotes } from "@/lib/market";
 import type { ChartPoint } from "@/lib/models";
 import { mapLimit } from "@/lib/pool";
-import { positionsFor, valuePosition } from "@/lib/portfolio";
+import {
+  mergePositions,
+  type Position,
+  positionsFor,
+  valuePosition,
+} from "@/lib/portfolio";
 import {
   annualise,
   closeOnOrBefore,
@@ -71,16 +76,7 @@ async function loadHoldings(user: Identity, bookId?: string): Promise<Loaded> {
     : data.books;
   if (bookId && !books.length)
     throw new Error("That portfolio does not exist.");
-  const aggregate = new Map<
-    string,
-    {
-      symbol: string;
-      currency: string;
-      quantity: number;
-      cost: number;
-      realized: number;
-    }
-  >();
+  const aggregate = new Map<string, Position>();
   for (const book of books)
     for (const position of positionsFor(
       data.trades.filter((trade) => trade.bookId === book.id),
@@ -88,10 +84,10 @@ async function loadHoldings(user: Identity, bookId?: string): Promise<Loaded> {
       if (position.quantity <= 0) continue;
       const key = `${position.symbol}:${position.currency}`;
       const current = aggregate.get(key);
-      if (current) {
-        current.quantity += position.quantity;
-        current.cost += position.cost;
-      } else aggregate.set(key, { ...position });
+      aggregate.set(
+        key,
+        current ? mergePositions(current, position) : position,
+      );
     }
   const open = [...aggregate.values()];
   if (!open.length)

@@ -564,6 +564,22 @@ a.chip:hover {
   white-space: nowrap;
 }
 
+.rating-tag {
+  cursor: help;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.rating-tag[data-band="high"] {
+  color: var(--gain);
+}
+.rating-tag[data-band="investment"] {
+  color: var(--foreground);
+}
+.rating-tag[data-band="speculative"] {
+  color: var(--loss);
+}
+
 .muted {
   color: var(--muted-foreground);
 }

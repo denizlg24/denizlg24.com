@@ -29,6 +29,11 @@ import type {
   ParCurveHistory,
 } from "@/lib/alt/rates/types";
 import type { AltResult } from "@/lib/alt/types";
+import {
+  type BondRating,
+  sovereignRating,
+  usTreasury,
+} from "@/lib/bond-ratings";
 import { compact, tone } from "@/lib/utils";
 
 const tabs = [
@@ -116,6 +121,35 @@ const ratesBoard: BoardGroup[] = [
   },
 ];
 
+const fundSymbols = ratesBoard.flatMap((group) =>
+  group.title === "Bond funds" ? group.items.map(([symbol]) => symbol) : [],
+);
+const sovereignSymbols = ratesBoard.flatMap((group) =>
+  group.title === "Bond funds"
+    ? []
+    : group.items.flatMap(([symbol]) => (symbol === "^MOVE" ? [] : [symbol])),
+);
+
+function useBoardRatings() {
+  const { data } = useSWR<{ ratings: BondRating[] }>(
+    `/api/bonds/ratings?symbols=${fundSymbols.join(",")}`,
+    api,
+    { revalidateOnFocus: false, errorRetryCount: 1 },
+  );
+  return useMemo(
+    () =>
+      new Map<string, BondRating>([
+        ...sovereignSymbols.map(
+          (symbol) => [symbol, sovereignRating(symbol)] as const,
+        ),
+        ...(data?.ratings ?? []).map(
+          (rating) => [rating.symbol, rating] as const,
+        ),
+      ]),
+    [data],
+  );
+}
+
 export function BondsView({
   tab,
   setTab,
@@ -128,6 +162,7 @@ export function BondsView({
   select: (symbol: string) => void;
 }) {
   const current: Tab = isTab(tab) ? tab : "BOARD";
+  const ratings = useBoardRatings();
   return (
     <div className="term-stack">
       <div className="term-toolbar">
@@ -143,7 +178,8 @@ export function BondsView({
           groups={ratesBoard}
           refresh={refresh}
           select={select}
-          source="Yield indices (CBOE), Treasury futures (CBOT) and bond ETFs via Yahoo Finance; exchange-delayed."
+          ratings={ratings}
+          source={`Yield indices (CBOE), Treasury futures (CBOT) and bond ETFs via Yahoo Finance; exchange-delayed. Treasury rows carry the issuer's rating (S&P ${usTreasury.agencies[0].rating}, Moody's ${usTreasury.agencies[1].rating}, Fitch ${usTreasury.agencies[2].rating}); fund ratings are the value-weighted average of their holdings' credit buckets, hover for the breakdown.`}
         />
       ) : null}
       {current === "CURVE" ? <ParCurve /> : null}

@@ -88,7 +88,7 @@ export function HoldingsWidget({ widget, ctx }: WidgetProps<"holdings">) {
         <>
           <div className="desk-totals">
             {totals.map((total) => {
-              const dayBase = total.value - total.day;
+              const dayBase = total.dayBase;
               return (
                 <div className="figure" key={total.currency}>
                   <span className="figure-label">Value · {total.currency}</span>

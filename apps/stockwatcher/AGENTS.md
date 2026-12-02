@@ -287,6 +287,25 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   cached relay calls, computed once a day into the extract cache; batch
   quotes carry no market cap). GICS names in `data/sp500.json` are mapped to
   Yahoo's, which holdings use.
+- **Day P&L is the session's P&L, not `change × shares`.** `valuePosition`
+  splits each position at its quote's `session` (the exchange-local date,
+  from Yahoo's `gmtoffset`; UTC for MOEX): fills dated on or after it count
+  from their fill price, sales to their sale price, and a position closed in
+  the session still carries its P&L, so every caller quotes positions closed
+  in the last week too (`quotedSymbols`, `activeToday`). The day's percent is
+  over `dayBase`, the previous close's value plus the session's purchases.
+  `baseValuation` takes `previousValue`/`netFlow`/`dayBase` per currency and
+  values the start of the session at the previous FX rate, the session's
+  trades at the live one. Fills carry dates, not times. The Performance
+  panel's `1D` window is `/api/portfolio/intraday` (`lib/portfolio-intraday.ts`):
+  5-minute bars per holding, at most 60 symbols, ending exactly at the
+  headline day change.
+- **Bond ratings on the Bonds board.** Treasury yields and futures carry the
+  issuer's rating (`usTreasury` in `lib/bond-ratings.ts`, hand-kept: update
+  it on an agency action). Bond funds show the value-weighted average of
+  Yahoo's `topHoldings.bondRatings` buckets to the notch
+  (`/api/bonds/ratings`, relay `yahoo.summary`, six hours); its
+  `us_government` entry is an overlapping sector share, never a rating.
 - **SPLC merges five sources into one `Link` list, each tagged `origin`.**
   `filing` (the company's latest 10-K/20-F/40-F, model-extracted, verbatim
   quotes), `reverse` (other filers naming it, verified one by one),

@@ -166,20 +166,20 @@ function makeQuote(
     return null;
   const closes = bars.indicators?.quote?.[0]?.close ?? [];
   const timestamps = bars.timestamp ?? [];
-  const date = new Date(meta.regularMarketTime * 1000);
-  const dateKey = date.toISOString().slice(0, 10);
+  // Sessions are dated on the exchange's clock: Sydney opens at 23:00 UTC,
+  // so a UTC date would put its first hour in the previous session.
+  const offset = meta.gmtoffset ?? 0;
+  const localDate = (time: number) =>
+    new Date((time + offset) * 1000).toISOString().slice(0, 10);
+  const dateKey = localDate(meta.regularMarketTime);
   const lastBar = timestamps.at(-1);
   // Daily Yahoo bars are stamped near the session open. The last dated bar
   // can describe today's still-forming session or the previous completed one.
   const dailyPrevious = closes.findLast(
     (value, i) =>
-      finite(value) &&
-      timestamps[i] &&
-      new Date(timestamps[i] * 1000).toISOString().slice(0, 10) < dateKey,
+      finite(value) && timestamps[i] && localDate(timestamps[i]) < dateKey,
   );
-  const openIndex = timestamps.findIndex(
-    (time) => new Date(time * 1000).toISOString().slice(0, 10) === dateKey,
-  );
+  const openIndex = timestamps.findIndex((time) => localDate(time) === dateKey);
   const previous =
     range === "1D"
       ? asNumber(meta.previousClose ?? dailyPrevious ?? meta.chartPreviousClose)
@@ -201,6 +201,7 @@ function makeQuote(
     change,
     percent: change != null && previous ? (change / previous) * 100 : null,
     time: meta.regularMarketTime,
+    session: dateKey,
     open,
     high: asNumber(meta.regularMarketDayHigh),
     low: asNumber(meta.regularMarketDayLow),

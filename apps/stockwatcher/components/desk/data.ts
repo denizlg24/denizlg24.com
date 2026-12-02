@@ -3,7 +3,15 @@
 import { useMemo } from "react";
 import { useQuotes } from "@/components/market-widgets";
 import type { Quote, Workspace } from "@/lib/models";
-import { type Position, positionsFor, valuePosition } from "@/lib/portfolio";
+import {
+  activeToday,
+  mergePositions,
+  type Position,
+  positionsFor,
+  quotedSymbols,
+  recentCutoff,
+  valuePosition,
+} from "@/lib/portfolio";
 
 export type HoldingRow = Position & {
   quote?: Quote;
@@ -20,12 +28,13 @@ export type CurrencyTotal = {
   value: number;
   cost: number;
   day: number;
+  dayBase: number;
   unrealized: number;
   unpriced: number;
   positions: number;
 };
 
-function openPositions(workspace: Workspace, bookId?: string) {
+function bookPositions(workspace: Workspace, bookId?: string) {
   const books = bookId
     ? workspace.books.filter((book) => book.id === bookId)
     : workspace.books;
@@ -33,20 +42,9 @@ function openPositions(workspace: Workspace, bookId?: string) {
   for (const book of books) {
     const trades = workspace.trades.filter((trade) => trade.bookId === book.id);
     for (const position of positionsFor(trades)) {
-      if (position.quantity <= 0) continue;
       const key = `${position.symbol}:${position.currency}`;
       const current = merged.get(key);
-      merged.set(
-        key,
-        current
-          ? {
-              ...current,
-              quantity: current.quantity + position.quantity,
-              cost: current.cost + position.cost,
-              realized: current.realized + position.realized,
-            }
-          : position,
-      );
+      merged.set(key, current ? mergePositions(current, position) : position);
     }
   }
   return [...merged.values()];
@@ -59,7 +57,7 @@ export function useHoldings(
 ) {
   const computed = useMemo(() => {
     try {
-      return { positions: openPositions(workspace, bookId), error: undefined };
+      return { positions: bookPositions(workspace, bookId), error: undefined };
     } catch (cause) {
       return {
         positions: [] as Position[],
@@ -71,7 +69,7 @@ export function useHoldings(
     }
   }, [workspace, bookId]);
   const symbols = useMemo(
-    () => computed.positions.map((position) => position.symbol),
+    () => quotedSymbols(computed.positions, recentCutoff()),
     [computed.positions],
   );
   const quotes = useQuotes(symbols, refresh);
@@ -79,22 +77,11 @@ export function useHoldings(
     const bySymbol = new Map(
       quotes.data?.quotes.map((quote) => [quote.symbol, quote]),
     );
-    const valued = computed.positions.map((position) => {
+    const valued = computed.positions.flatMap((position) => {
       const quote = bySymbol.get(position.symbol);
-      const value = valuePosition(position, quote);
-      const previousValue =
-        value.marketValue != null && value.dayChange != null
-          ? value.marketValue - value.dayChange
-          : null;
-      return {
-        ...position,
-        ...value,
-        quote,
-        dayPercent:
-          previousValue && value.dayChange != null
-            ? (value.dayChange / previousValue) * 100
-            : null,
-      };
+      return activeToday(position, quote)
+        ? [{ ...position, ...valuePosition(position, quote), quote }]
+        : [];
     });
     const totals = new Map<string, CurrencyTotal>();
     for (const row of valued) {
@@ -103,19 +90,25 @@ export function useHoldings(
         value: 0,
         cost: 0,
         day: 0,
+        dayBase: 0,
         unrealized: 0,
         unpriced: 0,
         positions: 0,
       };
+      if (row.dayChange != null) {
+        total.day += row.dayChange;
+        total.dayBase += row.dayBase ?? 0;
+      }
+      totals.set(row.currency, total);
+      if (row.quantity <= 0) continue;
       total.positions += 1;
       total.cost += row.cost;
       if (row.marketValue == null) total.unpriced += 1;
       else total.value += row.marketValue;
-      total.day += row.dayChange ?? 0;
       total.unrealized += row.unrealized ?? 0;
-      totals.set(row.currency, total);
     }
     const rows: HoldingRow[] = valued
+      .filter((row) => row.quantity > 0)
       .map((row) => {
         const total = totals.get(row.currency);
         return {

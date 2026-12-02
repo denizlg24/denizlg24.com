@@ -476,6 +476,8 @@ export type Quote = {
   percent: number | null;
   periodPercent?: number | null;
   time: number;
+  /** Exchange-local date (YYYY-MM-DD) of the session `time` belongs to. */
+  session?: string;
   open: number | null;
   high: number | null;
   low: number | null;
