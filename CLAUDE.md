@@ -375,6 +375,16 @@ bridge, routes, slots). Wire types live in `packages/schemas` — change the
 schema first and let `turbo typecheck` surface both apps. Details, including
 the workspace editor and routing rules, in `packages/admin/AGENTS.md`.
 
+## Agent skills
+
+Reusable agent skills live in `.claude/skills/<name>/SKILL.md` (Claude Code
+loads them; other agents read the file directly):
+
+- `denizlg24-design-system`: tokens, type, components, layout and copy rules,
+  per-app exceptions, and `standalone.css` for HTML pages and artifacts. Use it
+  for any UI work instead of re-deriving the system from `packages/ui`.
+- `graft`: the repo context graph.
+
 ## Where the rest lives
 
 Domain detail sits next to its code, in each directory's `AGENTS.md`
