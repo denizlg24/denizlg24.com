@@ -415,7 +415,7 @@ mount_broker() {
   # meaningful for a deploy or a recovery that has to wait on it.
   local attempt
   for attempt in $(seq 1 8); do
-    if mount -t cifs //127.0.0.1/ApiBroker "$broker_mount" -o "credentials=$credentials,vers=3.1.1,seal,sign,uid=1000,gid=1000,forceuid,forcegid,nosuid,nodev,noexec,noperm,nounix,cache=none,actimeo=0,serverino"; then
+    if mount -t cifs //127.0.0.1/ApiBroker "$broker_mount" -o "credentials=$credentials,vers=3.1.1,seal,sign,iocharset=utf8,uid=1000,gid=1000,forceuid,forcegid,nosuid,nodev,noexec,noperm,nounix,cache=none,actimeo=0,serverino"; then
       break
     fi
     if [[ "$attempt" -eq 8 ]]; then
