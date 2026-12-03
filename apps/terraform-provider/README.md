@@ -36,6 +36,7 @@ Releases: `goreleaser release` builds zips and a GPG-signed `SHA256SUMS` (`GPG_F
 | `client_id` | `DENIZ_CLIENT_ID` | |
 | `client_secret` | `DENIZ_CLIENT_SECRET` | |
 | `token` | `DENIZ_TOKEN` | |
+| `audience` | `DENIZ_AUDIENCE` | `https://api.denizlg24.com`; set to the API URL only for a local API |
 
 A `token` wins. Otherwise the client signs in with `client_credentials` against
 `<api_url>/api/auth/oauth2/token` (resource `https://api.denizlg24.com`, scope `superuser`)

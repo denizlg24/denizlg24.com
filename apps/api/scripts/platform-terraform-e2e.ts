@@ -681,9 +681,9 @@ async function main(): Promise<void> {
         TF_HTTP_USERNAME: "dz",
         TF_HTTP_PASSWORD: token,
         DENIZ_API_URL: apiUrl,
-        // The provider's own client_credentials flow asks for the production
-        // audience, which a local API does not serve; hand it a token instead.
-        DENIZ_TOKEN: token,
+        DENIZ_AUDIENCE: apiUrl,
+        DENIZ_CLIENT_ID: clientId.id,
+        DENIZ_CLIENT_SECRET: clientId.secret,
       },
     });
   }
