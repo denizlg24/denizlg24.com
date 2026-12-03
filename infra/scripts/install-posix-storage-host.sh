@@ -27,9 +27,7 @@ units=(
   deniz-cloud-storage.target
   deniz-cloud-storage-namespace.service
   deniz-cloud-storage-metadata.service
-  deniz-cloud-storage-firewall.service
   deniz-cloud-storage-smb.service
-  deniz-cloud-storage-api-broker.service
   deniz-cloud-storage-watchdog.service
 )
 
@@ -65,7 +63,7 @@ install_boundary() {
     fi
   done
   install -d -m 0755 /usr/local/lib/deniz-cloud /etc/samba /etc/systemd/system
-  install -d -m 0755 -o root -g root /srv/deniz-cloud/storage /srv/deniz-cloud/internal /srv/deniz-cloud/api-storage
+  install -d -m 0755 -o root -g root /srv/deniz-cloud/storage /srv/deniz-cloud/internal
   install -d -m 0755 -o root -g root /srv/deniz-cloud/internal/.capacity
   install -d -m 0700 /etc/deniz-cloud "$state"
   for index in "${!sources[@]}"; do
@@ -76,8 +74,7 @@ install_boundary() {
   for destination in "${destinations[@]}"; do sha256sum "$destination" >> "$manifest"; done
   chmod 0600 "$manifest"
   [[ -e /etc/deniz-cloud/posix-storage.env || -L /etc/deniz-cloud/posix-storage.env ]] || install -m 0600 "$infra_dir/posix-storage/posix-storage.env.example" /etc/deniz-cloud/posix-storage.env.example
-  [[ -e /etc/deniz-cloud/posix-api-broker.credentials || -L /etc/deniz-cloud/posix-api-broker.credentials ]] || install -m 0600 "$infra_dir/posix-storage/api-broker.credentials.example" /etc/deniz-cloud/posix-api-broker.credentials.example
-  [[ -e /etc/deniz-cloud/storage-metadata.env || -L /etc/deniz-cloud/storage-metadata.env ]] || install -m 0600 "$infra_dir/posix-storage/storage-metadata.env.example" /etc/deniz-cloud/storage-metadata.env.example
+    [[ -e /etc/deniz-cloud/storage-metadata.env || -L /etc/deniz-cloud/storage-metadata.env ]] || install -m 0600 "$infra_dir/posix-storage/storage-metadata.env.example" /etc/deniz-cloud/storage-metadata.env.example
   getent group deniz-cloud-metadata >/dev/null || groupadd --system deniz-cloud-metadata
   # A stable name for the storage gid. Samba's force group needs a name, and
   # the group already holding gid 1000 is a system group whose name varies by
@@ -92,16 +89,11 @@ uninstall_boundary() {
   [[ -f "$manifest" && ! -L "$manifest" ]] || { echo "Exact install manifest is missing" >&2; return 1; }
   (cd / && sha256sum -c "$manifest") || { echo "Installed files changed; refusing partial uninstall" >&2; return 1; }
   systemctl disable --now deniz-cloud-storage.target || true
-  systemctl stop deniz-cloud-storage-watchdog.service deniz-cloud-storage-api-broker.service deniz-cloud-storage-smb.service deniz-cloud-storage-namespace.service || true
-  # A failing firewall-stop must not abort the uninstall: stopping halfway
-  # leaves the units removed but the manifest intact, which no later run can
-  # reconcile. The failure is reported and the removal continues.
-  /usr/local/lib/deniz-cloud/posix-storage-host.sh --execute firewall-stop \
-    || echo "firewall-stop failed; continuing uninstall" >&2
+  systemctl stop deniz-cloud-storage-watchdog.service deniz-cloud-storage-smb.service deniz-cloud-storage-namespace.service || true
   local destination
   for destination in "${destinations[@]}"; do rm -f -- "$destination"; done
   rm -f -- "$manifest"
-  rmdir /srv/deniz-cloud/internal/.capacity /srv/deniz-cloud/api-storage /srv/deniz-cloud/storage /srv/deniz-cloud/internal /srv/deniz-cloud 2>/dev/null || true
+  rmdir /srv/deniz-cloud/internal/.capacity /srv/deniz-cloud/storage /srv/deniz-cloud/internal /srv/deniz-cloud 2>/dev/null || true
   rmdir "$state" 2>/dev/null || true
   systemctl daemon-reload
   jq -n '{uninstalled:true,namespaceDataDeleted:false,secretsDeleted:false,operatorConfigDeleted:false}'

@@ -23,6 +23,14 @@ while (($#)); do case "$1" in --root) root="${2:-}"; shift 2 ;; --combined) comb
 [[ "$root" == /srv/deniz-dr/restore/* && -d "$root" ]] || { echo "STOP: unsafe restore root" >&2; exit 1; }
 manifest="$root/snapshot-manifest.json"
 [[ "$(jq -r .profile "$manifest")" == pi ]] || { echo "STOP: Pi snapshot required" >&2; exit 1; }
+# Snapshots taken before Samba was removed carry principals and password hashes
+# this restore no longer imports, and their captured units and compose expect
+# an SMB broker mount this revision's host script does not provide. Restore
+# those with the revision recorded in the manifest, not with this one.
+if jq -e '.inventory.authoritative | index("samba-principals") != null' "$manifest" >/dev/null; then
+  echo "STOP: snapshot predates Samba removal; restore it with git revision $(jq -r .gitRevision "$manifest")" >&2
+  exit 1
+fi
 nutrition_expected="$(jq '(.inventory.authoritative | index("nutrition-config")) != null' "$manifest")"
 
 manifest_sha="$(sha256sum "$manifest" | cut -d' ' -f1)"
@@ -122,7 +130,6 @@ export MEILI_DATA_DIR=/srv/deniz-dr/pi/meili
 export MONGOT_DATA_DIR=/srv/deniz-dr/pi/mongot
 export SSD_STORAGE_PATH=/mnt/ssd/deniz-cloud/namespace
 export HDD_STORAGE_PATH=/mnt/hdd/deniz-cloud/namespace
-export STORAGE_BROKER_MOUNT_PATH=/srv/deniz-cloud/api-storage
 export BACKUP_DIR=/mnt/hdd/backups
 export HOST_CONTROL_DIR=/var/lib/deniz-cloud
 tailnet_ip="$(tailscale ip -4 | head -1)"
@@ -141,7 +148,7 @@ set_env_value() {
 # A release starts a fresh shell and reads only .env.pi. Exporting these for
 # this restore alone would let the next release reconnect empty Pi paths.
 for key in POSTGRES_DATA_DIR MONGO_DATA_DIR REDIS_DATA_DIR MEILI_DATA_DIR MONGOT_DATA_DIR \
-  SSD_STORAGE_PATH HDD_STORAGE_PATH STORAGE_BROKER_MOUNT_PATH BACKUP_DIR HOST_CONTROL_DIR \
+  SSD_STORAGE_PATH HDD_STORAGE_PATH BACKUP_DIR HOST_CONTROL_DIR \
   API_TAILNET_BIND_ADDRESS TERMINAL_SERVER_URL; do
   set_env_value "$key" "${!key}"
 done
@@ -381,7 +388,7 @@ if [[ -f "$namespace_checkpoint" ]]; then
     # restore proof and preserve all current files and database contents.
     [[ "$reuse_databases" == true ]] || { echo "STOP: active storage requires explicit database reuse" >&2; exit 1; }
   else
-    for unit in deniz-cloud-storage.target deniz-cloud-storage-metadata.service smbd.service; do
+    for unit in deniz-cloud-storage.target deniz-cloud-storage-metadata.service; do
       ! systemctl is-active --quiet "$unit" || { echo "STOP: namespace checkpoint has unrecorded active writers" >&2; exit 1; }
     done
     [[ "$(docker inspect -f '{{.State.Running}}' deniz-cloud-api-1 2>/dev/null || true)" != true ]] \
@@ -485,7 +492,6 @@ set_posix_env_value DENIZ_POSIX_SSD_MEMBERS /mnt/ssd
 set_posix_env_value DENIZ_POSIX_HDD_MEMBERS /mnt/hdd
 set_posix_env_value DENIZ_POSIX_SSD_BRANCH_ID "${recovery_branch_ids[ssd]}"
 set_posix_env_value DENIZ_POSIX_HDD_BRANCH_ID "${recovery_branch_ids[hdd]}"
-set_posix_env_value DENIZ_POSIX_TAILSCALE_IP "$tailnet_ip"
 chmod 0600 "$posix_config"
 set_env_value SSD_STORAGE_PATH /mnt/ssd/deniz-cloud/namespace
 set_env_value HDD_STORAGE_PATH /mnt/hdd/deniz-cloud/namespace
@@ -501,99 +507,14 @@ set_env_value MICROSD_DEVICE ""
 # Captured Compose files can predate support for explicitly disabling an SD.
 sed -i 's|${MICROSD_DEVICE:-/dev/mmcblk0p2}|${MICROSD_DEVICE-/dev/mmcblk0p2}|g' /opt/deniz-cloud/infra/compose/docker-compose.pi.yml
 
-samba_config=/etc/samba/deniz-cloud-storage.conf
-samba_passdb="$root/meta/samba-passdb.smbpasswd"
-samba_principals="$root/meta/samba-principals.json"
-samba_routes="$root/meta/samba-principal-routes.tar.zst"
-[[ -f "$samba_config" && ! -L "$samba_config" && -f "$samba_passdb" && ! -L "$samba_passdb" &&
-   -f "$samba_principals" && ! -L "$samba_principals" && -f "$samba_routes" && ! -L "$samba_routes" ]] \
-  || { echo "STOP: restored Samba recovery contract is incomplete" >&2; exit 1; }
-jq -e '
-  length>0 and any(.[]; .name=="deniz-api-broker") and
-  ([.[].name]|unique|length)==length and
-  all(.[];
-    (.name=="deniz-api-broker" or (.name|test("^dc-[a-z0-9-]+-[0-9a-f]{8}$"))) and
-    (.home|type)=="string" and (.home|startswith("/")) and (.shell|test("/(nologin|false)$")))
-' "$samba_principals" >/dev/null || { echo "STOP: Samba principal inventory is invalid" >&2; exit 1; }
 if ! getent group 1000 >/dev/null; then groupadd -g 1000 deniz-cloud-storage; fi
 getent group deniz-cloud-storage >/dev/null || groupadd -o -g 1000 deniz-cloud-storage
 if ! getent passwd 1000 >/dev/null; then
   useradd --uid 1000 --gid 1000 --no-create-home --home-dir /home/denizlg24 --shell /usr/sbin/nologin denizlg24
 fi
-storage_user="$(getent passwd 1000 | cut -d: -f1 | head -1)"
-[[ "$storage_user" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "STOP: recovery storage uid 1000 has no safe Unix name" >&2; exit 1; }
-getent group deniz-cloud-smb >/dev/null || groupadd --system deniz-cloud-smb
 getent group deniz-cloud-metadata >/dev/null || groupadd --system deniz-cloud-metadata
 getent passwd deniz-cloud-metadata >/dev/null \
   || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid deniz-cloud-metadata deniz-cloud-metadata
-while IFS=$'\t' read -r principal home shell; do
-  [[ "$principal" == deniz-api-broker || "$principal" =~ ^dc-[a-z0-9-]+-[0-9a-f]{8}$ ]] \
-    || { echo "STOP: unsafe Samba recovery principal" >&2; exit 1; }
-  [[ "$home" == /* && "$home" != *$'\n'* && "$shell" =~ /(nologin|false)$ ]] \
-    || { echo "STOP: unsafe Samba recovery principal attributes" >&2; exit 1; }
-  if ! getent passwd "$principal" >/dev/null; then
-    useradd --system --no-create-home --home-dir "$home" --shell /usr/sbin/nologin \
-      --gid 1000 --groups deniz-cloud-smb "$principal"
-  else
-    usermod --home "$home" --shell /usr/sbin/nologin --gid 1000 --append --groups deniz-cloud-smb "$principal"
-  fi
-done < <(jq -r '.[] | [.name,.home,.shell] | @tsv' "$samba_principals")
-install -d -m 0755 /etc/samba/deniz-cloud-personal
-zstd -dc "$samba_routes" | tar --numeric-owner -C /etc/samba/deniz-cloud-personal -xf -
-unexpected_samba_route="$(find /etc/samba/deniz-cloud-personal -mindepth 1 ! -type f -print -quit)"
-[[ -z "$unexpected_samba_route" ]] || { echo "STOP: restored Samba route tree contains an unsafe entry" >&2; exit 1; }
-unexpected_samba_route="$(find /etc/samba/deniz-cloud-personal -mindepth 1 -type f ! -name 'dc-*-????????.conf' -print -quit)"
-[[ -z "$unexpected_samba_route" ]] || { echo "STOP: restored Samba route tree contains an unexpected file" >&2; exit 1; }
-while IFS= read -r route; do
-  route_principal="$(basename "$route" .conf)"
-  [[ "$route" == "/etc/samba/deniz-cloud-personal/${route_principal}.conf" &&
-     "$route_principal" =~ ^dc-[a-z0-9-]+-[0-9a-f]{8}$ &&
-     "$(wc -l < "$route" | tr -d ' ')" == 1 ]] \
-    || { echo "STOP: restored Samba principal route has an unsafe shape" >&2; exit 1; }
-  jq -e --arg principal "$route_principal" 'any(.[]; .name==$principal)' "$samba_principals" >/dev/null \
-    || { echo "STOP: Samba route has no matching principal" >&2; exit 1; }
-  grep -Eq '^path = /srv/deniz-cloud/storage/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' "$route" \
-    || { echo "STOP: Samba principal route escapes the restored namespace" >&2; exit 1; }
-done < <(find /etc/samba/deniz-cloud-personal -mindepth 1 -type f -name '*.conf' -print | sort)
-while IFS= read -r passdb_line; do
-  passdb_principal="${passdb_line%%:*}"
-  passdb_flags="$(cut -d: -f5 <<< "$passdb_line")"
-  if [[ "$passdb_principal" == dc-* && "$passdb_flags" != *D* ]]; then
-    [[ -f "/etc/samba/deniz-cloud-personal/${passdb_principal}.conf" ]] \
-      || { echo "STOP: enabled Samba principal has no restored route" >&2; exit 1; }
-  fi
-done < "$samba_passdb"
-sed -i -E "s/^([[:space:]]*force user = ).*$/\\1${storage_user}/" "$samba_config"
-grep -qE "^[[:space:]]*force user = ${storage_user}$" "$samba_config" \
-  || { echo "STOP: Samba recovery storage user remap failed" >&2; exit 1; }
-# smbpasswd's Unix UID is host-specific. A source UID can belong to a
-# different system account here; preserve names, hashes and flags while
-# mapping the import to the local account that was just created.
-samba_import="$(mktemp /srv/deniz-dr/samba-import.XXXXXX)"
-cleanup_files+=("$samba_import")
-python3 "$(dirname "$0")/remap-samba-passdb.py" "$samba_passdb" > "$samba_import"
-pdbedit -s "$samba_config" -i "smbpasswd:${samba_import}" -e tdbsam >/dev/null
-rm -f -- "$samba_import"
-while IFS= read -r principal; do
-  pdbedit -s "$samba_config" -L -u "$principal" >/dev/null 2>&1 \
-    || { echo "STOP: Samba recovery principal import failed: ${principal}" >&2; exit 1; }
-done < <(jq -r '.[].name' "$samba_principals")
-samba_expected_auth="$(mktemp /srv/deniz-dr/samba-expected.XXXXXX)"
-samba_actual_auth="$(mktemp /srv/deniz-dr/samba-actual.XXXXXX)"
-cleanup_files+=("$samba_expected_auth" "$samba_actual_auth")
-awk -F: '$1=="deniz-api-broker" || $1 ~ /^dc-[a-z0-9-]+-[0-9a-f]{8}$/ {
-  printf "%s:%s:%s:%s\n", $1, $3, $4, $5
-}' "$samba_passdb" | sort > "$samba_expected_auth"
-pdbedit -s "$samba_config" -L -w \
-  | awk -F: '$1=="deniz-api-broker" || $1 ~ /^dc-[a-z0-9-]+-[0-9a-f]{8}$/ {
-      printf "%s:%s:%s:%s\n", $1, $3, $4, $5
-    }' \
-  | sort > "$samba_actual_auth"
-[[ "$(wc -l < "$samba_actual_auth" | tr -d ' ')" == "$(jq length "$samba_principals")" ]] \
-  || { echo "STOP: restored Samba passdb account count differs" >&2; exit 1; }
-cmp -s "$samba_actual_auth" "$samba_expected_auth" \
-  || { echo "STOP: restored Samba password hashes or account flags differ" >&2; exit 1; }
-rm -f -- "$samba_expected_auth" "$samba_actual_auth"
 
 systemctl daemon-reload
 jq '.writersStarted=true' "$namespace_checkpoint" > "${namespace_checkpoint}.tmp"

@@ -18,10 +18,6 @@ const SAMBA = resolve(
   import.meta.dir,
   "../../../infra/samba/posix-storage-smb.conf",
 );
-const FIREWALL = resolve(
-  import.meta.dir,
-  "../../../infra/systemd/deniz-cloud-storage-firewall.service",
-);
 const WATCHDOG = resolve(
   import.meta.dir,
   "../../../infra/systemd/deniz-cloud-storage-watchdog.service",
@@ -45,25 +41,6 @@ describe.skipIf(!POSIX_GATE1_SUPPORTED)(
       });
     });
 
-    it("routes the API through the encrypted loopback Samba share", async () => {
-      const source = await Bun.file(HOST).text();
-      expect(source).toContain("//127.0.0.1/ApiBroker");
-      expect(source).toContain("vers=3.1.1,seal,sign");
-      expect(source).toContain("api-broker-witness");
-      expect(source).toContain("smbd-listener");
-      // The boundary, not the wording: loopback for the broker, the tailnet for
-      // clients, and a reject for every other interface.
-      expect(source).toContain(
-        'iifname "lo" ip daddr 127.0.0.1 tcp dport 445 accept',
-      );
-      expect(source).toContain('iifname "tailscale0" tcp dport 445 accept');
-      expect(source).toContain("tcp dport 445 reject with tcp reset");
-      expect(source).toContain("Rendered API volumes bypass the broker");
-      expect(source).toContain("Refusing to unmount a foreign broker mount");
-      expect(source).toContain("Gate1B broker pilot");
-      expect(source).toContain('local account_root="$merged/$account_id"');
-    });
-
     it("arms the watchdog before it may withdraw the namespace", async () => {
       const source = await Bun.file(HOST).text();
       // The checks and the withdrawal are separate: a boundary that has not
@@ -82,22 +59,6 @@ describe.skipIf(!POSIX_GATE1_SUPPORTED)(
       const watchdog = await Bun.file(WATCHDOG).text();
       expect(watchdog).toContain("RestartPreventExitStatus=20");
       expect(watchdog).toContain("Restart=on-failure");
-    });
-
-    it("waits for the tailnet address instead of sampling it once", async () => {
-      const source = await Bun.file(HOST).text();
-      expect(source).toContain("wait_for_tailscale_address");
-      expect(source).toContain("wait_for_tailscale_address || return 1");
-      // systemd must not kill the wait it asked the script to perform.
-      const firewall = await Bun.file(FIREWALL).text();
-      const timeout = Number(
-        /TimeoutStartSec=(\d+)/.exec(firewall)?.[1] ?? "0",
-      );
-      const wait = Number(
-        /DENIZ_POSIX_TAILSCALE_WAIT:-(\d+)/.exec(source)?.[1] ?? "0",
-      );
-      expect(wait).toBeGreaterThan(0);
-      expect(timeout).toBeGreaterThan(wait);
     });
 
     it("keeps the conditions the human shares were enabled under", async () => {

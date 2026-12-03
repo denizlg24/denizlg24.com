@@ -232,7 +232,7 @@
           },
           "restoreFootprint": {
             "type": "array",
-            "minItems": 7,
+            "minItems": 6,
             "maxItems": 7,
             "prefixItems": [
               {

@@ -76,7 +76,7 @@ def plan(catalogs, items, mode):
                 {"name": "verify signed capacity, package and image inventories", "status": "verified"},
                 *[{"name": name, "status": "not-executed"} for name in [
                     "provision target and bootstrap pinned packages over Tailscale",
-                    "restore databases, storage, Samba and configuration",
+                    "restore databases, storage and configuration",
                     "pull immutable GHCR images and restore Forge environments",
                     "verify database semantics, file hashes and local services",
                     "fence sources and prove dedicated DR tunnel probes",
