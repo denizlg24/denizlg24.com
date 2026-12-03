@@ -151,6 +151,47 @@ export interface DesiredPlan {
   report: PlanReport;
 }
 
+/** The `Deniz.Web/sites` properties a deploy target row describes. */
+export function legacySiteProperties(
+  target: LegacyTarget,
+  projectSlug: string,
+): Record<string, unknown> {
+  return {
+    projectSlug,
+    repository: {
+      owner: target.repoOwner,
+      name: target.repoName,
+      productionBranch: target.productionBranch,
+    },
+    rootDirectory: target.rootDirectory,
+    framework: target.framework,
+    builder: target.builder,
+    runtime: target.runtime,
+    runtimeVersion: target.runtimeVersion,
+    healthPath: target.healthPath,
+    memoryReservationMb: target.memoryReservationMb,
+    memoryLimitMb: target.memoryLimitMb,
+    cpuLimit: Number(target.cpuLimit),
+    autoDeploy: target.autoDeploy,
+    previewDeploys: target.previewDeploys,
+    pausedAt: target.pausedAt?.toISOString() ?? null,
+  };
+}
+
+/** The `Deniz.Web/sites/domains` properties a deploy domain row describes. */
+export function legacyDomainProperties(
+  domain: LegacyDomain,
+): Record<string, unknown> {
+  return {
+    hostname: domain.hostname,
+    mode: domain.mode,
+    origin: domain.origin,
+    isPrimary: domain.isPrimary,
+    redirectTo: domain.redirectTo,
+    status: domain.status,
+  };
+}
+
 export function backingKey(type: BackingType, id: string): string {
   return `${type}:${id}`;
 }
@@ -250,26 +291,9 @@ export function planDesiredRegistry(
       reserveName(group, "Deniz.Web/sites", name);
       const key = backingKey("deploy_target", target.id);
       keyOfTarget.set(target.id, key);
-      const parsed = resourcePropertySchemas["Deniz.Web/sites"].safeParse({
-        projectSlug: projectSlug(target.projectId),
-        repository: {
-          owner: target.repoOwner,
-          name: target.repoName,
-          productionBranch: target.productionBranch,
-        },
-        rootDirectory: target.rootDirectory,
-        framework: target.framework,
-        builder: target.builder,
-        runtime: target.runtime,
-        runtimeVersion: target.runtimeVersion,
-        healthPath: target.healthPath,
-        memoryReservationMb: target.memoryReservationMb,
-        memoryLimitMb: target.memoryLimitMb,
-        cpuLimit: Number(target.cpuLimit),
-        autoDeploy: target.autoDeploy,
-        previewDeploys: target.previewDeploys,
-        pausedAt: target.pausedAt?.toISOString() ?? null,
-      });
+      const parsed = resourcePropertySchemas["Deniz.Web/sites"].safeParse(
+        legacySiteProperties(target, projectSlug(target.projectId)),
+      );
       if (!parsed.success) {
         problems.push(`${label}: ${parsed.error.message}`);
         continue;
@@ -376,14 +400,7 @@ export function planDesiredRegistry(
       name: domain.hostname,
       parentKey,
       physicalName: domain.hostname,
-      properties: {
-        hostname: domain.hostname,
-        mode: domain.mode,
-        origin: domain.origin,
-        isPrimary: domain.isPrimary,
-        redirectTo: domain.redirectTo,
-        status: domain.status,
-      },
+      properties: legacyDomainProperties(domain),
       tags: {},
     });
   }
