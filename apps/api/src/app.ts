@@ -1607,6 +1607,24 @@ export function createCloudApiApp(options: CloudApiOptions) {
   }
 
   if (options.resourceManager) {
+    // The Terraform http backend can only present Basic credentials. The
+    // password carries the bearer token; the username is ignored.
+    app.use("/platform/v1/tfstate/*", async (context, next) => {
+      const authorization = context.req.header("Authorization");
+      if (authorization?.startsWith("Basic ")) {
+        const decoded = atob(authorization.slice("Basic ".length).trim());
+        const separator = decoded.indexOf(":");
+        if (separator >= 0) {
+          const headers = new Headers(context.req.raw.headers);
+          headers.set(
+            "Authorization",
+            `Bearer ${decoded.slice(separator + 1)}`,
+          );
+          context.req.raw = new Request(context.req.raw, { headers });
+        }
+      }
+      return next();
+    });
     guardSuperuser("/platform/v1");
     app.route("/platform/v1", options.resourceManager);
   }

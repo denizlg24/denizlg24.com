@@ -458,6 +458,50 @@ export const kvKeys = pgTable(
   ],
 );
 
+/**
+ * Terraform HTTP backend (plan 038). A workspace is a group name; the group
+ * need not exist. `ciphertext` is the state sealed under the platform-kv vault
+ * key with the workspace and version in the AAD.
+ */
+export const tfStateVersions = pgTable(
+  "tf_state_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspace: varchar("workspace", { length: 63 }).notNull(),
+    /** Monotonic per workspace; independent of the `serial` inside the state. */
+    version: integer("version").notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: varchar("created_by", { length: 16, enum: PLATFORM_CALLERS })
+      .notNull()
+      .default("terraform"),
+  },
+  (table) => [
+    uniqueIndex("tf_state_versions_workspace_version_key").on(
+      table.workspace,
+      table.version,
+    ),
+    check("tf_state_versions_version_positive", sql`${table.version} >= 1`),
+  ],
+);
+
+export const tfStateLocks = pgTable("tf_state_locks", {
+  workspace: varchar("workspace", { length: 63 }).primaryKey(),
+  lockId: text("lock_id").notNull(),
+  /** The lock info document Terraform sent, returned verbatim on a conflict. */
+  info: jsonb("info")
+    .$type<Record<string, string | number | boolean | null>>()
+    .notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export type TfStateVersionRow = InferSelectModel<typeof tfStateVersions>;
+export type TfStateLockRow = InferSelectModel<typeof tfStateLocks>;
+
 export type KvVaultRow = InferSelectModel<typeof kvVaults>;
 export type KvSecretRow = InferSelectModel<typeof kvSecrets>;
 export type KvSecretVersionRow = InferSelectModel<typeof kvSecretVersions>;
