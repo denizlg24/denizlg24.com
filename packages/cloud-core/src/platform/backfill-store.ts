@@ -296,10 +296,27 @@ async function countRollback(
         ne(rmResources.lastModifiedBy, BACKFILL_CALLER),
       ),
     );
+  // Mirrors rollbackBackfill: a group survives while a resource someone else
+  // created still lives in it.
   const [groups] = await db
     .select({ total: count() })
     .from(rmResourceGroups)
-    .where(eq(rmResourceGroups.createdBy, BACKFILL_CALLER));
+    .where(
+      and(
+        eq(rmResourceGroups.createdBy, BACKFILL_CALLER),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(rmResources)
+            .where(
+              and(
+                eq(rmResources.groupId, rmResourceGroups.id),
+                ne(rmResources.createdBy, BACKFILL_CALLER),
+              ),
+            ),
+        ),
+      ),
+    );
   return {
     references: references?.total ?? 0,
     resources: resources?.total ?? 0,
