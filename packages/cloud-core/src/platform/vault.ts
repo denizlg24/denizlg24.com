@@ -721,7 +721,10 @@ export async function revealSecret(
   } catch (error) {
     await db.insert(rmOperations).values({
       target,
-      action: "secrets/reveal",
+      action:
+        requestedVersion === undefined
+          ? "secrets/reveal"
+          : `secrets/reveal:v${requestedVersion}`,
       status: "Failed",
       caller,
       error: {
