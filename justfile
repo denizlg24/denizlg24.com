@@ -137,17 +137,18 @@ envoy:
 iphone app:
     cd apps/{{ app }}-mobile && bun run ios:device
 
-# Recovery Drive tray app: run (dev mode on a test volume) | build | test | bundle
+# Recovery Drive tray app: run | volume (512 MB exFAT test volume) | build | test | bundle
 recovery-drive action="run":
     #!/usr/bin/env bash
     set -euo pipefail
     cd apps/recovery-drive
     case "{{ action }}" in
-      run) make dev-volume ;;
+      run) go run . ;;
+      volume) make dev-volume ;;
       build) make build ;;
       test) make test ;;
       bundle) make bundle-macos ;;
-      *) echo "usage: just recovery-drive [run|build|test|bundle]" >&2; exit 2 ;;
+      *) echo "usage: just recovery-drive [run|volume|build|test|bundle]" >&2; exit 2 ;;
     esac
 
 # --- Checks and maintenance ----------------------------------------------
