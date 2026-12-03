@@ -11,6 +11,7 @@ import type { Command, Ctx } from "../command";
 import { CliError, UsageError } from "../errors";
 import { idFor } from "../ids";
 import { parseTags } from "../input";
+import { listEnvelope } from "../output";
 import {
   renderWrite,
   WAIT_OPTIONS,
@@ -76,7 +77,7 @@ export const pgCommands: Command[] = [
         return parsed.success ? [parsed.data] : [];
       });
       ctx.print({
-        data: databases,
+        data: listEnvelope(databases),
         table: {
           columns: ["GROUP", "NAME", "DATABASE", "SERVER", "STATE"],
           rows: databases.map((db) => [

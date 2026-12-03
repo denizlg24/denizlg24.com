@@ -75,3 +75,8 @@ export function cell(value: unknown): string {
   if (typeof value === "string") return value;
   return JSON.stringify(value);
 }
+
+/** Every page is already merged, so the cursor a list prints is always null. */
+export function listEnvelope<T>(value: T[]): { value: T[]; nextCursor: null } {
+  return { value, nextCursor: null };
+}

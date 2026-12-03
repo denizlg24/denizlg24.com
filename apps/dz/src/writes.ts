@@ -112,6 +112,7 @@ export async function writeResource(
       accepted.operation.id,
       wait.timeoutSeconds,
     );
+    if (method === "DELETE") return { kind: "deleted" };
     if (!accepted.resource)
       return { kind: "operation", operation, resource: null };
     const { data } = await api.json(resourceSchema, "GET", path);
