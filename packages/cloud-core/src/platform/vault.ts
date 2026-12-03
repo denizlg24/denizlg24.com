@@ -140,6 +140,16 @@ export async function sealUnderVault(
   return seal(openVaultKey(context.kms, loaded), plaintext, aad);
 }
 
+/** Throws exactly as seal/unseal would when the vault or its root key is missing. */
+export async function assertVaultUsable(
+  context: VaultContext,
+  group: string,
+  vault: string,
+): Promise<void> {
+  const loaded = await findVault(context.db, group, vault);
+  openVaultKey(context.kms, loaded);
+}
+
 export async function unsealUnderVault(
   context: VaultContext,
   group: string,

@@ -10,7 +10,12 @@ import { and, desc, eq, lt } from "drizzle-orm";
 import { tfStateLocks, tfStateVersions } from "../db/platform-schema";
 import { NotFoundError } from "../errors";
 import { KmsError } from "./kms";
-import { sealUnderVault, unsealUnderVault, type VaultContext } from "./vault";
+import {
+  assertVaultUsable,
+  sealUnderVault,
+  unsealUnderVault,
+  type VaultContext,
+} from "./vault";
 
 export const TFSTATE_VAULT = "platform-kv";
 export const TFSTATE_HISTORY_LIMIT = 20;
@@ -46,6 +51,13 @@ async function vaultOrUnavailable<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Reads and deletes refuse too: "no state" is not knowable without the key. */
+function assertStateVault(context: VaultContext): Promise<void> {
+  return vaultOrUnavailable(() =>
+    assertVaultUsable(context, PLATFORM_GROUP, TFSTATE_VAULT),
+  );
+}
+
 export function md5Base64(body: Buffer): string {
   return createHash("md5").update(body).digest("base64");
 }
@@ -54,6 +66,7 @@ export async function readState(
   context: VaultContext,
   workspace: string,
 ): Promise<Buffer | null> {
+  await assertStateVault(context);
   const [row] = await context.db
     .select()
     .from(tfStateVersions)
@@ -134,6 +147,7 @@ export async function deleteState(
   context: VaultContext,
   workspace: string,
 ): Promise<void> {
+  await assertStateVault(context);
   await context.db
     .delete(tfStateVersions)
     .where(eq(tfStateVersions.workspace, workspace));
