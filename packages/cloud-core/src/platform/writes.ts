@@ -341,6 +341,8 @@ async function execute(
           .update(rmResources)
           .set({
             properties: observed.properties,
+            // Providers read back properties only; tags are ours to persist.
+            ...(job.desired ? { tags: job.desired.tags } : {}),
             physicalName: row.physicalName ?? observed.physicalName,
             backingType: backing?.type ?? null,
             backingId: backing?.id ?? null,
