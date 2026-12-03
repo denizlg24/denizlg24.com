@@ -23,5 +23,7 @@ export const childResourceParamsSchema = resourceParamsSchema.extend({
 export const resourceListQuerySchema = listQuerySchema.extend({
   type: resourceTypeSchema.optional(),
   children: z.enum(["true", "false"]).default("false"),
+  /** Soft-deleted resources awaiting recovery or purge, instead of live ones. */
+  deleted: z.enum(["true", "false"]).default("false"),
 });
 export type ResourceListQuery = z.infer<typeof resourceListQuerySchema>;

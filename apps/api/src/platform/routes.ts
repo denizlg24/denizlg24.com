@@ -1,60 +1,38 @@
+import type { AuthVariables, Database } from "@repo/cloud-core";
 import {
-  type AuthVariables,
-  type Database,
-  ValidationError,
-} from "@repo/cloud-core";
-import {
+  createProviderRegistry,
   getGroup,
   getResource,
   listGroups,
   listReferences,
   listResources,
+  type ProviderRegistry,
   type RootKeyRing,
+  type Scheduler,
 } from "@repo/cloud-core/platform";
 import {
   buildPlatformOpenApiDocument,
   childResourceParamsSchema,
   groupParamsSchema,
   listQuerySchema,
-  type ParsedResourceId,
-  parseResourceId,
   referenceQuerySchema,
   resourceListQuerySchema,
   resourceParamsSchema,
 } from "@repo/schemas/platform";
 import { Hono } from "hono";
-import type { z } from "zod";
 
+import { parsedIdOrThrow, resourcePathParams } from "./http";
 import { vaultRoutes } from "./vault-routes";
+import { writeRoutes } from "./write-routes";
 
 export interface ResourceManagerRouteOptions {
   db: Database;
   /** Null when no KMS root key could be loaded; vault routes then answer 503. */
   kms: RootKeyRing | null;
-}
-
-function parsedIdOrThrow(path: string): ParsedResourceId {
-  const parsed = parseResourceId(path);
-  if (!parsed) {
-    throw new ValidationError(
-      `Not a resource path: ${path}`,
-      "INVALID_RESOURCE_ID",
-    );
-  }
-  return parsed;
-}
-
-// A path segment that fails its schema is a malformed id, not generic bad
-// input: clients key on INVALID_RESOURCE_ID for both.
-function resourcePathParams<T extends z.ZodType>(
-  schema: T,
-  params: Record<string, string>,
-): z.output<T> {
-  const parsed = schema.safeParse(params);
-  if (!parsed.success) {
-    throw new ValidationError("Not a resource path", "INVALID_RESOURCE_ID");
-  }
-  return parsed.data;
+  /** Providers the write pipeline dispatches to; none registered by default. */
+  providers?: ProviderRegistry;
+  /** Runs accepted asynchronous operations; defaults to the API process. */
+  schedule?: Scheduler;
 }
 
 /**
@@ -67,6 +45,14 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
 
   // Before the generic resource routes so vault verbs never fall through to them.
   app.route("/", vaultRoutes({ db, kms: options.kms }));
+  app.route(
+    "/",
+    writeRoutes({
+      db,
+      providers: options.providers ?? createProviderRegistry([]),
+      schedule: options.schedule,
+    }),
+  );
 
   let document: ReturnType<typeof buildPlatformOpenApiDocument> | undefined;
   app.get("/openapi.json", (context) => {

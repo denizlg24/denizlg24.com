@@ -54,6 +54,23 @@ import {
   updateSecretVersionRequestSchema,
   vaultParamsSchema,
 } from "./vault";
+import {
+  acceptedWriteSchema,
+  childResourceLockParamsSchema,
+  confirmQuerySchema,
+  groupActivityQuerySchema,
+  groupLockParamsSchema,
+  operationListQuerySchema,
+  operationParamsSchema,
+  propertyDiffSchema,
+  putGroupRequestSchema,
+  putLockRequestSchema,
+  putResourceRequestSchema,
+  resourceActivityQuerySchema,
+  resourceLockParamsSchema,
+  whatIfRequestSchema,
+  whatIfResultSchema,
+} from "./writes";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
 export const PLATFORM_OPENAPI_VERSION = "1.1.0";
@@ -141,6 +158,16 @@ const components: [string, z.ZodType][] = [
   ["Lock", lockSchema],
   ["RoleAssignment", roleAssignmentSchema],
   ["ActivityEntry", activityEntrySchema],
+  ["PutResourceRequest", putResourceRequestSchema],
+  ["PutGroupRequest", putGroupRequestSchema],
+  ["PutLockRequest", putLockRequestSchema],
+  ["WhatIfRequest", whatIfRequestSchema],
+  ["WhatIfResult", whatIfResultSchema],
+  ["PropertyDiff", propertyDiffSchema],
+  ["AcceptedWrite", acceptedWriteSchema],
+  ["OperationList", listResponseSchema(operationSchema)],
+  ["LockList", z.object({ value: z.array(lockSchema) })],
+  ["ActivityList", listResponseSchema(activityEntrySchema)],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -352,6 +379,278 @@ function vaultPaths(): PlatformOpenApiDocument["paths"] {
   };
 }
 
+const WRITES_TAG = "Writes";
+const LOCKS_TAG = "Locks";
+const OPERATIONS_TAG = "Operations";
+const ACTIVITY_TAG = "Activity";
+const GROUP_PATH = "/resourceGroups/{group}";
+
+const IF_MATCH_NOTE =
+  "Honours If-Match (409 ETAG_MISMATCH when stale); refused with 409 RESOURCE_LOCKED under a lock";
+
+type PathItem = Partial<Record<HttpMethod, OpenApiOperation>>;
+
+function mergePaths(
+  base: PlatformOpenApiDocument["paths"],
+  extra: PlatformOpenApiDocument["paths"],
+): PlatformOpenApiDocument["paths"] {
+  const merged = { ...base };
+  for (const [path, item] of Object.entries(extra)) {
+    merged[path] = { ...merged[path], ...item };
+  }
+  return merged;
+}
+
+function lockPaths(
+  parameters: OpenApiParameter[],
+  levelParameters: OpenApiParameter[],
+  suffix: string,
+): { list: PathItem; item: PathItem } {
+  return {
+    list: {
+      get: operation({
+        operationId: `list${suffix}Locks`,
+        summary: "Locks held directly on this scope",
+        tag: LOCKS_TAG,
+        parameters,
+        ok: jsonResponse("Locks", "LockList"),
+      }),
+    },
+    item: {
+      put: operation({
+        operationId: `put${suffix}Lock`,
+        summary:
+          "Hold a lock at this scope; repeating a level updates its notes",
+        tag: LOCKS_TAG,
+        parameters: levelParameters,
+        requestSchemaId: "PutLockRequest",
+        ok: jsonResponse("The lock", "Lock"),
+        extraResponses: { "201": { description: "Created" } },
+      }),
+      delete: operation({
+        operationId: `delete${suffix}Lock`,
+        summary: "Remove a lock",
+        tag: LOCKS_TAG,
+        parameters: levelParameters,
+        ok: { description: "Removed" },
+        extraResponses: { "204": { description: "Removed" } },
+      }),
+    },
+  };
+}
+
+function writePaths(): PlatformOpenApiDocument["paths"] {
+  const groupParameters = parametersOf("path", groupParamsSchema);
+  const topParameters = parametersOf("path", resourceParamsSchema);
+  const childParameters = parametersOf("path", childResourceParamsSchema);
+  const resourceOk = {
+    ...jsonResponse("The resource", "Resource"),
+    headers: { ETag: { schema: { type: "string" } } },
+  };
+  const accepted = {
+    "202": {
+      description:
+        "Accepted: poll the Operation-Location header until the operation settles",
+      headers: {
+        "Operation-Location": { schema: { type: "string" } },
+        "Retry-After": { schema: { type: "integer" } },
+      },
+      content: { "application/json": { schema: ref("AcceptedWrite") } },
+    },
+  };
+  const writeErrors = {
+    "400": jsonResponse(
+      "Invalid body, property, caller or confirmation",
+      "Error",
+    ),
+    "409": jsonResponse(
+      "ETAG_MISMATCH, RESOURCE_LOCKED, OPERATION_IN_PROGRESS or RESOURCE_EXISTS",
+      "Error",
+    ),
+  };
+  const confirm = parametersOf("query", confirmQuerySchema);
+
+  const resourceWrites = (
+    parameters: OpenApiParameter[],
+    suffix: string,
+  ): PathItem => ({
+    put: operation({
+      operationId: `put${suffix}`,
+      summary: "Create or replace; a provider may answer 202",
+      tag: WRITES_TAG,
+      parameters,
+      requestSchemaId: "PutResourceRequest",
+      ok: resourceOk,
+      extraResponses: {
+        "201": { description: "Created" },
+        ...accepted,
+        ...writeErrors,
+      },
+    }),
+    patch: operation({
+      operationId: `patch${suffix}`,
+      summary: `Merge properties and replace tags; needs If-Match. ${IF_MATCH_NOTE}`,
+      tag: WRITES_TAG,
+      parameters,
+      requestSchemaId: "PutResourceRequest",
+      ok: resourceOk,
+      extraResponses: { ...accepted, ...writeErrors },
+    }),
+    delete: operation({
+      operationId: `delete${suffix}`,
+      summary:
+        "Delete; a data resource is soft-deleted and needs ?confirm=<name>",
+      tag: WRITES_TAG,
+      parameters: [...parameters, ...confirm],
+      ok: { description: "Deleted" },
+      extraResponses: {
+        "204": { description: "Deleted" },
+        ...accepted,
+        ...writeErrors,
+      },
+    }),
+  });
+
+  const groupLocks = lockPaths(
+    groupParameters,
+    parametersOf("path", groupLockParamsSchema),
+    "Group",
+  );
+  const resourceLocks = lockPaths(
+    topParameters,
+    parametersOf("path", resourceLockParamsSchema),
+    "Resource",
+  );
+  const childLocks = lockPaths(
+    childParameters,
+    parametersOf("path", childResourceLockParamsSchema),
+    "ChildResource",
+  );
+  const activityQuery = parametersOf("query", resourceActivityQuerySchema);
+
+  return {
+    [GROUP_PATH]: {
+      put: operation({
+        operationId: "putResourceGroup",
+        summary: "Create a group or replace its tags",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "PutGroupRequest",
+        ok: jsonResponse("The group", "ResourceGroup"),
+        extraResponses: { "201": { description: "Created" }, ...writeErrors },
+      }),
+      patch: operation({
+        operationId: "patchResourceGroup",
+        summary: `Replace tags; needs If-Match. ${IF_MATCH_NOTE}`,
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "PutGroupRequest",
+        ok: jsonResponse("The group", "ResourceGroup"),
+        extraResponses: writeErrors,
+      }),
+      delete: operation({
+        operationId: "deleteResourceGroup",
+        summary: "Delete an empty group (409 GROUP_NOT_EMPTY otherwise)",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        ok: { description: "Deleted" },
+        extraResponses: { "204": { description: "Deleted" }, ...writeErrors },
+      }),
+    },
+    [`${GROUP_PATH}/whatIf`]: {
+      post: operation({
+        operationId: "whatIfResourceGroup",
+        summary: "Plan a set of writes without applying any of them",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "WhatIfRequest",
+        ok: jsonResponse("The planned changes", "WhatIfResult"),
+      }),
+    },
+    [`${GROUP_PATH}/locks`]: groupLocks.list,
+    [`${GROUP_PATH}/locks/{level}`]: groupLocks.item,
+    [`${GROUP_PATH}/activity`]: {
+      get: operation({
+        operationId: "listGroupActivity",
+        summary: "Every write in a group, newest first",
+        tag: ACTIVITY_TAG,
+        parameters: [
+          ...groupParameters,
+          ...parametersOf("query", groupActivityQuerySchema),
+        ],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    "/operations": {
+      get: operation({
+        operationId: "listOperations",
+        summary: "Operations, newest first",
+        tag: OPERATIONS_TAG,
+        parameters: parametersOf("query", operationListQuerySchema),
+        ok: jsonResponse("Operations", "OperationList"),
+      }),
+    },
+    "/operations/{operationId}": {
+      get: operation({
+        operationId: "getOperation",
+        summary:
+          "Poll an operation: Accepted, Running, Succeeded, Failed or Canceled",
+        tag: OPERATIONS_TAG,
+        parameters: parametersOf("path", operationParamsSchema),
+        ok: jsonResponse("The operation", "Operation"),
+      }),
+    },
+    [`${RESOURCE_PATH}/locks`]: resourceLocks.list,
+    [`${RESOURCE_PATH}/locks/{level}`]: resourceLocks.item,
+    [`${RESOURCE_PATH}/{childType}/{childName}/locks`]: childLocks.list,
+    [`${RESOURCE_PATH}/{childType}/{childName}/locks/{level}`]: childLocks.item,
+    [`${RESOURCE_PATH}/activity`]: {
+      get: operation({
+        operationId: "listResourceActivity",
+        summary: "Writes to a resource and everything beneath it",
+        tag: ACTIVITY_TAG,
+        parameters: [...topParameters, ...activityQuery],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    [`${RESOURCE_PATH}/{childType}/{childName}/activity`]: {
+      get: operation({
+        operationId: "listChildResourceActivity",
+        summary: "Writes to a child resource",
+        tag: ACTIVITY_TAG,
+        parameters: [...childParameters, ...activityQuery],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    [`${RESOURCE_PATH}/recover`]: {
+      post: operation({
+        operationId: "recoverResource",
+        summary: "Bring a soft-deleted resource back",
+        tag: WRITES_TAG,
+        parameters: topParameters,
+        ok: resourceOk,
+        extraResponses: writeErrors,
+      }),
+    },
+    [`${RESOURCE_PATH}/purge`]: {
+      post: operation({
+        operationId: "purgeResource",
+        summary:
+          "Destroy a soft-deleted data resource; needs ?confirm=<name>. Answers 202",
+        tag: WRITES_TAG,
+        parameters: [...topParameters, ...confirm],
+        ok: { description: "Purged" },
+        extraResponses: { ...accepted, ...writeErrors },
+      }),
+    },
+    [RESOURCE_PATH]: resourceWrites(topParameters, "Resource"),
+    [`${RESOURCE_PATH}/{childType}/{childName}`]: resourceWrites(
+      childParameters,
+      "ChildResource",
+    ),
+  };
+}
+
 export function buildPlatformOpenApiDocument(
   version: string = PLATFORM_OPENAPI_VERSION,
 ): PlatformOpenApiDocument {
@@ -366,66 +665,69 @@ export function buildPlatformOpenApiDocument(
     info: { title: "Deniz Platform Resource Manager", version },
     servers: [{ url: PLATFORM_API_PREFIX }],
     security: [{ bearerAuth: [] }],
-    paths: {
-      "/resourceGroups": {
-        get: operation({
-          operationId: "listResourceGroups",
-          summary: "List resource groups",
-          parameters: parametersOf("query", listQuerySchema),
-          ok: jsonResponse(
-            "Resource groups ordered by name",
-            "ResourceGroupList",
-          ),
-        }),
+    paths: mergePaths(
+      {
+        "/resourceGroups": {
+          get: operation({
+            operationId: "listResourceGroups",
+            summary: "List resource groups",
+            parameters: parametersOf("query", listQuerySchema),
+            ok: jsonResponse(
+              "Resource groups ordered by name",
+              "ResourceGroupList",
+            ),
+          }),
+        },
+        "/resourceGroups/{group}": {
+          get: operation({
+            operationId: "getResourceGroup",
+            summary: "Get a resource group",
+            parameters: parametersOf("path", groupParamsSchema),
+            ok: jsonResponse("The group", "ResourceGroup"),
+          }),
+        },
+        "/resourceGroups/{group}/resources": {
+          get: operation({
+            operationId: "listResources",
+            summary: "List the resources in a group",
+            parameters: [
+              ...parametersOf("path", groupParamsSchema),
+              ...parametersOf("query", resourceListQuerySchema),
+            ],
+            ok: jsonResponse("Resources ordered by id", "ResourceList"),
+          }),
+        },
+        [RESOURCE_PATH]: {
+          get: operation({
+            operationId: "getResource",
+            summary: "Get a top-level resource",
+            parameters: resourceParameters,
+            ok: resourceOk,
+          }),
+        },
+        [`${RESOURCE_PATH}/{childType}/{childName}`]: {
+          get: operation({
+            operationId: "getChildResource",
+            summary: "Get a child resource",
+            parameters: parametersOf("path", childResourceParamsSchema),
+            ok: resourceOk,
+          }),
+        },
+        [`${RESOURCE_PATH}/references`]: {
+          get: operation({
+            operationId: "listResourceReferences",
+            summary: "What uses this resource",
+            parameters: [
+              ...resourceParameters,
+              ...parametersOf("query", referenceQuerySchema),
+            ],
+            ok: jsonResponse("References", "ResourceReferenceList"),
+          }),
+        },
+        ...vaultPaths(),
       },
-      "/resourceGroups/{group}": {
-        get: operation({
-          operationId: "getResourceGroup",
-          summary: "Get a resource group",
-          parameters: parametersOf("path", groupParamsSchema),
-          ok: jsonResponse("The group", "ResourceGroup"),
-        }),
-      },
-      "/resourceGroups/{group}/resources": {
-        get: operation({
-          operationId: "listResources",
-          summary: "List the resources in a group",
-          parameters: [
-            ...parametersOf("path", groupParamsSchema),
-            ...parametersOf("query", resourceListQuerySchema),
-          ],
-          ok: jsonResponse("Resources ordered by id", "ResourceList"),
-        }),
-      },
-      [RESOURCE_PATH]: {
-        get: operation({
-          operationId: "getResource",
-          summary: "Get a top-level resource",
-          parameters: resourceParameters,
-          ok: resourceOk,
-        }),
-      },
-      [`${RESOURCE_PATH}/{childType}/{childName}`]: {
-        get: operation({
-          operationId: "getChildResource",
-          summary: "Get a child resource",
-          parameters: parametersOf("path", childResourceParamsSchema),
-          ok: resourceOk,
-        }),
-      },
-      [`${RESOURCE_PATH}/references`]: {
-        get: operation({
-          operationId: "listResourceReferences",
-          summary: "What uses this resource",
-          parameters: [
-            ...resourceParameters,
-            ...parametersOf("query", referenceQuerySchema),
-          ],
-          ok: jsonResponse("References", "ResourceReferenceList"),
-        }),
-      },
-      ...vaultPaths(),
-    },
+      writePaths(),
+    ),
     components: {
       schemas: componentSchemas(),
       securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },

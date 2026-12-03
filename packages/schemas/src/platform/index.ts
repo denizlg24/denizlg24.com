@@ -8,3 +8,4 @@ export * from "./requests";
 export * from "./resource-id";
 export * from "./resource-types";
 export * from "./vault";
+export * from "./writes";

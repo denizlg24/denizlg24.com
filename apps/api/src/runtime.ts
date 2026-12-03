@@ -46,9 +46,12 @@ import {
   githubAppConfigFromEnv,
 } from "@repo/cloud-core/deploy";
 import {
+  createDataProvider,
+  createProviderRegistry,
   DEFAULT_KMS_DIRECTORY,
   loadRootKeyRing,
   type RootKeyRing,
+  recoverInterruptedOperations,
 } from "@repo/cloud-core/platform";
 import type { DiskKind } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
@@ -407,6 +410,14 @@ export async function createRuntimeApp() {
     });
     cleanupActions.push(() => sampler.stop());
     await sampler.start();
+    // Platform operations run in this process, so any still open belong to a
+    // predecessor that died mid-write.
+    await recoverInterruptedOperations(db).catch((error) => {
+      console.error(
+        "[platform] Recovering interrupted operations failed",
+        error,
+      );
+    });
     // No-ops once any rule exists, so a deleted or retuned default stays that
     // way across restarts.
     await seedDefaultAlertRules(db).catch((error) => {
@@ -1003,7 +1014,17 @@ export async function createRuntimeApp() {
             previewShareSecret: sharedAuthSecret,
           })
         : undefined,
-      resourceManager: resourceManagerRoutes({ db, kms }),
+      resourceManager: resourceManagerRoutes({
+        db,
+        kms,
+        providers: createProviderRegistry([
+          createDataProvider({
+            registry: provisioners,
+            encryptionSecret: databaseEncryptionSecret,
+            search: meili,
+          }),
+        ]),
+      }),
       previewAccess: forgeMonitor
         ? {
             loginUrl: new URL("/login", oauthConfig.authAppUrl).toString(),

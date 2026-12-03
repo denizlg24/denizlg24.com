@@ -76,12 +76,12 @@ export function countChanges(changes: ChangeSet): number {
   );
 }
 
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+export function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value !== null && typeof value === "object") {
     return `{${Object.entries(value)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, entry]) => `${JSON.stringify(key)}:${stable(entry)}`)
+      .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`)
       .join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
@@ -123,7 +123,7 @@ export function diffRegistry(
     const current = groupByName.get(group.name);
     if (!current) {
       changes.createGroups.push(group);
-    } else if (stable(current.tags) !== stable(group.tags)) {
+    } else if (stableJson(current.tags) !== stableJson(group.tags)) {
       if (ownedByBackfill(current)) {
         changes.updateGroups.push({ id: current.id, desired: group });
       } else {
@@ -200,8 +200,8 @@ export function diffRegistry(
       current.name === want.name &&
       current.parentId === parentId &&
       current.physicalName === want.physicalName &&
-      stable(current.tags) === stable(want.tags) &&
-      stable(current.properties) === stable(want.properties);
+      stableJson(current.tags) === stableJson(want.tags) &&
+      stableJson(current.properties) === stableJson(want.properties);
     if (same) continue;
 
     if (!ownedByBackfill(current)) {
