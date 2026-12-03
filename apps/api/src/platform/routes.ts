@@ -22,6 +22,7 @@ import {
   resourceParamsSchema,
 } from "@repo/schemas/platform";
 import { Hono } from "hono";
+import type { z } from "zod";
 
 export interface ResourceManagerRouteOptions {
   db: Database;
@@ -36,6 +37,19 @@ function parsedIdOrThrow(path: string): ParsedResourceId {
     );
   }
   return parsed;
+}
+
+// A path segment that fails its schema is a malformed id, not generic bad
+// input: clients key on INVALID_RESOURCE_ID for both.
+function resourcePathParams<T extends z.ZodType>(
+  schema: T,
+  params: Record<string, string>,
+): z.output<T> {
+  const parsed = schema.safeParse(params);
+  if (!parsed.success) {
+    throw new ValidationError("Not a resource path", "INVALID_RESOURCE_ID");
+  }
+  return parsed.data;
 }
 
 /**
@@ -77,7 +91,8 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   app.get(
     "/resourceGroups/:group/providers/:provider/:type/:name",
     async (context) => {
-      const { group, provider, type, name } = resourceParamsSchema.parse(
+      const { group, provider, type, name } = resourcePathParams(
+        resourceParamsSchema,
         context.req.param(),
       );
       const resource = await getResource(
@@ -94,7 +109,8 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   app.get(
     "/resourceGroups/:group/providers/:provider/:type/:name/references",
     async (context) => {
-      const { group, provider, type, name } = resourceParamsSchema.parse(
+      const { group, provider, type, name } = resourcePathParams(
+        resourceParamsSchema,
         context.req.param(),
       );
       const value = await listReferences(
@@ -112,7 +128,7 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
     "/resourceGroups/:group/providers/:provider/:type/:name/:childType/:childName",
     async (context) => {
       const { group, provider, type, name, childType, childName } =
-        childResourceParamsSchema.parse(context.req.param());
+        resourcePathParams(childResourceParamsSchema, context.req.param());
       const resource = await getResource(
         db,
         parsedIdOrThrow(
