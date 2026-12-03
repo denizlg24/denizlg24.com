@@ -18,6 +18,11 @@ import { NotFoundError } from "../errors";
 
 const SITE_TYPE = "Deniz.Web/sites";
 const SETTINGS_TYPE = "Deniz.Web/sites/settings";
+const DATA_RESOURCE_TYPES = [
+  "Deniz.Data/postgresDatabases",
+  "Deniz.Data/mongoDatabases",
+  "Deniz.Data/redisCaches",
+] as const;
 const SITE_BACKING = "deploy_target";
 
 /** One settings resource per site; the name leaves room for slot settings. */
@@ -143,15 +148,34 @@ export async function writeSiteSettings(
 
     const vaultNames = new Set<string>();
     const wanted = new Set<string>();
+    const resourceNames = new Set<string>();
     for (const value of Object.values(values)) {
       for (const reference of settingReferences(value)) {
         if (reference.kind === "vault") {
           vaultNames.add(reference.vault);
           wanted.add(`${reference.vault}/${reference.secret}`);
+        } else {
+          resourceNames.add(reference.resource);
         }
       }
     }
     const targets: string[] = [];
+    // `@resource(name)` names a data resource in the site's own group.
+    if (resourceNames.size > 0) {
+      const referenced = await tx
+        .select({ id: rmResources.id })
+        .from(rmResources)
+        .where(
+          and(
+            eq(rmResources.groupId, site.groupId),
+            inArray(rmResources.name, [...resourceNames]),
+            inArray(rmResources.type, [...DATA_RESOURCE_TYPES]),
+            isNull(rmResources.parentId),
+            isNull(rmResources.deletedAt),
+          ),
+        );
+      for (const row of referenced) targets.push(row.id);
+    }
     if (vaultNames.size > 0) {
       const secrets = await tx
         .select({

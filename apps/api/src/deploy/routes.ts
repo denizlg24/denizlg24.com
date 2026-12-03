@@ -1219,6 +1219,20 @@ export function deployRoutes(options: DeployRouteOptions) {
       await options.storage.ensureProjectRoot(project);
     }
 
+    const sibling = await db.query.deployTargets.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(deployTargets.projectId, project.id),
+        eq(deployTargets.name, input.name),
+      ),
+    });
+    if (sibling) {
+      throw new ConflictError(
+        `A deployment named ${input.name} already exists in this project`,
+        "DEPLOY_TARGET_NAME_TAKEN",
+      );
+    }
+
     const availability = await deployNamespaceAvailability(db, project.id);
     const created = await db.transaction(async (tx) => {
       const [target] = await tx
