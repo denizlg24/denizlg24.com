@@ -258,8 +258,7 @@ and the package baseline resolves the reviewed source versions into one exact
 target baseline; any unreviewed version or unresolved conflict stops recovery
 rather than guessing. Source hosts are never upgraded to make a recovery fit.
 
-Pi recovery imports the encrypted Samba password hashes and route inventory,
-replaces the empty Redis bootstrap file with the signed database, and verifies
+Pi recovery replaces the empty Redis bootstrap file with the signed database, and verifies
 database semantics and storage metadata before dependent services start. Forge
 recovery stores each deployment's resolved environment as authenticated
 ciphertext inside the signed snapshot; the restored API exposes that plaintext

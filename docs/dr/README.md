@@ -24,7 +24,7 @@ flowchart TB
         mongodump --> dbproof
         rdb --> dbproof
         trees[SSD and HDD namespaces plus project object tree] --> archive[Exact file inventory, ACLs, xattrs, ownership and hashes]
-        config[Allowlisted configuration, Samba principals and host binaries] --> configarchive[Encrypted configuration artifacts]
+        config[Allowlisted configuration and host binaries] --> configarchive[Encrypted configuration artifacts]
         dbproof --> pistage[Pi staging directory]
         archive --> pistage
         configarchive --> pistage
@@ -74,7 +74,6 @@ the wrong inventory would fail for a healthy backup.
 | Pi Redis | RDB, key/type/value and absolute-expiration evidence |
 | SSD and HDD namespace branches | Exact archives, allocation inventory, ACLs, xattrs and full hashes |
 | Independent project S3 object tree | Included with the two physical namespace branches |
-| Samba identities and personal routes | Password-hash export and principal/route inventory |
 | Cloud, relay and optional nutrition configuration | Explicit configuration allowlist |
 | Forge production applications | Immutable registry digests, encrypted environments, deployment and domain inventory |
 | Forge proxy and agent state | Configuration allowlist and service definitions |
@@ -187,7 +186,7 @@ flowchart TD
     verify --> report[JSON plan: measured facts, blockers and pending steps]
     report -.-> target[Actual recovery: provision or use a clean target]
     target -.-> bootstrap[Install exact target baseline and join the recovery tag]
-    bootstrap -.-> restore[Restore databases, namespace, Samba and services]
+    bootstrap -.-> restore[Restore databases, namespace and services]
     restore -.-> images[Pull pinned images and restore encrypted environments]
     images -.-> local[Semantic, filesystem and local health verification]
     local -.-> fence[Fence sources and validate recovery tunnel probes]
@@ -210,7 +209,7 @@ the observed container runtime, build tooling, tunnel client and firewall
 versions into one exact Ubuntu 24.04 x86_64 baseline. Where the two hosts
 disagree the policy names which side wins and why: the container runtime and
 tunnel client follow Forge's running versions, the firewall tooling follows
-what the target distribution's shared library supports, and Samba and
+what the target distribution's shared library supports, and
 Pi-specific tools retain their captured versions.
 
 Simulation and real recovery use the same resolver. An unknown source version

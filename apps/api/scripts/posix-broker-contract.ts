@@ -20,7 +20,7 @@ function record(name: string, ok: boolean, detail?: string) {
   results.push({ detail, name, ok });
 }
 
-const root = process.env.BROKER_ROOT ?? "/srv/deniz-cloud/api-storage";
+const root = process.env.BROKER_ROOT ?? "/srv/deniz-cloud/storage";
 const probe = join(root, `.probe-${process.pid}`);
 const MB = 1024 * 1024;
 
