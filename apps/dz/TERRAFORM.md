@@ -10,9 +10,10 @@ provider mirrors it.
 - Property `fooBar` is attribute `foo_bar`. Nested objects stay objects
   (`repository = { production_branch = ... }`), keys snake_cased recursively.
 - `tags` is `map(string)`. Null properties are omitted.
-- Every resource has `name` and `resource_group_name` (a reference to
-  `deniz_resource_group`). Non-null `physicalName` is `physical_name`. Child
-  types add their parent's name attribute: `site_name`, `vault_name`.
+- Every resource has `group` (a reference to `deniz_resource_group.<g>.name`)
+  and `name`, except settings (keyed on `site`) and domains (keyed on `site` +
+  `hostname`). Child types add their parent's name: `site`, `vault`.
+  `physical_name`, `id`, `etag` and `provisioning_state` are computed.
 - Properties marked read-only below are never written in configuration; the
   provider reads them back.
 - Import id is the platform resource id; a group's is `/resourceGroups/<g>`; a
@@ -24,16 +25,16 @@ provider mirrors it.
 |---|---|---|---|
 | `deniz_resource_group` | group | `name`, `tags` | |
 | `deniz_site` | `Deniz.Web/sites` | `project_slug`, `repository{owner,name,production_branch}`, `root_directory`, `framework`, `builder`, `runtime`, `runtime_version`, `health_path`, `memory_reservation_mb`, `memory_limit_mb`, `cpu_limit`, `auto_deploy`, `preview_deploys` | `paused_at` |
-| `deniz_site_settings` | `Deniz.Web/sites/settings` | `site_name`, `values` (`map(string)`, keys verbatim) | |
-| `deniz_site_domain` | `Deniz.Web/sites/domains` | `site_name`, `hostname`, `mode`, `origin`, `is_primary`, `redirect_to` | `status` |
-| `deniz_postgres_database` | `Deniz.Data/postgresDatabases` | `server`, `placement`, `database` | `username` |
-| `deniz_mongo_database` | `Deniz.Data/mongoDatabases` | `server`, `placement`, `database` | `username` |
-| `deniz_redis_cache` | `Deniz.Data/redisCaches` | `server`, `placement`, `key_prefix` | `username` |
+| `deniz_site_settings` | `Deniz.Web/sites/settings` | `site`, `values` (`map(string)`, keys verbatim) | |
+| `deniz_site_domain` | `Deniz.Web/sites/domains` | `site`, `hostname`, `mode`, `is_primary`, `redirect_to` | `status`, `origin` |
+| `deniz_postgres_database` | `Deniz.Data/postgresDatabases` | `server`, `placement` | `database`, `username` |
+| `deniz_mongo_database` | `Deniz.Data/mongoDatabases` | `server`, `placement` | `database`, `username` |
+| `deniz_redis_cache` | `Deniz.Data/redisCaches` | `server`, `placement` | `key_prefix`, `username` |
 | `deniz_bucket` | `Deniz.Storage/buckets` | `bucket` | |
 | `deniz_meili_index` | `Deniz.Search/meiliIndexes` | `index_prefix` | `key_uid` |
 | `deniz_key_vault` | `Deniz.KeyVault/vaults` | `soft_delete_retention_days`, `purge_protection` | |
-| `deniz_key_vault_secret` | `Deniz.KeyVault/vaults/secrets` | `vault_name`, `content_type`, `enabled`, `not_before`, `expires_at`, `value_wo` (write-only, never exported) | `current_version` |
-| `deniz_lock` | group lock | `resource_group_name`, `level` (`CanNotDelete`\|`ReadOnly`), `notes` | |
+| `deniz_key_vault_secret` | `Deniz.KeyVault/vaults/secrets` | `vault`, `content_type`, `enabled`, `not_before`, `expires_at`, `value_wo` (write-only, never exported) | `current_version` |
+| `deniz_lock` | group lock | `scope` (`deniz_resource_group.<g>.id`), `level` (`CanNotDelete`\|`ReadOnly`), `notes` | |
 
 Settings `values` entries are the reference string forms: plain text,
 `@vault(<vault>/<secret>)`, `@resource(<name>).<property>`, or a
@@ -46,7 +47,7 @@ Settings `values` entries are the reference string forms: plain text,
   them.
 - Secrets with `managedBy` set (generated credentials).
 - Locks on individual resources; group locks only.
-- Secret values. Secrets carry `lifecycle { ignore_changes = [value_wo] }`.
+- Secret values. Secrets carry `lifecycle { ignore_changes = [value_wo, value_wo_version] }`.
 - `--format json` is an `apply` manifest of the same resources without
   secrets and without read-only properties.
 
