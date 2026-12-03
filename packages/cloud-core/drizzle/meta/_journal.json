@@ -421,6 +421,13 @@
       "when": 1797358451736,
       "tag": "0059_platform_key_vault",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797358511736,
+      "tag": "0060_platform_writes",
+      "breakpoints": true
     }
   ]
 }

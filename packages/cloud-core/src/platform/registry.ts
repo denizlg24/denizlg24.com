@@ -16,7 +16,17 @@ import {
   resourceSchema,
   resourceTypeSchema,
 } from "@repo/schemas/platform";
-import { and, asc, eq, gt, inArray, isNull, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "../db";
@@ -28,10 +38,11 @@ import {
   rmResources,
 } from "../db/platform-schema";
 import { NotFoundError, ValidationError } from "../errors";
+import type { Executor } from "./executor";
 
 const parentResources = alias(rmResources, "parent_resource");
 
-interface ResourceRecord {
+export interface ResourceRecord {
   row: RmResourceRow;
   group: string;
   parentName: string | null;
@@ -43,7 +54,7 @@ const resourceSelection = {
   parentName: parentResources.name,
 };
 
-function recordSource(db: Database) {
+export function recordSource(db: Executor) {
   return db
     .select(resourceSelection)
     .from(rmResources)
@@ -51,7 +62,7 @@ function recordSource(db: Database) {
     .leftJoin(parentResources, eq(rmResources.parentId, parentResources.id));
 }
 
-function resourceIdOf(record: ResourceRecord): string {
+export function resourceIdOf(record: ResourceRecord): string {
   const type = resourceTypeSchema.parse(record.row.type);
   return formatResourceId({
     group: record.group,
@@ -63,7 +74,7 @@ function resourceIdOf(record: ResourceRecord): string {
   });
 }
 
-function toResource(record: ResourceRecord): Resource {
+export function toResource(record: ResourceRecord): Resource {
   const { row } = record;
   return resourceSchema.parse({
     id: resourceIdOf(record),
@@ -86,7 +97,7 @@ function toResource(record: ResourceRecord): Resource {
   });
 }
 
-function toGroup(row: RmResourceGroupRow): ResourceGroup {
+export function toGroup(row: RmResourceGroupRow): ResourceGroup {
   return resourceGroupSchema.parse({
     id: formatGroupId(row.name),
     name: row.name,
@@ -133,8 +144,8 @@ export async function listGroups(
   };
 }
 
-async function findGroupRow(
-  db: Database,
+export async function findGroupRow(
+  db: Executor,
   name: string,
 ): Promise<RmResourceGroupRow> {
   const [row] = await db
@@ -205,6 +216,9 @@ export async function listResources(
     eq(rmResources.groupId, groupRow.id),
     isNull(rmResources.deletedAt),
   ];
+  if (query.deleted === "true") {
+    conditions[1] = isNotNull(rmResources.deletedAt);
+  }
   if (query.type !== undefined) {
     conditions.push(eq(rmResources.type, query.type));
   } else if (query.children !== "true") {
@@ -241,8 +255,8 @@ export async function listResources(
   };
 }
 
-async function findResourceRecord(
-  db: Database,
+export async function findResourceRecord(
+  db: Executor,
   parsed: ParsedResourceId,
 ): Promise<ResourceRecord> {
   const [topName, childName] = parsed.names;

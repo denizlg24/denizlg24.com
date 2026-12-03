@@ -209,6 +209,8 @@ export const rmOperations = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** No foreign key: an operation outlives the resource it deleted. */
     target: text("target").notNull(),
+    /** The group the target sat in, kept by name for the same reason as `target`. */
+    groupName: varchar("group_name", { length: 63 }),
     action: varchar("action", { length: 64 }).notNull(),
     status: rmOperationStatusEnum("status").notNull().default("Running"),
     caller: varchar("caller", { length: 16, enum: PLATFORM_CALLERS })
@@ -223,6 +225,36 @@ export const rmOperations = pgTable(
   (table) => [
     index("rm_operations_status_started_idx").on(table.status, table.startedAt),
     index("rm_operations_target_idx").on(table.target),
+    index("rm_operations_group_started_idx").on(
+      table.groupName,
+      table.startedAt,
+    ),
+  ],
+);
+
+/**
+ * One row per settled write: who, what, and the etags either side. No foreign
+ * keys: the log outlives the groups and resources it describes.
+ */
+export const rmActivity = pgTable(
+  "rm_activity",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
+    caller: varchar("caller", { length: 16, enum: PLATFORM_CALLERS })
+      .notNull()
+      .default("system"),
+    action: varchar("action", { length: 96 }).notNull(),
+    /** Null for a group-scope event; `group_name` then carries the subject. */
+    resourceId: text("resource_id"),
+    groupName: varchar("group_name", { length: 63 }),
+    beforeEtag: integer("before_etag"),
+    afterEtag: integer("after_etag"),
+    operationId: uuid("operation_id"),
+  },
+  (table) => [
+    index("rm_activity_group_ts_idx").on(table.groupName, table.ts),
+    index("rm_activity_resource_ts_idx").on(table.resourceId, table.ts),
   ],
 );
 
@@ -436,3 +468,6 @@ export type RmResourceRow = InferSelectModel<typeof rmResources>;
 export type NewRmResourceRow = InferInsertModel<typeof rmResources>;
 export type RmReferenceRow = InferSelectModel<typeof rmReferences>;
 export type NewRmReferenceRow = InferInsertModel<typeof rmReferences>;
+export type RmOperationRow = InferSelectModel<typeof rmOperations>;
+export type RmLockRow = InferSelectModel<typeof rmLocks>;
+export type RmActivityRow = InferSelectModel<typeof rmActivity>;

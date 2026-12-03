@@ -26,6 +26,7 @@ export const resourceGroupSchema = z.object({
 export type ResourceGroup = z.infer<typeof resourceGroupSchema>;
 
 export const OPERATION_STATUSES = [
+  "Accepted",
   "Running",
   "Succeeded",
   "Failed",
@@ -40,6 +41,7 @@ export const operationSchema = z.object({
   action: z.string(),
   /** An id rather than a link: an operation outlives the resource it deleted. */
   target: z.string(),
+  group: groupNameSchema.nullable(),
   caller: platformCallerSchema,
   startedAt: platformDateTimeSchema,
   endedAt: platformDateTimeSchema.nullable(),
