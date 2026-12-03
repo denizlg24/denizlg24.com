@@ -14,10 +14,6 @@ const EXPORT = resolve(
   import.meta.dir,
   "../../../infra/scripts/posix-gate1-export.sh",
 );
-const SAMBA = resolve(
-  import.meta.dir,
-  "../../../infra/samba/posix-storage-smb.conf",
-);
 const WATCHDOG = resolve(
   import.meta.dir,
   "../../../infra/systemd/deniz-cloud-storage-watchdog.service",
@@ -59,31 +55,6 @@ describe.skipIf(!POSIX_GATE1_SUPPORTED)(
       const watchdog = await Bun.file(WATCHDOG).text();
       expect(watchdog).toContain("RestartPreventExitStatus=20");
       expect(watchdog).toContain("Restart=on-failure");
-    });
-
-    it("keeps the conditions the human shares were enabled under", async () => {
-      const config = await Bun.file(SAMBA).text();
-      expect(config).toContain("[Personal]");
-      expect(config).toContain("[Shared]");
-      expect(config).toContain("[ApiBroker]");
-      expect(config).toContain("hosts allow = 127.0.0.1");
-      expect(config).toContain("vfs objects = full_audit");
-      // Gate 1 failed because streams_xattr accepted a reserved-looking ADS name
-      // and exposed a directly addressable AppleDouble sidecar. Removing it is
-      // what let the shares be enabled, so its return would silently reopen the
-      // hole the gate was about.
-      // Checked against the directives rather than the file, since the comment
-      // explaining the removal necessarily names the module.
-      const vfsLines = config.match(/^\s*vfs objects = .*$/gm) ?? [];
-      expect(vfsLines.length).toBeGreaterThan(0);
-      for (const line of vfsLines) expect(line).not.toContain("streams_xattr");
-      // Samba expands %H to the *forced* user's home, so a share path of %H
-      // serves the storage user's home directory to every device instead of the
-      // account's own root. The per-principal include is what prevents that.
-      expect(config).not.toMatch(/^\s*path = %H\s*$/m);
-      expect(config).toContain(
-        "include = /etc/samba/deniz-cloud-personal/%U.conf",
-      );
     });
 
     it("installs without activation and uninstalls only an exact manifest", async () => {

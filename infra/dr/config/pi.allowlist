@@ -6,9 +6,7 @@
 /etc/systemd/system/deniz-cloud-storage.target|required|storage-units
 /etc/systemd/system/deniz-cloud-storage-namespace.service|required|storage-units
 /etc/systemd/system/deniz-cloud-storage-metadata.service|required|storage-units
-/etc/systemd/system/deniz-cloud-storage-smb.service|optional|storage-units
 /etc/systemd/system/deniz-cloud-storage-watchdog.service|required|storage-units
-/etc/samba/deniz-cloud-storage.conf|optional|storage-samba-config
 /var/lib/deniz-cloud|required|cloud-host-state
 /opt/markets-relay/docker-compose.markets.yml|required|relay-compose
 /opt/markets-relay/.env.markets|required|relay-env

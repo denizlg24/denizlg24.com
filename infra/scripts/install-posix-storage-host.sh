@@ -27,17 +27,14 @@ units=(
   deniz-cloud-storage.target
   deniz-cloud-storage-namespace.service
   deniz-cloud-storage-metadata.service
-  deniz-cloud-storage-smb.service
   deniz-cloud-storage-watchdog.service
 )
 
 destinations=(
   /usr/local/lib/deniz-cloud/posix-storage-host.sh
-  /etc/samba/deniz-cloud-storage.conf
 )
 sources=(
   "$script_dir/posix-storage-host.sh"
-  "$infra_dir/samba/posix-storage-smb.conf"
 )
 # The metadata service binary is built and copied separately, like the terminal
 # daemon; CI does not deploy either.
@@ -62,7 +59,7 @@ install_boundary() {
       [[ -f "$destination" && ! -L "$destination" && "$(sha256sum "$destination" | awk '{print $1}')" == "$(sha256sum "$source" | awk '{print $1}')" ]] || { echo "Refusing to overwrite: $destination" >&2; return 1; }
     fi
   done
-  install -d -m 0755 /usr/local/lib/deniz-cloud /etc/samba /etc/systemd/system
+  install -d -m 0755 /usr/local/lib/deniz-cloud /etc/systemd/system
   install -d -m 0755 -o root -g root /srv/deniz-cloud/storage /srv/deniz-cloud/internal
   install -d -m 0755 -o root -g root /srv/deniz-cloud/internal/.capacity
   install -d -m 0700 /etc/deniz-cloud "$state"
@@ -89,7 +86,7 @@ uninstall_boundary() {
   [[ -f "$manifest" && ! -L "$manifest" ]] || { echo "Exact install manifest is missing" >&2; return 1; }
   (cd / && sha256sum -c "$manifest") || { echo "Installed files changed; refusing partial uninstall" >&2; return 1; }
   systemctl disable --now deniz-cloud-storage.target || true
-  systemctl stop deniz-cloud-storage-watchdog.service deniz-cloud-storage-smb.service deniz-cloud-storage-namespace.service || true
+  systemctl stop deniz-cloud-storage-watchdog.service deniz-cloud-storage-namespace.service || true
   local destination
   for destination in "${destinations[@]}"; do rm -f -- "$destination"; done
   rm -f -- "$manifest"
