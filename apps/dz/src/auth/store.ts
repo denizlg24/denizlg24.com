@@ -34,9 +34,29 @@ async function security(
   }
 }
 
-function parseSession(raw: string): StoredSession | null {
+// `security -i` reads commands from stdin, which keeps the token out of argv
+// (visible in the process list). Base64 keeps quotes out of its tokenizer.
+async function securityStdin(command: string): Promise<boolean> {
   try {
-    const parsed = storedSessionSchema.safeParse(JSON.parse(raw));
+    const proc = Bun.spawn(["security", "-i"], {
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    proc.stdin.write(`${command}\n`);
+    await proc.stdin.end();
+    return (await proc.exited) === 0;
+  } catch {
+    return false;
+  }
+}
+
+function parseSession(raw: string): StoredSession | null {
+  const text = raw.startsWith("{")
+    ? raw
+    : Buffer.from(raw, "base64").toString("utf8");
+  try {
+    const parsed = storedSessionSchema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -76,17 +96,15 @@ export async function loadSession(
 
 export async function saveSession(session: StoredSession): Promise<void> {
   if (USE_KEYCHAIN) {
-    const saved = await security([
-      "add-generic-password",
-      "-U",
-      "-s",
-      KEYCHAIN_SERVICE,
-      "-a",
-      session.issuer,
-      "-w",
-      JSON.stringify(session),
-    ]);
-    if (saved.ok) {
+    const secret = Buffer.from(JSON.stringify(session), "utf8").toString(
+      "base64",
+    );
+    const saved =
+      /^[\w.:/-]+$/.test(session.issuer) &&
+      (await securityStdin(
+        `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${session.issuer} -w ${secret}`,
+      ));
+    if (saved) {
       await rm(credentialsPath(), { force: true });
       return;
     }
