@@ -17,7 +17,7 @@ if [[ "$(systemctl show "$watchdog" -p ExecMainStatus --value)" == 20 ]]; then
 fi
 systemctl start "$target"
 systemctl is-active --quiet "$target"
-for service in namespace metadata firewall smb api-broker watchdog; do
+for service in namespace metadata watchdog; do
   systemctl is-active --quiet "deniz-cloud-storage-${service}.service" || {
     echo "Storage boundary component is not active: $service" >&2
     exit 1

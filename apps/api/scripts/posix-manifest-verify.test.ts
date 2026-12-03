@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PROTECTED_XATTR_KEYS } from "@repo/cloud-core";
-import { POSIX_GATE1_SUPPORTED } from "./posix-gate1-platform";
 import {
   type ManifestEntry,
   protectedCanonical,
   protectedHash,
   verifyManifests,
 } from "./posix-manifest-verify";
+import { POSIX_GATE1_SUPPORTED } from "./posix-platform";
 
 const roots: string[] = [];
 const ownerId = "30000000-0000-4000-8000-000000000003";

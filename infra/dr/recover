@@ -356,15 +356,17 @@ while IFS= read -r item; do
     ([.artifacts[].path]|unique|length)==(.artifacts|length) and
     ([.restoreFootprint[].component]|unique|length)==(.restoreFootprint|length) and
     (if .profile=="pi" then
-      ([.restoreFootprint[] | [.component,.method]]|sort)==[
+      ([.restoreFootprint[] | [.component,.method]]|sort) as $footprint |
+      [
         ["config","uncompressed-tar"],
         ["mongodb","allocated-verified-restore"],
         ["namespace","allocated-source-inventory"],
         ["postgresql","allocated-verified-restore"],
         ["recovery-host","uncompressed-tar"],
-        ["redis","max-memory-rdb"],
-        ["samba","restored-files"]
-      ]
+        ["redis","max-memory-rdb"]
+      ] as $current |
+      # Snapshots taken before Samba was removed still carry its footprint.
+      ($footprint==$current or $footprint==($current + [["samba","restored-files"]]))
      else
       ([.restoreFootprint[] | [.component,.method]]|sort)==[
         ["config","uncompressed-tar"],
@@ -669,7 +671,7 @@ mint_tailscale_auth_key() {
 tools_refreshed=false
 refresh_remote_tools() {
   scp "${ssh_opts[@]}" "$script_dir/remote/bootstrap" "$script_dir/remote/restore-pi" "$script_dir/remote/restore-forge" \
-    "$script_dir/remote/resource-sampler" "$script_dir/lib/filter-pg-globals.py" "$script_dir/lib/remap-samba-passdb.py" "$script_dir/lib/allow-terminal-api.py" \
+    "$script_dir/remote/resource-sampler" "$script_dir/lib/filter-pg-globals.py" "$script_dir/lib/allow-terminal-api.py" \
     "$script_dir/lib/mongo-semantic.js" "$script_dir/lib/redis-semantic.lua" \
     "$repo_root/infra/scripts/posix-namespace-restore-verify.sh" "$repo_root/infra/scripts/posix-namespace-acls.py" \
     "$repo_root/infra/scripts/posix-storage-host.sh" "$ssh_host:$remote_root/bin/"
