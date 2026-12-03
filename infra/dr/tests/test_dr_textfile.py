@@ -160,11 +160,18 @@ class TextfileHelperTest(unittest.TestCase):
         second = "deniz_test_gauge_tail 3\n" * 20000
         target = self.textfile / "deniz_test.prom"
         target.write_text(old)
+        # Linux caps a single argv/env string at 128 KiB (MAX_ARG_STRLEN), so the payloads
+        # travel as files outside the textfile directory, not as environment values.
+        first_file = self.base / "first.payload"
+        second_file = self.base / "second.payload"
+        first_file.write_text(first)
+        second_file.write_text(second)
         script = (f"source {str(TELEMETRY)!r}\n"
-                  "{ printf '%s' \"$FIRST\"; sleep 1; printf '%s' \"$SECOND\"; } | dr_textfile deniz_test\n")
+                  "{ cat \"$FIRST_FILE\"; sleep 1; cat \"$SECOND_FILE\"; } | dr_textfile deniz_test\n")
         writer = subprocess.Popen(
             ["bash", "-c", script],
-            env=clean_env(DR_TEXTFILE_DIR=str(self.textfile), FIRST=first, SECOND=second),
+            env=clean_env(DR_TEXTFILE_DIR=str(self.textfile),
+                          FIRST_FILE=str(first_file), SECOND_FILE=str(second_file)),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         observed = []
         deadline = time.monotonic() + 30
