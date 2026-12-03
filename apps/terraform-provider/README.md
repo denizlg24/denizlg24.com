@@ -57,7 +57,7 @@ Every resource imports by resource id, e.g.
 `tofu import deniz_site.web /resourceGroups/stream/providers/Deniz.Web/sites/stream-web`.
 A lock imports as `<scope id>/locks/<level>`.
 
-- Settings values are strings: plain text, `@vault(vault/secret)`, `@resource(name).property` or text containing `${@resource(name).property}`.
+- `deniz_site_settings.values` is sensitive (plans show `(sensitive value)`). Values are strings: plain text, `@vault(vault/secret)`, `@resource(name).property` or text containing `${@resource(name).property}`.
 - `deniz_key_vault_secret.value_wo` is write-only and never stored in state. A new version is written on create and whenever `value_wo_version` changes. After an import, set `lifecycle { ignore_changes = [value_wo, value_wo_version] }` to adopt the secret without writing a version.
 - Deletes send `?confirm=<name>` and `If-Match`. A delete of `deniz_key_vault` is refused by the API until it registers a Key Vault provider.
 - A nullable property left out of the configuration keeps its current value; it cannot be reset to null.

@@ -17,7 +17,11 @@ import { parseTags } from "../input";
 import { cell, listEnvelope } from "../output";
 import { listAll } from "../paging";
 import { confirmDestructive } from "../prompt";
-import { applyManifest, terraformFiles } from "../terraform/export";
+import {
+  applyManifest,
+  TFVARS_FILE,
+  terraformFiles,
+} from "../terraform/export";
 import { writeResource } from "../writes";
 import { activityTable } from "./activity";
 
@@ -199,6 +203,11 @@ export const groupCommands: Command[] = [
         type: "string",
         description: "directory to write; stdout when omitted",
       },
+      "no-values": {
+        type: "boolean",
+        description:
+          "tf: leave settings.auto.tfvars (plain setting values) out",
+      },
     },
     async run(ctx) {
       const name = ctx.groupName();
@@ -236,6 +245,8 @@ export const groupCommands: Command[] = [
               ).data.value,
               apiUrl: ctx.settings.apiUrl,
             });
+
+      if (ctx.bool("no-values")) delete files[TFVARS_FILE];
 
       if (out === undefined) {
         const names = Object.keys(files);

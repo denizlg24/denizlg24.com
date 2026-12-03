@@ -48,6 +48,7 @@ const PROJECT = "demo";
 const SITE = "demo-web";
 const SITE_ID = `/resourceGroups/${GROUP}/providers/Deniz.Web/sites/${SITE}`;
 const PROVIDER_VERSION = "0.1.0";
+const PLAIN_VALUE = "plain-e2e-value-7c1f";
 
 const run = randomBytes(3).toString("hex");
 const work = mkdtempSync(join(tmpdir(), "platform-tf-e2e-"));
@@ -561,7 +562,7 @@ async function main(): Promise<void> {
       {
         properties: {
           values: {
-            PLAIN: { kind: "plain", value: "hello" },
+            PLAIN: { kind: "plain", value: PLAIN_VALUE },
             FROM_VAULT: {
               kind: "vault",
               vault: "demo-kv",
@@ -615,9 +616,9 @@ async function main(): Promise<void> {
     XDG_CONFIG_HOME: join(work, "dz-config"),
   };
 
+  const dz = join(DZ_DIR, "dist", "dz");
   await step("build dz and export the group as Terraform", async () => {
     await must(["bun", "run", "build"], { cwd: DZ_DIR });
-    const dz = join(DZ_DIR, "dist", "dz");
     if (!existsSync(dz)) fail("dz binary missing after build");
     mkdirSync(exportDir);
     log(
@@ -639,6 +640,40 @@ async function main(): Promise<void> {
       ).trim(),
     );
   });
+
+  await step(
+    "committed-type files hold no plain value and no token",
+    async () => {
+      const token = await mintToken();
+      for (const file of [
+        "main.tf",
+        "imports.tf",
+        "backend.tf",
+        "versions.tf",
+        "variables.tf",
+      ]) {
+        const content = readFileSync(join(exportDir, file), "utf8");
+        if (content.includes(PLAIN_VALUE)) fail(`${file} holds a plain value`);
+        if (content.includes(token)) fail(`${file} holds a token`);
+        if (/authorization|bearer|password/i.test(content)) {
+          fail(`${file} carries credentials`);
+        }
+      }
+      const tfvars = readFileSync(
+        join(exportDir, "settings.auto.tfvars"),
+        "utf8",
+      );
+      if (!tfvars.includes(PLAIN_VALUE))
+        fail("settings.auto.tfvars lacks the value");
+      const ignored = readFileSync(join(exportDir, ".gitignore"), "utf8");
+      for (const pattern of ["*.auto.tfvars", ".terraform/", "*.tfstate*"]) {
+        if (!ignored.includes(pattern)) fail(`.gitignore lacks ${pattern}`);
+      }
+      const variables = readFileSync(join(exportDir, "variables.tf"), "utf8");
+      if (!/sensitive\s*=\s*true/.test(variables))
+        fail("variable not sensitive");
+    },
+  );
 
   const plugins = join(work, "plugins");
   const cliConfig = join(work, "tofu.rc");
@@ -671,19 +706,14 @@ async function main(): Promise<void> {
     },
   );
 
+  /** Through `dz tofu`: fresh token, backend headers and provider env come from dz. */
   async function tofu(args: string[]): Promise<Exec> {
-    const token = await mintToken();
-    return exec(["tofu", ...args], {
+    return exec([dz, "tofu", "--", ...args], {
       cwd: exportDir,
       env: {
+        ...dzEnv,
         TF_CLI_CONFIG_FILE: cliConfig,
         TF_IN_AUTOMATION: "1",
-        TF_HTTP_USERNAME: "dz",
-        TF_HTTP_PASSWORD: token,
-        DENIZ_API_URL: apiUrl,
-        DENIZ_AUDIENCE: apiUrl,
-        DENIZ_CLIENT_ID: clientId.id,
-        DENIZ_CLIENT_SECRET: clientId.secret,
       },
     });
   }
@@ -699,7 +729,7 @@ async function main(): Promise<void> {
     return result.out;
   }
 
-  await step("tofu init against the http backend", async () => {
+  await step("dz tofu init against the http backend", async () => {
     await tofuMust(["init", "-input=false"]);
   });
 
@@ -724,6 +754,11 @@ async function main(): Promise<void> {
       fail(`plan is not imports only:\n${result.out}`);
     }
     log(summary[0]);
+    if (result.out.includes(PLAIN_VALUE))
+      fail("plan output leaks a plain value");
+    if (!result.out.includes("(sensitive value)")) {
+      fail(`plan does not mask the settings\n${result.out}`);
+    }
   });
 
   await step("tofu apply stores state", async () => {
@@ -743,6 +778,40 @@ async function main(): Promise<void> {
   await step("second plan is clean (exit 0)", async () => {
     await tofuMust(["plan", "-detailed-exitcode", "-input=false"]);
   });
+
+  await step(
+    "plain tofu with client_credentials and a backend-config file",
+    async () => {
+      const backendConfig = join(work, "backend.hcl");
+      writeFileSync(
+        backendConfig,
+        `headers = { Authorization = "Bearer ${await mintToken()}" }\n`,
+        { mode: 0o600 },
+      );
+      const env = {
+        TF_CLI_CONFIG_FILE: cliConfig,
+        TF_IN_AUTOMATION: "1",
+        DENIZ_API_URL: apiUrl,
+        DENIZ_AUDIENCE: apiUrl,
+        DENIZ_CLIENT_ID: clientId.id,
+        DENIZ_CLIENT_SECRET: clientId.secret,
+      };
+      await must(
+        [
+          "tofu",
+          "init",
+          "-input=false",
+          "-reconfigure",
+          `-backend-config=${backendConfig}`,
+        ],
+        { cwd: exportDir, env },
+      );
+      await must(["tofu", "plan", "-detailed-exitcode", "-input=false"], {
+        cwd: exportDir,
+        env,
+      });
+    },
+  );
 
   await step("a held lock answers 423 and force-unlock clears it", async () => {
     const lockBody = JSON.stringify({

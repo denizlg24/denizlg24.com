@@ -416,12 +416,13 @@ func (settingsCodec) resourceAttr(p propAttr) schema.Attribute {
 		Required:      p.mode.required(),
 		Optional:      p.mode.optional(),
 		Computed:      p.mode.computed(),
+		Sensitive:     true,
 		PlanModifiers: mods,
 	}
 }
 
 func (settingsCodec) dataAttr(p propAttr) dschema.Attribute {
-	return dschema.MapAttribute{ElementType: types.StringType, Description: p.desc, Computed: true}
+	return dschema.MapAttribute{ElementType: types.StringType, Description: p.desc, Computed: true, Sensitive: true}
 }
 
 const (

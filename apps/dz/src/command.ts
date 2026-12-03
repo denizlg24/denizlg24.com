@@ -107,6 +107,8 @@ export interface Command {
   summary: string;
   usage: string;
   options?: OptionSpecs;
+  /** Everything after the command path goes to `run` untouched, flags included. */
+  rawArgs?: boolean;
   run(ctx: Ctx): Promise<number | undefined>;
 }
 

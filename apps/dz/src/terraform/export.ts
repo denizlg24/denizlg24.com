@@ -6,11 +6,13 @@ import {
   type ResourceGroup,
   type ResourceType,
 } from "@repo/schemas/platform";
-import { Expression, hclBlock, hclString } from "./hcl";
+import { Expression, hclBlock, hclString, hclValue } from "./hcl";
 import {
   GROUP_TF_TYPE,
   LOCK_TF_TYPE,
   readOnlyProperties,
+  SETTINGS_TF_TYPE,
+  splitSettings,
   TERRAFORM_TYPES,
   terraformAttributes,
   terraformTypeFor,
@@ -20,10 +22,20 @@ export const PROVIDER_SOURCE = "registry.denizlg24.com/denizlg24/deniz";
 export const PROVIDER_VERSION_CONSTRAINT = ">= 0.1.0";
 export const TERRAFORM_VERSION_CONSTRAINT = ">= 1.11.0";
 
+export const TFVARS_FILE = "settings.auto.tfvars";
+
 export type TerraformFiles = Record<
-  "main.tf" | "imports.tf" | "backend.tf" | "versions.tf",
+  | "main.tf"
+  | "imports.tf"
+  | "backend.tf"
+  | "versions.tf"
+  | "variables.tf"
+  | typeof TFVARS_FILE
+  | ".gitignore",
   string
 >;
+
+const GITIGNORE = "*.auto.tfvars\n.terraform/\n*.tfstate*\n";
 
 export interface ExportInput {
   group: ResourceGroup;
@@ -95,6 +107,8 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
   const exportable = sortedExportable(input.resources);
   const blocks: string[] = [];
   const imports: string[] = [];
+  const variables: string[] = [];
+  const tfvars: string[] = [];
 
   blocks.push(
     hclBlock(`resource "${GROUP_TF_TYPE}" "${groupLabel}"`, {
@@ -135,6 +149,24 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
       attributes,
       terraformAttributes(resource.type, resource.properties),
     );
+
+    if (mapping.tfType === SETTINGS_TF_TYPE) {
+      const { plain, references } = splitSettings(resource.properties);
+      const hasPlain = Object.keys(plain).length > 0;
+      const hasReferences = Object.keys(references).length > 0;
+      if (hasPlain) {
+        const variable = `${label}_values`;
+        variables.push(
+          `variable "${variable}" {\n  type      = map(string)\n  sensitive = true\n}\n`,
+        );
+        tfvars.push(`${variable} = ${hclValue(plain, "")}\n`);
+        attributes.values = new Expression(
+          hasReferences
+            ? `merge(var.${variable}, ${hclValue(references, "  ")})`
+            : `var.${variable}`,
+        );
+      }
+    }
 
     const isSecret = resource.type === "Deniz.KeyVault/vaults/secrets";
     blocks.push(
@@ -181,6 +213,9 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
     "imports.tf": imports.join("\n"),
     "backend.tf": backendTf(input.apiUrl, group.name),
     "versions.tf": versionsTf(),
+    "variables.tf": variables.join("\n"),
+    [TFVARS_FILE]: tfvars.join("\n"),
+    ".gitignore": GITIGNORE,
   };
 }
 
