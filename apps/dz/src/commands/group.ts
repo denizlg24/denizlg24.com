@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { Command } from "../command";
 import { UsageError } from "../errors";
 import { parseTags } from "../input";
-import { cell } from "../output";
+import { cell, listEnvelope } from "../output";
 import { listAll } from "../paging";
 import { confirmDestructive } from "../prompt";
 import { writeResource } from "../writes";
@@ -44,7 +44,7 @@ export const groupCommands: Command[] = [
         "/resourceGroups",
       );
       ctx.print({
-        data: groups,
+        data: listEnvelope(groups),
         table: { columns: GROUP_COLUMNS, rows: groups.map(groupRow) },
       });
       return undefined;
@@ -206,7 +206,7 @@ export const groupCommands: Command[] = [
         { caller: ctx.str("caller"), since: ctx.str("since") },
         ctx.int("limit") ?? 50,
       );
-      ctx.print({ data: entries, table: activityTable(entries) });
+      ctx.print({ data: listEnvelope(entries), table: activityTable(entries) });
       return undefined;
     },
   },

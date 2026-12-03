@@ -12,7 +12,7 @@ import type { Command, Ctx, OptionSpecs } from "../command";
 import { UsageError } from "../errors";
 import { idFor } from "../ids";
 import { parseTags } from "../input";
-import { cell } from "../output";
+import { cell, listEnvelope } from "../output";
 import { listAll } from "../paging";
 import {
   confirmDestructive,
@@ -92,7 +92,7 @@ export const vaultCommands: Command[] = [
         return parsed.success ? [parsed.data] : [];
       });
       ctx.print({
-        data: vaults,
+        data: listEnvelope(vaults),
         table: {
           columns: ["GROUP", "NAME", "STATE", "MODIFIED"],
           rows: vaults.map((vault) => [
@@ -192,7 +192,7 @@ export const vaultCommands: Command[] = [
       const { path } = vaultPath(ctx);
       const secrets = await listAll(ctx.api, secretSchema, `${path}/secrets`);
       ctx.print({
-        data: secrets,
+        data: listEnvelope(secrets),
         table: {
           columns: [
             "NAME",
@@ -307,7 +307,7 @@ export const vaultCommands: Command[] = [
         `${path}/versions`,
       );
       ctx.print({
-        data: data.value,
+        data: listEnvelope(data.value),
         table: {
           columns: ["VERSION", "ENABLED", "CURRENT", "CREATED", "BY"],
           rows: data.value.map((version) => [

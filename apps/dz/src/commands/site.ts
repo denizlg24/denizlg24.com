@@ -16,7 +16,7 @@ import type { Command, Ctx, OptionSpecs } from "../command";
 import { ApiError, UsageError } from "../errors";
 import { idFor } from "../ids";
 import { parseTags } from "../input";
-import { cell } from "../output";
+import { cell, listEnvelope } from "../output";
 import { confirmDestructive } from "../prompt";
 import {
   currentEtag,
@@ -130,13 +130,21 @@ function sitePath(
 async function readSettings(
   ctx: Ctx,
   id: string,
-): Promise<{ values: Record<string, SettingValue>; etag: string | null }> {
+): Promise<{
+  values: Record<string, SettingValue>;
+  etag: string | null;
+  resource: ReturnType<typeof settingsSchema.parse> | null;
+}> {
   try {
     const { data } = await ctx.api.json(settingsSchema, "GET", id);
-    return { values: { ...data.properties.values }, etag: data.etag };
+    return {
+      values: { ...data.properties.values },
+      etag: data.etag,
+      resource: data,
+    };
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
-      return { values: {}, etag: null };
+      return { values: {}, etag: null, resource: null };
     }
     throw error;
   }
@@ -184,7 +192,7 @@ export const siteCommands: Command[] = [
         return parsed.success ? [parsed.data] : [];
       });
       ctx.print({
-        data: sites,
+        data: listEnvelope(sites),
         table: {
           columns: [
             "GROUP",
@@ -331,7 +339,7 @@ export const siteCommands: Command[] = [
           : [];
       });
       ctx.print({
-        data: domains,
+        data: listEnvelope(domains),
         table: {
           columns: [
             "HOSTNAME",
@@ -467,9 +475,9 @@ export const siteCommands: Command[] = [
         name,
         ctx.str("slot") ?? DEFAULT_SLOT,
       );
-      const { values } = await readSettings(ctx, id);
+      const { values, resource } = await readSettings(ctx, id);
       ctx.print({
-        data: values,
+        data: resource ?? { id, properties: { values } },
         table: {
           columns: ["KEY", "KIND", "VALUE"],
           rows: Object.entries(values).map(([key, value]) => [

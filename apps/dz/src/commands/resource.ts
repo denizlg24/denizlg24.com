@@ -18,7 +18,7 @@ import type { Command, Ctx, OptionSpecs } from "../command";
 import { EXIT_CHANGES, UsageError } from "../errors";
 import { lastName, resourceArg } from "../ids";
 import { BODY_OPTIONS, resourceBody } from "../input";
-import { cell, shortType } from "../output";
+import { cell, listEnvelope, shortType } from "../output";
 import { listAll } from "../paging";
 import { confirmDestructive } from "../prompt";
 import {
@@ -124,7 +124,7 @@ export const resourceCommands: Command[] = [
         },
       );
       ctx.print({
-        data: resources,
+        data: listEnvelope(resources),
         table: { columns: RESOURCE_COLUMNS, rows: resources.map(resourceRow) },
       });
       return undefined;
@@ -326,7 +326,7 @@ export const resourceCommands: Command[] = [
         { caller: ctx.str("caller"), since },
         ctx.int("limit") ?? 50,
       );
-      ctx.print({ data: entries, table: activityTable(entries) });
+      ctx.print({ data: listEnvelope(entries), table: activityTable(entries) });
       return undefined;
     },
   },
@@ -357,7 +357,7 @@ export const resourceCommands: Command[] = [
         { query: { direction } },
       );
       ctx.print({
-        data: data.value,
+        data: listEnvelope(data.value),
         table: {
           columns: ["FROM", "TO", "KIND", "PREFIX", "SCOPE", "CROSS-GROUP"],
           rows: data.value.map((edge) => [
