@@ -99,6 +99,7 @@ import { httpMetricsMiddleware } from "./ops/prometheus-metrics";
 import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
+import type { resourceManagerRoutes } from "./platform/routes";
 import type { projectRoutes } from "./projects/routes";
 import { storageRoutes, storageSearchRoutes } from "./storage/routes";
 
@@ -222,6 +223,8 @@ export interface CloudApiOptions {
   deploy?: ReturnType<typeof deployRoutes>;
   /** Superuser-only Forge host management and telemetry. */
   forge?: ReturnType<typeof forgeManagementRoutes>;
+  /** Superuser-only, read-only Resource Manager (plan 038). */
+  resourceManager?: ReturnType<typeof resourceManagerRoutes>;
   /** Caddy's public forward-auth check for preview deployment hostnames. */
   previewAccess?: {
     loginUrl: string;
@@ -1458,6 +1461,11 @@ export function createCloudApiApp(options: CloudApiOptions) {
   if (options.forge) {
     guardSuperuser("/api/forge");
     app.route("/api/forge", options.forge);
+  }
+
+  if (options.resourceManager) {
+    guardSuperuser("/platform/v1");
+    app.route("/platform/v1", options.resourceManager);
   }
 
   app.on(["GET", "POST"], "/api/auth/*", (context) =>
