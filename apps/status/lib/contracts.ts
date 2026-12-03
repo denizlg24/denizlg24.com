@@ -104,7 +104,10 @@ export const driveReportSchema = z.object({
       .object({
         mode: z.enum(["append-only", "maintenance"]),
         maintenanceUntil: isoTime.optional(),
-        lastSnapshot: z.record(z.enum(["pi", "forge", "pi-archive"]), isoTime),
+        lastSnapshot: z.partialRecord(
+          z.enum(["pi", "forge", "pi-archive"]),
+          isoTime,
+        ),
         freeBytes: z.number().int().nonnegative(),
         totalBytes: z.number().int().nonnegative(),
       })

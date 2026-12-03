@@ -168,10 +168,12 @@ def main():
                 # without one does not count.
                 name = f"{repository.name}.{manifest.name}"
                 signature = Path(str(manifest) + ".sig").read_bytes()
+                wrote = False
                 for remote_name, data in [(name + ".sig", signature), (name, body)]:
                     if not target.manifest_present(remote_name, data):
                         target.put_manifest(remote_name, data)
-                published += 1
+                        wrote = True
+                published += wrote
     if newest_capture is None or now - newest_capture > dt.timedelta(hours=36):
         raise ValueError("no authenticated capture in the last 36 hours; offsite heartbeat withheld")
     final = listing
