@@ -24,38 +24,59 @@ webhook, email; repeats 4 h) and `warn` (API feed + email; repeats 24 h). The
 old per-rule cooldowns collapse into those two repeat intervals.
 
 Alerts must be actionable, symptom-based, quiet during the Sunday 02:00 UTC
-reboot (Forge also creates a silence), deploys, DR jobs and builds, and not
-duplicate Better Stack. CPU, load, memory-used and swap-in-use are deliberately
-not alerted.
+reboot, deploys, DR jobs and builds, and not duplicate Better Stack. CPU, load,
+memory used, swap, reboots and PSI memory pressure are deliberately not
+alerted. 18 alerts including `Watchdog`.
 
 ## Decision table (old `alert_rules` seeds, 19 not 17)
 
 | Old rule | Decision | New | Reason |
 |---|---|---|---|
-| swap in use | drop | none | Swap resident is not actionable; thrash and OOM are the symptoms |
-| swap thrashing | change | `SwapThrashing` warn, 10 m | Not a page; `MemoryPressureSustained` is |
-| file descriptors high | change | `HostFileDescriptorsHigh` 80 %, 10 m | Less flap |
-| api process fds high | change | `ApiFileDescriptorsHigh` warn, 10 m | Leak is slow; needs API `/metrics` |
+| swap in use | drop | none | Swap resident is not actionable; `OomKilled` is the symptom |
+| swap thrashing | drop | none | Cause-noise; `OomKilled` covers real memory exhaustion |
+| file descriptors high | merge | `FileDescriptorsHigh` warn, 80 %, 10 m | One rule for host and API |
+| api process fds high | merge | `FileDescriptorsHigh` (75 % of RLIMIT_NOFILE) | Needs API `/metrics` |
 | postgres connections high | keep | `PostgresConnectionsHigh` page | Refusals are imminent |
-| postgres idle in transaction | change | `PostgresIdleInTransaction` 30 m | Deploys hold sessions briefly |
+| postgres idle in transaction | change | `PostgresIdleInTransaction` warn, 30 m | Deploys hold sessions briefly |
 | mongodb connections high | keep | `MongodbConnectionsHigh` page | The 2026-07-28 outage |
-| mongodb queue backing up | change | `MongodbQueueBackingUp` warn, 10 m | Connections rule is the page |
-| redis clients high | drop | none (`EngineDown` covers redis) | 400 clients is far below maxclients |
-| load per core high | drop | none | Builds spike it; cause-noise |
+| mongodb queue backing up | drop | none | Connections rule is the page |
+| redis clients high | drop | none (`EngineDown`) | 400 clients is far below maxclients |
+| load per core high | drop | none | Builds spike it |
 | inbound connections spike | drop | none | Nothing to do; no exporter equivalent |
 | forge host unreachable | change | `DeployAgentDown` page | Prometheus dies with the box; Better Stack covers reachability |
-| forge host rebooted | change | `NodeRebooted` warn, skips Sunday 02:00 UTC hour | Planned reboot |
-| forge cpu temperature high | merge | `CpuTemperatureHigh` > 90 C, 10 m | One rule instead of two |
+| forge host rebooted | drop | none | Not actionable; `EngineDown`/`DeployAgentDown` cover a bad boot |
+| forge cpu temperature high | merge | `CpuTemperatureHigh` warn, > 90 C, 10 m | One rule instead of two |
 | forge cpu temperature critical | merge | (above) | Same |
-| forge runtime disk low | change | `DiskAlmostFull` page (>92 %), `DiskFillsWithin6h` page, `DiskFillsWithin24h` warn, `FilesystemFillThreshold` | `predict_linear` warns early |
-| forge build disk low | merge | (above; `/` is D2) | Same rules, all filesystems |
-| forge memory high | drop | none | Page cache; replaced by `OomKilled`, `MemoryPressureSustained` |
-| swap in use (forge) | drop | none | Duplicate of the Pi rule |
+| forge runtime disk low | change | `FilesystemFillThreshold` page (040 per-volume), `DiskFillsWithin24h` warn | Threshold for imminent, projection for early |
+| forge build disk low | merge | (above; D2 is `/`) | Same |
+| forge memory high | drop | none | Page cache; `OomKilled` is the symptom |
+| swap in use (forge) | drop | none | Duplicate |
 
-New (plan 040 section 6, symptom-based): `EngineDown`, `OomKilled`,
-`MemoryPressureSustained`, `MountMissing`, `SmartFailing`, `NvmeWearHigh`,
-`DiskErrorsRising`, `OffsiteCopyAging`/`OffsiteCopyStale`,
-`OffsiteDriveLowSpace`, `LocalCaptureStale`, `WalArchiveLag`, `Watchdog`.
+`MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
+alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
+
+## Final alerts (18)
+
+| Alert | Severity | Why |
+|---|---|---|
+| `PostgresConnectionsHigh` | page | Clients about to be refused |
+| `MongodbConnectionsHigh` | page | Same, Mongo |
+| `PostgresIdleInTransaction` | warn | Sessions pinning slots |
+| `DeployAgentDown` | page | No builds, Caddy or DR |
+| `FileDescriptorsHigh` | warn | Host or API descriptors leaking |
+| `CpuTemperatureHigh` | warn | Sustained thermal risk |
+| `OomKilled` | page | Memory exhaustion killed a process |
+| `EngineDown` | page | Postgres, Mongo or Redis not answering |
+| `DiskFillsWithin24h` | warn | Projected full |
+| `FilesystemFillThreshold` | page | Per-volume fill per plan 040 |
+| `MountMissing` | page | Required storage mount absent |
+| `SmartFailing` | page | SMART failed or media/bad-sector errors rising |
+| `NvmeWearHigh` | warn | Wear above 80 % |
+| `OffsiteCopyStale` | warn | Recovery drive copy older than 7 d |
+| `OffsiteDriveLowSpace` | warn | Drive under 20 % free |
+| `LocalCaptureStale` | page | Pi capture over 26 h or Forge over 8 h |
+| `WalArchiveLag` | warn | WAL archive over 15 min behind |
+| `Watchdog` | none | Heartbeat to Better Stack |
 
 Series that do not exist yet, so their rules cannot fire until supplied: the
 API's `/metrics` (`process_open_fds`, `process_max_fds`, job `api`), the agent's

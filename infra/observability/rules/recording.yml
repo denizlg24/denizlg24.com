@@ -14,10 +14,6 @@ groups:
              - node_filesystem_free_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}
              + node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}))
 
-      # Pages, not bytes, in /proc/vmstat; 4096 on x86_64.
-      - record: node:swap_out:bytes_per_second
-        expr: rate(node_vmstat_pswpout[2m]) * 4096
-
       - record: node:fd_usage:percent
         expr: 100 * node_filefd_allocated / node_filefd_maximum
 
@@ -38,9 +34,6 @@ groups:
         expr: >-
           100 * mongodb_ss_connections{conn_type="current"}
           / (mongodb_ss_connections{conn_type="current"} + mongodb_ss_connections{conn_type="available"})
-
-      - record: db:mongodb_queued:count
-        expr: sum by (instance) (mongodb_ss_globalLock_currentQueue)
 
       # coretemp package on the i7-8700K; thermal_zone as the fallback.
       - record: node:cpu_temperature:celsius
