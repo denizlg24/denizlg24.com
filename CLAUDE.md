@@ -150,7 +150,7 @@ Packages:
 and docs. A harness against a running service is an `e2e`
 (`apps/api/scripts/*-e2e.ts`); a check on a built image is `verify`.
 
-Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. `bun run dev:auth` runs api, auth (3008) and mcp (3009) together.
+Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. Local dev goes through `just` (`just` lists recipes): `just auth` runs api, auth (3008) and mcp (3009) together.
 
 ### Changelogs and version bumps
 
