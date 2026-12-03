@@ -3,6 +3,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,14 +18,15 @@ import (
 
 const (
 	DefaultAPIURL = "https://api.denizlg24.com"
-	// Resource is the audience of every platform token, whatever host serves the API.
-	Audience      = "https://api.denizlg24.com"
-	Scope         = "superuser"
-	CallerHeader  = "x-platform-caller"
-	Caller        = "terraform"
-	apiPrefix     = "/platform/v1"
-	maxAttempts   = 5
-	maxRetryDelay = 30 * time.Second
+	// DefaultAudience is the production API's resource identifier, which the
+	// API keeps whatever host serves it; a local API declares its own.
+	DefaultAudience = "https://api.denizlg24.com"
+	Scope           = "superuser"
+	CallerHeader    = "x-platform-caller"
+	Caller          = "terraform"
+	apiPrefix       = "/platform/v1"
+	maxAttempts     = 5
+	maxRetryDelay   = 30 * time.Second
 )
 
 // Config selects the API and how to authenticate to it. A Token wins over
@@ -33,9 +35,11 @@ type Config struct {
 	APIURL       string
 	ClientID     string
 	ClientSecret string
-	Token        string
-	UserAgent    string
-	HTTPClient   *http.Client
+	// Audience is the token's resource; empty means DefaultAudience.
+	Audience   string
+	Token      string
+	UserAgent  string
+	HTTPClient *http.Client
 }
 
 type Client struct {
@@ -110,6 +114,7 @@ func New(cfg Config) (*Client, error) {
 			endpoint:     base.String() + "/api/auth/oauth2/token",
 			clientID:     cfg.ClientID,
 			clientSecret: cfg.ClientSecret,
+			audience:     cmp.Or(cfg.Audience, DefaultAudience),
 			http:         httpClient,
 		}
 	default:

@@ -29,6 +29,7 @@ type providerModel struct {
 	ClientID     types.String `tfsdk:"client_id"`
 	ClientSecret types.String `tfsdk:"client_secret"`
 	Token        types.String `tfsdk:"token"`
+	Audience     types.String `tfsdk:"audience"`
 }
 
 func (p *denizProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -52,6 +53,10 @@ func (p *denizProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp
 				Optional:    true,
 				Sensitive:   true,
 				Description: "Service client secret; env DENIZ_CLIENT_SECRET.",
+			},
+			"audience": schema.StringAttribute{
+				Optional:    true,
+				Description: "Resource the client_credentials token is requested for. Defaults to " + client.DefaultAudience + "; env DENIZ_AUDIENCE.",
 			},
 			"token": schema.StringAttribute{
 				Optional:    true,
@@ -78,6 +83,7 @@ func (p *denizProvider) Configure(ctx context.Context, req provider.ConfigureReq
 	for name, value := range map[string]types.String{
 		"api_url": config.APIURL, "client_id": config.ClientID,
 		"client_secret": config.ClientSecret, "token": config.Token,
+		"audience": config.Audience,
 	} {
 		if value.IsUnknown() {
 			resp.Diagnostics.AddAttributeError(path.Root(name), "Unknown value", "The provider needs this value at plan time; it cannot depend on a resource.")
@@ -92,6 +98,7 @@ func (p *denizProvider) Configure(ctx context.Context, req provider.ConfigureReq
 		ClientID:     valueOrEnv(config.ClientID, "DENIZ_CLIENT_ID"),
 		ClientSecret: valueOrEnv(config.ClientSecret, "DENIZ_CLIENT_SECRET"),
 		Token:        valueOrEnv(config.Token, "DENIZ_TOKEN"),
+		Audience:     valueOrEnv(config.Audience, "DENIZ_AUDIENCE"),
 		UserAgent:    "terraform-provider-deniz/" + p.version,
 	}
 	api, err := client.New(cfg)

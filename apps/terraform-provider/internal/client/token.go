@@ -25,6 +25,7 @@ type clientCredentials struct {
 	endpoint     string
 	clientID     string
 	clientSecret string
+	audience     string
 	http         *http.Client
 
 	mu      sync.Mutex
@@ -42,7 +43,7 @@ func (c *clientCredentials) token(ctx context.Context) (string, error) {
 	}
 	form := url.Values{
 		"grant_type": {"client_credentials"},
-		"resource":   {Audience},
+		"resource":   {c.audience},
 		"scope":      {Scope},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
