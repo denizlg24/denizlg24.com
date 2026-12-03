@@ -11,7 +11,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 import urllib.error
 import urllib.request
@@ -41,6 +43,15 @@ class Target:
                 return response.status == 200
         except (urllib.error.URLError, TimeoutError, OSError):
             return False
+
+    def free_ratio(self):
+        if self.local:
+            usage = shutil.disk_usage(self.local)
+            return usage.free / usage.total if usage.total else None
+        with urllib.request.urlopen(f"{self.url}/_drive/status", timeout=10) as response:
+            status = json.loads(response.read())
+        total = status.get("totalBytes") or 0
+        return status.get("freeBytes", 0) / total if total else None
 
     def exists(self):
         if self.local:
@@ -82,6 +93,20 @@ class Target:
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 200:
                 raise RuntimeError(f"manifest upload answered HTTP {response.status}")
+
+
+def write_textfile(name, lines):
+    """node_exporter textfile output; best effort, never fails the copy."""
+    directory = Path(os.environ.get("DR_TEXTFILE_DIR", "/var/lib/observability/textfile"))
+    if not directory.is_dir() or not os.access(directory, os.W_OK):
+        return
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=directory, prefix=f".{name}.", delete=False) as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.chmod(handle.name, 0o644)
+        os.replace(handle.name, directory / f"{name}.prom")
+    except OSError:
+        pass
 
 
 def main():
@@ -185,6 +210,17 @@ def main():
                       "wouldCopy": pending, "snapshotsCopied": copied, "manifestsPublished": published,
                       "newestCapture": newest_capture.isoformat()}))
     if args.execute:
+        label = f'profile="{args.profile}"'
+        lines = ["# TYPE deniz_dr_offsite_last_push_timestamp_seconds gauge",
+                 f"deniz_dr_offsite_last_push_timestamp_seconds{{{label}}} {int(now.timestamp())}"]
+        try:
+            ratio = target.free_ratio()
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            ratio = None
+        if ratio is not None:
+            lines += ["# TYPE deniz_dr_offsite_free_ratio gauge",
+                      f"deniz_dr_offsite_free_ratio{{{label}}} {ratio:.4f}"]
+        write_textfile(f"deniz_dr_offsite_{args.profile}", lines)
         print("DR_STATUS " + json.dumps({"phase": "completed", "capturedAt": newest_capture.isoformat(),
               "snapshotCount": len(final), "snapshotsCopied": copied,
               "verification": "offsite-drive-snapshots-and-signatures"}))

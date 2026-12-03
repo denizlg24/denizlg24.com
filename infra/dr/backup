@@ -1055,6 +1055,8 @@ jq -cn --arg snapshotId "$snapshot_id" --arg capturedAt "$capture_started_at" \
   '{phase:"completed",snapshotId:$snapshotId,capturedAt:$capturedAt,artifactBytes:$artifactBytes,
     restoredBytes:$restoredBytes,imageBytes:$imageBytes,repositoryBytes:([$objects[0][].bytes]|add // 0),
     verification:"repository-checked-signed"}' | dr_metrics
+printf '# HELP deniz_dr_capture_last_success_timestamp_seconds Last verified, signed DR capture.\n# TYPE deniz_dr_capture_last_success_timestamp_seconds gauge\ndeniz_dr_capture_last_success_timestamp_seconds{profile="%s"} %s\n' \
+  "$profile" "$(date +%s)" | dr_textfile "deniz_dr_capture_${profile}"
 
 jq -n --arg snapshotId "$snapshot_id" --arg host "$host_name" --arg generation "$generation" \
   --arg resticSnapshotId "$restic_snapshot_id" --arg ready "$ready" \
