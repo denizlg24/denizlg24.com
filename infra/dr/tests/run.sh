@@ -32,6 +32,7 @@ for script in \
   "$dr_root"/macos/uninstall \
   "$dr_root"/providers/hetzner \
   "$dr_root"/remote/bootstrap \
+  "$dr_root"/remote/coresident-preflight \
   "$dr_root"/remote/install-offsite-continuity \
   "$dr_root"/remote/resource-sampler \
   "$dr_root"/remote/restore-forge \
