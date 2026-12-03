@@ -29,6 +29,7 @@ import {
   users,
 } from "../../db/schema";
 import {
+  assertDeployTargetShape,
   createDeployDomain,
   type DomainContext,
   defaultDomainMode,
@@ -347,6 +348,12 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
       ...provided,
     });
     sitePatch(existing, desired);
+    assertDeployTargetShape({
+      memoryReservationMb: desired.memoryReservationMb,
+      memoryLimitMb: desired.memoryLimitMb,
+      runtime: desired.runtime,
+      runtimeVersion: desired.runtimeVersion,
+    });
     return { properties: desired, tags: request.tags ?? current.tags };
   },
 

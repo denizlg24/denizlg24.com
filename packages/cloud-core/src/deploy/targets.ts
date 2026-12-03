@@ -9,22 +9,20 @@ import { type DeployTargetRow, deployTargets } from "../db/schema";
 import { ConflictError, ValidationError } from "../errors";
 import { isPostgresErrorCode } from "../services/database-errors";
 
+export type DeployTargetShape = Pick<
+  DeployTargetRow,
+  "memoryReservationMb" | "memoryLimitMb" | "runtime" | "runtimeVersion"
+>;
+
 /**
- * Applies a deploy target patch: the memory, runtime and name rules that the
- * Forge route and the platform `Deniz.Web/sites` provider both answer to.
+ * The cross-field rules zod cannot see on a partial patch. Exported so the
+ * platform provider refuses at validation instead of failing at apply.
  */
-export async function updateDeployTarget(
-  db: Database,
-  target: DeployTargetRow,
-  patch: UpdateDeployTargetInput,
-): Promise<DeployTargetRow> {
-  const nextReservation =
-    patch.memoryReservationMb ?? target.memoryReservationMb;
-  const nextCeiling =
-    patch.memoryLimitMb === undefined
-      ? target.memoryLimitMb
-      : patch.memoryLimitMb;
-  if (nextCeiling !== null && nextCeiling < nextReservation) {
+export function assertDeployTargetShape(shape: DeployTargetShape): void {
+  if (
+    shape.memoryLimitMb !== null &&
+    shape.memoryLimitMb < shape.memoryReservationMb
+  ) {
     throw new ValidationError(
       "Memory ceiling must be at least the reservation",
       "INVALID_MEMORY_LIMIT",
@@ -35,22 +33,41 @@ export async function updateDeployTarget(
   // the version behind is rejected rather than half-applied — the resolver
   // would fall back to a default and the form would then show a version
   // nobody chose.
-  const nextRuntime =
-    patch.runtime === undefined ? target.runtime : (patch.runtime ?? null);
-  const nextRuntimeVersion =
-    patch.runtimeVersion === undefined
-      ? target.runtimeVersion
-      : (patch.runtimeVersion ?? null);
   if (
-    nextRuntime !== null &&
-    nextRuntimeVersion !== null &&
-    !isDeployRuntimeVersion(nextRuntime, nextRuntimeVersion)
+    shape.runtime !== null &&
+    shape.runtimeVersion !== null &&
+    !isDeployRuntimeVersion(shape.runtime, shape.runtimeVersion)
   ) {
     throw new ValidationError(
-      `${nextRuntimeVersion} is not a ${nextRuntime} version`,
+      `${shape.runtimeVersion} is not a ${shape.runtime} version`,
       "INVALID_RUNTIME_VERSION",
     );
   }
+}
+
+/**
+ * Applies a deploy target patch: the memory, runtime and name rules that the
+ * Forge route and the platform `Deniz.Web/sites` provider both answer to.
+ */
+export async function updateDeployTarget(
+  db: Database,
+  target: DeployTargetRow,
+  patch: UpdateDeployTargetInput,
+): Promise<DeployTargetRow> {
+  assertDeployTargetShape({
+    memoryReservationMb:
+      patch.memoryReservationMb ?? target.memoryReservationMb,
+    memoryLimitMb:
+      patch.memoryLimitMb === undefined
+        ? target.memoryLimitMb
+        : patch.memoryLimitMb,
+    runtime:
+      patch.runtime === undefined ? target.runtime : (patch.runtime ?? null),
+    runtimeVersion:
+      patch.runtimeVersion === undefined
+        ? target.runtimeVersion
+        : (patch.runtimeVersion ?? null),
+  });
   if (patch.name && patch.name !== target.name) {
     const sibling = await db.query.deployTargets.findFirst({
       where: and(
