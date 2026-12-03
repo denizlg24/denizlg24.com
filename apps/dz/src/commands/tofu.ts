@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAccessToken } from "../auth/session";
@@ -37,10 +37,11 @@ async function runTofu(ctx: Ctx): Promise<number> {
   process.on("SIGINT", ignore);
   process.on("SIGTERM", ignore);
   try {
-    await Bun.write(
+    // Bun.write ignores `mode`; writeFile applies it when it creates the file.
+    await writeFile(
       backendConfig,
       `headers = ${hclValue({ Authorization: `Bearer ${token}` }, "")}\n`,
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
     if (args[0] !== "init") {
       const init = Bun.spawn(
