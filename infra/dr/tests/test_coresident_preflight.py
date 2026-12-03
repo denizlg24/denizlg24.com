@@ -21,11 +21,12 @@ ROOT_CHECK = '((EUID == 0))'
 PI_ROOTS = (
     '/mnt/ssd/deniz-cloud', '/mnt/hdd/deniz-cloud', '/opt/deniz-cloud', '/srv/deniz-dr/pi',
     '/srv/deniz-cloud', '/mnt/hdd-disks', '/etc/deniz-cloud', '/var/lib/deniz-cloud',
-    '/usr/local/lib/deniz-cloud', '/etc/samba/deniz-cloud-personal', '/opt/markets-relay',
-    '/opt/nutrition-api', '/etc/picron', '/var/lib/picron',
+    '/usr/local/lib/deniz-cloud', '/opt/markets-relay', '/opt/nutrition-api', '/etc/picron',
+    '/var/lib/picron',
 )
+RETIRED_SAMBA_PATHS = ('/etc/samba/deniz-cloud-personal', '/etc/samba/deniz-cloud-storage.conf')
 FORGE_UNITS = ('forge-agent', 'forge-caddy', 'forge-buildkit')
-COLLIDING_PORTS = (3001, 3003, 3004, 5433, 6380, 7700, 27018, 445)
+COLLIDING_PORTS = (3001, 3003, 3004, 5433, 6380, 7700, 27018)
 DR_TEMPLATES = ('backup', 'heartbeat', 'r2-sync', 'r2-retention')
 RUNTIME_PACKAGES = {
     'docker-ce': '5:27.3.1-1~ubuntu.24.04~noble',
@@ -38,10 +39,15 @@ RUNTIME_PACKAGES = {
 # What the Pi itself had installed when its snapshot recorded the baseline; none of
 # it is on the Forge host until bootstrap adds what is missing.
 PI_ONLY_PACKAGES = {
+    'fuse3': '3.14.0-5build1', 'mergerfs': '2.40.2-1', 'restic': '0.16.4-1ubuntu0.1',
+    'vim': '2:9.1.0016-1ubuntu7',
+}
+ADDITIVE_PACKAGES = ('restic', 'fuse3')
+# Recorded by snapshots taken before Samba was removed; the probe no longer considers them.
+RETIRED_SAMBA_PACKAGES = {
     'samba': '2:4.19.5+dfsg-4ubuntu9', 'samba-common-bin': '2:4.19.5+dfsg-4ubuntu9',
     'samba-vfs-modules': '2:4.19.5+dfsg-4ubuntu9', 'smbclient': '2:4.19.5+dfsg-4ubuntu9',
-    'cifs-utils': '2:7.0-2build1', 'fuse3': '3.14.0-5build1', 'nftables': '1.0.9-1build1',
-    'mergerfs': '2.40.2-1', 'restic': '0.16.4-1ubuntu0.1', 'vim': '2:9.1.0016-1ubuntu7',
+    'cifs-utils': '2:7.0-2build1', 'nftables': '1.0.9-1build1',
 }
 
 
@@ -396,6 +402,33 @@ class CoresidentPreflightTests(unittest.TestCase):
             with self.subTest(root=root):
                 self.assert_blocked_by(root, report)
 
+    def test_populated_samba_share_root_is_ignored(self):
+        share = self.host.path('/etc/samba/deniz-cloud-personal')
+        share.mkdir(parents=True)
+        (share / 'deniz.conf').write_text('[deniz]\npath = /mnt/hdd/deniz-cloud/personal\n')
+        report = self.assert_clean()
+        self.assertEqual(mentions(report['notes'], '/etc/samba/deniz-cloud-personal'), [])
+
+    def test_samba_storage_config_file_is_ignored(self):
+        config = self.host.path('/etc/samba/deniz-cloud-storage.conf')
+        config.parent.mkdir(parents=True)
+        config.write_text('[storage]\npath = /mnt/ssd/deniz-cloud/storage\n')
+        report = self.assert_clean()
+        self.assertEqual(mentions(report['notes'], '/etc/samba/deniz-cloud-storage.conf'), [])
+
+    def test_retired_samba_paths_as_symlinks_or_files_are_ignored(self):
+        target = self.host.path('/srv/elsewhere')
+        target.mkdir(parents=True)
+        personal, storage = (self.host.path(path) for path in RETIRED_SAMBA_PATHS)
+        personal.parent.mkdir(parents=True)
+        personal.symlink_to(target)
+        storage.mkdir()
+        (storage / 'leftover').write_text('x')
+        report = self.assert_clean()
+        for path in RETIRED_SAMBA_PATHS:
+            with self.subTest(path=path):
+                self.assertEqual(mentions(report['notes'], path), [])
+
     def test_populated_plain_directory_at_a_bind_mount_base_is_a_blocker(self):
         self.host.mountpoints.discard('/mnt/ssd')
         self.assert_blocked_by('/mnt/ssd')
@@ -474,6 +507,10 @@ class CoresidentPreflightTests(unittest.TestCase):
                                 '[::]:13001', '127.0.0.1:5432', '0.0.0.0:27017', '0.0.0.0:6379']
         self.assert_clean()
 
+    def test_smb_port_listening_is_not_a_blocker(self):
+        self.host.listening += ['0.0.0.0:445', '[::]:445', '0.0.0.0:139']
+        self.assert_clean()
+
     # Packages
 
     def test_missing_runtime_package_is_a_blocker(self):
@@ -516,24 +553,98 @@ class CoresidentPreflightTests(unittest.TestCase):
         report = self.assert_clean()
         self.assertTrue(mentions(report['notes'], 'cloudflared'), report['notes'])
 
-    def test_other_package_at_a_different_version_is_only_a_note(self):
-        self.host.installed['samba'] = '2:4.19.6+dfsg-4ubuntu9'
-        report = self.assert_clean()
-        self.assertTrue(mentions(report['notes'], 'samba'), report['notes'])
+    def test_newer_additive_package_is_only_a_note(self):
+        for package, newer in (('fuse3', '3.14.0-5build2'), ('restic', '0.17.3-1')):
+            with self.subTest(package=package):
+                self.host.installed[package] = newer
+                try:
+                    report = self.assert_clean()
+                    self.assertTrue(mentions(report['notes'], package), report['notes'])
+                finally:
+                    del self.host.installed[package]
 
-    def test_other_package_recorded_but_not_installed_is_not_a_blocker(self):
+    def test_additive_packages_recorded_but_not_installed_are_not_blockers(self):
+        for package in ADDITIVE_PACKAGES:
+            self.assertNotIn(package, self.host.installed)
+            self.assertIn(package, self.host.recorded)
         self.assert_clean()
 
-    def test_other_package_not_recorded_is_only_a_note(self):
-        del self.host.recorded['restic']
-        report = self.assert_clean()
-        self.assertTrue(mentions(report['notes'], 'restic'), report['notes'])
+    def test_additive_package_at_the_recorded_version_is_not_a_blocker(self):
+        for package in ADDITIVE_PACKAGES:
+            self.host.installed[package] = self.host.recorded[package]
+        self.assert_clean()
 
-    def test_other_package_installed_but_not_recorded_is_only_a_note(self):
-        del self.host.recorded['samba']
-        self.host.installed['samba'] = '2:4.19.5+dfsg-4ubuntu9'
+    def test_additive_package_not_recorded_is_only_a_note(self):
+        for package in ADDITIVE_PACKAGES:
+            with self.subTest(package=package):
+                recorded = self.host.recorded.pop(package)
+                try:
+                    report = self.assert_clean()
+                    self.assertTrue(mentions(report['notes'], package), report['notes'])
+                finally:
+                    self.host.recorded[package] = recorded
+
+    def test_additive_package_installed_but_not_recorded_is_only_a_note(self):
+        del self.host.recorded['fuse3']
+        self.host.installed['fuse3'] = '3.14.0-5build1'
         report = self.assert_clean()
-        self.assertTrue(mentions(report['notes'], 'samba'), report['notes'])
+        self.assertTrue(mentions(report['notes'], 'fuse3'), report['notes'])
+
+    # Retired Samba packages: never a blocker and never a note, whatever their state
+
+    def assert_samba_packages_ignored(self):
+        report = self.assert_clean()
+        for package in RETIRED_SAMBA_PACKAGES:
+            with self.subTest(package=package):
+                self.assertEqual(mentions(report['notes'], package), [], report['notes'])
+
+    def test_retired_samba_packages_recorded_but_not_installed_are_ignored(self):
+        self.host.recorded.update(RETIRED_SAMBA_PACKAGES)
+        self.assert_samba_packages_ignored()
+
+    def test_retired_samba_packages_older_than_recorded_are_ignored(self):
+        self.host.recorded.update(RETIRED_SAMBA_PACKAGES)
+        self.host.installed.update({
+            'samba': '2:4.19.4+dfsg-4ubuntu9', 'samba-common-bin': '2:4.19.4+dfsg-4ubuntu9',
+            'samba-vfs-modules': '2:4.19.4+dfsg-4ubuntu9', 'smbclient': '1:4.19.5+dfsg-4ubuntu9',
+            'cifs-utils': '2:6.14-1build1', 'nftables': '1.0.9-1build1~rc1',
+        })
+        self.assert_samba_packages_ignored()
+
+    def test_retired_samba_packages_newer_than_recorded_are_ignored(self):
+        self.host.recorded.update(RETIRED_SAMBA_PACKAGES)
+        self.host.installed.update({
+            'samba': '2:4.19.6+dfsg-4ubuntu9', 'samba-common-bin': '2:4.19.6+dfsg-4ubuntu9',
+            'samba-vfs-modules': '2:4.20.0+dfsg-1', 'smbclient': '3:4.19.5+dfsg-4ubuntu9',
+            'cifs-utils': '2:7.1-1', 'nftables': '1.1.0-1',
+        })
+        self.assert_samba_packages_ignored()
+
+    def test_retired_samba_packages_installed_but_not_recorded_are_ignored(self):
+        self.host.installed.update(RETIRED_SAMBA_PACKAGES)
+        self.assert_samba_packages_ignored()
+
+    def test_retired_samba_packages_neither_recorded_nor_installed_are_ignored(self):
+        for package in RETIRED_SAMBA_PACKAGES:
+            self.assertNotIn(package, self.host.recorded)
+            self.assertNotIn(package, self.host.installed)
+        self.assert_samba_packages_ignored()
+
+    def test_host_still_carrying_samba_reports_only_its_real_blocker(self):
+        self.host.recorded.update(RETIRED_SAMBA_PACKAGES)
+        self.host.installed.update({'samba': '2:4.19.4+dfsg-4ubuntu9', 'smbclient': '2:4.19.5+dfsg-4ubuntu9'})
+        self.host.listening += ['0.0.0.0:445', '[::]:445']
+        share = self.host.path('/etc/samba/deniz-cloud-personal')
+        share.mkdir(parents=True)
+        (share / 'deniz.conf').write_text('[deniz]\n')
+        self.host.path('/etc/samba/deniz-cloud-storage.conf').write_text('[storage]\n')
+        self.host.listening.append('0.0.0.0:6380')
+        report = self.probe()
+        self.assertEqual(len(report['blockers']), 1, report['blockers'])
+        self.assertTrue(re.search(r'(?<!\d)6380(?!\d)', report['blockers'][0]), report['blockers'])
+        everything = report['blockers'] + report['notes']
+        self.assertEqual([m for m in everything if re.search(r'samba|smbclient|cifs|nftables|(?<!\d)445(?!\d)', m)],
+                         [], everything)
 
     # DR units
 
