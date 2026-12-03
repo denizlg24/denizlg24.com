@@ -880,33 +880,75 @@ describeDb("Terraform state backend under /platform/v1/tfstate", () => {
         expect(response.status).toBe(200);
       });
 
-      test("Basic dz:<token> authenticates a state write and read", async () => {
-        const basic = `Basic ${Buffer.from(`dz:${bearerToken}`).toString("base64")}`;
-        const body = stateDocument(1, "basic-auth");
-        const put = await call(tf("basic-ws"), {
+      test("a bearer token authenticates a state write and read", async () => {
+        const bearer = `Bearer ${bearerToken}`;
+        const body = stateDocument(1, "bearer-auth");
+        const put = await call(tf("bearer-ws"), {
           method: "POST",
           body,
-          auth: { kind: "header", value: basic },
+          auth: { kind: "header", value: bearer },
         });
         expect(put.ok).toBe(true);
-        const get = await call(tf("basic-ws"), {
-          auth: { kind: "header", value: basic },
+        const get = await call(tf("bearer-ws"), {
+          auth: { kind: "header", value: bearer },
         });
         expect(get.status).toBe(200);
         expect(await bytesOf(get)).toEqual(new TextEncoder().encode(body));
       });
 
-      test("Basic dz:<token> authenticates lock", async () => {
+      test("a bearer token authenticates lock and unlock", async () => {
+        const bearer = `Bearer ${bearerToken}`;
+        const info = lockInfo("bearer");
+        const locked = await call(`${tf("bearer-lock")}/lock`, {
+          method: "POST",
+          body: JSON.stringify(info),
+          auth: { kind: "header", value: bearer },
+        });
+        expect(locked.status).toBe(200);
+        const unlocked = await call(`${tf("bearer-lock")}/unlock`, {
+          method: "POST",
+          body: JSON.stringify(info),
+          auth: { kind: "header", value: bearer },
+        });
+        expect(unlocked.status).toBe(200);
+      });
+
+      test("Basic dz:<valid token> is 401 on a state read", async () => {
+        const basic = `Basic ${Buffer.from(`dz:${bearerToken}`).toString("base64")}`;
+        const response = await call(tf("basic-ws"), {
+          auth: { kind: "header", value: basic },
+        });
+        expect(response.status).toBe(401);
+      });
+
+      test("Basic dz:<valid token> is 401 on a state write and stores nothing", async () => {
+        const basic = `Basic ${Buffer.from(`dz:${bearerToken}`).toString("base64")}`;
+        const response = await call(tf("basic-ws"), {
+          method: "POST",
+          body: stateDocument(1, "basic-auth"),
+          auth: { kind: "header", value: basic },
+        });
+        expect(response.status).toBe(401);
+        expect(await storedRows("basic-ws")).toHaveLength(0);
+      });
+
+      test("Basic dz:<valid token> is 401 on lock and takes no lock", async () => {
         const basic = `Basic ${Buffer.from(`dz:${bearerToken}`).toString("base64")}`;
         const response = await call(`${tf("basic-lock")}/lock`, {
           method: "POST",
           body: JSON.stringify(lockInfo("basic")),
           auth: { kind: "header", value: basic },
         });
-        expect(response.status).toBe(200);
+        expect(response.status).toBe(401);
+        const second = await call(`${tf("basic-lock")}/lock`, {
+          method: "POST",
+          body: JSON.stringify(lockInfo("after-basic")),
+          auth: { kind: "header", value: `Bearer ${bearerToken}` },
+        });
+        expect(second.status).toBe(200);
       });
 
-      test("Basic dz:<token> is refused on other /platform/v1 paths", async () => {
+      test("Basic dz:<valid token> is 401 on other /platform/v1 paths", async () => {
         const basic = `Basic ${Buffer.from(`dz:${bearerToken}`).toString("base64")}`;
         const response = await call("/resourceGroups", {
           auth: { kind: "header", value: basic },

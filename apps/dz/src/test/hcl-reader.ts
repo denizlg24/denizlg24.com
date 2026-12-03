@@ -1,9 +1,11 @@
 /**
  * A reader for the HCL subset generated configuration uses: blocks,
- * attributes, quoted strings, numbers, bools, null, traversals, lists and
- * object constructors. Written independently of the exporter so tests check
- * what the text means rather than how it happens to be laid out. Anything
- * outside the subset (function calls, heredocs, operators) throws.
+ * attributes, quoted strings, numbers, bools, null, traversals (`var.x`
+ * included), lists, object constructors and plain function calls such as
+ * `merge(a, { ... })` or `map(string)`. Written independently of the exporter
+ * so tests check what the text means rather than how it happens to be laid
+ * out. Anything outside the subset (index expressions, heredocs, operators)
+ * throws.
  */
 
 export type HclValue =
@@ -13,6 +15,7 @@ export type HclValue =
   | { kind: "null" }
   | { kind: "ref"; path: string }
   | { kind: "list"; items: HclValue[] }
+  | { kind: "call"; name: string; args: HclValue[] }
   | { kind: "object"; entries: Map<string, HclValue> };
 
 export interface HclBlock {
@@ -184,10 +187,23 @@ class Reader {
     if (IDENT_START.test(c)) {
       const start = this.pos;
       while (/[A-Za-z0-9_.-]/.test(this.peek())) this.pos++;
-      if (this.peek() === "[" || this.peek() === "(") {
-        this.fail("index or call expressions are outside the subset");
-      }
       const path = this.text.slice(start, this.pos);
+      if (this.peek() === "(") {
+        if (path.includes(".")) this.fail("method-style calls are invalid");
+        this.pos++;
+        const args: HclValue[] = [];
+        for (;;) {
+          this.skip();
+          if (this.peek() === ")") {
+            this.pos++;
+            return { kind: "call", name: path, args };
+          }
+          args.push(this.value());
+        }
+      }
+      if (this.peek() === "[") {
+        this.fail("index expressions are outside the subset");
+      }
       if (path === "true" || path === "false") {
         return { kind: "bool", value: path === "true" };
       }
@@ -287,7 +303,20 @@ export function refOf(value: HclValue): string {
   return value.path;
 }
 
-/** Converts a literal value to plain JSON-like data; references become `ref:<path>`. */
+/** The arguments of a call to `name`; throws for anything else. */
+export function callOf(value: HclValue, name: string): HclValue[] {
+  if (value.kind !== "call" || value.name !== name) {
+    throw new Error(
+      `expected a call to ${name}, got ${value.kind === "call" ? `${value.name}(...)` : value.kind}`,
+    );
+  }
+  return value.args;
+}
+
+/**
+ * Converts a literal value to plain JSON-like data; references become
+ * `ref:<path>`, calls `{ call: <name>, args: [...] }`.
+ */
 export function plain(value: HclValue): unknown {
   switch (value.kind) {
     case "string":
@@ -300,6 +329,8 @@ export function plain(value: HclValue): unknown {
       return `ref:${value.path}`;
     case "list":
       return value.items.map(plain);
+    case "call":
+      return { call: value.name, args: value.args.map(plain) };
     case "object":
       return Object.fromEntries(
         [...value.entries].map(([key, entry]) => [key, plain(entry)]),
