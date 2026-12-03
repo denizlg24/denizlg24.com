@@ -14,12 +14,10 @@ export interface MetadataServiceConfig {
   /**
    * The two branches by tier role, for the tiering ops. Absent until the host
    * is configured for tiering, and the service then answers UNAVAILABLE rather
-   * than guessing a layout — the same shape as SMB provisioning.
+   * than guessing a layout.
    */
   branchRoots: { ssd: string; hdd: string } | null;
   namespaceRoot: string;
-  /** Absent when this host does not provision SMB accounts. */
-  smbScriptPath: string | null;
   socketGid: number;
   /** Distinct pending paths tolerated before the watcher declares overflow. */
   watchMaxPending: number;
@@ -83,10 +81,6 @@ export function configFromEnv(): MetadataServiceConfig {
     throw new Error(
       "STORAGE_METADATA_SOCKET_GID must be a non-negative integer",
     );
-  }
-  const smbScriptPath = process.env.STORAGE_SMB_SCRIPT?.trim() ?? null;
-  if (smbScriptPath && !smbScriptPath.startsWith("/")) {
-    throw new Error("STORAGE_SMB_SCRIPT must be an absolute path");
   }
   const branchPaths = (process.env.STORAGE_BRANCH_PATHS ?? "")
     .split(",")
@@ -157,7 +151,6 @@ export function configFromEnv(): MetadataServiceConfig {
       1_000_000,
     ),
     watchQuietMs: boundedInt("STORAGE_WATCH_QUIET_MS", 400, 50, 60_000),
-    smbScriptPath,
     socketGid,
     socketPath,
     token,
