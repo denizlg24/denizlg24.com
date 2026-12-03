@@ -199,7 +199,7 @@ describeDb("Resource Manager routes under /platform/v1", () => {
     isProduction: true,
     rateLimitStore: new MemoryRateLimitStore(),
     trustedOrigins: [],
-    resourceManager: resourceManagerRoutes({ db }),
+    resourceManager: resourceManagerRoutes({ db, kms: null }),
     forge: forgeManagementRoutes({
       db,
       monitor: new ForgeMonitor({ db, deployAgent: null }),
@@ -588,6 +588,22 @@ describeDb("Resource Manager routes under /platform/v1", () => {
       expect(Object.keys(parsed.paths).sort()).toEqual(
         Object.keys(buildPlatformOpenApiDocument().paths).sort(),
       );
+    });
+  });
+
+  describe("without a KMS root key", () => {
+    test("vault routes answer 503 while the registry reads above still answer", async () => {
+      expect((await get("/resourceGroups/alpha")).status).toBe(200);
+      const response = await app.request(
+        `${BASE}/resourceGroups/alpha/providers/Deniz.KeyVault/vaults/alpha-kv`,
+        {
+          method: "PUT",
+          headers: { cookie: superCookie, "content-type": "application/json" },
+          body: JSON.stringify({}),
+        },
+      );
+      expect(response.status).toBe(503);
+      platformErrorResponseSchema.parse(await response.json());
     });
   });
 
