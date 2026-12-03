@@ -13,8 +13,8 @@ import {
  *   shape (keys snake_cased recursively) and are object attributes;
  * - `tags` is `map(string)` and `values` of settings is `map(string)` whose
  *   keys are left exactly as written;
- * - every resource also has `name` and `resource_group_name`, children add
- *   their parent's name attribute (`parent.attribute`);
+ * - every resource also has `group` and, unless `named` is false, `name`;
+ *   children add their parent's name attribute (`parent.attribute`);
  * - `computed` properties are read back, never written in configuration.
  */
 
@@ -23,6 +23,8 @@ export interface TerraformTypeMapping {
   tfType: string;
   /** The parent's name attribute, for child types. */
   parent: { platformType: ResourceType; attribute: string } | null;
+  /** False where the provider keys the resource on other attributes. */
+  named: boolean;
   /** Property keys (camelCase) the provider only reads. */
   computed: readonly string[];
 }
@@ -32,54 +34,63 @@ export const TERRAFORM_TYPES: readonly TerraformTypeMapping[] = [
     platformType: "Deniz.Web/sites",
     tfType: "deniz_site",
     parent: null,
+    named: true,
     computed: ["pausedAt"],
   },
   {
     platformType: "Deniz.Web/sites/settings",
     tfType: "deniz_site_settings",
-    parent: { platformType: "Deniz.Web/sites", attribute: "site_name" },
+    parent: { platformType: "Deniz.Web/sites", attribute: "site" },
+    named: false,
     computed: [],
   },
   {
     platformType: "Deniz.Web/sites/domains",
     tfType: "deniz_site_domain",
-    parent: { platformType: "Deniz.Web/sites", attribute: "site_name" },
-    computed: ["status"],
+    parent: { platformType: "Deniz.Web/sites", attribute: "site" },
+    named: false,
+    computed: ["status", "origin"],
   },
   {
     platformType: "Deniz.Data/postgresDatabases",
     tfType: "deniz_postgres_database",
     parent: null,
-    computed: ["username"],
+    named: true,
+    computed: ["database", "username"],
   },
   {
     platformType: "Deniz.Data/mongoDatabases",
     tfType: "deniz_mongo_database",
     parent: null,
-    computed: ["username"],
+    named: true,
+    computed: ["database", "username"],
   },
   {
     platformType: "Deniz.Data/redisCaches",
     tfType: "deniz_redis_cache",
     parent: null,
-    computed: ["username"],
+    named: true,
+    computed: ["keyPrefix", "username"],
   },
   {
     platformType: "Deniz.Storage/buckets",
     tfType: "deniz_bucket",
     parent: null,
+    named: true,
     computed: [],
   },
   {
     platformType: "Deniz.Search/meiliIndexes",
     tfType: "deniz_meili_index",
     parent: null,
+    named: true,
     computed: ["keyUid"],
   },
   {
     platformType: "Deniz.KeyVault/vaults",
     tfType: "deniz_key_vault",
     parent: null,
+    named: true,
     computed: [],
   },
   {
@@ -87,8 +98,9 @@ export const TERRAFORM_TYPES: readonly TerraformTypeMapping[] = [
     tfType: "deniz_key_vault_secret",
     parent: {
       platformType: "Deniz.KeyVault/vaults",
-      attribute: "vault_name",
+      attribute: "vault",
     },
+    named: true,
     computed: ["currentVersion"],
   },
 ];

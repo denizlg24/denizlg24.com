@@ -116,8 +116,8 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
     );
     const parsed = parseResourceId(resource.id);
     const attributes: Parameters<typeof hclBlock>[1] = {
-      name: parsed?.names.at(-1) ?? resource.name,
-      resource_group_name: groupRef,
+      ...(mapping.named ? { name: parsed?.names.at(-1) ?? resource.name } : {}),
+      group: groupRef,
     };
     if (mapping.parent && parsed) {
       const parentId = formatParentId(
@@ -131,7 +131,6 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
         : (parsed.names[0] ?? "");
     }
     if (Object.keys(resource.tags).length > 0) attributes.tags = resource.tags;
-    if (resource.physicalName) attributes.physical_name = resource.physicalName;
     Object.assign(
       attributes,
       terraformAttributes(resource.type, resource.properties),
@@ -143,7 +142,11 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
         `resource "${mapping.tfType}" "${label}"`,
         attributes,
         isSecret
-          ? ["  lifecycle {", "    ignore_changes = [value_wo]", "  }"]
+          ? [
+              "  lifecycle {",
+              "    ignore_changes = [value_wo, value_wo_version]",
+              "  }",
+            ]
           : [],
       ),
     );
@@ -159,7 +162,7 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
     );
     blocks.push(
       hclBlock(`resource "${LOCK_TF_TYPE}" "${label}"`, {
-        resource_group_name: groupRef,
+        scope: new Expression(`${GROUP_TF_TYPE}.${groupLabel}.id`),
         level: lock.level,
         ...(lock.notes ? { notes: lock.notes } : {}),
       }),
