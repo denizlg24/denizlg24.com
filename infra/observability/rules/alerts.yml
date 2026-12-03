@@ -1,0 +1,272 @@
+# Two severities only: `page` (act now, goes to every channel) and `warn`
+# (ticket-style, activity feed and email, no push). The old engine's rule names
+# are in each rule's `replaces` annotation; the decision table is in README.md.
+#
+# Not alerted on purpose, so nothing here fires on routine events: CPU or load
+# (builds spike both), memory used (page cache), swap in use, host reachability
+# (Prometheus dies with the box; Better Stack watches from outside). The Sunday
+# 02:00 UTC reboot also gets a Forge-created silence; NodeRebooted additionally
+# skips that hour so a slow boot cannot outlive the silence.
+groups:
+  # ---- Kept or changed from the old alert_rules (parallel-run gate applies) ----
+  - name: legacy-ported
+    rules:
+      - alert: PostgresConnectionsHigh
+        # replaces: "postgres connections high" (max 5m > 80, 3m, error). Kept.
+        expr: max_over_time(db:postgres_connections_usage:percent[5m]) > 80
+        for: 3m
+        labels: { severity: page }
+        annotations:
+          summary: "Postgres connections at {{ $value | printf \"%.0f\" }}% of usable slots"
+          replaces: "postgres connections high"
+
+      - alert: MongodbConnectionsHigh
+        # replaces: "mongodb connections high" (max 5m > 80, 3m, error). Kept.
+        expr: max_over_time(db:mongodb_connections_usage:percent[5m]) > 80
+        for: 3m
+        labels: { severity: page }
+        annotations:
+          summary: "MongoDB connections at {{ $value | printf \"%.0f\" }}% of the ceiling"
+          replaces: "mongodb connections high"
+
+      - alert: PostgresIdleInTransaction
+        # replaces: "postgres idle in transaction" (avg 10m > 5, 10m, warn).
+        # Changed: held 30m, since a deploy or migration holds sessions briefly.
+        expr: avg_over_time(db:postgres_idle_in_transaction:count[10m]) > 5
+        for: 30m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} Postgres sessions idle in transaction"
+          replaces: "postgres idle in transaction"
+
+      - alert: MongodbQueueBackingUp
+        # replaces: "mongodb queue backing up" (avg 5m > 10, 5m, error). Changed:
+        # error to warn (the connections rule is the page), held 10m.
+        expr: avg_over_time(db:mongodb_queued:count[5m]) > 10
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} operations queued on the MongoDB global lock"
+          replaces: "mongodb queue backing up"
+
+      - alert: HostFileDescriptorsHigh
+        # replaces: "file descriptors high" (max 5m > 70, 5m, warn). Changed: 80%, 10m.
+        expr: max_over_time(node:fd_usage:percent[5m]) > 80
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "System file descriptors at {{ $value | printf \"%.0f\" }}% of the kernel max"
+          replaces: "file descriptors high"
+
+      - alert: ApiFileDescriptorsHigh
+        # replaces: "api process fds high" (max 5m > 75, 5m, error). Changed:
+        # error to warn, held 10m. Needs the API's /metrics (process_* metrics).
+        expr: max_over_time(api:process_fd_usage:percent[5m]) > 75
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "API process descriptors at {{ $value | printf \"%.0f\" }}% of RLIMIT_NOFILE"
+          replaces: "api process fds high"
+
+      - alert: SwapThrashing
+        # replaces: "swap thrashing" (avg 5m > 1 MiB/s, 5m, error). Changed:
+        # held 10m, warn; the OOM and memory-pressure rules are the pages.
+        expr: avg_over_time(node:swap_out:bytes_per_second[5m]) > 1048576
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "Paging out {{ $value | humanize1024 }}B/s to swap"
+          replaces: "swap thrashing"
+
+      - alert: DeployAgentDown
+        # replaces: "forge host unreachable" (agent.up max 3m < 1, 2m, error).
+        # Changed meaning: Prometheus cannot see a dead box, so this is the
+        # agent (builds, Caddy, DR) being down while the host is up. Needs the
+        # agent's /metrics.
+        expr: max_over_time(up{job="deploy-agent"}[3m]) < 1
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "Forge deploy agent is not answering"
+          replaces: "forge host unreachable"
+
+      - alert: NodeRebooted
+        # replaces: "forge host rebooted" (uptime < 900 s, last, 0 s, warn).
+        # Changed: skips Sunday 02:00 UTC hour (planned reboot).
+        expr: (time() - node_boot_time_seconds < 900) and on () (day_of_week() != 0 or hour() != 2)
+        for: 0m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.instance }} booted {{ $value | humanizeDuration }} ago outside the weekly reboot window"
+          replaces: "forge host rebooted"
+
+      - alert: CpuTemperatureHigh
+        # replaces: "forge cpu temperature high" (> 80) and "... critical" (> 92).
+        # Merged: one rule, 90 C for 10 m, so a build's burst does not alert.
+        expr: avg_over_time(node:cpu_temperature:celsius[10m]) > 90
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "CPU averaging {{ $value | printf \"%.0f\" }} C"
+          replaces: "forge cpu temperature high, forge cpu temperature critical"
+
+  # ---- New, symptom-based (replace the dropped cause-noise rules) ----
+  - name: host-symptoms
+    rules:
+      - alert: OomKilled
+        # replaces (in intent): "forge memory high", "swap in use", "forge swap in use".
+        expr: increase(node_vmstat_oom_kill[10m]) > 0
+        labels: { severity: warn }
+        annotations:
+          summary: "The kernel OOM-killed {{ $value | printf \"%.0f\" }} process(es) on {{ $labels.instance }}"
+
+      - alert: MemoryPressureSustained
+        # PSI: the share of time some task stalled waiting for memory.
+        expr: rate(node_pressure_memory_waiting_seconds_total[5m]) > 0.25
+        for: 15m
+        labels: { severity: page }
+        annotations:
+          summary: "Tasks stalled on memory {{ $value | humanizePercentage }} of the time"
+
+      - alert: EngineDown
+        # Needs the exporters' `*_up` series; Redis and Mongo exporters report
+        # 0 when the engine refuses them, not when the exporter is down.
+        expr: pg_up == 0 or mongodb_up == 0 or redis_up == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "A database engine stopped answering its exporter"
+
+      - alert: DiskAlmostFull
+        expr: node:filesystem_usage:percent > 92
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.mountpoint }} is {{ $value | printf \"%.0f\" }}% full"
+          replaces: "forge runtime disk low, forge build disk low"
+
+      - alert: DiskFillsWithin6h
+        # Lookback of 6 h smooths the nightly DR jobs' scratch writes.
+        expr: >-
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}[6h], 6 * 3600) < 0
+          and on (instance, mountpoint) node:filesystem_usage:percent > 50
+        for: 30m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.mountpoint }} is projected full within 6 h"
+          replaces: "forge runtime disk low, forge build disk low"
+
+      - alert: DiskFillsWithin24h
+        expr: >-
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}[6h], 24 * 3600) < 0
+          and on (instance, mountpoint) node:filesystem_usage:percent > 50
+        for: 1h
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.mountpoint }} is projected full within 24 h"
+
+  # ---- Plan 040 section 6 ----
+  - name: storage
+    rules:
+      - alert: FilesystemFillThreshold
+        # Plan 040 fill alerts per volume: db 70, runtime 80, hot 80, metrics 90
+        # (LVs), D2 root 75, HDD pool 80.
+        expr: >-
+          node:filesystem_usage:percent{mountpoint="/mnt/ssd/db"} > 70
+          or node:filesystem_usage:percent{mountpoint="/var/lib/containerd"} > 80
+          or node:filesystem_usage:percent{mountpoint="/mnt/ssd/deniz-cloud"} > 80
+          or node:filesystem_usage:percent{mountpoint="/mnt/ssd/prometheus"} > 90
+          or node:filesystem_usage:percent{mountpoint="/"} > 75
+          or node:filesystem_usage:percent{mountpoint="/mnt/hdd"} > 80
+        for: 30m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.mountpoint }} at {{ $value | printf \"%.0f\" }}%"
+
+      - alert: MountMissing
+        # The pool stays down by design when a branch is missing; backups use
+        # RequiresMountsFor= so they fail instead of writing to root.
+        expr: >-
+          absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd8"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd1a"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd1b"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/hdd"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/ssd/db"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/ssd/deniz-cloud"})
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "A required storage mount is missing"
+
+      # smartctl_exporter metric names: confirm against its live /metrics at rollout.
+      - alert: SmartFailing
+        expr: smartctl_device_smart_status == 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "SMART overall health failed on {{ $labels.device }}"
+
+      - alert: NvmeWearHigh
+        expr: smartctl_device_percentage_used > 80
+        for: 1h
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.device }} wear at {{ $value | printf \"%.0f\" }}%"
+
+      - alert: DiskErrorsRising
+        expr: >-
+          increase(smartctl_device_media_errors[1d]) > 0
+          or increase(smartctl_device_attribute{attribute_name=~"Reallocated_Sector_Ct|Current_Pending_Sector|Offline_Uncorrectable",attribute_value_type="raw"}[1d]) > 0
+        labels: { severity: warn }
+        annotations:
+          summary: "Media errors or bad sectors rising on {{ $labels.device }}"
+
+  # ---- Backups. The deniz_dr_* series do not exist yet: the DR tooling must
+  # export them (textfile collector under node_exporter, or the agent's
+  # /metrics). Until then these rules never fire (absent series match nothing).
+  - name: backups
+    rules:
+      - alert: OffsiteCopyStale
+        expr: time() - deniz_dr_offsite_last_push_timestamp_seconds > 14 * 86400
+        labels: { severity: page }
+        annotations:
+          summary: "Recovery-drive copy is {{ $value | humanizeDuration }} old"
+
+      - alert: OffsiteCopyAging
+        expr: time() - deniz_dr_offsite_last_push_timestamp_seconds > 7 * 86400
+        labels: { severity: warn }
+        annotations:
+          summary: "Recovery-drive copy is {{ $value | humanizeDuration }} old"
+
+      - alert: OffsiteDriveLowSpace
+        expr: deniz_dr_offsite_free_ratio < 0.2
+        for: 1h
+        labels: { severity: warn }
+        annotations:
+          summary: "Recovery drive has {{ $value | humanizePercentage }} free"
+
+      - alert: LocalCaptureStale
+        # profile="pi" older than 26 h, profile="forge" older than 8 h (040).
+        expr: >-
+          time() - deniz_dr_capture_last_success_timestamp_seconds{profile="pi"} > 26 * 3600
+          or time() - deniz_dr_capture_last_success_timestamp_seconds{profile="forge"} > 8 * 3600
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.profile }} local capture is {{ $value | humanizeDuration }} old"
+
+      - alert: WalArchiveLag
+        expr: deniz_dr_wal_lag_seconds > 900
+        for: 15m
+        labels: { severity: warn }
+        annotations:
+          summary: "Postgres WAL archive is {{ $value | humanizeDuration }} behind"
+
+  # Always firing; Alertmanager forwards it to the Better Stack heartbeat so a
+  # dead Prometheus or Alertmanager pages from outside the box.
+  - name: meta
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { heartbeat: "true" }
+        annotations:
+          summary: "Always firing; heartbeat to Better Stack"

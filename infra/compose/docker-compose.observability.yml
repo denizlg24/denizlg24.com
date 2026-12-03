@@ -1,0 +1,207 @@
+# Observability stack (plan 038 phase 7). Prepared, not deployed: see
+# infra/observability/README.md for the rollout order.
+#
+# Image digests were resolved on 2026-12-03 and MUST be refreshed at rollout
+# (`docker buildx imagetools inspect <image:tag> --format '{{.Manifest.Digest}}'`).
+#
+# Everything runs on the host network and listens on 127.0.0.1 only, so no port
+# is published and the LAN cannot reach any of it; Caddy fronts Grafana. Every
+# container is under observability.slice (infra/systemd/observability.slice,
+# MemoryMax=4G); the per-service limits below sum to ~3.9 GiB.
+name: ${COMPOSE_PROJECT_NAME:-observability}
+
+x-defaults: &defaults
+  restart: unless-stopped
+  network_mode: host
+  cgroup_parent: observability.slice
+  logging:
+    driver: journald
+
+services:
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
+      - --storage.tsdb.retention.size=40GB
+      - --web.listen-address=127.0.0.1:9090
+      - --web.enable-lifecycle
+    mem_limit: 1280m
+    volumes:
+      - ${PROMETHEUS_DATA_DIR:-/mnt/ssd/prometheus}:/prometheus
+      - ../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/rules:/etc/prometheus/rules:ro
+      - ${OBSERVABILITY_SECRETS_DIR:-/etc/forge/observability}/prometheus:/etc/prometheus/secrets:ro
+
+  alertmanager:
+    <<: *defaults
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    user: "65534:65534"
+    entrypoint: ["/bin/sh", "-c"]
+    # Alertmanager has no env expansion; render the two addresses, then exec.
+    command:
+      - >-
+        sed -e "s|__OPS_ALERT_EMAIL_TO__|$${OPS_ALERT_EMAIL_TO:?}|g"
+        -e "s|__OPS_ALERT_EMAIL_FROM__|$${OPS_ALERT_EMAIL_FROM:?}|g"
+        /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+        && exec /bin/alertmanager --config.file=/tmp/alertmanager.yml
+        --storage.path=/alertmanager --web.listen-address=127.0.0.1:9093
+        --cluster.listen-address=
+    environment:
+      OPS_ALERT_EMAIL_TO: ${OPS_ALERT_EMAIL_TO:?OPS_ALERT_EMAIL_TO is required}
+      OPS_ALERT_EMAIL_FROM: ${OPS_ALERT_EMAIL_FROM:?OPS_ALERT_EMAIL_FROM is required}
+    mem_limit: 96m
+    volumes:
+      - ${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/alertmanager:/alertmanager
+      - ../observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${OBSERVABILITY_SECRETS_DIR:-/etc/forge/observability}/alertmanager:/etc/alertmanager/secrets:ro
+
+  loki:
+    <<: *defaults
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    user: "10001:10001"
+    command: [-config.file=/etc/loki/loki.yml]
+    mem_limit: 1024m
+    volumes:
+      # D5 system area (plan 040): 30-day retention, ~50 GB.
+      - ${LOKI_DATA_DIR:-/mnt/disks/hdd8/system/loki}:/loki
+      - ../observability/loki/loki.yml:/etc/loki/loki.yml:ro
+
+  alloy:
+    <<: *defaults
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    # root: reads the Docker socket, the journal and Caddy's access logs.
+    user: "0:0"
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    mem_limit: 384m
+    volumes:
+      - ${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/alloy:/var/lib/alloy/data
+      - ../observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - /srv/forge/access:/srv/forge/access:ro
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    user: "472:472"
+    mem_limit: 384m
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3300"
+      GF_SERVER_ROOT_URL: https://grafana.denizlg24.com
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # No local users: deniz auth only, superuser claim required.
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: deniz auth
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${GRAFANA_OAUTH_CLIENT_ID:?GRAFANA_OAUTH_CLIENT_ID is required}
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${GRAFANA_OAUTH_CLIENT_SECRET:?GRAFANA_OAUTH_CLIENT_SECRET is required}
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://api.denizlg24.com/api/auth/oauth2/authorize
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://api.denizlg24.com/api/auth/oauth2/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: https://api.denizlg24.com/api/auth/oauth2/userinfo
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "superuser && 'Admin' || ''"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_STRICT: "true"
+      GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN: "true"
+      GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+    volumes:
+      - ${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/grafana:/var/lib/grafana
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana-dashboards:ro
+
+  node-exporter:
+    <<: *defaults
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    pid: host
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|run)($$|/)
+      - --collector.textfile.directory=/textfile
+      - --collector.pressure
+    mem_limit: 96m
+    volumes:
+      - /:/host:ro,rslave
+      # DR tooling drops deniz_dr_*.prom here.
+      - ${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/textfile:/textfile:ro
+
+  cadvisor:
+    <<: *defaults
+    image: ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
+    privileged: true
+    command:
+      - --port=8081
+      - --listen_ip=127.0.0.1
+      - --docker_only=true
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=forge.deployment,forge.project,forge.target,forge.kind
+    mem_limit: 384m
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+
+  postgres-exporter:
+    <<: *defaults
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1@sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
+    command: [--web.listen-address=127.0.0.1:9187]
+    environment:
+      # A pg_monitor role; needs pg_read_all_stats for the state breakdown.
+      DATA_SOURCE_NAME: ${POSTGRES_EXPORTER_DSN:?POSTGRES_EXPORTER_DSN is required}
+    mem_limit: 96m
+
+  mongodb-exporter:
+    <<: *defaults
+    image: percona/mongodb_exporter:0.55.0@sha256:97036738a551ced8134e4fb5e742df9dcac1a94a654b3a4cd9027c20ce59bb2a
+    command:
+      - --web.listen-address=127.0.0.1:9216
+      - --collect-all
+      - --compatible-mode
+    environment:
+      MONGODB_URI: ${MONGODB_EXPORTER_URI:?MONGODB_EXPORTER_URI is required}
+    mem_limit: 96m
+
+  redis-exporter:
+    <<: *defaults
+    image: oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad
+    command: [--web.listen-address=127.0.0.1:9121]
+    environment:
+      REDIS_ADDR: ${REDIS_EXPORTER_ADDR:-redis://127.0.0.1:6380}
+      REDIS_PASSWORD: ${REDIS_EXPORTER_PASSWORD:-}
+    mem_limit: 64m
+
+  smartctl-exporter:
+    <<: *defaults
+    image: quay.io/prometheuscommunity/smartctl-exporter:v0.15.0@sha256:a76e08dbf5db4781fefd1ed81c65ad46ae8d2849dae6b6d3acebcde2fc4e59d6
+    # SMART needs raw device access; D1-D5 are all scanned.
+    privileged: true
+    user: root
+    command:
+      - --web.listen-address=127.0.0.1:9633
+      - --smartctl.interval=120s
+    mem_limit: 64m
+
+  nut-exporter:
+    <<: *defaults
+    image: druggeri/nut_exporter:3.3.0@sha256:276460d141c732772f8b1fcd785a7de272473e6d39fd85c32b163efc2999cb9a
+    environment:
+      NUT_EXPORTER_SERVER: ${NUT_SERVER:-127.0.0.1}
+      NUT_EXPORTER_WEB_LISTEN_ADDRESS: 127.0.0.1:9199
+    mem_limit: 64m

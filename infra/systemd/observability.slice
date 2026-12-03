@@ -1,0 +1,10 @@
+[Unit]
+Description=Observability stack (Prometheus, Loki, Alloy, Alertmanager, Grafana, exporters)
+Before=slices.target
+
+[Slice]
+# Plan 038 priority table: a fifth of the platform's weight, and a hard memory
+# ceiling so a cardinality spike or a heavy Loki query is OOM-killed inside the
+# slice instead of squeezing the databases.
+CPUWeight=200
+MemoryMax=4G
