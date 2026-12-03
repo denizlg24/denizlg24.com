@@ -19,8 +19,9 @@ textfile dir under `/var/lib/observability`. Config is the only thing in DR.
 
 ## Alert policy
 
-Two severities: `page` (every channel: API webhook for feed + push, Slack
-webhook, email; repeats 4 h) and `warn` (API feed + email; repeats 24 h). The
+Two severities: `page` (API webhook for feed + iPhone push, and email;
+repeats 4 h) and `warn` (API feed + email; repeats 24 h). No Slack channel:
+the iPhone push replaced it. The
 old per-rule cooldowns collapse into those two repeat intervals.
 
 Alerts must be actionable, symptom-based, quiet during the Sunday 02:00 UTC
