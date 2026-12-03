@@ -165,7 +165,7 @@ runs on the target and every finding is a blocker listed in one pass:
   `/mnt/ssd/deniz-cloud`, `/mnt/hdd/deniz-cloud`, `/opt/deniz-cloud`, the engine
   data dirs under `/srv/deniz-dr/pi`, `/srv/deniz-cloud`, `/mnt/hdd-disks`,
   `/etc/deniz-cloud`, `/var/lib/deniz-cloud`, `/usr/local/lib/deniz-cloud`, the
-  Samba, markets-relay, nutrition and picron directories. The rest of the disk
+  markets-relay, nutrition and picron directories. The rest of the disk
   need not be fresh. `/mnt/ssd` and `/mnt/hdd` may be existing mountpoints; a
   populated plain directory there is refused because the bind mount would hide it.
 - No Pi-profile unit (`cloud-terminal`, `deniz-cloud-storage*`, `picron`,
@@ -174,12 +174,12 @@ runs on the target and every finding is a blocker listed in one pass:
   repository, ready and lock entries under `/var/lib/deniz-dr` and the `pi`
   credentials under `/etc/deniz-dr` are absent. Forge's own entries there are
   expected.
-- None of TCP 3001, 3003, 3004, 5433, 6380, 7700, 27018 and 445 is listening.
+- None of TCP 3001, 3003, 3004, 5433, 6380, 7700 and 27018 is listening.
 - Forge's runtime packages (docker, tailscale, cloudflared) are installed and
   not older than the reviewed baseline. Newer is left alone and noted.
 
-Bootstrap then installs only what is missing for the Pi (Samba, mergerfs,
-cifs, fuse, nftables, restic when absent). It does not reinstall or downgrade
+Bootstrap then installs only what is missing for the Pi (fuse3, and restic
+when absent). It does not reinstall or downgrade
 Forge's runtime, rewrite apt sources, join Tailscale, reset the firewall,
 mask cloudflared, or touch `/mnt/storage`, swap, `forge-apps` or the `forge`
 user. Firewall rules are only added, and only when `ufw` is active. Shared DR
