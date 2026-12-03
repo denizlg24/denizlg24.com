@@ -24,4 +24,7 @@ It imports `@repo/schemas/platform` and never redefines a wire type; only the
 - Not built yet: `--query` (JMESPath), device-code login, `dz-v*` release
   workflow and Homebrew formula, the 038 verbs the API has no route for
   (`deploy`, `logs`, `rollback`, `slot`, `identity`, `mongo`/`redis`/`bucket`,
-  `infra`, `vault secret rotate|recover|purge`, `group export`).
+  `infra`, `vault secret rotate|recover|purge`).
+- **`group export`** (`src/terraform/`): `--format tf|json`, `--out <dir>`.
+  `mapping.ts` is the property-to-attribute table the Terraform provider
+  mirrors; attributes and backend details are in `TERRAFORM.md`.

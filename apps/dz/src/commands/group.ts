@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import {
   activityEntrySchema,
   formatGroupId,
@@ -6,6 +8,7 @@ import {
   lockSchema,
   type ResourceGroup,
   resourceGroupSchema,
+  resourceSchema,
 } from "@repo/schemas/platform";
 import { z } from "zod";
 import type { Command } from "../command";
@@ -14,6 +17,7 @@ import { parseTags } from "../input";
 import { cell, listEnvelope } from "../output";
 import { listAll } from "../paging";
 import { confirmDestructive } from "../prompt";
+import { applyManifest, terraformFiles } from "../terraform/export";
 import { writeResource } from "../writes";
 import { activityTable } from "./activity";
 
@@ -182,6 +186,70 @@ export const groupCommands: Command[] = [
           rows: [[name, lock.level, cell(lock.notes)]],
         },
       });
+      return undefined;
+    },
+  },
+  {
+    path: ["group", "export"],
+    summary: "Export a group as an apply manifest or Terraform configuration",
+    usage: "-g <group> [--format tf|json] [--out <dir>]",
+    options: {
+      format: { type: "string", description: "tf|json (default tf)" },
+      out: {
+        type: "string",
+        description: "directory to write; stdout when omitted",
+      },
+    },
+    async run(ctx) {
+      const name = ctx.groupName();
+      const format = ctx.str("format") ?? "tf";
+      if (format !== "tf" && format !== "json") {
+        throw new UsageError("--format is one of tf|json");
+      }
+      const out = ctx.str("out");
+      const { data: group } = await ctx.api.json(
+        resourceGroupSchema,
+        "GET",
+        `/resourceGroups/${name}`,
+      );
+      const resources = await listAll(
+        ctx.api,
+        resourceSchema,
+        `/resourceGroups/${name}/resources`,
+        { children: "true" },
+      );
+
+      const files: Record<string, string> =
+        format === "json"
+          ? {
+              [`${name}.json`]: `${JSON.stringify(applyManifest(group, resources), null, 2)}\n`,
+            }
+          : terraformFiles({
+              group,
+              resources,
+              locks: (
+                await ctx.api.json(
+                  lockListSchema,
+                  "GET",
+                  `/resourceGroups/${name}/locks`,
+                )
+              ).data.value,
+              apiUrl: ctx.settings.apiUrl,
+            });
+
+      if (out === undefined) {
+        const names = Object.keys(files);
+        for (const file of names) {
+          if (format === "tf") console.log(`# ---- ${file} ----`);
+          process.stdout.write(files[file] ?? "");
+        }
+        return undefined;
+      }
+      await mkdir(out, { recursive: true });
+      for (const [file, content] of Object.entries(files)) {
+        await Bun.write(join(out, file), content);
+      }
+      console.error(`wrote ${Object.keys(files).length} file(s) to ${out}`);
       return undefined;
     },
   },

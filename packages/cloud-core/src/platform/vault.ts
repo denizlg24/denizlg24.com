@@ -128,6 +128,29 @@ function checkedManagedBy(
   return value;
 }
 
+/** Seals data under a vault's own key, for platform features that are not secrets. */
+export async function sealUnderVault(
+  context: VaultContext,
+  group: string,
+  vault: string,
+  plaintext: Buffer,
+  aad: string,
+): Promise<string> {
+  const loaded = await findVault(context.db, group, vault);
+  return seal(openVaultKey(context.kms, loaded), plaintext, aad);
+}
+
+export async function unsealUnderVault(
+  context: VaultContext,
+  group: string,
+  vault: string,
+  sealed: string,
+  aad: string,
+): Promise<Buffer> {
+  const loaded = await findVault(context.db, group, vault);
+  return unseal(openVaultKey(context.kms, loaded), sealed, aad);
+}
+
 function secretResourceId(
   group: string,
   vault: string,

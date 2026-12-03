@@ -22,6 +22,7 @@ import {
 import { Hono } from "hono";
 
 import { parsedIdOrThrow, resourcePathParams } from "./http";
+import { tfStateRoutes } from "./tfstate-routes";
 import { vaultRoutes } from "./vault-routes";
 import { writeRoutes } from "./write-routes";
 
@@ -45,6 +46,7 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
 
   // Before the generic resource routes so vault verbs never fall through to them.
   app.route("/", vaultRoutes({ db, kms: options.kms }));
+  app.route("/", tfStateRoutes({ db, kms: options.kms }));
   app.route(
     "/",
     writeRoutes({
