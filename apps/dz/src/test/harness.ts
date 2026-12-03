@@ -898,6 +898,8 @@ export interface RunOptions {
   env?: Record<string, string | undefined>;
   stdin?: string;
   timeoutMs?: number;
+  /** Working directory for dz; the sandbox root when unset. */
+  cwd?: string;
 }
 
 export class Sandbox {
@@ -952,7 +954,7 @@ export class Sandbox {
   ): Promise<DzResult> {
     await Bun.write(join(this.home, ".keep"), "");
     const proc = Bun.spawn([process.execPath, DZ_ENTRY, ...args], {
-      cwd: this.root,
+      cwd: options.cwd ?? this.root,
       env: this.env(api, options),
       stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
       stdout: "pipe",

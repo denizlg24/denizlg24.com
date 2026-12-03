@@ -10,7 +10,7 @@ import {
 } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { Lock, Resource } from "@repo/schemas/platform";
+import type { Lock, Resource, SettingValue } from "@repo/schemas/platform";
 import { z } from "zod";
 
 import {
@@ -35,8 +35,10 @@ import {
 } from "./harness";
 import {
   attribute,
+  callOf,
   type HclBlock,
   type HclBody,
+  type HclValue,
   leadingComment,
   parseHcl,
   plain,
@@ -330,8 +332,52 @@ function seed(api: FakeApi): void {
   ]);
 }
 
-const FILES = ["main.tf", "imports.tf", "backend.tf", "versions.tf"] as const;
+const FILES = [
+  "main.tf",
+  "imports.tf",
+  "backend.tf",
+  "versions.tf",
+  "variables.tf",
+  "settings.auto.tfvars",
+  ".gitignore",
+] as const;
 type TfFile = (typeof FILES)[number];
+type HclFile = Exclude<TfFile, ".gitignore">;
+const HCL_FILES: HclFile[] = FILES.filter(
+  (file): file is HclFile => file !== ".gitignore",
+);
+const WITHOUT_VALUES: TfFile[] = FILES.filter(
+  (file) => file !== "settings.auto.tfvars",
+);
+/** The files that must never carry a plain settings value. */
+const VALUE_FREE: TfFile[] = [
+  "main.tf",
+  "imports.tf",
+  "backend.tf",
+  "versions.tf",
+  "variables.tf",
+];
+
+const SETTINGS_LABEL = "web_app_production";
+const SETTINGS_VAR = `${SETTINGS_LABEL}_values`;
+
+/** The fixture's plain settings values, decoded. */
+const PLAIN_VALUES: Record<string, string> = {
+  GREETING: "hello",
+  LITERAL_DOLLAR: "cost ${not-a-ref} today",
+  QUOTED: 'say "hi" \\ bye',
+  nextPublicApi: "https://api.example.com",
+};
+
+/** The fixture's reference settings values, in their string forms. */
+const REFERENCE_VALUES: Record<string, string> = {
+  DATABASE_URL: "@resource(app-db).connectionString",
+  API_KEY: "@vault(shop-kv/api-key)",
+  DB_HOST_PORT: "${@resource(app-db).host}:${@resource(app-db).port}",
+};
+
+/** Substrings only a plain value of the fixture contains. */
+const PLAIN_MARKERS = ["hello", "not-a-ref", "say ", "api.example.com"];
 
 /** Splits `--format tf` stdout on its `# ---- <file> ----` separator lines. */
 function sections(stdout: string): {
@@ -365,7 +411,7 @@ afterEach(async () => {
   await sandbox.dispose();
 });
 
-async function exportTf(): Promise<Map<TfFile, string>> {
+async function exportTf(extra: string[] = []): Promise<Map<TfFile, string>> {
   const result = await sandbox.run(api, [
     "group",
     "export",
@@ -373,6 +419,7 @@ async function exportTf(): Promise<Map<TfFile, string>> {
     GROUP,
     "--format",
     "tf",
+    ...extra,
   ]);
   expect(result.stderr).toBe("");
   expect(result.exitCode).toBe(0);
@@ -380,15 +427,20 @@ async function exportTf(): Promise<Map<TfFile, string>> {
   const files = new Map<TfFile, string>();
   for (const file of FILES) {
     const content = text.get(file);
-    if (content === undefined) throw new Error(`stdout has no ${file}`);
-    files.set(file, content);
+    if (content !== undefined) files.set(file, content);
   }
   return files;
 }
 
-async function exportedHcl(file: TfFile): Promise<HclBody> {
+function fileOf(files: Map<TfFile, string>, file: TfFile): string {
+  const content = files.get(file);
+  if (content === undefined) throw new Error(`stdout has no ${file}`);
+  return content;
+}
+
+async function exportedHcl(file: HclFile): Promise<HclBody> {
   const files = await exportTf();
-  return parseHcl(files.get(file) ?? "");
+  return parseHcl(fileOf(files, file));
 }
 
 function blockFor(main: HclBody, type: string, label: string): HclBlock {
@@ -410,8 +462,22 @@ function domainBlocks(main: HclBody): HclBlock[] {
   return resourceBlocks(main, "deniz_site_domain");
 }
 
+async function exportTo(out: string, extra: string[] = []) {
+  return await sandbox.run(api, [
+    "group",
+    "export",
+    "-g",
+    GROUP,
+    "--format",
+    "tf",
+    "--out",
+    out,
+    ...extra,
+  ]);
+}
+
 describe("dz group export --format tf output", () => {
-  test("stdout carries main, imports, backend and versions in that order, each after a separator line", async () => {
+  test("stdout carries the seven files in order, each after a separator line", async () => {
     const result = await sandbox.run(api, [
       "group",
       "export",
@@ -423,13 +489,55 @@ describe("dz group export --format tf output", () => {
     expect(result.exitCode).toBe(0);
     const { names, text } = sections(result.stdout);
     expect(names).toEqual([...FILES]);
-    for (const file of FILES) {
+    for (const file of HCL_FILES) {
       expect(() => parseHcl(text.get(file) ?? "")).not.toThrow();
     }
   });
 
-  test("--out writes the four files and they hold what stdout would", async () => {
+  test("--out writes the seven files and they hold what stdout would", async () => {
     const out = join(sandbox.root, "infra", GROUP);
+    const result = await exportTo(out);
+    expect(result.exitCode).toBe(0);
+    const printed = await exportTf();
+    for (const file of FILES) {
+      const path = join(out, file);
+      expect({ file, exists: existsSync(path) }).toEqual({
+        file,
+        exists: true,
+      });
+      expect({ file, text: (await Bun.file(path).text()).trim() }).toEqual({
+        file,
+        text: fileOf(printed, file).trim(),
+      });
+    }
+    expect((await sandbox.filesUnder(out)).length).toBe(FILES.length);
+  });
+
+  test("re-running --out overwrites every generated file", async () => {
+    const out = join(sandbox.root, "infra", GROUP);
+    for (const file of FILES) {
+      await Bun.write(
+        join(out, file),
+        "# stale content from an older export\n",
+      );
+    }
+    const result = await exportTo(out);
+    expect(result.exitCode).toBe(0);
+    const printed = await exportTf();
+    for (const file of FILES) {
+      const text = await Bun.file(join(out, file)).text();
+      expect({ file, stale: text.includes("stale content") }).toEqual({
+        file,
+        stale: false,
+      });
+      expect({ file, text: text.trim() }).toEqual({
+        file,
+        text: fileOf(printed, file).trim(),
+      });
+    }
+  });
+
+  test("--no-values leaves settings.auto.tfvars out of stdout", async () => {
     const result = await sandbox.run(api, [
       "group",
       "export",
@@ -437,19 +545,39 @@ describe("dz group export --format tf output", () => {
       GROUP,
       "--format",
       "tf",
-      "--out",
-      out,
+      "--no-values",
     ]);
     expect(result.exitCode).toBe(0);
-    const printed = await exportTf();
-    for (const file of FILES) {
-      const path = join(out, file);
-      expect(existsSync(path)).toBe(true);
-      const written = parseHcl(await Bun.file(path).text());
-      const expected = parseHcl(printed.get(file) ?? "");
-      expect(written.blocks.map((b) => [b.type, ...b.labels])).toEqual(
-        expected.blocks.map((b) => [b.type, ...b.labels]),
-      );
+    expect(sections(result.stdout).names).toEqual(WITHOUT_VALUES);
+    for (const marker of PLAIN_MARKERS) {
+      expect({ marker, found: result.stdout.includes(marker) }).toEqual({
+        marker,
+        found: false,
+      });
+    }
+  });
+
+  test("--no-values with --out writes every file but settings.auto.tfvars", async () => {
+    const out = join(sandbox.root, "infra", GROUP);
+    const result = await exportTo(out, ["--no-values"]);
+    expect(result.exitCode).toBe(0);
+    for (const file of WITHOUT_VALUES) {
+      expect({ file, exists: existsSync(join(out, file)) }).toEqual({
+        file,
+        exists: true,
+      });
+    }
+    expect(existsSync(join(out, "settings.auto.tfvars"))).toBe(false);
+  });
+
+  test("--no-values changes nothing else in the export", async () => {
+    const full = await exportTf();
+    const reduced = await exportTf(["--no-values"]);
+    for (const file of WITHOUT_VALUES) {
+      expect({ file, text: fileOf(reduced, file) }).toEqual({
+        file,
+        text: fileOf(full, file),
+      });
     }
   });
 
@@ -469,13 +597,13 @@ describe("dz group export --format tf output", () => {
     expect(await sandbox.filesUnder(out)).toEqual([]);
   });
 
-  test("every generated file parses under tofu fmt", async () => {
+  test("every generated HCL file parses under tofu fmt", async () => {
     const tofu = Bun.which("tofu");
     if (tofu === null) return;
     const files = await exportTf();
-    for (const file of FILES) {
+    for (const file of HCL_FILES) {
       const proc = Bun.spawn([tofu, "fmt", "-no-color", "-"], {
-        stdin: new Blob([files.get(file) ?? ""]),
+        stdin: new Blob([fileOf(files, file)]),
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -484,6 +612,16 @@ describe("dz group export --format tf output", () => {
         proc.exited,
       ]);
       expect({ file, code, stderr }).toEqual({ file, code: 0, stderr: "" });
+    }
+  });
+
+  test(".gitignore lists *.auto.tfvars, .terraform/ and *.tfstate*", async () => {
+    const files = await exportTf();
+    const lines = fileOf(files, ".gitignore")
+      .split("\n")
+      .map((line) => line.trim());
+    for (const pattern of ["*.auto.tfvars", ".terraform/", "*.tfstate*"]) {
+      expect(lines).toContain(pattern);
     }
   });
 });
@@ -629,7 +767,7 @@ describe("main.tf blocks", () => {
 
   test("main.tf opens with a comment listing each unmapped type with its count", async () => {
     const files = await exportTf();
-    const lines = leadingComment(files.get("main.tf") ?? "").split("\n");
+    const lines = leadingComment(fileOf(files, "main.tf")).split("\n");
     for (const [type, count] of Object.entries(UNMAPPED_TYPE_COUNTS)) {
       const line = lines.find((entry) => entry.includes(type));
       expect({ type, line }).toEqual({ type, line: expect.any(String) });
@@ -639,12 +777,12 @@ describe("main.tf blocks", () => {
 
   test("a secret managed by another resource is not exported", async () => {
     const files = await exportTf();
-    const main = parseHcl(files.get("main.tf") ?? "");
+    const main = parseHcl(fileOf(files, "main.tf"));
     const names = resourceBlocks(main, "deniz_key_vault_secret").map((block) =>
       stringOf(attribute(block, "name")),
     );
     expect(names).toEqual(["api-key"]);
-    expect(files.get("imports.tf") ?? "").not.toContain(MANAGED_SECRET_ID);
+    expect(fileOf(files, "imports.tf")).not.toContain(MANAGED_SECRET_ID);
   });
 });
 
@@ -836,14 +974,52 @@ describe("attributes", () => {
   });
 });
 
-describe("settings values", () => {
+function decodedObject(value: HclValue): Record<string, string> {
+  if (value.kind !== "object")
+    throw new Error(`expected an object, got ${value.kind}`);
+  return Object.fromEntries(
+    [...value.entries].map(([key, entry]) => [key, stringOf(entry)]),
+  );
+}
+
+function settingsBlock(main: HclBody, label: string): HclBlock {
+  return blockFor(main, "deniz_site_settings", label);
+}
+
+function variableBlocks(body: HclBody): HclBlock[] {
+  return body.blocks.filter((block) => block.type === "variable");
+}
+
+/** Replaces the fixture's settings with `values` and adds `extra` settings. */
+function reseedSettings(
+  values: Record<string, SettingValue>,
+  extra: Record<string, Record<string, SettingValue>> = {},
+): void {
+  api.addResource(settingsFixture(GROUP, "web-app", "production", values));
+  for (const [slot, slotValues] of Object.entries(extra)) {
+    api.addResource(settingsFixture(GROUP, "web-app", slot, slotValues));
+  }
+}
+
+const REFERENCE_SETTINGS: Record<string, SettingValue> = {
+  DATABASE_URL: {
+    kind: "resource",
+    resource: "app-db",
+    property: "connectionString",
+  },
+  API_KEY: { kind: "vault", vault: "shop-kv", secret: "api-key" },
+  DB_HOST_PORT: {
+    kind: "template",
+    template: "${@resource(app-db).host}:${@resource(app-db).port}",
+  },
+};
+
+describe("settings values in main.tf", () => {
   async function values() {
     const files = await exportTf();
-    const main = parseHcl(files.get("main.tf") ?? "");
+    const main = parseHcl(fileOf(files, "main.tf"));
     const settings = only(resourceBlocks(main, "deniz_site_settings"));
-    const map = attribute(settings, "values");
-    if (map.kind !== "object") throw new Error("values is not a map");
-    return { entries: map.entries, settings };
+    return { values: attribute(settings, "values"), settings };
   }
 
   test("settings carry site and values only", async () => {
@@ -853,37 +1029,167 @@ describe("settings values", () => {
     );
   });
 
-  test("reference strings and plain values are written verbatim under verbatim keys", async () => {
-    const { entries } = await values();
-    const decoded = Object.fromEntries(
-      [...entries].map(([key, value]) => [key, stringOf(value)]),
-    );
-    expect(decoded).toEqual({
-      DATABASE_URL: "@resource(app-db).connectionString",
-      API_KEY: "@vault(shop-kv/api-key)",
-      GREETING: "hello",
-      DB_HOST_PORT: "${@resource(app-db).host}:${@resource(app-db).port}",
-      LITERAL_DOLLAR: "cost ${not-a-ref} today",
-      QUOTED: 'say "hi" \\ bye',
-      nextPublicApi: "https://api.example.com",
-    });
+  test("mixed settings merge the settings variable with the inline reference entries", async () => {
+    const { values: expr } = await values();
+    const args = callOf(expr, "merge");
+    expect(args).toHaveLength(2);
+    const [variable, inline] = args;
+    if (variable === undefined || inline === undefined) {
+      throw new Error("merge has fewer than two arguments");
+    }
+    expect(refOf(variable)).toBe(`var.${SETTINGS_VAR}`);
+    expect(decodedObject(inline)).toEqual(REFERENCE_VALUES);
   });
 
-  test("a literal ${ is escaped as $${ so Terraform never interpolates it", async () => {
-    const { entries } = await values();
-    for (const key of ["DB_HOST_PORT", "LITERAL_DOLLAR"]) {
-      const value = entries.get(key);
-      if (value?.kind !== "string") throw new Error(`${key} is not a string`);
-      expect({ key, interpolates: value.interpolates }).toEqual({
-        key,
-        interpolates: false,
-      });
-    }
-    const template = entries.get("DB_HOST_PORT");
+  test("a literal ${ in a reference template is escaped as $${ so Terraform never interpolates it", async () => {
+    const { values: expr } = await values();
+    const inline = callOf(expr, "merge")[1];
+    if (inline?.kind !== "object") throw new Error("no inline reference map");
+    const template = inline.entries.get("DB_HOST_PORT");
     if (template?.kind !== "string") throw new Error("template missing");
+    expect(template.interpolates).toBe(false);
     expect(template.raw).toBe(
       "$${@resource(app-db).host}:$${@resource(app-db).port}",
     );
+  });
+
+  test("plain values appear in none of main, imports, backend, versions or variables", async () => {
+    const files = await exportTf();
+    for (const file of VALUE_FREE) {
+      const text = fileOf(files, file);
+      for (const marker of PLAIN_MARKERS) {
+        expect({ file, marker, found: text.includes(marker) }).toEqual({
+          file,
+          marker,
+          found: false,
+        });
+      }
+    }
+  });
+
+  test("settings with only plain values use the variable directly", async () => {
+    reseedSettings({
+      GREETING: { kind: "plain", value: "hello" },
+      nextPublicApi: { kind: "plain", value: "https://api.example.com" },
+    });
+    const main = parseHcl(fileOf(await exportTf(), "main.tf"));
+    expect(
+      refOf(attribute(settingsBlock(main, SETTINGS_LABEL), "values")),
+    ).toBe(`var.${SETTINGS_VAR}`);
+  });
+
+  test("settings with only references keep an inline map", async () => {
+    reseedSettings(REFERENCE_SETTINGS);
+    const main = parseHcl(fileOf(await exportTf(), "main.tf"));
+    expect(
+      decodedObject(attribute(settingsBlock(main, SETTINGS_LABEL), "values")),
+    ).toEqual(REFERENCE_VALUES);
+  });
+});
+
+describe("variables.tf and settings.auto.tfvars", () => {
+  test("variables.tf declares <label>_values as a sensitive map(string)", async () => {
+    const variables = await exportedHcl("variables.tf");
+    const variable = only(variableBlocks(variables));
+    expect(variable.labels).toEqual([SETTINGS_VAR]);
+    expect(plain(attribute(variable, "type"))).toEqual({
+      call: "map",
+      args: ["ref:string"],
+    });
+    expect(plain(attribute(variable, "sensitive"))).toBe(true);
+  });
+
+  test("settings.auto.tfvars assigns exactly the plain values to <label>_values", async () => {
+    const tfvars = await exportedHcl("settings.auto.tfvars");
+    expect(tfvars.blocks).toEqual([]);
+    expect([...tfvars.attributes.keys()]).toEqual([SETTINGS_VAR]);
+    const assigned = tfvars.attributes.get(SETTINGS_VAR);
+    if (assigned === undefined) throw new Error("no assignment");
+    expect(decodedObject(assigned)).toEqual(PLAIN_VALUES);
+  });
+
+  test("a literal ${ in a plain value never interpolates in settings.auto.tfvars", async () => {
+    const tfvars = await exportedHcl("settings.auto.tfvars");
+    const assigned = tfvars.attributes.get(SETTINGS_VAR);
+    if (assigned?.kind !== "object") throw new Error("no assignment");
+    const literal = assigned.entries.get("LITERAL_DOLLAR");
+    if (literal?.kind !== "string") throw new Error("LITERAL_DOLLAR missing");
+    expect(literal.interpolates).toBe(false);
+    expect(literal.value).toBe("cost ${not-a-ref} today");
+  });
+
+  test("with no plain values anywhere, variables.tf and settings.auto.tfvars are empty", async () => {
+    reseedSettings(REFERENCE_SETTINGS);
+    const files = await exportTf();
+    expect(fileOf(files, "variables.tf").trim()).toBe("");
+    expect(fileOf(files, "settings.auto.tfvars").trim()).toBe("");
+  });
+
+  test("each settings resource gets its own variable only when it has plain values", async () => {
+    reseedSettings(
+      {
+        ...REFERENCE_SETTINGS,
+        GREETING: { kind: "plain", value: "hello" },
+      },
+      {
+        staging: {
+          GREETING: { kind: "plain", value: "hi from staging" },
+          nextPublicApi: {
+            kind: "plain",
+            value: "https://staging.example.com",
+          },
+        },
+        preview: {
+          API_KEY: { kind: "vault", vault: "shop-kv", secret: "api-key" },
+        },
+      },
+    );
+    const files = await exportTf();
+    const main = parseHcl(fileOf(files, "main.tf"));
+    const variables = parseHcl(fileOf(files, "variables.tf"));
+    const tfvars = parseHcl(fileOf(files, "settings.auto.tfvars"));
+
+    expect(
+      variableBlocks(variables)
+        .map((block) => block.labels[0])
+        .sort(),
+    ).toEqual(["web_app_production_values", "web_app_staging_values"]);
+    for (const variable of variableBlocks(variables)) {
+      expect(plain(attribute(variable, "sensitive"))).toBe(true);
+    }
+    expect(
+      Object.fromEntries(
+        [...tfvars.attributes].map(([key, value]) => [
+          key,
+          decodedObject(value),
+        ]),
+      ),
+    ).toEqual({
+      web_app_production_values: { GREETING: "hello" },
+      web_app_staging_values: {
+        GREETING: "hi from staging",
+        nextPublicApi: "https://staging.example.com",
+      },
+    });
+
+    const production = callOf(
+      attribute(settingsBlock(main, "web_app_production"), "values"),
+      "merge",
+    );
+    expect(plain(production[0] ?? { kind: "null" })).toBe(
+      "ref:var.web_app_production_values",
+    );
+    expect(decodedObject(production[1] ?? { kind: "null" })).toEqual(
+      REFERENCE_VALUES,
+    );
+    expect(
+      refOf(attribute(settingsBlock(main, "web_app_staging"), "values")),
+    ).toBe("var.web_app_staging_values");
+    expect(
+      decodedObject(
+        attribute(settingsBlock(main, "web_app_preview"), "values"),
+      ),
+    ).toEqual({ API_KEY: "@vault(shop-kv/api-key)" });
   });
 });
 
@@ -891,7 +1197,7 @@ describe("imports.tf", () => {
   async function importsAndMain() {
     const files = await exportTf();
     return {
-      imports: parseHcl(files.get("imports.tf") ?? "").blocks.filter(
+      imports: parseHcl(fileOf(files, "imports.tf")).blocks.filter(
         (block) => block.type === "import",
       ),
       main: parseHcl(files.get("main.tf") ?? ""),
@@ -956,13 +1262,31 @@ describe("backend.tf and versions.tf", () => {
     const values = Object.fromEntries(
       [...backend.body.attributes].map(([key, value]) => [key, plain(value)]),
     );
-    expect(values).toMatchObject({
+    expect(values).toEqual({
       address,
       lock_address: `${address}/lock`,
       unlock_address: `${address}/unlock`,
       lock_method: "POST",
       unlock_method: "POST",
     });
+  });
+
+  test("backend.tf carries no credentials, headers or nested blocks", async () => {
+    const files = await exportTf();
+    const text = fileOf(files, "backend.tf");
+    const terraform = only(
+      parseHcl(text).blocks.filter((block) => block.type === "terraform"),
+    );
+    const backend = only(
+      terraform.body.blocks.filter((block) => block.type === "backend"),
+    );
+    expect(backend.body.blocks).toEqual([]);
+    for (const banned of ["username", "password", "headers", "Authorization"]) {
+      expect({ banned, found: text.includes(banned) }).toEqual({
+        banned,
+        found: false,
+      });
+    }
   });
 
   test("versions.tf requires the deniz provider from its registry source", async () => {
@@ -1102,6 +1426,40 @@ describe("dz group export --format json", () => {
       softDeleteRetentionDays: 30,
       purgeProtection: true,
     });
+  });
+
+  test("still carries the settings' plain values", async () => {
+    const { manifest } = await manifestFromStdout();
+    const strings = new Set<string>();
+    const visit = (node: unknown): void => {
+      if (typeof node === "string") strings.add(node);
+      else if (Array.isArray(node)) for (const item of node) visit(item);
+      else if (isRecord(node))
+        for (const child of Object.values(node)) visit(child);
+    };
+    visit(propertiesOf(manifest, SETTINGS_ID));
+    for (const value of Object.values(PLAIN_VALUES)) {
+      expect({ value, found: strings.has(value) }).toEqual({
+        value,
+        found: true,
+      });
+    }
+  });
+
+  test("--no-values has no effect on the json manifest", async () => {
+    const { parsed } = await manifestFromStdout();
+    const result = await sandbox.run(api, [
+      "group",
+      "export",
+      "-g",
+      GROUP,
+      "--format",
+      "json",
+      "--no-values",
+    ]);
+    expect(result.exitCode).toBe(0);
+    const reduced: unknown = JSON.parse(result.stdout);
+    expect(reduced).toEqual(parsed);
   });
 
   test("dz apply --what-if accepts the manifest and plans its resources", async () => {
