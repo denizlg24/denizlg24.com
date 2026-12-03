@@ -339,7 +339,13 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
       sql`TRUNCATE TABLE ${deployDomains}, ${deployTargets}, ${resourceConnections}, ${resources}, ${projects}, ${folders}, ${authSession}, ${authVerification}, ${authUser}, ${users} CASCADE`,
     );
     await seedOwner("targets-owner");
-    for (const slug of ["tgt-alpha", "tgt-bravo", "tgt-patch", "tgt-del"]) {
+    for (const slug of [
+      "tgt-alpha",
+      "tgt-bravo",
+      "tgt-web",
+      "tgt-patch",
+      "tgt-del",
+    ]) {
       await seedProject(slug);
     }
   });
@@ -380,7 +386,22 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
       expect((await read(target.id)).id).toBe(target.id);
     });
 
-    test("without a hostname, the generated primary domain is the project slug in the zone", async () => {
+    test("without a hostname, a target named web gets the project slug as its generated primary domain", async () => {
+      const target = await create({
+        projectId: projectId("tgt-web"),
+        name: "web",
+        repoOwner: "denizlg24",
+        repoName: "site",
+      });
+      const rows = await domains(target.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.hostname).toBe(`tgt-web.${ZONE}`);
+      expect(rows[0]?.origin).toBe("generated");
+      expect(rows[0]?.isPrimary).toBe(true);
+      expect(target.primaryHostname).toBe(`tgt-web.${ZONE}`);
+    });
+
+    test("without a hostname, any other target name gets <projectSlug>-<targetName> as its generated primary domain", async () => {
       const target = await create({
         projectId: projectId("tgt-bravo"),
         name: "bravo-app",
@@ -389,10 +410,10 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
       });
       const rows = await domains(target.id);
       expect(rows).toHaveLength(1);
-      expect(rows[0]?.hostname).toBe(`tgt-bravo.${ZONE}`);
+      expect(rows[0]?.hostname).toBe(`tgt-bravo-bravo-app.${ZONE}`);
       expect(rows[0]?.origin).toBe("generated");
       expect(rows[0]?.isPrimary).toBe(true);
-      expect(target.primaryHostname).toBe(`tgt-bravo.${ZONE}`);
+      expect(target.primaryHostname).toBe(`tgt-bravo-bravo-app.${ZONE}`);
     });
 
     test("a hostname label becomes the generated primary domain", async () => {
