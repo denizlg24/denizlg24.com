@@ -49,10 +49,18 @@ export class NotSignedInError extends CliError {
 async function tokenRequest(
   issuer: string,
   params: Record<string, string>,
+  basicCredentials?: { id: string; secret: string },
 ): Promise<TokenResponse> {
+  const headers: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded",
+  };
+  if (basicCredentials) {
+    const pair = `${encodeURIComponent(basicCredentials.id)}:${encodeURIComponent(basicCredentials.secret)}`;
+    headers.authorization = `Basic ${btoa(pair)}`;
+  }
   const response = await fetch(`${issuer}/oauth2/token`, {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers,
     body: new URLSearchParams(params).toString(),
   });
   const body: unknown = await response.json().catch(() => null);
@@ -226,13 +234,16 @@ async function clientCredentialsToken(settings: Settings): Promise<string> {
   if (!settings.clientId || !settings.clientSecret)
     throw new NotSignedInError();
   try {
-    const tokens = await tokenRequest(settings.issuer, {
-      grant_type: "client_credentials",
-      client_id: settings.clientId,
-      client_secret: settings.clientSecret,
-      scope: OAUTH_SUPERUSER_SCOPE,
-      resource: settings.apiUrl,
-    });
+    // Service clients are registered for client_secret_basic only.
+    const tokens = await tokenRequest(
+      settings.issuer,
+      {
+        grant_type: "client_credentials",
+        scope: OAUTH_SUPERUSER_SCOPE,
+        resource: settings.apiUrl,
+      },
+      { id: settings.clientId, secret: settings.clientSecret },
+    );
     servicePrincipalToken = {
       token: tokens.access_token,
       expiresAt: Date.now() + tokens.expires_in * 1000,
