@@ -10,7 +10,6 @@ import {
   deprovisionResource,
   disconnectResource,
   getResource,
-  isPostgresErrorCode,
   listResources,
   NotFoundError,
   type ProjectDatabaseHosts,
@@ -112,6 +111,7 @@ import {
   syncGithubInstallations,
   targetsForRepository,
   toAgentRequest,
+  updateDeployTarget,
   verifyGithubSignature,
 } from "@repo/cloud-core/deploy";
 import {
@@ -128,6 +128,7 @@ import {
   agentModuleGraphReportSchema,
   assertDeployHostname,
   bindingReferenceResourceKind,
+  type CreateDeployTargetRequest,
   connectResourceInputSchema,
   createDeployBranchRuleInputSchema,
   createDeployDomainInputSchema,
@@ -1157,6 +1158,193 @@ export function deployRoutes(options: DeployRouteOptions) {
     return context.json({ data: capacity });
   });
 
+  interface CreatedSite {
+    target: DeployTargetRow;
+    projectSlug: string;
+    hostname: string;
+    /** The target exists; something adjacent to it (the first deploy) did not. */
+    warning: string | null;
+  }
+
+  async function createSite(
+    input: CreateDeployTargetRequest,
+    ownerId: string,
+  ): Promise<CreatedSite> {
+    if (
+      input.memoryLimitMb !== null &&
+      input.memoryLimitMb !== undefined &&
+      input.memoryLimitMb < input.memoryReservationMb
+    ) {
+      throw new ValidationError(
+        "Memory ceiling must be at least the reservation",
+        "INVALID_MEMORY_LIMIT",
+      );
+    }
+    const existingProject = input.projectId
+      ? await db.query.projects.findFirst({
+          where: eq(projects.id, input.projectId),
+        })
+      : null;
+    if (input.projectId && !existingProject) {
+      throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
+    }
+    const projectSlug = input.project?.slug ?? existingProject?.slug;
+    if (!projectSlug) {
+      throw new ValidationError(
+        "Provide exactly one of projectId or project",
+        "INVALID_INPUT",
+      );
+    }
+
+    const label =
+      input.hostname ??
+      slugifyHostnameLabel(
+        input.name === "web" ? projectSlug : `${projectSlug}-${input.name}`,
+      );
+    // Runs the reserved-name and one-level-deep guards before anything is
+    // written, so a target can never be created holding a hostname the DNS
+    // step would refuse — and, on the inline-project path, before a project
+    // is provisioned that would then have nothing attached to it.
+    const hostname = assertDeployHostname(`${label}.${zoneName}`, zoneName);
+
+    let project = existingProject;
+    if (!project) {
+      project = await createProject(db, {
+        name: input.project?.name ?? projectSlug,
+        slug: projectSlug,
+        description: input.project?.description,
+        ownerId: ownerId,
+        storageRootPath: `/${projectSlug}`,
+      });
+      await options.storage.ensureProjectRoot(project);
+    }
+
+    const availability = await deployNamespaceAvailability(db, project.id);
+    const created = await db.transaction(async (tx) => {
+      const [target] = await tx
+        .insert(deployTargets)
+        .values({
+          projectId: project.id,
+          name: input.name,
+          repoOwner: input.repoOwner,
+          repoName: input.repoName,
+          productionBranch: input.productionBranch,
+          githubInstallationId: input.githubInstallationId ?? null,
+          rootDirectory: input.rootDirectory ?? null,
+          framework: input.framework ?? null,
+          builder: input.builder,
+          runtime: input.runtime ?? null,
+          runtimeVersion: input.runtimeVersion ?? null,
+          dockerfilePath: input.dockerfilePath ?? null,
+          installCommand: input.installCommand ?? null,
+          buildCommand: input.buildCommand ?? null,
+          startCommand: input.startCommand ?? null,
+          healthPath: input.healthPath,
+          memoryReservationMb: input.memoryReservationMb,
+          memoryLimitMb: input.memoryLimitMb,
+          cpuLimit: input.cpuLimit.toFixed(2),
+          autoDeploy: input.autoDeploy,
+          previewDeploys: input.previewDeploys,
+        })
+        .returning();
+      if (!target) throw new Error("Deploy target insert returned no row");
+
+      // Conventional names for provisioned databases. These are ordinary
+      // rows: rename them, retarget them or delete them. S3 is deliberately
+      // absent — issuing a deployment credential remains supported, but it
+      // only happens after the owner explicitly adds an s3.* binding or
+      // template in the environment editor.
+      const seeds = defaultDeployEnvBindings(availability);
+      // Anything the request carried at the same key and scope replaces the
+      // seed rather than sitting beside it: a pasted DATABASE_URL is a
+      // deliberate override of the project's own Postgres, and two rows for
+      // one name is not a state the resolver can be asked to arbitrate.
+      const supplied = input.env ?? [];
+      const overridden = new Set(
+        supplied.map((entry) => `${entry.key}:${entry.scope}`),
+      );
+      const rows = [
+        ...seeds
+          .filter((seed) => !overridden.has(`${seed.key}:all`))
+          .map((seed) => ({
+            targetId: target.id,
+            key: seed.key,
+            source: "binding" as const,
+            reference: seed.reference,
+          })),
+        ...supplied.map((entry) =>
+          newEnvRow(target.id, entry, options.envEncryptionKey),
+        ),
+      ];
+      if (rows.length > 0) {
+        // Same check the env editor runs, for the same reason: an env set
+        // that cannot resolve is not worth storing.
+        assertBindingsResolvable(rows as DeployEnvVarRow[], availability);
+        await tx.insert(deployEnvVars).values(rows);
+      }
+
+      return target;
+    });
+
+    // Outside the transaction because it calls Cloudflare. A record that
+    // fails to mint leaves a `pending` row the GC pass reconciles, which is
+    // strictly better than a target that could not be created at all.
+    await createDeployDomain(domainContext, {
+      targetId: created.id,
+      hostname,
+      mode: "zone_record",
+      // The one place a domain is not the owner's choice. Marked so that once a
+      // real domain is serving, this record can be given back to the zone.
+      origin: "generated",
+      isPrimary: true,
+    }).catch((error: unknown) => {
+      console.error("[deploy] primary domain provisioning failed", error);
+    });
+
+    /**
+     * Import ends in a running application, not an empty project. The button
+     * that reaches here says "Deploy", and without this nothing builds until
+     * somebody pushes — on a repository whose last commit may be months old,
+     * that is a project page showing a dash forever.
+     *
+     * Not gated on `autoDeploy`: that flag governs what later pushes do, and
+     * an owner who wants to control when commits ship still asked for this
+     * one. Deliberately best-effort for the same reason the domain above is
+     * — the target row is already committed, so throwing here would answer a
+     * successful create with a 500 and leave the UI believing nothing
+     * happened. The three ways it can fail are all recoverable from the
+     * project page: no GitHub App installed (deploy by SHA), no capacity
+     * (free some and press Redeploy), or an env binding that cannot resolve
+     * (fix it in the environment editor).
+     */
+    const initial = await (async () => {
+      const head = await resolveRef(created, created.productionBranch);
+      const deployment = await enqueueDeployment({
+        target: created,
+        projectSlug: project.slug,
+        ref: created.productionBranch,
+        sha: head.sha,
+        message: head.message,
+        kind: "production",
+        triggeredBy: "manual",
+        createdBy: ownerId,
+      });
+      await options.github?.surfaces.onEnqueued(deployment, created);
+      return deployment;
+    })().catch((error: unknown) => {
+      console.error("[deploy] initial deployment failed to enqueue", error);
+      return error instanceof CloudCoreError
+        ? error.message
+        : "The project was created but its first deployment could not be queued";
+    });
+    return {
+      target: created,
+      projectSlug: project.slug,
+      hostname,
+      warning: typeof initial === "string" ? initial : null,
+    };
+  }
+
   owner.post("/targets", async (context) => {
     const parsed = createDeployTargetRequestSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -1173,186 +1361,15 @@ export function deployRoutes(options: DeployRouteOptions) {
         400,
       );
     }
-    const input = parsed.data;
     try {
-      if (
-        input.memoryLimitMb !== null &&
-        input.memoryLimitMb !== undefined &&
-        input.memoryLimitMb < input.memoryReservationMb
-      ) {
-        throw new ValidationError(
-          "Memory ceiling must be at least the reservation",
-          "INVALID_MEMORY_LIMIT",
-        );
-      }
-      const existingProject = input.projectId
-        ? await db.query.projects.findFirst({
-            where: eq(projects.id, input.projectId),
-          })
-        : null;
-      if (input.projectId && !existingProject) {
-        throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
-      }
-      const projectSlug = input.project?.slug ?? existingProject?.slug;
-      if (!projectSlug) {
-        throw new ValidationError(
-          "Provide exactly one of projectId or project",
-          "INVALID_INPUT",
-        );
-      }
-
-      const label =
-        input.hostname ??
-        slugifyHostnameLabel(
-          input.name === "web" ? projectSlug : `${projectSlug}-${input.name}`,
-        );
-      // Runs the reserved-name and one-level-deep guards before anything is
-      // written, so a target can never be created holding a hostname the DNS
-      // step would refuse — and, on the inline-project path, before a project
-      // is provisioned that would then have nothing attached to it.
-      const hostname = assertDeployHostname(`${label}.${zoneName}`, zoneName);
-
-      let project = existingProject;
-      if (!project) {
-        project = await createProject(db, {
-          name: input.project?.name ?? projectSlug,
-          slug: projectSlug,
-          description: input.project?.description,
-          ownerId: context.get("user").id,
-          storageRootPath: `/${projectSlug}`,
-        });
-        await options.storage.ensureProjectRoot(project);
-      }
-
-      const availability = await deployNamespaceAvailability(db, project.id);
-      const created = await db.transaction(async (tx) => {
-        const [target] = await tx
-          .insert(deployTargets)
-          .values({
-            projectId: project.id,
-            name: input.name,
-            repoOwner: input.repoOwner,
-            repoName: input.repoName,
-            productionBranch: input.productionBranch,
-            githubInstallationId: input.githubInstallationId ?? null,
-            rootDirectory: input.rootDirectory ?? null,
-            framework: input.framework ?? null,
-            builder: input.builder,
-            runtime: input.runtime ?? null,
-            runtimeVersion: input.runtimeVersion ?? null,
-            dockerfilePath: input.dockerfilePath ?? null,
-            installCommand: input.installCommand ?? null,
-            buildCommand: input.buildCommand ?? null,
-            startCommand: input.startCommand ?? null,
-            healthPath: input.healthPath,
-            memoryReservationMb: input.memoryReservationMb,
-            memoryLimitMb: input.memoryLimitMb,
-            cpuLimit: input.cpuLimit.toFixed(2),
-            autoDeploy: input.autoDeploy,
-            previewDeploys: input.previewDeploys,
-          })
-          .returning();
-        if (!target) throw new Error("Deploy target insert returned no row");
-
-        // Conventional names for provisioned databases. These are ordinary
-        // rows: rename them, retarget them or delete them. S3 is deliberately
-        // absent — issuing a deployment credential remains supported, but it
-        // only happens after the owner explicitly adds an s3.* binding or
-        // template in the environment editor.
-        const seeds = defaultDeployEnvBindings(availability);
-        // Anything the request carried at the same key and scope replaces the
-        // seed rather than sitting beside it: a pasted DATABASE_URL is a
-        // deliberate override of the project's own Postgres, and two rows for
-        // one name is not a state the resolver can be asked to arbitrate.
-        const supplied = input.env ?? [];
-        const overridden = new Set(
-          supplied.map((entry) => `${entry.key}:${entry.scope}`),
-        );
-        const rows = [
-          ...seeds
-            .filter((seed) => !overridden.has(`${seed.key}:all`))
-            .map((seed) => ({
-              targetId: target.id,
-              key: seed.key,
-              source: "binding" as const,
-              reference: seed.reference,
-            })),
-          ...supplied.map((entry) =>
-            newEnvRow(target.id, entry, options.envEncryptionKey),
-          ),
-        ];
-        if (rows.length > 0) {
-          // Same check the env editor runs, for the same reason: an env set
-          // that cannot resolve is not worth storing.
-          assertBindingsResolvable(rows as DeployEnvVarRow[], availability);
-          await tx.insert(deployEnvVars).values(rows);
-        }
-
-        return target;
-      });
-
-      // Outside the transaction because it calls Cloudflare. A record that
-      // fails to mint leaves a `pending` row the GC pass reconciles, which is
-      // strictly better than a target that could not be created at all.
-      await createDeployDomain(domainContext, {
-        targetId: created.id,
-        hostname,
-        mode: "zone_record",
-        // The one place a domain is not the owner's choice. Marked so that once a
-        // real domain is serving, this record can be given back to the zone.
-        origin: "generated",
-        isPrimary: true,
-      }).catch((error: unknown) => {
-        console.error("[deploy] primary domain provisioning failed", error);
-      });
-
-      /**
-       * Import ends in a running application, not an empty project. The button
-       * that reaches here says "Deploy", and without this nothing builds until
-       * somebody pushes — on a repository whose last commit may be months old,
-       * that is a project page showing a dash forever.
-       *
-       * Not gated on `autoDeploy`: that flag governs what later pushes do, and
-       * an owner who wants to control when commits ship still asked for this
-       * one. Deliberately best-effort for the same reason the domain above is
-       * — the target row is already committed, so throwing here would answer a
-       * successful create with a 500 and leave the UI believing nothing
-       * happened. The three ways it can fail are all recoverable from the
-       * project page: no GitHub App installed (deploy by SHA), no capacity
-       * (free some and press Redeploy), or an env binding that cannot resolve
-       * (fix it in the environment editor).
-       */
-      const initial = await (async () => {
-        const head = await resolveRef(created, created.productionBranch);
-        const deployment = await enqueueDeployment({
-          target: created,
-          projectSlug: project.slug,
-          ref: created.productionBranch,
-          sha: head.sha,
-          message: head.message,
-          kind: "production",
-          triggeredBy: "manual",
-          createdBy: context.get("user").id,
-        });
-        await options.github?.surfaces.onEnqueued(deployment, created);
-        return deployment;
-      })().catch((error: unknown) => {
-        console.error("[deploy] initial deployment failed to enqueue", error);
-        return error instanceof CloudCoreError
-          ? error.message
-          : "The project was created but its first deployment could not be queued";
-      });
-
+      const created = await createSite(parsed.data, context.get("user").id);
       return context.json(
         {
-          data: serializeTarget(created, {
-            projectSlug: project.slug,
-            primaryHostname: hostname,
+          data: serializeTarget(created.target, {
+            projectSlug: created.projectSlug,
+            primaryHostname: created.hostname,
           }),
-          // Same shape as promote's: the write succeeded and something adjacent
-          // did not, which a 201 alone cannot say. Without it a full capacity
-          // pool reads as "I imported it and nothing happened".
-          ...(typeof initial === "string" ? { warning: initial } : {}),
+          ...(created.warning === null ? {} : { warning: created.warning }),
         },
         201,
       );
@@ -1476,86 +1493,12 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
     try {
       const target = await loadTarget(context.req.param("id"));
-      const nextReservation =
-        parsed.data.memoryReservationMb ?? target.memoryReservationMb;
-      const nextCeiling =
-        parsed.data.memoryLimitMb === undefined
-          ? target.memoryLimitMb
-          : parsed.data.memoryLimitMb;
-      if (nextCeiling !== null && nextCeiling < nextReservation) {
-        throw new ValidationError(
-          "Memory ceiling must be at least the reservation",
-          "INVALID_MEMORY_LIMIT",
-        );
-      }
-      // Zod checks the version against both lists; only here is it known which
-      // runtime it has to belong to. A patch that moves the runtime and leaves
-      // the version behind is rejected rather than half-applied — the resolver
-      // would fall back to a default and the form would then show a version
-      // nobody chose.
-      const nextRuntime =
-        parsed.data.runtime === undefined
-          ? target.runtime
-          : (parsed.data.runtime ?? null);
-      const nextRuntimeVersion =
-        parsed.data.runtimeVersion === undefined
-          ? target.runtimeVersion
-          : (parsed.data.runtimeVersion ?? null);
-      if (
-        nextRuntime !== null &&
-        nextRuntimeVersion !== null &&
-        !isDeployRuntimeVersion(nextRuntime, nextRuntimeVersion)
-      ) {
-        throw new ValidationError(
-          `${nextRuntimeVersion} is not a ${nextRuntime} version`,
-          "INVALID_RUNTIME_VERSION",
-        );
-      }
-      if (parsed.data.name && parsed.data.name !== target.name) {
-        const sibling = await db.query.deployTargets.findFirst({
-          where: and(
-            eq(deployTargets.projectId, target.projectId),
-            eq(deployTargets.name, parsed.data.name),
-            ne(deployTargets.id, target.id),
-          ),
-        });
-        if (sibling) {
-          throw new ConflictError(
-            `A deployment named ${parsed.data.name} already exists in this project`,
-            "DEPLOY_TARGET_NAME_TAKEN",
-          );
-        }
-      }
-      const { cpuLimit, ...input } = parsed.data;
-      let updated: DeployTargetRow | undefined;
-      try {
-        [updated] = await db
-          .update(deployTargets)
-          .set({
-            ...input,
-            ...(cpuLimit === undefined
-              ? {}
-              : { cpuLimit: cpuLimit.toFixed(2) }),
-            updatedAt: new Date(),
-          })
-          .where(eq(deployTargets.id, target.id))
-          .returning();
-      } catch (error) {
-        // The preflight gives the usual request a useful response; the unique
-        // index closes the race between two simultaneous renames.
-        if (parsed.data.name && isPostgresErrorCode(error, "23505")) {
-          throw new ConflictError(
-            `A deployment named ${parsed.data.name} already exists in this project`,
-            "DEPLOY_TARGET_NAME_TAKEN",
-          );
-        }
-        throw error;
-      }
+      const updated = await updateDeployTarget(db, target, parsed.data);
       const project = await db.query.projects.findFirst({
         where: eq(projects.id, target.projectId),
       });
       return context.json({
-        data: serializeTarget(updated ?? target, {
+        data: serializeTarget(updated, {
           projectSlug: project?.slug ?? "",
           primaryHostname: await primaryHostname(target.id),
         }),
@@ -1566,31 +1509,35 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
   });
 
+  async function deleteSite(target: DeployTargetRow): Promise<void> {
+    const live = await db
+      .select()
+      .from(deployments)
+      .where(eq(deployments.targetId, target.id));
+    // Torn down one at a time before the cascade removes the rows: the
+    // cascade drops the record ids too, and a container nobody knows about
+    // keeps serving on a hostname nobody can delete.
+    for (const row of live) {
+      await agentProxy.delete(`/deployments/${row.id}`).catch(() => {});
+      await forge.releaseDeployment(row);
+    }
+    // Same reasoning for the stable domains: the cascade takes the record and
+    // custom-hostname ids with it, and what is left is a name pointing at a
+    // tunnel with nothing behind it.
+    for (const domain of await listDeployDomains(db, target.id)) {
+      await releaseDeployDomain(domainContext, domain).catch(
+        (error: unknown) => {
+          console.error("[deploy] domain release failed", error);
+        },
+      );
+    }
+    await db.delete(deployTargets).where(eq(deployTargets.id, target.id));
+  }
+
   owner.delete("/targets/:id", async (context) => {
     try {
       const target = await loadTarget(context.req.param("id"));
-      const live = await db
-        .select()
-        .from(deployments)
-        .where(eq(deployments.targetId, target.id));
-      // Torn down one at a time before the cascade removes the rows: the
-      // cascade drops the record ids too, and a container nobody knows about
-      // keeps serving on a hostname nobody can delete.
-      for (const row of live) {
-        await agentProxy.delete(`/deployments/${row.id}`).catch(() => {});
-        await forge.releaseDeployment(row);
-      }
-      // Same reasoning for the stable domains: the cascade takes the record and
-      // custom-hostname ids with it, and what is left is a name pointing at a
-      // tunnel with nothing behind it.
-      for (const domain of await listDeployDomains(db, target.id)) {
-        await releaseDeployDomain(domainContext, domain).catch(
-          (error: unknown) => {
-            console.error("[deploy] domain release failed", error);
-          },
-        );
-      }
-      await db.delete(deployTargets).where(eq(deployTargets.id, target.id));
+      await deleteSite(target);
       return context.json({ data: { id: target.id } });
     } catch (error) {
       const response = errorResponse(error);
@@ -5399,5 +5346,10 @@ export function deployRoutes(options: DeployRouteOptions) {
   // every claim and GitHub gets the same on every delivery.
   app.route("/", owner);
 
-  return app;
+  return Object.assign(app, {
+    siteOperations: { create: createSite, remove: deleteSite },
+    republishSiteRoutes: async (targetId: string): Promise<void> => {
+      await forge.republishSlotRoutes({ targetId, environmentId: null });
+    },
+  });
 }

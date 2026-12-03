@@ -48,6 +48,9 @@ import {
 import {
   createDataProvider,
   createProviderRegistry,
+  createSearchProvider,
+  createStorageProvider,
+  createWebProvider,
   DEFAULT_KMS_DIRECTORY,
   loadRootKeyRing,
   type RootKeyRing,
@@ -874,6 +877,12 @@ export async function createRuntimeApp() {
       ticketSecret: requiredEnv("TERMINAL_TICKET_SECRET"),
     });
 
+    const provisionDeps = {
+      registry: provisioners,
+      encryptionSecret: databaseEncryptionSecret,
+      search: meili,
+    };
+
     const deploy =
       forge && deployAgentToken
         ? deployRoutes({
@@ -1018,11 +1027,20 @@ export async function createRuntimeApp() {
         db,
         kms,
         providers: createProviderRegistry([
-          createDataProvider({
-            registry: provisioners,
-            encryptionSecret: databaseEncryptionSecret,
-            search: meili,
-          }),
+          createDataProvider(provisionDeps),
+          createStorageProvider(provisionDeps),
+          createSearchProvider(provisionDeps),
+          // Sites need the deploy agent; a host without one leaves Deniz.Web
+          // unregistered, which the write routes answer as PROVIDER_NOT_REGISTERED.
+          ...(deploy && forge
+            ? [
+                createWebProvider({
+                  sites: deploy.siteOperations,
+                  domainContext: forge.domainContext,
+                  republishRoutes: deploy.republishSiteRoutes,
+                }),
+              ]
+            : []),
         ]),
       }),
       previewAccess: forgeMonitor

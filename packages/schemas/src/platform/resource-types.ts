@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  DEFAULT_CPU_LIMIT,
   deployBuilderSchema,
   deployDomainModeSchema,
   deployDomainOriginSchema,
@@ -58,6 +59,29 @@ export const siteProperties = z.object({
   autoDeploy: z.boolean(),
   previewDeploys: z.boolean(),
   pausedAt: platformDateTimeSchema.nullable(),
+});
+
+/**
+ * What a create accepts: the deploy target's own defaults fill every field the
+ * caller leaves out, and `pausedAt` can only be null because pausing is an
+ * action, not a property.
+ */
+export const siteCreateProperties = siteProperties.extend({
+  repository: siteProperties.shape.repository.extend({
+    productionBranch: z.string().default("main"),
+  }),
+  rootDirectory: z.string().nullable().default(null),
+  framework: z.string().nullable().default(null),
+  builder: deployBuilderSchema.default("auto"),
+  runtime: deployRuntimeSchema.nullable().default(null),
+  runtimeVersion: z.string().nullable().default(null),
+  healthPath: z.string().default("/"),
+  memoryReservationMb: z.number().int().default(256),
+  memoryLimitMb: z.number().int().nullable().default(null),
+  cpuLimit: z.number().default(DEFAULT_CPU_LIMIT),
+  autoDeploy: z.boolean().default(true),
+  previewDeploys: z.boolean().default(true),
+  pausedAt: z.null().default(null),
 });
 
 export const slotProperties = z.object({

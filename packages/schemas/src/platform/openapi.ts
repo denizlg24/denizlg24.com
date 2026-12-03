@@ -460,11 +460,11 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
   };
   const writeErrors = {
     "400": jsonResponse(
-      "Invalid body, property, caller or confirmation",
+      "Invalid body, property, caller or confirmation: INVALID_PROPERTIES, UNKNOWN_PROPERTY, READ_ONLY_PROPERTY, IMMUTABLE_PROPERTY, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH, or WRITE_NOT_SUPPORTED for a type with no writable provider (Deniz.Web slots and deployments, Deniz.Search sources, and any settings document but default)",
       "Error",
     ),
     "409": jsonResponse(
-      "ETAG_MISMATCH, RESOURCE_LOCKED, OPERATION_IN_PROGRESS or RESOURCE_EXISTS",
+      "ETAG_MISMATCH, RESOURCE_LOCKED, OPERATION_IN_PROGRESS, RESOURCE_EXISTS, PHYSICAL_NAME_TAKEN, RESOURCE_REFERENCED, RESOURCE_CONNECTED, DOMAIN_GENERATED or SETTINGS_IN_USE",
       "Error",
     ),
   };
@@ -476,7 +476,8 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
   ): PathItem => ({
     put: operation({
       operationId: `put${suffix}`,
-      summary: "Create or replace; a provider may answer 202",
+      summary:
+        "Create or replace; Deniz.Data, Deniz.Search and site or domain creates and site deletes answer 202, other writes complete inline",
       tag: WRITES_TAG,
       parameters,
       requestSchemaId: "PutResourceRequest",
@@ -499,7 +500,7 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
     delete: operation({
       operationId: `delete${suffix}`,
       summary:
-        "Delete; a data resource is soft-deleted and needs ?confirm=<name>",
+        "Delete; a data resource is soft-deleted for 14 days, a site or search key is deleted outright; each needs ?confirm=<name>. Buckets, domains and settings delete without confirmation",
       tag: WRITES_TAG,
       parameters: [...parameters, ...confirm],
       ok: { description: "Deleted" },
