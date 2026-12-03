@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
-import { POSIX_GATE1_SUPPORTED } from "./posix-gate1-platform";
+import { POSIX_GATE1_SUPPORTED } from "./posix-platform";
 
 const HOST = resolve(
   import.meta.dir,
@@ -9,10 +9,6 @@ const HOST = resolve(
 const INSTALL = resolve(
   import.meta.dir,
   "../../../infra/scripts/install-posix-storage-host.sh",
-);
-const EXPORT = resolve(
-  import.meta.dir,
-  "../../../infra/scripts/posix-gate1-export.sh",
 );
 const WATCHDOG = resolve(
   import.meta.dir,
@@ -64,15 +60,6 @@ describe.skipIf(!POSIX_GATE1_SUPPORTED)(
       expect(source).toContain("refusing partial uninstall");
       expect(source).toContain("Mode may be specified only once");
       expect(source).toContain("namespaceDataDeleted:false");
-    });
-
-    it("exports marked Gate 1 evidence without credentials or teardown", async () => {
-      const source = await Bun.file(EXPORT).text();
-      expect(source).toContain("credentialsIncluded:false");
-      expect(source).toContain("gate1Stopped:false");
-      expect(source).toContain("gate1Destroyed:false");
-      expect(source).not.toContain("client.auth");
-      expect(source).not.toContain("passdb.tdb");
     });
   },
 );
