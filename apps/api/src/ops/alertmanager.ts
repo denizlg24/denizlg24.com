@@ -137,11 +137,12 @@ export function alertmanagerRoutes(options: AlertmanagerRoutesOptions) {
           cooldownMinutes: DEDUPE_WINDOW_MINUTES,
           channels,
         });
+        // A suppressed repeat still lands in the history; only the push is skipped.
+        recorded += 1;
         if (result.suppressed) {
           duplicates += 1;
           continue;
         }
-        recorded += 1;
         if (result.deliveries.some((delivery) => delivery.sent)) pushed += 1;
       } catch (error) {
         failed += 1;
