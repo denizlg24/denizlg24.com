@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Usage: kms-root-preflight <kms-directory> [wrapping-key-id ...]
+#
+# Refuses (exit 1) unless every KMS root key version that wraps a vault key is
+# present. The ids come from `kv_vaults.wrapping_key_id`; with none, the
+# database holds no vault and there is nothing to protect. A restore without
+# the key restores ciphertext, so this runs before anything is started.
+# Standalone on purpose: restore-pi is copied to the target without common.sh.
+
+set -Eeuo pipefail
+
+directory="${1:?usage: kms-root-preflight <kms-directory> [wrapping-key-id ...]}"
+shift
+
+for id in "$@"; do
+  [[ "$id" =~ ^root-[1-9][0-9]*$ ]] || { echo "STOP: unsafe KMS wrapping key id: ${id}" >&2; exit 1; }
+  path="${directory}/${id}.key"
+  [[ -f "$path" && ! -L "$path" ]] \
+    || { echo "STOP: kv_vaults has rows but KMS root key ${id} is missing from ${directory}" >&2; exit 1; }
+  size="$(wc -c < "$path")"
+  [[ "${size//[[:space:]]/}" == 32 ]] \
+    || { echo "STOP: KMS root key ${id} is not 32 bytes" >&2; exit 1; }
+  mode="$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path")"
+  (( (8#$mode & 8#077) == 0 )) \
+    || { echo "STOP: KMS root key ${id} is accessible to group or others" >&2; exit 1; }
+done

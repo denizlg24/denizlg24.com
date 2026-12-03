@@ -1,0 +1,189 @@
+import { z } from "zod";
+
+import {
+  groupNameSchema,
+  listQuerySchema,
+  platformCallerSchema,
+  platformDateTimeSchema,
+  platformErrorDetailSchema,
+  tagsSchema,
+} from "./common";
+import {
+  lockLevelSchema,
+  operationSchema,
+  operationStatusSchema,
+} from "./groups";
+import {
+  childResourceParamsSchema,
+  groupParamsSchema,
+  resourceParamsSchema,
+} from "./requests";
+import { resourceIdSchema, resourceTypeSchema } from "./resource-id";
+import { resourceSchema } from "./resource-types";
+
+/** How long a soft-deleted database stays recoverable before it may be purged. */
+export const SOFT_DELETE_RETENTION_DAYS = 14;
+
+export const OPERATION_LOCATION_HEADER = "Operation-Location";
+export const OPERATION_RETRY_AFTER_SECONDS = 2;
+
+/**
+ * Properties are provider-specific JSON; each provider parses them against its
+ * own schema, so the envelope only guarantees they are an object. `unknown`
+ * rather than `z.json()`: the recursive JSON schema makes the OpenAPI
+ * generator emit dangling shared definitions.
+ */
+export const propertiesInputSchema = z.record(z.string(), z.unknown());
+export type PropertiesInput = z.infer<typeof propertiesInputSchema>;
+
+/**
+ * PUT and PATCH both replace tags when sent and shallow-merge properties over
+ * the current ones. No `.partial()`: zod 4 would apply property defaults to
+ * omitted fields.
+ */
+export const putResourceRequestSchema = z.object({
+  tags: tagsSchema.optional(),
+  properties: propertiesInputSchema.optional(),
+});
+export type PutResourceRequest = z.infer<typeof putResourceRequestSchema>;
+
+export const patchResourceRequestSchema = putResourceRequestSchema;
+export type PatchResourceRequest = PutResourceRequest;
+
+export const putGroupRequestSchema = z.object({
+  tags: tagsSchema.optional(),
+});
+export type PutGroupRequest = z.infer<typeof putGroupRequestSchema>;
+
+/** `?confirm=<resource name>` on a delete or purge that destroys data. */
+export const confirmQuerySchema = z.object({
+  confirm: z.string().min(1).max(255).optional(),
+});
+export type ConfirmQuery = z.infer<typeof confirmQuerySchema>;
+
+export const lockLevelParamsSchema = z.object({ level: lockLevelSchema });
+export const groupLockParamsSchema = groupParamsSchema.extend(
+  lockLevelParamsSchema.shape,
+);
+export const resourceLockParamsSchema = resourceParamsSchema.extend(
+  lockLevelParamsSchema.shape,
+);
+export const childResourceLockParamsSchema = childResourceParamsSchema.extend(
+  lockLevelParamsSchema.shape,
+);
+export const putLockRequestSchema = z.object({
+  notes: z.string().max(1024).nullable().optional(),
+});
+export type PutLockRequest = z.infer<typeof putLockRequestSchema>;
+
+export const operationParamsSchema = z.object({ operationId: z.uuid() });
+
+export const operationListQuerySchema = listQuerySchema.extend({
+  status: operationStatusSchema.optional(),
+  group: groupNameSchema.optional(),
+  target: z.string().min(1).max(1024).optional(),
+});
+export type OperationListQuery = z.infer<typeof operationListQuerySchema>;
+
+export const groupActivityQuerySchema = listQuerySchema.extend({
+  caller: platformCallerSchema.optional(),
+  /** Entries for this resource and everything beneath it. */
+  resourceId: resourceIdSchema.optional(),
+  since: platformDateTimeSchema.optional(),
+});
+export type GroupActivityQuery = z.infer<typeof groupActivityQuerySchema>;
+
+export const resourceActivityQuerySchema = listQuerySchema.extend({
+  caller: platformCallerSchema.optional(),
+  since: platformDateTimeSchema.optional(),
+});
+export type ResourceActivityQuery = z.infer<typeof resourceActivityQuerySchema>;
+
+export const WHAT_IF_OPERATIONS = ["put", "patch", "delete"] as const;
+export const whatIfOperationSchema = z.enum(WHAT_IF_OPERATIONS);
+export type WhatIfOperation = z.infer<typeof whatIfOperationSchema>;
+
+export const WHAT_IF_MODES = ["incremental", "complete"] as const;
+export const whatIfModeSchema = z.enum(WHAT_IF_MODES);
+
+export const whatIfItemSchema = z.object({
+  id: resourceIdSchema,
+  operation: whatIfOperationSchema.default("put"),
+  tags: tagsSchema.optional(),
+  properties: propertiesInputSchema.optional(),
+});
+
+export const WHAT_IF_MAX_ITEMS = 500;
+
+/**
+ * `incremental` plans only what is listed. `complete` also plans a delete for
+ * every live resource in the group that is not listed, the shape a Terraform
+ * plan or `dz apply` over a whole group needs.
+ */
+export const whatIfRequestSchema = z.object({
+  mode: whatIfModeSchema.default("incremental"),
+  resources: z.array(whatIfItemSchema).max(WHAT_IF_MAX_ITEMS),
+});
+export type WhatIfRequest = z.infer<typeof whatIfRequestSchema>;
+
+export const WHAT_IF_CHANGES = [
+  "create",
+  "modify",
+  "delete",
+  "noChange",
+] as const;
+export const whatIfChangeKindSchema = z.enum(WHAT_IF_CHANGES);
+export type WhatIfChangeKind = z.infer<typeof whatIfChangeKindSchema>;
+
+export const propertyDiffSchema = z.object({
+  /** `properties.a.b` or `tags.key`; arrays are compared whole. */
+  path: z.string(),
+  kind: z.enum(["add", "remove", "change"]),
+  before: z.unknown().optional(),
+  after: z.unknown().optional(),
+});
+export type PropertyDiff = z.infer<typeof propertyDiffSchema>;
+
+const whatIfStateSchema = z.object({
+  properties: z.record(z.string(), z.unknown()),
+  tags: tagsSchema,
+});
+
+export const whatIfChangeSchema = z.object({
+  resourceId: resourceIdSchema,
+  type: resourceTypeSchema,
+  change: whatIfChangeKindSchema,
+  operation: whatIfOperationSchema,
+  before: whatIfStateSchema.nullable(),
+  after: whatIfStateSchema.nullable(),
+  diffs: z.array(propertyDiffSchema),
+  /** The etag the plan was computed against; null when nothing exists yet. */
+  etag: z.string().nullable(),
+  /** Whether applying would be a 202 with an operation, or finish inline. */
+  execution: z.enum(["sync", "async"]),
+  /** True when applying needs `?confirm=<name>`. */
+  confirmationRequired: z.boolean(),
+  /** Why applying would be refused right now; null when nothing blocks it. */
+  blockedBy: platformErrorDetailSchema.nullable(),
+});
+export type WhatIfChange = z.infer<typeof whatIfChangeSchema>;
+
+export const whatIfResultSchema = z.object({
+  changes: z.array(whatIfChangeSchema),
+  summary: z.object({
+    create: z.number().int(),
+    modify: z.number().int(),
+    delete: z.number().int(),
+    noChange: z.number().int(),
+    blocked: z.number().int(),
+  }),
+});
+export type WhatIfResult = z.infer<typeof whatIfResultSchema>;
+
+/** The 202 body: poll the operation, then read the resource. */
+export const acceptedWriteSchema = z.object({
+  operation: operationSchema,
+  /** Null when the write removes the resource. */
+  resource: resourceSchema.nullable(),
+});
+export type AcceptedWrite = z.infer<typeof acceptedWriteSchema>;
