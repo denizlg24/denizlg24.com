@@ -3,6 +3,7 @@ import {
   count,
   eq,
   inArray,
+  isNotNull,
   isNull,
   ne,
   notExists,
@@ -120,15 +121,28 @@ export async function readLegacySnapshot(
 export async function readExistingRegistry(
   db: Database,
 ): Promise<ExistingRegistry> {
-  const [groups, resources, references] = await Promise.all([
+  const [groups, resources, deleted, references] = await Promise.all([
     db
       .select()
       .from(rmResourceGroups)
       .where(isNull(rmResourceGroups.deletedAt)),
     db.select().from(rmResources).where(isNull(rmResources.deletedAt)),
+    db
+      .select({
+        backingType: rmResources.backingType,
+        backingId: rmResources.backingId,
+      })
+      .from(rmResources)
+      .where(isNotNull(rmResources.deletedAt)),
     db.select().from(rmReferences),
   ]);
-  return { groups, resources, references };
+  const softDeletedKeys = new Set<string>();
+  for (const row of deleted) {
+    if (row.backingType !== null && row.backingId !== null) {
+      softDeletedKeys.add(`${row.backingType}:${row.backingId}`);
+    }
+  }
+  return { groups, resources, references, softDeletedKeys };
 }
 
 /**

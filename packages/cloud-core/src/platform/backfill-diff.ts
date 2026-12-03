@@ -47,6 +47,11 @@ export interface ExistingRegistry {
   groups: ExistingGroup[];
   resources: ExistingResource[];
   references: ExistingReference[];
+  /**
+   * Backing keys of soft-deleted rows. Their legacy rows stay live until
+   * purge, so without this a re-run would mint a second row for them.
+   */
+  softDeletedKeys?: ReadonlySet<string>;
 }
 
 export interface ChangeSet {
@@ -184,6 +189,12 @@ export function diffRegistry(
     const wantedSlot = slot(want.group, want.type, want.name, parentId);
 
     if (!current) {
+      if (existing.softDeletedKeys?.has(want.key)) {
+        changes.skipped.push(
+          `${want.group}: ${want.type} ${want.name} is soft-deleted; recover or purge it`,
+        );
+        continue;
+      }
       if (foreignSlots.has(wantedSlot)) {
         changes.conflicts.push(
           `${want.group}: ${want.type} ${want.name} already exists and was not written by the backfill`,
