@@ -38,7 +38,7 @@ export type Backup = {
   name: string;
   provider: "cloud" | "dr";
   profile?: "pi" | "forge" | "mac";
-  job?: "backup" | "r2-sync" | "r2-retention" | "icloud";
+  job?: "backup" | "r2-sync" | "r2-retention" | "offsite" | "icloud";
   status: "unknown" | "pending" | "running" | "completed" | "failed";
   reportedAt: string;
   runId: string | null;
@@ -138,7 +138,7 @@ export type Daily = {
 export type Command = {
   _id: string;
   profile: "pi" | "forge" | "mac";
-  job: "backup" | "r2-sync" | "r2-retention" | "icloud";
+  job: "backup" | "r2-sync" | "r2-retention" | "offsite" | "icloud";
   action: "run" | "schedule";
   schedule: string | null;
   enabled: boolean | null;
@@ -148,4 +148,25 @@ export type Command = {
   completedAt: Date | null;
   actor: string;
   detail: string | null;
+};
+
+// What the Recovery Drive app last reported (plan 040 §5.2). One row per drive.
+export type RecoveryDrive = {
+  _id: string;
+  phase:
+    | "no-drive"
+    | "not-a-recovery-drive"
+    | "connecting"
+    | "connected"
+    | "problem";
+  problem: string | null;
+  health: string | null;
+  mode: "append-only" | "maintenance" | null;
+  maintenanceUntil: string | null;
+  lastSnapshot: Record<string, string>;
+  freeBytes: number | null;
+  totalBytes: number | null;
+  appVersion: string;
+  os: string;
+  reportedAt: string;
 };

@@ -18,6 +18,12 @@ for script in \
   "$dr_root"/install-host \
   "$dr_root"/r2-sync \
   "$dr_root"/r2-retention \
+  "$dr_root"/offsite-sync \
+  "$dr_root"/drive-enrol \
+  "$dr_root"/drive-maintenance \
+  "$dr_root"/rescue/build-kit \
+  "$dr_root"/rescue/install-tools \
+  "$dr_root"/rescue/prepare-stick \
   "$dr_root"/recover \
   "$dr_root"/rehearse \
   "$dr_root"/report \

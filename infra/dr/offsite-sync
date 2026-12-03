@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Pushes signed snapshots to the recovery drive (plan 040 §5.4). Replaces
+# r2-sync once 040 §5.7 passes; until then both run.
+set -Eeuo pipefail
+umask 077
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+source "$script_dir/lib/common.sh"
+source "$script_dir/lib/telemetry.sh"
+profile=""; mode=--check-only; local_drive=()
+while (($#)); do
+  case "$1" in
+    --profile) profile="${2:-}"; shift 2 ;;
+    --execute|--check-only) mode="$1"; shift ;;
+    --local-drive) local_drive=(--local-drive "${2:-}"); shift 2 ;;
+    *) echo 'Usage: offsite-sync --profile pi|forge [--check-only|--execute] [--local-drive MOUNT]' >&2; exit 2 ;;
+  esac
+done
+[[ "$profile" == pi || "$profile" == forge ]] || dr_die 'profile must be pi or forge'
+host_name="$([[ "$profile" == pi ]] && printf pi-cloud || printf forge)"
+lock_dir="${DR_REMOTE_ROOT:-/var/lib/deniz-dr}/locks/${host_name}.lock"
+heartbeat() {
+  local suffix="$1" url="${DR_OFFSITE_HEARTBEAT_URL:-}"
+  [[ -n "$url" ]] || return 0
+  [[ "$url" == https://uptime.betterstack.com/* && "$url" != *[$'\r\n"\\']* ]] || return 1
+  printf 'url = "%s%s"\nfail\nsilent\nshow-error\nmax-time = 15\n' "${url%/}" "$suffix" | curl --config - >/dev/null || true
+}
+if [[ "$mode" == --execute ]]; then
+  if ! dr_try_lock "$lock_dir"; then
+    printf '%s\n' '{"phase":"skipped","reason":"host-lock-held"}' | dr_metrics
+    echo '{"writes":false,"skipped":"host-lock-held"}'
+    exit 0
+  fi
+  result=0
+  dr_phase offsite-drive-copy
+  python3 "$script_dir/lib/offsite_sync.py" --profile "$profile" "$mode" ${local_drive[@]+"${local_drive[@]}"} || result=$?
+  dr_unlock "$lock_dir"
+  case "$result" in
+    0) heartbeat "" ;;
+    3) printf '%s\n' '{"phase":"skipped","reason":"drive-offline"}' | dr_metrics; exit 0 ;;
+    *) heartbeat /fail; exit "$result" ;;
+  esac
+  exit 0
+fi
+python3 "$script_dir/lib/offsite_sync.py" --profile "$profile" "$mode" ${local_drive[@]+"${local_drive[@]}"} || { rc=$?; [[ $rc == 3 ]] && exit 0; exit $rc; }

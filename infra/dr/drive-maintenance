@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Opens or closes a maintenance window on the recovery drive. The grant is
+# signed with the owner's key, which Forge does not hold, so only the owner can
+# let a prune delete anything from the offsite repositories.
+set -Eeuo pipefail
+umask 077
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: drive-maintenance --url URL --key OWNER_KEY [--hours N]   open a window (default 2 h, max 12)
+       drive-maintenance --url URL --end                         close it early
+       drive-maintenance --url URL --status
+USAGE
+  exit 2
+}
+die() { echo "STOP: $*" >&2; exit 1; }
+
+url="" key="" hours=2 action=open
+while (($#)); do
+  case "$1" in
+    --url) url="${2:-}"; shift 2 ;;
+    --key) key="${2:-}"; shift 2 ;;
+    --hours) hours="${2:-}"; shift 2 ;;
+    --end) action=end; shift ;;
+    --status) action=status; shift ;;
+    *) usage ;;
+  esac
+done
+[[ "$url" == http://* || "$url" == https://* ]] || usage
+url="${url%/}"
+for cmd in jq curl; do command -v "$cmd" >/dev/null || die "$cmd is required"; done
+
+case "$action" in
+  status) curl -fsS --max-time 15 "$url/_drive/status" | jq . ; exit ;;
+  end) curl -fsS --max-time 15 -X DELETE "$url/_drive/maintenance" | jq . ; exit ;;
+esac
+
+[[ -f "$key" ]] || die "owner key not found: $key"
+if [[ ! "$hours" =~ ^[0-9]+$ ]] || ((hours < 1 || hours > 12)); then die "--hours must be 1 to 12"; fi
+for cmd in ssh-keygen openssl base64; do command -v "$cmd" >/dev/null || die "$cmd is required"; done
+
+drive_id="$(curl -fsS --max-time 15 "$url/_drive/status" | jq -er .driveId)" || die "drive did not answer at $url"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+jq -cn --arg id "$drive_id" --arg nonce "$(openssl rand -hex 16)" --argjson h "$hours" '
+  (now | floor) as $t
+  | {version: 1, driveId: $id, issuedAt: ($t | todate), expiresAt: ($t + $h * 3600 | todate), nonce: $nonce}
+' | tr -d '\n' > "$work/payload"
+ssh-keygen -q -Y sign -f "$key" -n deniz-recovery-drive-maintenance "$work/payload" >/dev/null
+jq -n --arg payload "$(base64 < "$work/payload" | tr -d '\n')" --rawfile signature "$work/payload.sig" \
+  '{payload: $payload, signature: $signature}' > "$work/grant"
+curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' --data-binary "@$work/grant" \
+  -w '\n%{http_code}\n' "$url/_drive/maintenance" > "$work/response"
+code="$(tail -n1 "$work/response")"
+sed '$d' "$work/response" | jq .
+[[ "$code" == 200 ]] || die "drive refused the grant (HTTP $code)"
