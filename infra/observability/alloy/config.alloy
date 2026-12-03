@@ -1,0 +1,95 @@
+// Container stdout, journald and Caddy's per-deployment access logs, to Loki.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  // Forge labels today; `platform.*` labels arrive with the resource model
+  // (plan 038 phase 1) and stay empty until then.
+  rule {
+    source_labels = ["__meta_docker_container_label_forge_deployment"]
+    target_label  = "deployment"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_forge_project"]
+    target_label  = "project"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_forge_kind"]
+    target_label  = "kind"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_platform_group"]
+    target_label  = "group"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_platform_site"]
+    target_label  = "site"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_platform_slot"]
+    target_label  = "slot"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "host" {
+  max_age       = "12h"
+  labels        = { job = "journald" }
+  relabel_rules = loki.relabel.journal.rules
+  forward_to    = [loki.write.local.receiver]
+}
+
+// /srv/forge/access/<deploymentId>.log, JSON, written by Caddy (agent caddy.ts).
+local.file_match "caddy_access" {
+  path_targets = [{ "__path__" = "/srv/forge/access/*.log", "job" = "caddy-access" }]
+}
+
+loki.process "caddy_access" {
+  forward_to = [loki.write.local.receiver]
+
+  stage.regex {
+    source     = "filename"
+    expression = "/(?P<deployment>[^/]+)\\.log$"
+  }
+  stage.labels {
+    values = { deployment = "" }
+  }
+}
+
+loki.source.file "caddy_access" {
+  targets    = local.file_match.caddy_access.targets
+  forward_to = [loki.process.caddy_access.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://127.0.0.1:3100/loki/api/v1/push"
+  }
+}
