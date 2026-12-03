@@ -28,3 +28,10 @@ It imports `@repo/schemas/platform` and never redefines a wire type; only the
 - **`group export`** (`src/terraform/`): `--format tf|json`, `--out <dir>`.
   `mapping.ts` is the property-to-attribute table the Terraform provider
   mirrors; attributes and backend details are in `TERRAFORM.md`.
+- **`dz tofu [--] <args>`** (alias `tf`, `src/commands/tofu.ts`): runs
+  tofu/terraform with a fresh token injected as a backend-config `Authorization`
+  header and `DENIZ_API_URL`/`DENIZ_TOKEN` in the environment; its arguments are
+  not parsed by dz (`rawArgs`). The tfstate routes accept only the bearer, and
+  `backend.tf` carries no credentials. Plain settings values are exported to a
+  gitignored `settings.auto.tfvars` (`--no-values` omits it); `--format json`
+  keeps them inline.

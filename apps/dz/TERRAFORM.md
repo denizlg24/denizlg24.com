@@ -1,7 +1,9 @@
 # Terraform / OpenTofu export
 
 `dz group export -g <group> --format tf --out infra/platform/<group>` writes
-`main.tf`, `imports.tf`, `backend.tf` and `versions.tf`. The mapping lives in
+`main.tf`, `imports.tf`, `backend.tf`, `versions.tf`, `variables.tf`,
+`settings.auto.tfvars` and `.gitignore`. Run Terraform through `dz tofu` (below).
+Re-running the export overwrites every generated file. The mapping lives in
 `src/terraform/mapping.ts` (`TERRAFORM_TYPES`, `terraformAttributes`); the
 provider mirrors it.
 
@@ -35,6 +37,8 @@ provider mirrors it.
 | `deniz_key_vault` | `Deniz.KeyVault/vaults` | `soft_delete_retention_days`, `purge_protection` | |
 | `deniz_key_vault_secret` | `Deniz.KeyVault/vaults/secrets` | `vault`, `content_type`, `enabled`, `not_before`, `expires_at`, `value_wo` (write-only, never exported) | `current_version` |
 | `deniz_lock` | group lock | `scope` (`deniz_resource_group.<g>.id`), `level` (`CanNotDelete`\|`ReadOnly`), `notes` | |
+
+`deniz_site_settings.values` is `Sensitive`: plans show `(sensitive value)`.
 
 Settings `values` entries are the reference string forms: plain text,
 `@vault(<vault>/<secret>)`, `@resource(<name>).<property>`, or a
@@ -84,6 +88,34 @@ provider_installation {
 | unlock | POST (also PUT, or custom `UNLOCK` on `/tfstate/<ws>`) | `/tfstate/<ws>/unlock` |
 
 `lock_method`/`unlock_method` are `POST` because proxies in front of the API
-may drop custom verbs. Credentials: the backend only sends HTTP Basic, so set
-`TF_HTTP_USERNAME=dz` and `TF_HTTP_PASSWORD=<access token>`; the API
-treats the Basic password as the bearer token on this path only.
+may drop custom verbs.
+
+`backend.tf` holds no credentials, and the API accepts only the normal bearer
+token on these routes (no Basic auth). `dz tofu [--] <tofu args>` (alias
+`dz tf`) supplies it: it gets a fresh access token (session, or
+`DZ_CLIENT_ID`/`DZ_CLIENT_SECRET`), writes a 0600 temp backend-config file with
+`headers = { Authorization = "Bearer <token>" }`, runs
+`tofu init -input=false -reconfigure -backend-config=<file>` quietly (output only
+on failure), then `tofu <args>` in the current directory with stdio inherited,
+exits with tofu's exit code and deletes the file. For `dz tofu init ...` the
+backend-config (and `-reconfigure`) are added to that init instead. tofu also
+gets `DENIZ_API_URL` and `DENIZ_TOKEN`, so the provider needs no setup. The
+binary is `$DZ_TOFU`, else `tofu`, else `terraform` on PATH. The token is cached
+in `.terraform/terraform.tfstate` (gitignored), hence `-reconfigure` each run.
+
+Without dz: `tofu init -reconfigure -backend-config=backend.hcl` with
+`headers = { Authorization = "Bearer <token>" }`, and the provider's
+`DENIZ_CLIENT_ID`/`DENIZ_CLIENT_SECRET` (+ `DENIZ_AUDIENCE` for a local API).
+
+## Sensitive settings values
+
+Reference entries (`@vault(..)`, `@resource(..).prop`, `${..}` templates) stay
+inline in `main.tf`. Plain values go to `settings.auto.tfvars`, one map variable
+`<label>_values` per settings resource, declared `sensitive = true` in
+`variables.tf`; `main.tf` uses `values = var.<label>_values`, or
+`merge(var.<label>_values, { <references> })` when there are references too. A
+settings resource with only references has no variable. `.gitignore` lists
+`*.auto.tfvars`, `.terraform/`, `*.tfstate*`. Without `--out` everything is
+printed with `# ---- <file> ----` headers; `--no-values` omits
+`settings.auto.tfvars` (a plan then needs the file from a later export).
+`--format json` still contains plain values: treat that manifest as sensitive.

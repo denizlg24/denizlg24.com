@@ -156,6 +156,7 @@ function convert(value: unknown): TerraformValue | null {
 }
 
 const SETTINGS_TYPE: ResourceType = "Deniz.Web/sites/settings";
+export const SETTINGS_TF_TYPE = "deniz_site_settings";
 
 /**
  * Configurable attributes of one resource, in schema key order: snake_case
@@ -194,6 +195,24 @@ function settingsMap(raw: unknown): Record<string, TerraformValue> {
     }
   }
   return out;
+}
+
+/** Settings entries split by whether the value is plain text or a reference. */
+export function splitSettings(properties: Record<string, unknown>): {
+  plain: Record<string, string>;
+  references: Record<string, string>;
+} {
+  const plain: Record<string, string> = {};
+  const references: Record<string, string> = {};
+  const raw = properties.values;
+  if (typeof raw !== "object" || raw === null) return { plain, references };
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "object" && value !== null && isSettingValue(value)) {
+      if (value.kind === "plain") plain[key] = value.value;
+      else references[key] = formatSettingValue(value);
+    }
+  }
+  return { plain, references };
 }
 
 /** Property keys (camelCase) the manifest must not carry for a type. */

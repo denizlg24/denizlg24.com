@@ -12,6 +12,7 @@ import { opCommands } from "./commands/op";
 import { pgCommands } from "./commands/pg";
 import { resourceCommands } from "./commands/resource";
 import { siteCommands } from "./commands/site";
+import { tofuCommands } from "./commands/tofu";
 import { vaultCommands } from "./commands/vault";
 import { loadSettings } from "./config";
 import {
@@ -35,6 +36,7 @@ export const COMMANDS: Command[] = [
   ...pgCommands,
   ...opCommands,
   ...applyCommands,
+  ...tofuCommands,
 ];
 
 function leadingWords(argv: string[]): string[] {
@@ -103,6 +105,16 @@ export async function run(argv: string[]): Promise<number> {
       }
       console.log(listingHelp(words, siblings));
       return wantsHelp(argv) ? EXIT_OK : EXIT_USAGE;
+    }
+
+    if (command.rawArgs) {
+      const ctx = new Ctx(
+        await loadSettings(),
+        argv.slice(command.path.length),
+        {},
+        parseOutputFormat(undefined),
+      );
+      return (await command.run(ctx)) ?? EXIT_OK;
     }
 
     const { positionals, values } = parseCommandArgs(
