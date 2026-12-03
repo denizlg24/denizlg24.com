@@ -210,8 +210,12 @@ func (c *Client) doURL(ctx context.Context, method, target string, headers map[s
 }
 
 func retryDelay(h http.Header, attempt int) time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && seconds >= 0 {
+	header := strings.TrimSpace(h.Get("Retry-After"))
+	if seconds, err := strconv.Atoi(header); err == nil && seconds >= 0 {
 		return min(time.Duration(seconds)*time.Second, maxRetryDelay)
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return min(max(time.Until(at), 0), maxRetryDelay)
 	}
 	return min(time.Duration(1<<(attempt-1))*time.Second, maxRetryDelay)
 }
