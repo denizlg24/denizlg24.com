@@ -39,6 +39,7 @@ const (
 const (
 	scanInterval      = 3 * time.Second
 	heartbeatInterval = 5 * time.Minute
+	heartbeatCheck    = 15 * time.Second
 	awakeAfterRequest = 2 * time.Minute
 	lowSpaceFraction  = 0.05
 )
@@ -399,8 +400,10 @@ func (a *App) Diagnostics() Diagnostics {
 
 func (a *App) heartbeatLoop(ctx context.Context) {
 	client := &http.Client{Timeout: 15 * time.Second}
-	ticker := time.NewTicker(heartbeatInterval)
+	ticker := time.NewTicker(heartbeatCheck)
 	defer ticker.Stop()
+	var reported *session
+	var lastSent time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -410,9 +413,12 @@ func (a *App) heartbeatLoop(ctx context.Context) {
 		a.mu.Lock()
 		s := a.current
 		a.mu.Unlock()
-		if s == nil {
+		// A newly attached drive reports within one check, so the status
+		// page does not read it as offline for a full interval.
+		if s == nil || (s == reported && time.Since(lastSent) < heartbeatInterval) {
 			continue
 		}
+		reported, lastSent = s, time.Now()
 		snap := a.Snapshot()
 		hb := s.config.Heartbeat
 		if hb.BetterStackURL != "" && snap.Phase == PhaseConnected {
