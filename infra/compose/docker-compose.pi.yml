@@ -322,6 +322,8 @@ services:
       ADMINER_URL: ${ADMINER_URL:-http://adminer:8080}
       # OAuth client ids allowed to mint sprint run tokens (comma-separated).
       AGENT_RUNNER_CLIENT_IDS: ${AGENT_RUNNER_CLIENT_IDS:-}
+      ALERTMANAGER_WEBHOOK_TOKEN: ${ALERTMANAGER_WEBHOOK_TOKEN:-}
+      API_METRICS_TOKEN: ${API_METRICS_TOKEN:-}
       BACKUP_DIR: /backups
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       ACTIVITY_LOG_RETENTION_DAYS: ${ACTIVITY_LOG_RETENTION_DAYS:-30}
