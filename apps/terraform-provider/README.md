@@ -1,0 +1,83 @@
+# terraform-provider-deniz
+
+Terraform / OpenTofu provider for the `/platform/v1` API (plan 038). Provider type `deniz`, source `registry.denizlg24.com/denizlg24/deniz`.
+
+## Install
+
+Filesystem mirror, no registry. `make install` builds and copies the binary to
+`~/.terraform.d/plugins/registry.denizlg24.com/denizlg24/deniz/<VERSION>/<os_arch>/`.
+
+`~/.terraformrc`:
+
+```hcl
+provider_installation {
+  filesystem_mirror {
+    path    = "/Users/<you>/.terraform.d/plugins"
+    include = ["registry.denizlg24.com/*/*"]
+  }
+  direct {
+    exclude = ["registry.denizlg24.com/*/*"]
+  }
+}
+```
+
+```bash
+make install VERSION=0.1.0
+tofu init
+```
+
+Releases: `goreleaser release` builds zips and a GPG-signed `SHA256SUMS` (`GPG_FINGERPRINT`).
+
+## Provider
+
+| Argument | Env | Default |
+|---|---|---|
+| `api_url` | `DENIZ_API_URL` | `https://api.denizlg24.com` |
+| `client_id` | `DENIZ_CLIENT_ID` | |
+| `client_secret` | `DENIZ_CLIENT_SECRET` | |
+| `token` | `DENIZ_TOKEN` | |
+
+A `token` wins. Otherwise the client signs in with `client_credentials` against
+`<api_url>/api/auth/oauth2/token` (resource `https://api.denizlg24.com`, scope `superuser`)
+and refreshes before expiry. Every request carries `x-platform-caller: terraform`.
+
+## Resources
+
+`deniz_resource_group`, `deniz_site`, `deniz_site_settings`, `deniz_site_domain`,
+`deniz_postgres_database`, `deniz_mongo_database`, `deniz_redis_cache`, `deniz_bucket`,
+`deniz_meili_index`, `deniz_key_vault`, `deniz_key_vault_secret`, `deniz_lock`.
+
+Data sources: `deniz_resource_group`, `deniz_site`, `deniz_key_vault_secret` (metadata only), `deniz_resource` (by id).
+
+Attributes are the snake_case of the API's JSON properties, flattened onto the resource; `repository` is a nested object, `tags` a `map(string)`.
+Computed on every resource: `id`, `etag`, `provisioning_state`, `physical_name`.
+
+Every resource imports by resource id, e.g.
+`tofu import deniz_site.web /resourceGroups/stream/providers/Deniz.Web/sites/stream-web`.
+A lock imports as `<scope id>/locks/<level>`.
+
+- Settings values are strings: plain text, `@vault(vault/secret)`, `@resource(name).property` or text containing `${@resource(name).property}`.
+- `deniz_key_vault_secret.value_wo` is write-only and never stored in state. A new version is written on create and whenever `value_wo_version` changes. After an import, set `lifecycle { ignore_changes = [value_wo, value_wo_version] }` to adopt the secret without writing a version.
+- Deletes send `?confirm=<name>` and `If-Match`. A delete of `deniz_key_vault` is refused by the API until it registers a Key Vault provider.
+- A nullable property left out of the configuration keeps its current value; it cannot be reset to null.
+
+## Not built
+
+`deniz_site_slot`, `deniz_managed_identity`, `deniz_service_principal`, `deniz_role_assignment`: the API has no write path for slots, and managed identities, service principals and role assignments are not served by `/platform/v1` yet. Deployments, DNS records, Meilisearch sources and vault keys are read-only or absent.
+
+## Client
+
+`internal/client` is a hand-written typed client, not oapi-codegen output. Write requests in the OpenAPI document carry
+`properties` as an open record, so a generated client would still hand the provider untyped maps for the part that matters, and
+every Terraform attribute needs a hand-written mapping anyway; those live in the attribute tables (`internal/provider/specs.go`).
+It follows `Operation-Location` for 202 responses, sends `If-Match` / `If-None-Match: *`, and retries only on 429 and 503 (honouring `Retry-After`).
+
+## Development
+
+```bash
+make vet
+make test
+make install
+```
+
+`examples/basic` is a complete configuration.
