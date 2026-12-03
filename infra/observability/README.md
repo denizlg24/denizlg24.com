@@ -80,14 +80,22 @@ alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 | `Watchdog` | none | Heartbeat to Better Stack |
 
 Series that do not exist yet, so their rules cannot fire until supplied: the
-API's `/metrics` (`process_open_fds`, `process_max_fds`, job `api`), the agent's
+agent's
 `/metrics` (job `deploy-agent`), Caddy's `metrics` option, and the DR tooling's
 `deniz_dr_offsite_last_push_timestamp_seconds`, `deniz_dr_offsite_free_ratio`,
 `deniz_dr_capture_last_success_timestamp_seconds{profile}`,
-`deniz_dr_wal_lag_seconds` (textfile collector). The Alertmanager API webhook
-(`api-webhook-url`) is an endpoint the API does not have yet. smartctl and
+`deniz_dr_wal_lag_seconds` (textfile collector). smartctl and
 database exporter metric names are from memory: check them against live
 `/metrics` at rollout.
+
+## API endpoints
+
+| Endpoint | Secret (API env / file) | Notes |
+|---|---|---|
+| `GET /metrics` on the API port (3001) | `API_METRICS_TOKEN` / `prometheus/api-metrics-token` | Bearer. Refused (401) when the request carries `cf-connecting-ip` or `cf-ray`, i.e. came through the Cloudflare tunnel, and 503 when the token is unset. Series: `process_*` (cpu, resident memory, heap, start time, `process_open_fds`, `process_max_fds` on Linux), `http_requests_total` and `http_request_duration_seconds` by `method`, `route` (pattern), `status_class` |
+| `POST /api/ops/alertmanager/webhook` | `ALERTMANAGER_WEBHOOK_TOKEN` / `alertmanager/api-webhook-token` | Bearer, v4 payload, 512 KiB cap. `api-webhook-url` is `http://<api>:3001/api/ops/alertmanager/webhook`. Every alert goes to the notification history; only `severity="page"` (firing and resolved) pushes to the iPhone. Email stays with Alertmanager. Deduplicated per (fingerprint, status, startsAt) for 6 h |
+
+Both variables are in `docker-compose.pi.yml` and `.env.example`.
 
 ## Rollout (phase 7; starts after the 0b flatten)
 
@@ -102,7 +110,7 @@ database exporter metric names are from memory: check them against live
    `docker compose -f docker-compose.observability.yml --env-file .env.observability up -d`.
 4. Point the `deploy-agent` target at `AGENT_BIND_ADDRESS`; add the Caddy
    `metrics` option; add Grafana to Caddy (`grafana.denizlg24.com` to 127.0.0.1:3300).
-5. Ship the API and agent `/metrics`, the API Alertmanager webhook, and the DR
+5. Ship the API (`/metrics` and webhook, tokens above), the agent `/metrics`, and the DR
    textfile exporter. Create the Better Stack heartbeat (OpenTofu).
 6. Run in parallel with the old engine. Forge's Observability pages stay on the
    old store until the parallel run passes.

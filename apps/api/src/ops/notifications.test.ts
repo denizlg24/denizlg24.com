@@ -178,6 +178,107 @@ describe("NotificationDispatcher", () => {
   });
 });
 
+function channelNotifier(
+  channel: "email" | "webhook" | "mobile",
+): Notifier & { calls: NotificationPayload[] } {
+  const calls: NotificationPayload[] = [];
+  return {
+    calls,
+    channel,
+    enabled: true,
+    async send(input) {
+      calls.push(input);
+      return true;
+    },
+  };
+}
+
+describe("NotificationDispatcher channel restriction", () => {
+  it("delivers only to the channels named", async () => {
+    const email = channelNotifier("email");
+    const webhook = channelNotifier("webhook");
+    const mobile = channelNotifier("mobile");
+    const dispatcher = new NotificationDispatcher({
+      claims: openClaims(),
+      notifiers: [email, webhook, mobile],
+    });
+
+    const result = await dispatcher.dispatch(payload(), {
+      channels: ["mobile"],
+    });
+
+    expect(mobile.calls).toHaveLength(1);
+    expect(email.calls).toHaveLength(0);
+    expect(webhook.calls).toHaveLength(0);
+    expect(
+      result.deliveries
+        .filter((delivery) => delivery.sent)
+        .map((d) => d.channel),
+    ).toEqual(["mobile"]);
+  });
+
+  it("delivers to two named channels and skips the third", async () => {
+    const email = channelNotifier("email");
+    const webhook = channelNotifier("webhook");
+    const mobile = channelNotifier("mobile");
+    const dispatcher = new NotificationDispatcher({
+      claims: openClaims(),
+      notifiers: [email, webhook, mobile],
+    });
+
+    await dispatcher.dispatch(payload(), { channels: ["email", "mobile"] });
+
+    expect(email.calls).toHaveLength(1);
+    expect(mobile.calls).toHaveLength(1);
+    expect(webhook.calls).toHaveLength(0);
+  });
+
+  it("still records the event when no channel is named, sending nothing", async () => {
+    const email = channelNotifier("email");
+    const mobile = channelNotifier("mobile");
+    const claims = openClaims();
+    const dispatcher = new NotificationDispatcher({
+      claims,
+      notifiers: [email, mobile],
+    });
+
+    const result = await dispatcher.dispatch(payload(), { channels: [] });
+
+    expect(claims.claims).toHaveLength(1);
+    expect(email.calls).toHaveLength(0);
+    expect(mobile.calls).toHaveLength(0);
+    expect(result.deliveries.some((delivery) => delivery.sent)).toBe(false);
+  });
+
+  it("does not start the cooldown when the restriction leaves nothing to send", async () => {
+    const claims = openClaims();
+    const dispatcher = new NotificationDispatcher({
+      claims,
+      notifiers: [channelNotifier("email")],
+    });
+
+    await dispatcher.dispatch(payload(), { channels: [] });
+
+    expect(claims.sent).toHaveLength(0);
+  });
+
+  it("uses every enabled channel when channels is omitted", async () => {
+    const email = channelNotifier("email");
+    const webhook = channelNotifier("webhook");
+    const mobile = channelNotifier("mobile");
+    const dispatcher = new NotificationDispatcher({
+      claims: openClaims(),
+      notifiers: [email, webhook, mobile],
+    });
+
+    await dispatcher.dispatch(payload(), { cooldownMinutes: 5 });
+
+    expect(email.calls).toHaveLength(1);
+    expect(webhook.calls).toHaveLength(1);
+    expect(mobile.calls).toHaveLength(1);
+  });
+});
+
 describe("WebhookNotifier", () => {
   it("is disabled without a URL and sends nothing", async () => {
     const notifier = new WebhookNotifier(undefined);
