@@ -29,7 +29,7 @@ pi_roots=(
   /mnt/ssd/deniz-cloud /mnt/hdd/deniz-cloud /opt/deniz-cloud
   /srv/deniz-dr/pi /srv/deniz-cloud /mnt/hdd-disks
   /etc/deniz-cloud /var/lib/deniz-cloud /usr/local/lib/deniz-cloud
-  /etc/samba/deniz-cloud-personal /opt/markets-relay /opt/nutrition-api
+  /opt/markets-relay /opt/nutrition-api
   /etc/picron /var/lib/picron
 )
 for root in "${pi_roots[@]}"; do
@@ -42,7 +42,6 @@ done
 
 pi_files=(
   /usr/local/bin/cloud-terminal /usr/local/bin/cloud-storage-metadata /usr/local/bin/picron
-  /etc/samba/deniz-cloud-storage.conf
   /etc/deniz-dr/pi.env /etc/deniz-dr/pi-restic-password /etc/deniz-dr/pi-signing-key
   /etc/deniz-dr/external.env /etc/deniz-dr/r2-pi.env
   /var/lib/deniz-dr/repositories/pi-cloud /var/lib/deniz-dr/ready/pi-cloud /var/lib/deniz-dr/locks/pi-cloud.lock
@@ -107,14 +106,14 @@ fi
 # Published by docker-compose.pi.yml and docker-compose.markets.yml at their
 # default bindings, plus the cloud terminal and the storage SMB listener.
 listening="$(ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}' | sort -u)"
-for port in 3001 3003 3004 5433 6380 7700 27018 445; do
+for port in 3001 3003 3004 5433 6380 7700 27018; do
   grep -qx "$port" <<< "$listening" && block "TCP port ${port} is already listening"
 done
 
 # docker, tailscale and cloudflared are Forge's own runtime: the restore must
 # neither reinstall nor downgrade them, so an older or missing one is a blocker.
 runtime_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin tailscale cloudflared)
-additive_packages=(restic cifs-utils fuse3 nftables samba samba-common-bin samba-vfs-modules smbclient)
+additive_packages=(restic fuse3)
 for package in "${runtime_packages[@]}" "${additive_packages[@]}"; do
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' <<< "$packages")"
   installed="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
