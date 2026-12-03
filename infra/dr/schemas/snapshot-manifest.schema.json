@@ -233,7 +233,7 @@
           "restoreFootprint": {
             "type": "array",
             "minItems": 6,
-            "maxItems": 7,
+            "maxItems": 6,
             "prefixItems": [
               {
                 "type": "object",
@@ -275,13 +275,6 @@
                 "properties": {
                   "component": { "const": "redis" },
                   "method": { "const": "max-memory-rdb" }
-                }
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "component": { "const": "samba" },
-                  "method": { "const": "restored-files" }
                 }
               }
             ]
