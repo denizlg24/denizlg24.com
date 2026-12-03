@@ -9,6 +9,7 @@ import {
   listGroups,
   listReferences,
   listResources,
+  type RootKeyRing,
 } from "@repo/cloud-core/platform";
 import {
   buildPlatformOpenApiDocument,
@@ -24,8 +25,12 @@ import {
 import { Hono } from "hono";
 import type { z } from "zod";
 
+import { vaultRoutes } from "./vault-routes";
+
 export interface ResourceManagerRouteOptions {
   db: Database;
+  /** Null when no KMS root key could be loaded; vault routes then answer 503. */
+  kms: RootKeyRing | null;
 }
 
 function parsedIdOrThrow(path: string): ParsedResourceId {
@@ -53,12 +58,15 @@ function resourcePathParams<T extends z.ZodType>(
 }
 
 /**
- * Read-only Resource Manager over the registry (plan 038 phase 1). Mounted
- * behind the superuser guard; nothing here writes.
+ * Resource Manager over the registry: read-only registry routes (phase 1) and
+ * the Key Vault routes (phase 2). Mounted behind the superuser guard.
  */
 export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   const { db } = options;
   const app = new Hono<{ Variables: AuthVariables }>();
+
+  // Before the generic resource routes so vault verbs never fall through to them.
+  app.route("/", vaultRoutes({ db, kms: options.kms }));
 
   let document: ReturnType<typeof buildPlatformOpenApiDocument> | undefined;
   app.get("/openapi.json", (context) => {

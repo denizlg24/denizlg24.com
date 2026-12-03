@@ -42,7 +42,7 @@ hosts:
         backup: posix-namespace-object-tree
         verifier: posix-namespace-restore-verify.sh
       - id: cloud-config
-        paths: [/opt/deniz-cloud/infra, /opt/deniz-cloud/infra/compose/.env.pi, /etc/deniz-cloud, /etc/systemd/system/cloud-terminal.service, /etc/systemd/system/deniz-cloud-storage.target, /etc/systemd/system/deniz-cloud-storage-namespace.service, /etc/systemd/system/deniz-cloud-storage-metadata.service, /etc/systemd/system/deniz-cloud-storage-firewall.service, /etc/systemd/system/deniz-cloud-storage-smb.service, /etc/systemd/system/deniz-cloud-storage-api-broker.service, /etc/systemd/system/deniz-cloud-storage-watchdog.service, /etc/samba/deniz-cloud-storage.conf, /var/lib/deniz-cloud, /usr/local/lib/deniz-cloud]
+        paths: [/opt/deniz-cloud/infra, /opt/deniz-cloud/infra/compose/.env.pi, /etc/deniz-cloud, /etc/deniz-kms, /etc/systemd/system/cloud-terminal.service, /etc/systemd/system/deniz-cloud-storage.target, /etc/systemd/system/deniz-cloud-storage-namespace.service, /etc/systemd/system/deniz-cloud-storage-metadata.service, /etc/systemd/system/deniz-cloud-storage-firewall.service, /etc/systemd/system/deniz-cloud-storage-smb.service, /etc/systemd/system/deniz-cloud-storage-api-broker.service, /etc/systemd/system/deniz-cloud-storage-watchdog.service, /etc/samba/deniz-cloud-storage.conf, /var/lib/deniz-cloud, /usr/local/lib/deniz-cloud]
         owner: root
         restoreOrder: 5
         backup: allowlist-tar

@@ -45,6 +45,11 @@ import {
   type GithubAppConfig,
   githubAppConfigFromEnv,
 } from "@repo/cloud-core/deploy";
+import {
+  DEFAULT_KMS_DIRECTORY,
+  loadRootKeyRing,
+  type RootKeyRing,
+} from "@repo/cloud-core/platform";
 import type { DiskKind } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
 import { MongoClient } from "mongodb";
@@ -104,6 +109,25 @@ import { TerminalWebSocketProxy } from "./terminal/proxy";
  */
 const SYNTHETIC_FOLDER_NAME = ".dr-synthetic";
 
+/**
+ * The Key Vault root key is optional at boot: an API without one serves
+ * everything else, and vault routes and platform-mode deploys answer 503. A
+ * key that is present but unusable is logged rather than ignored silently.
+ */
+function loadKms(): RootKeyRing | null {
+  try {
+    return loadRootKeyRing(
+      process.env.PLATFORM_KMS_DIR ?? DEFAULT_KMS_DIRECTORY,
+    );
+  } catch (error) {
+    console.warn(
+      "KMS root key not loaded:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return null;
+  }
+}
+
 function authSecret(): string {
   const secret = requiredEnv("BETTER_AUTH_SECRET");
   if (secret.length < 32) {
@@ -146,6 +170,7 @@ export async function createRuntimeApp() {
 
   try {
     const databaseUrl = requiredEnv("DATABASE_URL");
+    const kms = loadKms();
     const db = createDb(databaseUrl, {
       max: Number(process.env.DB_POOL_MAX ?? 5),
     });
@@ -850,6 +875,7 @@ export async function createRuntimeApp() {
             agentToken: deployAgentToken,
             notifications,
             envEncryptionKey: requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY"),
+            kms,
             databaseEncryptionSecret,
             databaseHosts,
             meilisearchUrl:
@@ -977,7 +1003,7 @@ export async function createRuntimeApp() {
             previewShareSecret: sharedAuthSecret,
           })
         : undefined,
-      resourceManager: resourceManagerRoutes({ db }),
+      resourceManager: resourceManagerRoutes({ db, kms }),
       previewAccess: forgeMonitor
         ? {
             loginUrl: new URL("/login", oauthConfig.authAppUrl).toString(),

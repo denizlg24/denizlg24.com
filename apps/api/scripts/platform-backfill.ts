@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { createDb, requiredEnv } from "@repo/cloud-core";
+import { createDb, deployEnvVars, requiredEnv } from "@repo/cloud-core";
+import { decryptDeployEnvValue } from "@repo/cloud-core/deploy";
 import {
   applyChangeSet,
+  buildClassification,
   type ChangeSet,
   countChanges,
   diffRegistry,
@@ -12,12 +14,16 @@ import {
   planRollback,
   readExistingRegistry,
   readLegacySnapshot,
+  renderClassificationYaml,
   rollbackBackfill,
 } from "@repo/cloud-core/platform";
 import {
+  type ClassificationManifest,
+  classificationManifestSchema,
   type GroupsManifest,
   groupsManifestSchema,
 } from "@repo/schemas/platform";
+import { eq } from "drizzle-orm";
 
 import { runScript, ScriptError } from "./lib/runner";
 
@@ -27,6 +33,12 @@ import { runScript, ScriptError } from "./lib/runner";
  *   platform-backfill --manifest infra/platform/groups.yaml            dry run
  *   platform-backfill --manifest infra/platform/groups.yaml --execute  write
  *   platform-backfill --rollback [--execute]  delete rows created_by 'backfill'
+ *   platform-backfill --classify [--manifest <groups.yaml>] [--out <file>]
+ *       P3: classify every literal env var as secret or plain. Dry run prints
+ *       counts; --execute writes infra/platform/settings-classification.yaml
+ *       (names and classes only). Existing entries are kept as the owner
+ *       edited them. Needs DEPLOY_ENV_ENCRYPTION_KEY to read value shapes;
+ *       values never leave the process.
  *
  * Idempotent: a second run over unchanged inputs plans zero writes. It reads
  * descriptive columns only and writes the `rm_*` tables only — no secret is
@@ -58,6 +70,24 @@ async function loadManifest(path: string): Promise<GroupsManifest> {
   return result.data;
 }
 
+const DEFAULT_MANIFEST = "infra/platform/groups.yaml";
+const DEFAULT_CLASSIFICATION = "infra/platform/settings-classification.yaml";
+
+async function loadClassification(
+  path: string,
+): Promise<ClassificationManifest | null> {
+  if (!existsSync(path)) return null;
+  const result = classificationManifestSchema.safeParse(
+    Bun.YAML.parse(await readFile(path, "utf8")),
+  );
+  if (!result.success) {
+    throw new ScriptError(
+      `Invalid classification ${path}: ${result.error.message}`,
+    );
+  }
+  return result.data;
+}
+
 function summarize(changes: ChangeSet) {
   return {
     createGroups: changes.createGroups.length,
@@ -82,6 +112,47 @@ await runScript("platform-backfill", async (flags, log) => {
         ...counts,
       });
       return { rollback: true, ...counts };
+    }
+
+    if (process.argv.includes("--classify")) {
+      const manifest = await loadManifest(
+        argValue("--manifest") ?? DEFAULT_MANIFEST,
+      );
+      const { desired } = planDesiredRegistry(
+        await readLegacySnapshot(db),
+        manifest,
+      );
+      const sites = desired.resources
+        .filter((resource) => resource.type === "Deniz.Web/sites")
+        .map((resource) => ({
+          targetId: resource.backingId,
+          group: resource.group,
+          site: resource.name,
+        }));
+      const encryptionKey = requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY");
+      const rows = await db
+        .select()
+        .from(deployEnvVars)
+        .where(eq(deployEnvVars.source, "literal"));
+      const literals = rows.map((row) => ({
+        targetId: row.targetId,
+        key: row.key,
+        value: decryptDeployEnvValue(row, encryptionKey),
+      }));
+      const out = resolve(
+        REPO_ROOT,
+        argValue("--out") ?? DEFAULT_CLASSIFICATION,
+      );
+      const result = buildClassification(
+        sites,
+        literals,
+        await loadClassification(out),
+      );
+      await log.event("classified", { ...result.report });
+      if (!flags.dryRun) {
+        await writeFile(out, renderClassificationYaml(result.manifest), "utf8");
+      }
+      return { classify: true, out, ...result.report };
     }
 
     const manifestPath = argValue("--manifest");

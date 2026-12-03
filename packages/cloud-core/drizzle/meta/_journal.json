@@ -407,6 +407,13 @@
       "when": 1796304617344,
       "tag": "0057_platform_resource_manager",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796305846473,
+      "tag": "0059_platform_key_vault",
+      "breakpoints": true
     }
   ]
 }

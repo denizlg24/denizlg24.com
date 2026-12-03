@@ -95,6 +95,7 @@ import {
   planPullRequestAttach,
   planPushDeployment,
   type RepositoryChangeMatcher,
+  type ResolveDeploymentEnvOptions,
   recordDeploymentStatus,
   recordGithubInstallation,
   refreshDeployDomain,
@@ -113,6 +114,13 @@ import {
   toAgentRequest,
   verifyGithubSignature,
 } from "@repo/cloud-core/deploy";
+import {
+  KmsError,
+  type RootKeyRing,
+  readSecretValue,
+  readSiteSettings,
+  resolvePlatformDeploymentEnv,
+} from "@repo/cloud-core/platform";
 import {
   type AgentApplyEnvResult,
   type AgentRecoveryResult,
@@ -196,6 +204,8 @@ export interface DeployRouteOptions {
   envoyEnv: EnvoyEnvSource | null;
   agentToken: string;
   envEncryptionKey: string;
+  /** Root key for `settingsSource: "platform"` targets; null when not loaded. */
+  kms: RootKeyRing | null;
   databaseEncryptionSecret: string;
   databaseHosts: ProjectDatabaseHosts;
   /** External, for the same reason the database bindings use external hosts. */
@@ -673,6 +683,25 @@ export function deployRoutes(options: DeployRouteOptions) {
     return new Map(found.map((row) => [row.id, row]));
   }
 
+  async function resolvePlatformEnv(
+    input: ResolveDeploymentEnvOptions,
+    targetId: string,
+  ) {
+    const { kms } = options;
+    if (!kms) {
+      throw new KmsError(
+        "The KMS root key is not loaded; this target reads its settings from the platform",
+        "KMS_UNAVAILABLE",
+      );
+    }
+    return resolvePlatformDeploymentEnv({
+      ...input,
+      settings: await readSiteSettings(db, targetId),
+      readSecret: (vault, secret) =>
+        readSecretValue({ db, kms }, vault, secret),
+    });
+  }
+
   /**
    * The one environment resolution path used by builds, signed DR inventory,
    * and recovery preflight. A semantic checksum made anywhere else could drift
@@ -700,7 +729,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           environmentId: row.environmentId,
         })
       : null;
-    const resolved = await resolveDeploymentEnv({
+    const resolutionInput: ResolveDeploymentEnvOptions = {
       envoy,
       rows,
       deployment: {
@@ -731,7 +760,11 @@ export function deployRoutes(options: DeployRouteOptions) {
       }),
       decrypt: (candidate) =>
         decryptDeployEnvValue(candidate, options.envEncryptionKey),
-    });
+    };
+    const resolved =
+      target.settingsSource === "platform"
+        ? await resolvePlatformEnv(resolutionInput, target.id)
+        : await resolveDeploymentEnv(resolutionInput);
     return {
       ...resolved,
       environmentHmacSha256: deploymentEnvironmentHmacSha256(

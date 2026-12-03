@@ -22,6 +22,7 @@ import {
 } from "./common";
 import { settingValueSchema } from "./references";
 import { resourceIdSchema } from "./resource-id";
+import { KEY_ALGORITHMS } from "./vault";
 
 /**
  * Properties describe a resource, never authenticate to it: no schema below
@@ -130,7 +131,7 @@ export const secretProperties = z.object({
 });
 
 export const keyProperties = z.object({
-  algorithm: z.enum(["Ed25519", "ES256", "AES-256"]),
+  algorithm: z.enum(KEY_ALGORITHMS),
   enabled: z.boolean(),
 });
 

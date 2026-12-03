@@ -2,6 +2,7 @@
 /opt/deniz-cloud/infra|required|cloud-infra
 /opt/deniz-cloud/infra/compose/.env.pi|required|cloud-env
 /etc/deniz-cloud|required|cloud-host-config
+/etc/deniz-kms|optional|kms-root-keys
 /etc/systemd/system/cloud-terminal.service|required|terminal-unit
 /etc/systemd/system/deniz-cloud-storage.target|required|storage-units
 /etc/systemd/system/deniz-cloud-storage-namespace.service|required|storage-units
