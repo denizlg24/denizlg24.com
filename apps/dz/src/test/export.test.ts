@@ -520,18 +520,23 @@ describe("main.tf blocks", () => {
     });
   });
 
-  test("block labels are the names with non-alphanumerics replaced by underscores", async () => {
+  test("a top-level resource's label is its name with non-alphanumerics replaced by underscores", async () => {
     const main = await exportedHcl("main.tf");
     const label = (type: string) => only(resourceBlocks(main, type)).labels[1];
     expect(label("deniz_site")).toBe("web_app");
-    expect(label("deniz_site_settings")).toBe("production");
     expect(label("deniz_postgres_database")).toBe("app_db");
     expect(label("deniz_mongo_database")).toBe("docs_db");
     expect(label("deniz_redis_cache")).toBe("cache");
     expect(label("deniz_bucket")).toBe("assets");
     expect(label("deniz_meili_index")).toBe("search");
     expect(label("deniz_key_vault")).toBe("shop_kv");
-    expect(label("deniz_key_vault_secret")).toBe("api_key");
+  });
+
+  test("a child resource's label is <parent name>_<own name>, both underscored", async () => {
+    const main = await exportedHcl("main.tf");
+    const label = (type: string) => only(resourceBlocks(main, type)).labels[1];
+    expect(label("deniz_site_settings")).toBe("web_app_production");
+    expect(label("deniz_key_vault_secret")).toBe("shop_kv_api_key");
   });
 
   test("labels that collide get _2 and _3 suffixes", async () => {
@@ -540,9 +545,9 @@ describe("main.tf blocks", () => {
       .map((block) => block.labels[1])
       .sort();
     expect(labels).toEqual([
-      "shop_example_com",
-      "shop_example_com_2",
-      "shop_example_com_3",
+      "web_app_shop_example_com",
+      "web_app_shop_example_com_2",
+      "web_app_shop_example_com_3",
     ]);
   });
 
