@@ -1,3 +1,4 @@
+export * from "./classification";
 export * from "./common";
 export * from "./groups";
 export * from "./manifest";
@@ -6,3 +7,4 @@ export * from "./references";
 export * from "./requests";
 export * from "./resource-id";
 export * from "./resource-types";
+export * from "./vault";

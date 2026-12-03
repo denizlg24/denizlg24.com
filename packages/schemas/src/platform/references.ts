@@ -36,12 +36,16 @@ const TEMPLATE_TOKEN = new RegExp(
   "g",
 );
 
+export const secretNameSchema = z
+  .string()
+  .regex(new RegExp(`^${SECRET_NAME}$`), `Expected ^${SECRET_NAME}$`);
+
 export const settingValueSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plain"), value: z.string() }),
   z.object({
     kind: z.literal("vault"),
     vault: resourceNameSchema,
-    secret: z.string().regex(new RegExp(`^${SECRET_NAME}$`)),
+    secret: secretNameSchema,
   }),
   z.object({
     kind: z.literal("resource"),

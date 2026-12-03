@@ -214,6 +214,23 @@ archive_allowlist() {
   record_restore_footprint config uncompressed-tar "$(expanded_zstd_bytes "$stage/artifacts/config.tar.zst")"
 }
 
+# A snapshot whose database holds vaults must carry the KMS root key that wraps
+# them: the dump alone restores ciphertext nobody can open.
+assert_kms_root_key_captured() {
+  local container="${DR_POSTGRES_CONTAINER:-deniz-cloud-postgres-1}" wrapping_id
+  local kms_dir="${DR_KMS_DIRECTORY:-/etc/deniz-kms}" ids=()
+  docker inspect "$container" >/dev/null 2>&1 || dr_die "PostgreSQL container not found: ${container}"
+  if [[ "$(docker exec "$container" sh -ceu 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT to_regclass('\''public.kv_vaults'\'') IS NOT NULL"')" == t ]]; then
+    while IFS= read -r wrapping_id; do
+      [[ -z "$wrapping_id" ]] || ids+=("$wrapping_id")
+    done < <(docker exec "$container" sh -ceu 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT DISTINCT wrapping_key_id FROM kv_vaults ORDER BY 1"')
+  fi
+  ((${#ids[@]} > 0)) || return 0
+  bash "${script_dir}/lib/kms-root-preflight" "$kms_dir" "${ids[@]}" || dr_die "the KMS root key for existing vaults is not available to capture"
+  grep -Fxq "${kms_dir#/}" "$stage/meta/config-paths.txt" \
+    || dr_die "vaults exist but ${kms_dir} is not in the configuration capture"
+}
+
 archive_recovery_host_credentials() {
   local env_source="${DR_HOST_ENV_FILE:-/etc/deniz-dr/${profile}.env}"
   local credentials="$stage/meta/recovery-host" output_env="$stage/meta/recovery-host/${profile}.env"
@@ -858,6 +875,7 @@ PY
 dr_phase configuration
 snapshot_picron
 archive_allowlist
+if [[ "$profile" == pi ]]; then assert_kms_root_key_captured; fi
 archive_recovery_host_credentials
 host_package_names=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin restic cloudflared tailscale)
 if [[ "$profile" == pi ]]; then

@@ -10,6 +10,7 @@ import {
   type ResourceGroup,
   type ResourceListQuery,
   type ResourceReference,
+  type ResourceType,
   resourceGroupSchema,
   resourceReferenceSchema,
   resourceSchema,
@@ -276,6 +277,32 @@ export async function getResource(
   parsed: ParsedResourceId,
 ): Promise<Resource> {
   return toResource(await findResourceRecord(db, parsed));
+}
+
+/** Live children of one parent resource, ordered by name; the cursor is a name. */
+export async function listChildResources(
+  db: Database,
+  parentId: string,
+  type: ResourceType,
+  query: ListQuery,
+): Promise<Page<Resource>> {
+  const records = await recordSource(db)
+    .where(
+      and(
+        eq(rmResources.parentId, parentId),
+        eq(rmResources.type, type),
+        isNull(rmResources.deletedAt),
+        query.cursor ? gt(rmResources.name, query.cursor) : undefined,
+      ),
+    )
+    .orderBy(asc(rmResources.name))
+    .limit(query.limit + 1);
+  const page = records.slice(0, query.limit);
+  const last = page.at(-1);
+  return {
+    value: page.map(toResource),
+    nextCursor: records.length > query.limit && last ? last.row.name : null,
+  };
 }
 
 /** Edges where `id` is consumed (inbound), consumes (outbound), or either. */

@@ -1,5 +1,6 @@
 import { RESOURCE_CONNECTION_SCOPES } from "@repo/schemas/cloud";
 import {
+  KEY_ALGORITHMS,
   LOCK_LEVELS,
   OPERATION_STATUSES,
   PLATFORM_CALLERS,
@@ -12,6 +13,7 @@ import {
 import { type InferInsertModel, type InferSelectModel, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   check,
   index,
   integer,
@@ -296,6 +298,137 @@ export const rmRoleAssignments = pgTable(
     ),
   ],
 );
+
+/**
+ * Key Vault (plan 038). Identity, tags and etag stay on the `rm_resources` row
+ * a vault, secret or key joins to through `resource_id`; these tables hold the
+ * cryptographic material and the state the resolver and reveal path read.
+ *
+ * Nothing is stored in the clear: a vault key is wrapped by a KMS root key that
+ * lives outside Postgres, and each secret version is encrypted under its own
+ * data key wrapped by the vault key. Ciphertexts are `v1.`-prefixed base64.
+ */
+export const kvVaults = pgTable(
+  "kv_vaults",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    resourceId: uuid("resource_id")
+      .notNull()
+      .unique("kv_vaults_resource_id_key")
+      .references(() => rmResources.id, { onDelete: "cascade" }),
+    /** `@vault(name/secret)` carries no group, so a vault name is global. */
+    name: varchar("name", { length: 63 }).notNull(),
+    /** The KMS root key version that wraps `wrapped_key`, e.g. `root-1`. */
+    wrappingKeyId: varchar("wrapping_key_id", { length: 32 }).notNull(),
+    wrappedKey: text("wrapped_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    rewrappedAt: timestamp("rewrapped_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("kv_vaults_name_key").on(table.name),
+    index("kv_vaults_wrapping_key_id_idx").on(table.wrappingKeyId),
+  ],
+);
+
+export const kvSecrets = pgTable(
+  "kv_secrets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    vaultId: uuid("vault_id")
+      .notNull()
+      .references(() => kvVaults.id, { onDelete: "cascade" }),
+    resourceId: uuid("resource_id")
+      .notNull()
+      .unique("kv_secrets_resource_id_key")
+      .references(() => rmResources.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 127 }).notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    contentType: varchar("content_type", { length: 255 }),
+    notBefore: timestamp("not_before", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** Highest enabled version, or null when none is. */
+    currentVersion: integer("current_version"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("kv_secrets_vault_name_key")
+      .on(table.vaultId, table.name)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index("kv_secrets_vault_id_idx").on(table.vaultId),
+  ],
+);
+
+export const kvSecretVersions = pgTable(
+  "kv_secret_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    secretId: uuid("secret_id")
+      .notNull()
+      .references(() => kvSecrets.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    /** AES-256-GCM under the version's data key; AAD binds resource id and version. */
+    ciphertext: text("ciphertext").notNull(),
+    /** The data key, wrapped by the vault key with the same AAD. */
+    wrappedDataKey: text("wrapped_data_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: varchar("created_by", { length: 16, enum: PLATFORM_CALLERS })
+      .notNull()
+      .default("system"),
+  },
+  (table) => [
+    uniqueIndex("kv_secret_versions_secret_version_key").on(
+      table.secretId,
+      table.version,
+    ),
+    check("kv_secret_versions_version_positive", sql`${table.version} >= 1`),
+  ],
+);
+
+/** Sign, verify, wrap and unwrap without export. Rows only; no operations yet. */
+export const kvKeys = pgTable(
+  "kv_keys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    vaultId: uuid("vault_id")
+      .notNull()
+      .references(() => kvVaults.id, { onDelete: "cascade" }),
+    resourceId: uuid("resource_id")
+      .notNull()
+      .unique("kv_keys_resource_id_key")
+      .references(() => rmResources.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 127 }).notNull(),
+    algorithm: varchar("algorithm", {
+      length: 16,
+      enum: KEY_ALGORITHMS,
+    }).notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    /** Private or symmetric key material, sealed under the vault key. */
+    sealedKey: text("sealed_key").notNull(),
+    publicKey: text("public_key"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("kv_keys_vault_name_key").on(table.vaultId, table.name),
+    index("kv_keys_vault_id_idx").on(table.vaultId),
+  ],
+);
+
+export type KvVaultRow = InferSelectModel<typeof kvVaults>;
+export type KvSecretRow = InferSelectModel<typeof kvSecrets>;
+export type KvSecretVersionRow = InferSelectModel<typeof kvSecretVersions>;
 
 export type RmResourceGroupRow = InferSelectModel<typeof rmResourceGroups>;
 export type NewRmResourceGroupRow = InferInsertModel<typeof rmResourceGroups>;

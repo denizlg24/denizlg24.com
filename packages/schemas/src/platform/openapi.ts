@@ -41,9 +41,22 @@ import {
   slotSchema,
   vaultSchema,
 } from "./resource-types";
+import {
+  putVaultRequestSchema,
+  revealedSecretSchema,
+  revealSecretRequestSchema,
+  rewrapResultSchema,
+  secretParamsSchema,
+  secretVersionParamsSchema,
+  secretVersionSchema,
+  setSecretRequestSchema,
+  updateSecretRequestSchema,
+  updateSecretVersionRequestSchema,
+  vaultParamsSchema,
+} from "./vault";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
-export const PLATFORM_OPENAPI_VERSION = "1.0.0";
+export const PLATFORM_OPENAPI_VERSION = "1.1.0";
 
 type JsonSchema = z.core.JSONSchema.BaseSchema;
 
@@ -59,16 +72,19 @@ interface OpenApiOperation {
   summary: string;
   tags: string[];
   parameters: OpenApiParameter[];
+  requestBody?: Record<string, unknown>;
   responses: Record<string, unknown>;
   security: Record<string, string[]>[];
 }
+
+type HttpMethod = "get" | "put" | "patch" | "post" | "delete";
 
 export interface PlatformOpenApiDocument {
   openapi: "3.1.0";
   info: { title: string; version: string };
   servers: { url: string }[];
   security: Record<string, string[]>[];
-  paths: Record<string, Record<"get", OpenApiOperation>>;
+  paths: Record<string, Partial<Record<HttpMethod, OpenApiOperation>>>;
   components: {
     schemas: Record<string, JsonSchema>;
     securitySchemes: Record<string, unknown>;
@@ -81,6 +97,9 @@ const RegisteredResourceList = listResponseSchema(resourceSchema);
 const RegisteredGroupList = listResponseSchema(resourceGroupSchema);
 const RegisteredReferenceList = z.object({
   value: z.array(resourceReferenceSchema),
+});
+const RegisteredSecretVersionList = z.object({
+  value: z.array(secretVersionSchema),
 });
 
 const components: [string, z.ZodType][] = [
@@ -108,6 +127,16 @@ const components: [string, z.ZodType][] = [
   ["ResourceList", RegisteredResourceList],
   ["ResourceReference", resourceReferenceSchema],
   ["ResourceReferenceList", RegisteredReferenceList],
+  ["VaultSecretList", listResponseSchema(secretSchema)],
+  ["VaultSecretVersion", secretVersionSchema],
+  ["VaultSecretVersionList", RegisteredSecretVersionList],
+  ["RevealedSecret", revealedSecretSchema],
+  ["RewrapResult", rewrapResultSchema],
+  ["PutVaultRequest", putVaultRequestSchema],
+  ["SetSecretRequest", setSecretRequestSchema],
+  ["UpdateSecretRequest", updateSecretRequestSchema],
+  ["UpdateSecretVersionRequest", updateSecretVersionRequestSchema],
+  ["RevealSecretRequest", revealSecretRequestSchema],
   ["Operation", operationSchema],
   ["Lock", lockSchema],
   ["RoleAssignment", roleAssignmentSchema],
@@ -175,20 +204,153 @@ const errorResponses = {
 function operation(
   input: Pick<OpenApiOperation, "operationId" | "summary" | "parameters"> & {
     ok: Record<string, unknown>;
+    tag?: string;
+    requestSchemaId?: string;
+    extraResponses?: Record<string, unknown>;
   },
 ): OpenApiOperation {
   return {
     operationId: input.operationId,
     summary: input.summary,
-    tags: ["Resource Manager"],
+    tags: [input.tag ?? "Resource Manager"],
     parameters: input.parameters,
-    responses: { "200": input.ok, ...errorResponses },
+    ...(input.requestSchemaId === undefined
+      ? {}
+      : {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": { schema: ref(input.requestSchemaId) },
+            },
+          },
+        }),
+    responses: {
+      "200": input.ok,
+      ...input.extraResponses,
+      ...errorResponses,
+    },
     security: [{ bearerAuth: [] }],
   };
 }
 
 const RESOURCE_PATH =
   "/resourceGroups/{group}/providers/{provider}/{type}/{name}";
+
+const VAULT_PATH =
+  "/resourceGroups/{group}/providers/Deniz.KeyVault/vaults/{vault}";
+const SECRET_PATH = `${VAULT_PATH}/secrets/{secret}`;
+const KEY_VAULT_TAG = "Key Vault";
+
+function vaultPaths(): PlatformOpenApiDocument["paths"] {
+  const vaultParameters = parametersOf("path", vaultParamsSchema);
+  const secretParameters = parametersOf("path", secretParamsSchema);
+  const versionParameters = parametersOf("path", secretVersionParamsSchema);
+  const secretOk = {
+    ...jsonResponse("The secret, without its value", "VaultSecret"),
+    headers: { ETag: { schema: { type: "string" } } },
+  };
+  const vaultErrors = {
+    "409": jsonResponse("ETag mismatch or disabled secret", "Error"),
+    "503": jsonResponse("The KMS root key is not available", "Error"),
+  };
+  const created = {
+    "201": { description: "Created" },
+    ...vaultErrors,
+  };
+  return {
+    [VAULT_PATH]: {
+      put: operation({
+        operationId: "putVault",
+        summary: "Create a vault or update its tags and properties",
+        tag: KEY_VAULT_TAG,
+        parameters: vaultParameters,
+        requestSchemaId: "PutVaultRequest",
+        ok: jsonResponse("The vault", "Vault"),
+        extraResponses: created,
+      }),
+    },
+    [`${VAULT_PATH}/rewrap`]: {
+      post: operation({
+        operationId: "rewrapVault",
+        summary: "Wrap the vault key under the newest KMS root key version",
+        tag: KEY_VAULT_TAG,
+        parameters: vaultParameters,
+        ok: jsonResponse("The wrapping key now in use", "RewrapResult"),
+        extraResponses: vaultErrors,
+      }),
+    },
+    [`${VAULT_PATH}/secrets`]: {
+      get: operation({
+        operationId: "listVaultSecrets",
+        summary: "List the secrets in a vault, without values",
+        tag: KEY_VAULT_TAG,
+        parameters: [
+          ...vaultParameters,
+          ...parametersOf("query", listQuerySchema),
+        ],
+        ok: jsonResponse("Secrets ordered by name", "VaultSecretList"),
+      }),
+    },
+    [SECRET_PATH]: {
+      put: operation({
+        operationId: "setVaultSecret",
+        summary: "Create a secret, or add a version to an existing one",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "SetSecretRequest",
+        ok: secretOk,
+        extraResponses: created,
+      }),
+      patch: operation({
+        operationId: "updateVaultSecret",
+        summary: "Update secret metadata; honours If-Match",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "UpdateSecretRequest",
+        ok: secretOk,
+        extraResponses: vaultErrors,
+      }),
+      delete: operation({
+        operationId: "deleteVaultSecret",
+        summary: "Soft-delete a secret; versions are retained",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        ok: { description: "Deleted" },
+      }),
+    },
+    [`${SECRET_PATH}/versions`]: {
+      get: operation({
+        operationId: "listVaultSecretVersions",
+        summary: "List a secret's versions, without values",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        ok: jsonResponse("Versions, newest first", "VaultSecretVersionList"),
+      }),
+    },
+    [`${SECRET_PATH}/versions/{version}`]: {
+      patch: operation({
+        operationId: "updateVaultSecretVersion",
+        summary: "Enable or disable one version",
+        tag: KEY_VAULT_TAG,
+        parameters: versionParameters,
+        requestSchemaId: "UpdateSecretVersionRequest",
+        ok: jsonResponse("The version", "VaultSecretVersion"),
+        extraResponses: vaultErrors,
+      }),
+    },
+    [`${SECRET_PATH}/reveal`]: {
+      post: operation({
+        operationId: "revealVaultSecret",
+        summary: "Return a secret value; every call is audited",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "RevealSecretRequest",
+        ok: jsonResponse("The value", "RevealedSecret"),
+        extraResponses: vaultErrors,
+      }),
+    },
+  };
+}
 
 export function buildPlatformOpenApiDocument(
   version: string = PLATFORM_OPENAPI_VERSION,
@@ -262,6 +424,7 @@ export function buildPlatformOpenApiDocument(
           ok: jsonResponse("References", "ResourceReferenceList"),
         }),
       },
+      ...vaultPaths(),
     },
     components: {
       schemas: componentSchemas(),
