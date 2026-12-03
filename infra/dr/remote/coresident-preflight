@@ -118,11 +118,19 @@ additive_packages=(restic cifs-utils fuse3 nftables samba samba-common-bin samba
 for package in "${runtime_packages[@]}" "${additive_packages[@]}"; do
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' <<< "$packages")"
   installed="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
+  runtime=false
+  [[ " ${runtime_packages[*]} " == *" ${package} "* ]] && runtime=true
   if [[ -z "$recorded" ]]; then
-    block "snapshot did not record ${package}"
+    # Bootstrap installs a missing additive package; only Forge's runtime
+    # needs a reviewed baseline to compare against.
+    if [[ "$runtime" == true ]]; then
+      block "snapshot did not record ${package}"
+    else
+      notes+=("snapshot did not record ${package}; bootstrap installs the current version")
+    fi
     continue
   fi
-  if [[ " ${runtime_packages[*]} " == *" ${package} "* ]]; then
+  if [[ "$runtime" == true ]]; then
     if [[ -z "$installed" ]]; then
       block "Forge runtime package ${package} is not installed"
     elif dpkg --compare-versions "$installed" lt "$recorded"; then
