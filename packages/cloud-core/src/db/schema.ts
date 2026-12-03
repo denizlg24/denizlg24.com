@@ -1876,4 +1876,5 @@ export type NewDeployGithubInstallationRow = InferInsertModel<
 >;
 
 export * from "./auth-schema";
+export * from "./platform-schema";
 export * from "./tenant-schema";

@@ -90,6 +90,7 @@ import {
   filesystemSyntheticProbe,
   searchSyntheticProbe,
 } from "./ops/synthetic";
+import { resourceManagerRoutes } from "./platform/routes";
 import { projectRoutes } from "./projects/routes";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
@@ -976,6 +977,7 @@ export async function createRuntimeApp() {
             previewShareSecret: sharedAuthSecret,
           })
         : undefined,
+      resourceManager: resourceManagerRoutes({ db }),
       previewAccess: forgeMonitor
         ? {
             loginUrl: new URL("/login", oauthConfig.authAppUrl).toString(),
