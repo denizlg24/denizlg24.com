@@ -251,7 +251,12 @@ func (c *Client) writeGroup(ctx context.Context, method, name string, tags map[s
 }
 
 func (c *Client) DeleteGroup(ctx context.Context, name string, opts WriteOptions) error {
-	_, err := c.do(ctx, request{method: http.MethodDelete, path: "/resourceGroups/" + name, headers: ifMatch(opts.IfMatch)})
+	_, err := c.do(ctx, request{
+		method:  http.MethodDelete,
+		path:    "/resourceGroups/" + name,
+		headers: ifMatch(opts.IfMatch),
+		query:   url.Values{"confirm": {name}},
+	})
 	return err
 }
 

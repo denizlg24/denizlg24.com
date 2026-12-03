@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-timetypes/timetypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -118,20 +117,20 @@ func (stringCodec) dataAttr(p propAttr) dschema.Attribute {
 
 type timeCodec struct{}
 
-func (timeCodec) attrType() attr.Type { return timetypes.RFC3339Type{} }
+func (timeCodec) attrType() attr.Type { return instantType{} }
 
 func (timeCodec) fromAPI(v any) (attr.Value, error) {
 	switch s := v.(type) {
 	case nil:
-		return timetypes.NewRFC3339Null(), nil
+		return newInstantNull(), nil
 	case string:
-		return timetypes.NewRFC3339ValueMust(s), nil
+		return newInstantValue(s), nil
 	}
 	return nil, fmt.Errorf("expected a timestamp, got %T", v)
 }
 
 func (timeCodec) toAPI(v attr.Value) (any, bool) {
-	t, ok := v.(timetypes.RFC3339)
+	t, ok := v.(instantValue)
 	if !ok || t.IsNull() || t.IsUnknown() {
 		return nil, false
 	}
@@ -140,7 +139,7 @@ func (timeCodec) toAPI(v attr.Value) (any, bool) {
 
 func (timeCodec) resourceAttr(p propAttr) schema.Attribute {
 	return schema.StringAttribute{
-		CustomType:    timetypes.RFC3339Type{},
+		CustomType:    instantType{},
 		Description:   p.desc,
 		Required:      p.mode.required(),
 		Optional:      p.mode.optional(),
@@ -150,7 +149,7 @@ func (timeCodec) resourceAttr(p propAttr) schema.Attribute {
 }
 
 func (timeCodec) dataAttr(p propAttr) dschema.Attribute {
-	return dschema.StringAttribute{CustomType: timetypes.RFC3339Type{}, Description: p.desc, Computed: true}
+	return dschema.StringAttribute{CustomType: instantType{}, Description: p.desc, Computed: true}
 }
 
 type int64Codec struct{}
