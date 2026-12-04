@@ -13,6 +13,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -327,7 +328,10 @@ BREAK_GLASS_KEYS = ("TAILSCALE_OAUTH_CLIENT_ID", "TAILSCALE_OAUTH_CLIENT_SECRET"
                     "HETZNER_TOKEN", "DIGITALOCEAN_TOKEN", "DEPLOY_AGENT_TOKEN")
 
 
-class RecoverDrivePasswordTest(unittest.TestCase):
+IS_MACOS = sys.platform == "darwin"
+
+
+class RecoverFixture(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
         self.addCleanup(self._directory.cleanup)
@@ -358,6 +362,9 @@ class RecoverDrivePasswordTest(unittest.TestCase):
                                "--source", "drive", "--drive-url", "http://127.0.0.1:9", "--check-only"],
                               env=env, capture_output=True, text=True, timeout=120)
 
+
+@unittest.skipUnless(IS_MACOS, "recover runs only on macOS; elsewhere it stops before the password check")
+class RecoverDrivePasswordTest(RecoverFixture):
     def assertDiesNaming(self, result, variable):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
@@ -388,6 +395,15 @@ class RecoverDrivePasswordTest(unittest.TestCase):
         result = self.recover("all", PI_VAR, FORGE_VAR)
         self.assertDoesNotAskFor(result, PI_VAR)
         self.assertDoesNotAskFor(result, FORGE_VAR)
+
+
+@unittest.skipIf(IS_MACOS, "only meaningful off macOS")
+class RecoverOutsideMacosTest(RecoverFixture):
+    def test_stops_with_a_non_zero_exit_saying_it_must_run_on_macos(self):
+        result = self.recover("all", PI_VAR, FORGE_VAR)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("recover must run on macOS", output)
 
 
 if __name__ == "__main__":
