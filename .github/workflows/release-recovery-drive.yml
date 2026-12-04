@@ -139,6 +139,11 @@ jobs:
               echo "Release $TAG already exists and is published." >&2
               exit 1
             fi
+            target="$(gh release view "$TAG" --json targetCommitish --jq '.targetCommitish')"
+            if [[ "$target" != "${{ github.sha }}" ]]; then
+              echo "Draft $TAG targets $target, not ${{ github.sha }}; delete the draft to rebuild it from this commit." >&2
+              exit 1
+            fi
             gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
             exit 0
           fi
@@ -258,7 +263,7 @@ jobs:
         run: |
           asset="$RUNNER_TEMP/Recovery-Drive-$VERSION-macos.zip"
           ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/dist/Recovery Drive.app" "$asset"
-          shasum -a 256 "$asset" | tee "$asset.sha256"
+          (cd "$RUNNER_TEMP" && shasum -a 256 "${asset##*/}") | tee "$asset.sha256"
           gh release upload "$TAG" "$asset" "$asset.sha256" --clobber
 
       - name: Remove signing material
@@ -306,7 +311,7 @@ jobs:
           for arch in amd64 arm64; do
             asset="$RUNNER_TEMP/Recovery-Drive-$VERSION-windows-$arch.zip"
             (cd "$RUNNER_TEMP/dist/windows-$arch" && zip -q "$asset" "Recovery Drive.exe")
-            sha256sum "$asset" | tee "$asset.sha256"
+            (cd "$RUNNER_TEMP" && sha256sum "${asset##*/}") | tee "$asset.sha256"
             assets+=("$asset" "$asset.sha256")
           done
           gh release upload "$TAG" "${assets[@]}" --clobber
