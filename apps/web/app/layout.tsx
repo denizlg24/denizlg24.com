@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
-import { Calistoga, Inter } from "next/font/google";
+import { Calistoga, Inter, Pixelify_Sans } from "next/font/google";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
 import { Toaster } from "sonner";
 import { Footer } from "@/components/footer";
 import { Header } from "@/components/header";
+import { LookDock } from "@/components/look/look-controls";
+import { LookRouteGuard } from "@/components/look/look-route-guard";
+import { lookBootScript } from "@/lib/look";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -17,6 +20,12 @@ const calistoga = Calistoga({
   variable: "--font-calistoga",
   display: "swap",
   weight: "400",
+});
+
+const pixelify = Pixelify_Sans({
+  subsets: ["latin"],
+  variable: "--font-pixel",
+  display: "swap",
 });
 
 const appleTouchIconSizes = [
@@ -96,13 +105,18 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: lookBootScript }} />
+      </head>
       <body
-        className={`${inter.variable} ${calistoga.variable} antialiased min-h-[100dvh-6.5rem] font-inter bg-background text-foreground mt-26`}
+        className={`${inter.variable} ${calistoga.variable} ${pixelify.variable} antialiased min-h-[100dvh-6.5rem] font-inter bg-background text-foreground mt-26 look-simple:mt-0`}
       >
+        <LookRouteGuard />
         <Header />
         {children}
         <Footer />
+        <LookDock />
         <Toaster />
         <Analytics />
       </body>
