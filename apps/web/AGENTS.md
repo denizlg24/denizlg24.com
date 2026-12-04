@@ -756,7 +756,7 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
 - **Conversations store `UIMessage[]` (`format: "ui"`).** A row without
   `format` predates the loop and is Anthropic-shaped; `storedMessagesToUI`
   converts it on read, the next save rewrites it, and
-  `bun run conversations:migrate` (dry-run unless `--apply`) settles the rest.
+  `just migrate conversations` (dry-run unless `--apply`) settles the rest.
   Page context and recalled memory images are appended to the model messages
   only (`lib/agent/model-messages.ts`) and never stored.
 - **Evidence is derived per part, with ids stable across saves.** One UI
