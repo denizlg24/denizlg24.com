@@ -603,7 +603,9 @@ function RecordWallRoom({ posts, views, className }: RecordWallProps) {
   const currentArt = buildArt(current);
   const activeFocus = Math.min(focusIndex, posts.length - 1);
   const vacantId = flight?.post.id ?? current.id;
-  const viewCount = views?.[current.id];
+  const shown = flight?.post ?? current;
+  const shownIndex = posts.indexOf(shown);
+  const viewCount = views?.[shown.id];
 
   useEffect(() => {
     const el = shelfRef.current;
@@ -813,9 +815,13 @@ function RecordWallRoom({ posts, views, className }: RecordWallProps) {
           <AnimatePresence initial={false} mode="wait">
             <motion.div
               animate={{ opacity: 1, y: 0 }}
-              exit={reduced ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              exit={
+                reduced
+                  ? { opacity: 1 }
+                  : { opacity: 0, y: -4, transition: { duration: 0.08 } }
+              }
               initial={reduced ? false : { opacity: 0, y: 8 }}
-              key={current.id}
+              key={shown.id}
               transition={{ duration: reduced ? 0 : 0.15 }}
             >
               <p
@@ -823,11 +829,11 @@ function RecordWallRoom({ posts, views, className }: RecordWallProps) {
                 style={{ color: "var(--foreground)" }}
               >
                 <span style={{ color: "var(--accent-strong)" }}>
-                  {String(currentIndex + 1).padStart(2, "0")} /{" "}
+                  {String(shownIndex + 1).padStart(2, "0")} /{" "}
                   {String(posts.length).padStart(2, "0")}
                 </span>
-                <time dateTime={current.date}>{formatDate(current.date)}</time>
-                <span>{current.timeToRead} min</span>
+                <time dateTime={shown.date}>{formatDate(shown.date)}</time>
+                <span>{shown.timeToRead} min</span>
                 <span>
                   {viewCount === undefined
                     ? "—"
@@ -839,22 +845,22 @@ function RecordWallRoom({ posts, views, className }: RecordWallProps) {
                 className="mt-4 text-3xl leading-[1.1] text-balance md:text-4xl font-pixel"
                 style={{ color: "var(--accent-strong)" }}
               >
-                {current.title}
+                {shown.title}
               </h2>
-              {current.excerpt ? (
+              {shown.excerpt ? (
                 <p
                   className="mt-4 line-clamp-4 text-pretty text-[0.95rem] leading-relaxed"
                   style={{ color: "var(--foreground)" }}
                 >
-                  {current.excerpt}
+                  {shown.excerpt}
                 </p>
               ) : null}
-              {current.tags.length > 0 ? (
+              {shown.tags.length > 0 ? (
                 <p
                   className="mt-4 text-sm font-pixel"
                   style={{ color: "var(--foreground)" }}
                 >
-                  {current.tags.map((tag, i) => (
+                  {shown.tags.map((tag, i) => (
                     <span key={tag}>
                       {i > 0 ? (
                         <span className="mx-1.5 opacity-50">·</span>
@@ -866,7 +872,7 @@ function RecordWallRoom({ posts, views, className }: RecordWallProps) {
               ) : null}
               <Link
                 className="mt-6 inline-flex items-center gap-2 text-sm font-medium underline decoration-1 underline-offset-[6px] outline-none transition-[text-underline-offset] hover:underline-offset-[9px] focus-visible:outline-2 focus-visible:outline-offset-4 motion-reduce:transition-none font-pixel"
-                href={`/blog/${current.slug}`}
+                href={`/blog/${shown.slug}`}
                 style={{
                   color: "var(--accent-strong)",
                   outlineColor: "var(--accent-strong)",
