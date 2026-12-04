@@ -175,8 +175,9 @@ check what="typecheck":
 bump app level="patch":
     bun run bump:{{ app }} {{ level }}
 
-# One-off web data migrations: agent-memory | repair-people | papers | conversations
-migrate name:
+# One-off web data migrations: agent-memory | repair-people | papers | conversations; trailing flags (--apply, --execute) go to the script, none is a dry run
+[positional-arguments]
+migrate name *args:
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{ name }}" in
@@ -186,4 +187,5 @@ migrate name:
       conversations) script=migrate-conversations-to-ui.ts ;;
       *) echo "usage: just migrate [agent-memory|repair-people|papers|conversations]" >&2; exit 2 ;;
     esac
-    cd apps/web && bun --env-file=../../.env "scripts/$script"
+    shift
+    cd apps/web && bun --env-file=../../.env "scripts/$script" "$@"
