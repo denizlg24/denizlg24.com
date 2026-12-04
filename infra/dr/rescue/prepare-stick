@@ -20,7 +20,7 @@ done
 for cmd in parted mkfs.vfat xorriso sha256sum lsblk; do command -v "$cmd" >/dev/null || { echo "STOP: $cmd is required" >&2; exit 1; }; done
 [[ "$(lsblk -dno RM "$device")" == 1 || "$(lsblk -dno TRAN "$device")" == usb ]] || { echo "STOP: $device is not a removable/USB disk" >&2; exit 1; }
 size=$(lsblk -bdno SIZE "$device")
-((size >= 16 * 1024 ** 3 && size <= 256 * 1024 ** 3)) || { echo "STOP: $device is not a 16–256 GB stick" >&2; exit 1; }
+((size >= 16 * 1000 ** 3 && size <= 256 * 1000 ** 3)) || { echo "STOP: $device is not a 16–256 GB stick" >&2; exit 1; }
 lsblk -no MOUNTPOINTS "$device" | grep -q . && { echo "STOP: $device has mounted partitions" >&2; exit 1; }
 $confirm || { echo "STOP: pass --yes-erase to wipe $device ($(lsblk -dno MODEL,SIZE "$device"))" >&2; exit 1; }
 echo "$iso_sha  $iso" | sha256sum -c --quiet || { echo "STOP: ISO checksum mismatch" >&2; exit 1; }
@@ -35,7 +35,7 @@ trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"' EXIT
 mount "$part" "$mnt"
 xorriso -osirrox on -indev "$iso" -extract / "$mnt" >/dev/null 2>&1
 chmod -R u+w "$mnt"
-cp -a "$kit" "$mnt/deniz-dr"
+cp -a --no-preserve=ownership "$kit" "$mnt/deniz-dr"
 sync
 (cd "$mnt/deniz-dr" && sha256sum --quiet -c SHA256SUMS)
 echo "{\"prepared\":true,\"device\":\"$device\",\"kitRevision\":\"$(cat "$kit/REVISION")\"}"

@@ -20,10 +20,49 @@ TELEMETRY = Path(__file__).resolve().parents[1] / "lib" / "telemetry.sh"
 DEFAULT_TEXTFILE_DIR = Path("/var/lib/observability/textfile")
 PUSH = "deniz_dr_offsite_last_push_timestamp_seconds"
 FREE = "deniz_dr_offsite_free_ratio"
-SAMPLE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)(?:\s+\S+)?$')
-LABEL = re.compile(r'\s*([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"\s*,?')
+METRIC_NAME = re.compile(r'[a-zA-Z_:][a-zA-Z0-9_:]*')
+LABEL = re.compile(r'\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*')
+LABEL_SEPARATOR = re.compile(r',|(?=\s*\})')
+LABELS_END = re.compile(r'\s*\}')
+VALUE = re.compile(r'\s+(\S+)(?:\s+\S+)?$')
 RESTIC_TYPES = {"data", "keys", "locks", "snapshots", "index"}
 REPOSITORIES = {"pi", "forge", "pi-archive"}
+
+
+def parse_labels(line, position):
+    """Labels from just after '{' up to and including '}': (labels, offset after '}').
+
+    Each label must start exactly where the previous one (and its comma) ended,
+    so stray text anywhere in the set is rejected rather than skipped."""
+    labels = {}
+    while True:
+        closing = LABELS_END.match(line, position)
+        if closing:
+            return labels, closing.end()
+        label = LABEL.match(line, position)
+        if not label:
+            raise AssertionError(f"malformed labels at offset {position}: {line!r}")
+        if label.group(1) in labels:
+            raise AssertionError(f"duplicate label {label.group(1)!r}: {line!r}")
+        labels[label.group(1)] = label.group(2)
+        separator = LABEL_SEPARATOR.match(line, label.end())
+        if not separator:
+            raise AssertionError(f"malformed labels at offset {label.end()}: {line!r}")
+        position = separator.end()
+
+
+def parse_sample(line):
+    """(name, labels, value) for one sample line; AssertionError if it is malformed."""
+    name = METRIC_NAME.match(line)
+    if not name:
+        raise AssertionError(f"not a Prometheus sample line: {line!r}")
+    labels, position = {}, name.end()
+    if line.startswith("{", position):
+        labels, position = parse_labels(line, position + 1)
+    value = VALUE.match(line, position)
+    if not value:
+        raise AssertionError(f"not a Prometheus sample line: {line!r}")
+    return name.group(0), labels, value.group(1)
 
 
 def parse_prometheus(text):
@@ -38,18 +77,7 @@ def parse_prometheus(text):
             if len(parts) >= 4 and parts[1] == "TYPE":
                 types[parts[2]] = (number, parts[3])
             continue
-        match = SAMPLE.match(line)
-        if not match:
-            raise AssertionError(f"not a Prometheus sample line: {line!r}")
-        labels = {}
-        if match.group(2):
-            consumed = 0
-            for label in LABEL.finditer(match.group(2)):
-                labels[label.group(1)] = label.group(2)
-                consumed = label.end()
-            if match.group(2)[consumed:].strip():
-                raise AssertionError(f"malformed labels: {line!r}")
-        samples.append((number, match.group(1), labels, match.group(3)))
+        samples.append((number, *parse_sample(line)))
     return types, samples
 
 
@@ -81,6 +109,61 @@ def clean_env(**overrides):
 # ---------------------------------------------------------------------------
 # dr_textfile (infra/dr/lib/telemetry.sh)
 # ---------------------------------------------------------------------------
+
+
+class SampleParserTest(unittest.TestCase):
+    """The assertion parser itself: a lenient parser would let malformed exposition pass."""
+
+    def test_parses_a_sample_without_labels(self):
+        self.assertEqual(parse_sample("metric 1"), ("metric", {}, "1"))
+
+    def test_parses_a_single_label(self):
+        self.assertEqual(parse_sample('metric{profile="pi"} 1'), ("metric", {"profile": "pi"}, "1"))
+
+    def test_parses_multiple_labels(self):
+        self.assertEqual(parse_sample('metric{a="x",b="y"} 1'), ("metric", {"a": "x", "b": "y"}, "1"))
+
+    def test_parses_an_escaped_quote_and_brace_inside_a_value(self):
+        self.assertEqual(parse_sample('metric{a="q\\"}"} 1'), ("metric", {"a": 'q\\"}'}, "1"))
+
+    def test_accepts_a_trailing_timestamp(self):
+        self.assertEqual(parse_sample('metric{a="x"} 1 1700000000000'), ("metric", {"a": "x"}, "1"))
+
+    def test_rejects_a_leading_comma_in_the_label_set(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{,profile="pi"} 1')
+
+    def test_rejects_stray_text_before_the_first_label(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{junk profile="pi"} 1')
+
+    def test_rejects_stray_text_between_labels(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x",junk,b="y"} 1')
+
+    def test_rejects_labels_without_a_separating_comma(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x" b="y"} 1')
+
+    def test_rejects_a_doubled_comma(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x",,b="y"} 1')
+
+    def test_rejects_an_unterminated_label_set(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x" 1')
+
+    def test_rejects_a_duplicate_label(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x",a="y"} 1')
+
+    def test_rejects_a_sample_without_a_value(self):
+        with self.assertRaises(AssertionError):
+            parse_sample('metric{a="x"}')
+
+    def test_parse_prometheus_fails_on_a_malformed_label_set(self):
+        with self.assertRaises(AssertionError):
+            parse_prometheus('# TYPE metric gauge\nmetric{,profile="pi"} 1\n')
 
 
 class TextfileHelperTest(unittest.TestCase):
