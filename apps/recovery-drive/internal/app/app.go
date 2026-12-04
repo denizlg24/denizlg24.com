@@ -42,6 +42,7 @@ const (
 	heartbeatCheck    = 15 * time.Second
 	awakeAfterRequest = 2 * time.Minute
 	lowSpaceFraction  = 0.05
+	startRetryDelay   = 30 * time.Second
 )
 
 type Options struct {
@@ -56,6 +57,7 @@ type Options struct {
 
 type Snapshot struct {
 	Phase     Phase          `json:"phase"`
+	Session   bool           `json:"session"`
 	Problem   string         `json:"problem,omitempty"`
 	Root      string         `json:"root,omitempty"`
 	DriveID   string         `json:"driveId,omitempty"`
@@ -72,6 +74,9 @@ type session struct {
 	http   *http.Server
 	ts     *tsnet.Server
 	cancel context.CancelFunc
+	// started closes once the startup path has finished touching ts, so
+	// teardown never closes a tsnet server that is still being brought up.
+	started chan struct{}
 }
 
 type App struct {
@@ -83,6 +88,8 @@ type App struct {
 	current   *session
 	ejected   map[string]bool
 	lastBusy  time.Time
+	inflight  int
+	retryAt   time.Time
 	listeners []func(Snapshot)
 }
 
@@ -112,7 +119,9 @@ func (a *App) Run(ctx context.Context) {
 		a.scan(ctx)
 		select {
 		case <-ctx.Done():
-			a.stop()
+			if err := a.stop(); err != nil {
+				log.Printf("stop: %v", err)
+			}
 			return
 		case <-ticker.C:
 		}
@@ -127,7 +136,9 @@ func (a *App) scan(ctx context.Context) {
 	if cur != nil {
 		if _, err := os.Stat(filepath.Join(cur.drive.Root, drive.MarkerFile)); err != nil {
 			log.Printf("drive %s went away", cur.drive.Identity.DriveID)
-			a.stop()
+			if err := a.stop(); err != nil {
+				log.Printf("stop: %v", err)
+			}
 			a.publish(Snapshot{Phase: PhaseNoDrive})
 			return
 		}
@@ -149,6 +160,12 @@ func (a *App) scan(ctx context.Context) {
 		if err != nil {
 			rejected = fmt.Errorf("%s: %w", root, err)
 			continue
+		}
+		a.mu.Lock()
+		waiting := time.Now().Before(a.retryAt)
+		a.mu.Unlock()
+		if waiting {
+			return
 		}
 		a.start(ctx, d)
 		return
@@ -173,8 +190,8 @@ func (a *App) start(ctx context.Context, d drive.Drive) {
 		return
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	s := &session{drive: d, config: cfg, server: srv, cancel: cancel,
-		http: &http.Server{Handler: srv, ReadHeaderTimeout: 30 * time.Second}}
+	s := &session{drive: d, config: cfg, server: srv, cancel: cancel, started: make(chan struct{}),
+		http: &http.Server{Handler: a.track(srv), ReadHeaderTimeout: 30 * time.Second}}
 	a.mu.Lock()
 	a.current = s
 	a.mu.Unlock()
@@ -199,10 +216,23 @@ func (a *App) serve(ctx context.Context, s *session) {
 	} else {
 		ln, address, err = a.listenTailnet(ctx, s)
 	}
+	close(s.started)
 	if err != nil {
-		if ctx.Err() == nil {
+		a.mu.Lock()
+		owned := a.current == s
+		if owned {
+			a.current = nil
+			a.retryAt = time.Now().Add(startRetryDelay)
+		}
+		a.mu.Unlock()
+		if owned && ctx.Err() == nil {
 			log.Printf("listen: %v", err)
 			a.publish(Snapshot{Phase: PhaseProblem, Root: s.drive.Root, DriveID: s.drive.Identity.DriveID, Problem: err.Error()})
+		}
+		if owned {
+			if err := a.teardown(s); err != nil {
+				log.Printf("stop: %v", err)
+			}
 		}
 		return
 	}
@@ -267,7 +297,7 @@ func (a *App) refresh(s *session) {
 		if prev.Phase == PhaseProblem {
 			return
 		}
-		a.publish(Snapshot{Phase: PhaseConnecting, Root: s.drive.Root, DriveID: s.drive.Identity.DriveID})
+		a.publishIf(s, Snapshot{Phase: PhaseConnecting, Root: s.drive.Root, DriveID: s.drive.Identity.DriveID})
 		return
 	}
 	status := s.server.Status()
@@ -280,25 +310,39 @@ func (a *App) refresh(s *session) {
 	case status.TotalBytes > 0 && float64(status.FreeBytes) < lowSpaceFraction*float64(status.TotalBytes):
 		snap.Phase, snap.Problem = PhaseProblem, "the drive is almost full"
 	}
-	a.publish(snap)
+	a.publishIf(s, snap)
 }
 
-func (a *App) stop() {
+// stop ends the current session. A non-nil error means in-flight requests
+// did not drain in time, so the volume may still be in use.
+func (a *App) stop() error {
 	a.mu.Lock()
 	s := a.current
 	a.current = nil
 	a.mu.Unlock()
 	if s == nil {
-		return
+		return nil
 	}
+	return a.teardown(s)
+}
+
+func (a *App) teardown(s *session) error {
 	s.cancel()
+	<-s.started
+	a.mu.Lock()
+	ts := s.ts
+	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = s.http.Shutdown(ctx)
-	if s.ts != nil {
-		_ = s.ts.Close()
+	err := s.http.Shutdown(ctx)
+	if err != nil {
+		_ = s.http.Close()
+	}
+	if ts != nil {
+		_ = ts.Close()
 	}
 	a.inhibitor.Release()
+	return err
 }
 
 // Eject stops serving, then asks the OS to eject the volume. The root is
@@ -314,9 +358,17 @@ func (a *App) Eject() error {
 	a.mu.Lock()
 	a.ejected[root] = true
 	a.mu.Unlock()
-	a.stop()
+	err := a.stop()
 	a.publish(Snapshot{Phase: PhaseNoDrive})
-	return platform.Eject(root)
+	if err == nil {
+		err = platform.Eject(root)
+	}
+	if err != nil {
+		a.mu.Lock()
+		delete(a.ejected, root)
+		a.mu.Unlock()
+	}
+	return err
 }
 
 func (a *App) isEjected(root string) bool {
@@ -342,6 +394,24 @@ func (a *App) forgetEjected(present []string) {
 	}
 }
 
+// track keeps the sleep inhibitor held and counts the request as in flight
+// until its handler returns, however long the body takes to transfer.
+func (a *App) track(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		a.inflight++
+		a.mu.Unlock()
+		a.inhibitor.Hold()
+		defer func() {
+			a.mu.Lock()
+			a.inflight--
+			a.lastBusy = time.Now()
+			a.mu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (a *App) markBusy() {
 	a.mu.Lock()
 	a.lastBusy = time.Now()
@@ -359,7 +429,7 @@ func (a *App) awakeLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			a.mu.Lock()
-			idle := !a.lastBusy.IsZero() && time.Since(a.lastBusy) > awakeAfterRequest
+			idle := a.inflight == 0 && !a.lastBusy.IsZero() && time.Since(a.lastBusy) > awakeAfterRequest
 			if idle {
 				a.lastBusy = time.Time{}
 			}
@@ -371,9 +441,18 @@ func (a *App) awakeLoop(ctx context.Context) {
 	}
 }
 
-func (a *App) publish(s Snapshot) {
+func (a *App) publish(s Snapshot) { a.publishIf(nil, s) }
+
+// publishIf drops the snapshot unless owner is still the current session, so a
+// slow refresh cannot overwrite the state an eject or stop already published.
+func (a *App) publishIf(owner *session, s Snapshot) {
 	s.CheckedAt = time.Now().UTC()
 	a.mu.Lock()
+	if owner != nil && a.current != owner {
+		a.mu.Unlock()
+		return
+	}
+	s.Session = a.current != nil
 	changed := a.snap.Phase != s.Phase || a.snap.Problem != s.Problem
 	a.snap = s
 	listeners := append([]func(Snapshot){}, a.listeners...)
@@ -413,6 +492,12 @@ func (a *App) heartbeatLoop(ctx context.Context) {
 		a.mu.Lock()
 		s := a.current
 		a.mu.Unlock()
+		// The destination lives in the drive's own config, so the departed
+		// session is the only way to tell the status page the drive is gone.
+		if s != reported && reported != nil {
+			reportGone(ctx, client, a.Diagnostics(), reported)
+			reported = nil
+		}
 		// A newly attached drive reports within one check, so the status
 		// page does not read it as offline for a full interval.
 		if s == nil || (s == reported && time.Since(lastSent) < heartbeatInterval) {
@@ -429,6 +514,22 @@ func (a *App) heartbeatLoop(ctx context.Context) {
 			send(ctx, client, http.MethodPost, hb.ControlPlaneURL, hb.ControlPlaneToken, body)
 		}
 	}
+}
+
+// reportGone posts the state of a drive whose session ended: the current
+// snapshot when it still names that drive (a problem awaiting retry), else
+// no-drive.
+func reportGone(ctx context.Context, client *http.Client, diag Diagnostics, s *session) {
+	hb := s.config.Heartbeat
+	if hb.ControlPlaneURL == "" {
+		return
+	}
+	id := s.drive.Identity.DriveID
+	if diag.State.DriveID != id {
+		diag.State = Snapshot{Phase: PhaseNoDrive, DriveID: id, CheckedAt: time.Now().UTC()}
+	}
+	body, _ := json.Marshal(diag)
+	send(ctx, client, http.MethodPost, hb.ControlPlaneURL, hb.ControlPlaneToken, body)
 }
 
 func send(ctx context.Context, client *http.Client, method, url, token string, body []byte) {
