@@ -8,6 +8,7 @@ import {
   type StatusConfig,
 } from "./config";
 import { collections } from "./db";
+import { driveHealth, driveStateLabel, lastDriveBackup } from "./drives";
 import {
   fallbackExplanation,
   freshStatus,
@@ -44,7 +45,7 @@ export async function publicData() {
   const result = await (async () => {
     if (!process.env.STATUS_MONGODB_URI) return null;
     const c = await collections();
-    const [snapshot, config, daily, backups, incidents, maintenance] =
+    const [snapshot, config, daily, backups, incidents, maintenance, drives] =
       await Promise.all([
         c.snapshots.findOne({ _id: "latest" }),
         c.config.findOne({ _id: "config" }),
@@ -76,8 +77,9 @@ export async function publicData() {
           .sort({ startsAt: 1 })
           .limit(100)
           .toArray(),
+        c.drives.find({}).sort({ reportedAt: -1 }).limit(4).toArray(),
       ]);
-    return { snapshot, config, daily, backups, incidents, maintenance };
+    return { snapshot, config, daily, backups, incidents, maintenance, drives };
   })().catch(() => {
     available = false;
     return null;
@@ -141,6 +143,15 @@ export async function publicData() {
         durationMs: null,
         runSummary: null,
       });
+  const drives = (result?.drives ?? []).map((drive) => ({
+    id: drive._id,
+    health: driveHealth(drive, now),
+    label: driveStateLabel(drive, now),
+    reportedAt: drive.reportedAt,
+    lastBackupAt: lastDriveBackup(drive),
+    freeBytes: drive.freeBytes,
+    totalBytes: drive.totalBytes,
+  }));
   return {
     at: result?.snapshot?.at ?? null,
     generatedAt: new Date(now).toISOString(),
@@ -152,6 +163,7 @@ export async function publicData() {
     ),
     daily: result?.daily ?? [],
     backups,
+    drives,
     // A mirrored row that never resolved to a service is not a public event.
     incidents: (result?.incidents ?? [])
       .filter((incident) => incident.serviceIds.length > 0)

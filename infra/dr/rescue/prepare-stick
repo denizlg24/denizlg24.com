@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Writes the rescue stick (plan 040 §5.6): one FAT32 partition holding the
+# Ubuntu 24.04 desktop live ISO's files, which boots on UEFI, plus the kit.
+# Linux, as root. Destroys everything on DEVICE.
+set -Eeuo pipefail
+usage() { echo "Usage: prepare-stick --device /dev/sdX --iso ubuntu-24.04.x-desktop-amd64.iso --iso-sha256 HEX --kit DIR --yes-erase" >&2; exit 2; }
+device="" iso="" iso_sha="" kit="" confirm=false
+while (($#)); do
+  case "$1" in
+    --device) device="${2:-}"; shift 2 ;;
+    --iso) iso="${2:-}"; shift 2 ;;
+    --iso-sha256) iso_sha="${2:-}"; shift 2 ;;
+    --kit) kit="${2:-}"; shift 2 ;;
+    --yes-erase) confirm=true; shift ;;
+    *) usage ;;
+  esac
+done
+[[ -b "$device" && -f "$iso" && -d "$kit/debs" && "$iso_sha" =~ ^[0-9a-f]{64}$ ]] || usage
+[[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+for cmd in parted mkfs.vfat xorriso sha256sum lsblk; do command -v "$cmd" >/dev/null || { echo "STOP: $cmd is required" >&2; exit 1; }; done
+[[ "$(lsblk -dno RM "$device")" == 1 || "$(lsblk -dno TRAN "$device")" == usb ]] || { echo "STOP: $device is not a removable/USB disk" >&2; exit 1; }
+size=$(lsblk -bdno SIZE "$device")
+((size >= 16 * 1000 ** 3 && size <= 256 * 1000 ** 3)) || { echo "STOP: $device is not a 16–256 GB stick" >&2; exit 1; }
+lsblk -no MOUNTPOINTS "$device" | grep -q . && { echo "STOP: $device has mounted partitions" >&2; exit 1; }
+$confirm || { echo "STOP: pass --yes-erase to wipe $device ($(lsblk -dno MODEL,SIZE "$device"))" >&2; exit 1; }
+echo "$iso_sha  $iso" | sha256sum -c --quiet || { echo "STOP: ISO checksum mismatch" >&2; exit 1; }
+
+parted -s "$device" mklabel gpt mkpart DZRESCUE fat32 1MiB 100% set 1 esp on
+partprobe "$device" 2>/dev/null || true
+sleep 2
+part="$(lsblk -lnpo NAME "$device" | sed -n 2p)"
+mkfs.vfat -F 32 -n DZRESCUE "$part" >/dev/null
+mnt="$(mktemp -d)"
+trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"' EXIT
+mount "$part" "$mnt"
+xorriso -osirrox on -indev "$iso" -extract / "$mnt" >/dev/null 2>&1
+chmod -R u+w "$mnt"
+cp -a --no-preserve=ownership "$kit" "$mnt/deniz-dr"
+sync
+(cd "$mnt/deniz-dr" && sha256sum --quiet -c SHA256SUMS)
+echo "{\"prepared\":true,\"device\":\"$device\",\"kitRevision\":\"$(cat "$kit/REVISION")\"}"

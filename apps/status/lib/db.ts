@@ -10,6 +10,7 @@ import type {
   Daily,
   Incident,
   Maintenance,
+  RecoveryDrive,
   Sample,
   Snapshot,
   Timing,
@@ -47,6 +48,7 @@ export async function collections() {
     incidents: db.collection<Incident>("status_incidents"),
     maintenance: db.collection<Maintenance>("status_maintenance"),
     backups: db.collection<Backup & { _id: string }>("status_backups"),
+    drives: db.collection<RecoveryDrive>("status_recovery_drives"),
     backupRuns: db.collection<Backup & { _id: string; expiresAt: Date }>(
       "status_backup_runs",
     ),
