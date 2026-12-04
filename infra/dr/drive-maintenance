@@ -52,5 +52,5 @@ jq -n --arg payload "$(base64 < "$work/payload" | tr -d '\n')" --rawfile signatu
 curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' --data-binary "@$work/grant" \
   -w '\n%{http_code}\n' "$url/_drive/maintenance" > "$work/response"
 code="$(tail -n1 "$work/response")"
-sed '$d' "$work/response" | jq .
 [[ "$code" == 200 ]] || die "drive refused the grant (HTTP $code)"
+sed '$d' "$work/response" | jq .
