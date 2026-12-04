@@ -67,7 +67,7 @@ func onReady(a *app.App, opts Options) {
 		default:
 			setIcon(icons.idle)
 		}
-		if s.Phase == app.PhaseConnected || s.Phase == app.PhaseConnecting || s.Phase == app.PhaseProblem && s.Root != "" {
+		if s.Session {
 			eject.Enable()
 		} else {
 			eject.Disable()
@@ -138,19 +138,27 @@ func latest(s app.Snapshot) time.Time {
 }
 
 func humanize(t time.Time) string {
-	d := time.Since(t)
+	now := time.Now()
+	d := now.Sub(t)
+	local := t.Local()
 	switch {
 	case d < 2*time.Minute:
 		return "just now"
 	case d < time.Hour:
 		return fmt.Sprintf("%d minutes ago", int(d.Minutes()))
-	case d < 24*time.Hour && t.Day() == time.Now().Day():
-		return "today at " + t.Local().Format("15:04")
-	case d < 48*time.Hour:
-		return "yesterday at " + t.Local().Format("15:04")
+	case sameDay(local, now):
+		return "today at " + local.Format("15:04")
+	case sameDay(local, now.AddDate(0, 0, -1)):
+		return "yesterday at " + local.Format("15:04")
 	default:
-		return t.Local().Format("2 Jan at 15:04")
+		return local.Format("2 Jan at 15:04")
 	}
+}
+
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }
 
 func capitalize(s string) string {
