@@ -27,7 +27,9 @@ import (
 	"github.com/denizlg24/recovery-drive/internal/platform"
 )
 
-const maxManifestBytes = 1 << 20
+// Signed READY manifests list every repository object; matches the recovery
+// catalog's 16 MiB read limit (infra/dr/lib/r2_catalog.py).
+const maxManifestBytes = 16 << 20
 
 var manifestName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -54,6 +56,9 @@ type Server struct {
 	spent       map[string]bool
 	state       drive.State
 	lastRequest time.Time
+
+	manifestMu sync.Mutex
+	saveMu     sync.Mutex
 }
 
 // New serves d's repositories. onActivity is called on every repository
@@ -87,7 +92,7 @@ func New(d drive.Drive, owner []ssh.PublicKey, onActivity func()) (*Server, erro
 		full:       full,
 		onActivity: onActivity,
 		now:        time.Now,
-		spent:      map[string]bool{},
+		spent:      d.LoadSpentGrants(),
 		state:      d.LoadState(),
 	}, nil
 }
@@ -203,11 +208,18 @@ func (s *Server) serveMaintenance(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "maintenance", "until": g.ExpiresAt})
 	case http.MethodDelete:
 		s.mu.Lock()
+		var err error
 		if s.grant != nil {
 			s.spent[s.grant.Nonce] = true
 			s.grant = nil
+			err = s.drive.SaveSpentGrants(s.spent)
 		}
 		s.mu.Unlock()
+		if err != nil {
+			log.Printf("persist ended grants: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot record ended grant"})
+			return
+		}
 		log.Print("maintenance ended")
 		writeJSON(w, http.StatusOK, map[string]string{"mode": "append-only"})
 	default:
@@ -258,6 +270,8 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request, repo, nam
 			http.Error(w, "manifest too large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		s.manifestMu.Lock()
+		defer s.manifestMu.Unlock()
 		existing, err := os.ReadFile(path)
 		if err == nil {
 			if bytes.Equal(existing, body) {
@@ -280,6 +294,8 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request, repo, nam
 		platform.DropAppleDouble(path)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
+		s.manifestMu.Lock()
+		defer s.manifestMu.Unlock()
 		if !s.inMaintenance() {
 			http.Error(w, "append-only", http.StatusForbidden)
 			return
@@ -303,6 +319,9 @@ func (s *Server) inMaintenance() bool {
 	if !s.now().Before(s.grant.ExpiresAt) {
 		s.spent[s.grant.Nonce] = true
 		s.grant = nil
+		if err := s.drive.SaveSpentGrants(s.spent); err != nil {
+			log.Printf("persist ended grants: %v", err)
+		}
 		log.Print("maintenance grant expired")
 		return false
 	}
@@ -317,6 +336,8 @@ func (s *Server) touch() {
 }
 
 func (s *Server) recordSnapshot(repo string) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	s.state.LastSnapshot[repo] = s.now().UTC()
 	st := drive.State{LastSnapshot: map[string]time.Time{}}
@@ -347,22 +368,31 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// The temp name starts with a dot, which manifestName rejects, so it can never
+// collide with a stored manifest.
 func writeFileSync(path string, body []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".put-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	if _, err := f.Write(body); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		return err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
