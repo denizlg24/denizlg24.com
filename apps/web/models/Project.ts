@@ -19,6 +19,7 @@ export interface IProject extends Document {
   subtitle: string;
   images: string[];
   media?: string[];
+  modelUrl?: string;
   links: ILink[];
   sourceRepository?: ISourceRepository;
   markdown: string;
@@ -37,6 +38,7 @@ export interface ILeanProject {
   subtitle: string;
   images: string[];
   media?: string[];
+  modelUrl?: string;
   links: {
     _id: string;
     label: string;
@@ -123,6 +125,10 @@ const ProjectSchema = new Schema<IProject>(
     media: {
       type: [String],
       default: [],
+    },
+    modelUrl: {
+      type: String,
+      trim: true,
     },
     links: [LinkSchema],
     sourceRepository: SourceRepositorySchema,

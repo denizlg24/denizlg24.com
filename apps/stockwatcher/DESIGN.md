@@ -236,6 +236,10 @@ Texture: a 1px baseline grid every 24px at 4% ink, night only (`--mk-grid` fades
 - **IBM Plex Mono** (`@fontsource/ibm-plex-mono` 400/500, `var(--mono)`) for terminal lines, function codes, tickers, timestamps and source lines. Not as decoration.
 - Wordmark: the mark plus lowercase `stockwatcher`, Inter 600, -0.02em.
 
+### Rift
+
+The first night→paper change (into "Twelve tabs in. One answer out.") is not a `Turn` but a `Rift` (`components/marketing/rift.tsx`, styles `.mk-rift` in `landing.css`). The section renders on paper; a canvas over it draws the night surface as baseline-grid cells (24px, 12px under 760px) and, scrubbed by scroll, opens them along a meandering crack: the crack line lights first in `--mk-amber` / `--mk-accent`, then the night tears outward from it with frontier cells flickering and falling away until only paper is left. Reversible on scroll-up. Colours come from `tone.night` in `motion.ts`. Reduced motion or no JS: no canvas, the section is simply paper.
+
 ### Mark motion
 
 `AnimatedMark` (`components/marketing/animated-mark.tsx`): on load (or on view) the W draws left to right in 0.9s `power2.inOut`, the dot lands amber, pulses once and settles to the accent. Hovering the nearest `[data-mark-hover]` ancestor redraws from the second trough. The hero draws a full-bleed price line (`hero-line.tsx`) that becomes the W at `[data-hero-w]` and leans toward the pointer once drawn.

@@ -4,6 +4,7 @@ import { Input } from "@repo/ui/input";
 import { ChevronsUpDown, Loader2 } from "lucide-react";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { SimpleRedirect } from "@/components/simple/simple-redirect";
 import { Button } from "@/components/ui/button";
 import { getActiveBlogs } from "@/lib/blog";
 import { FilterWrapper } from "../projects/components/filter-wrapper";
@@ -35,8 +36,9 @@ export const metadata: Metadata = {
 export default async function Page() {
   const blogs = await getActiveBlogs();
   return (
-    <main className="flex flex-col items-center min-h-screen">
-      <section className="w-full max-w-5xl mx-auto px-4 text-center items-center">
+    <main className="flex flex-col items-center min-h-screen look-simple:invisible">
+      <SimpleRedirect to="/#writing" />
+      <section className="w-full max-w-6xl mx-auto px-4 text-center items-center look-simple:max-w-[70ch]">
         <h1 className="sm:text-5xl text-4xl text-balance font-calistoga text-center">
           blog.
         </h1>

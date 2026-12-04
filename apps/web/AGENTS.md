@@ -4,6 +4,16 @@
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
 <!-- END:nextjs-agent-rules -->
 
+## Public site looks (pixel, simple)
+
+The public pages render in one of two looks: `pixel` (default: a dark forest palette, Pixelify Sans for every `font-calistoga`, the snowy pixel-art hero in `components/looks/pixel/`, particle-morph projects and a record-wall blog) and `simple` (one document page; `/projects`, `/blog`, `/now` and `/contact` hand over to its sections, and project and post pages render a document version). A forest look existed briefly and was removed; a stored `forest` resolves to `pixel`.
+
+- **Picked before paint, never on the server.** `lookBootScript` (`lib/look.ts`) runs inline in `<head>`: `?look=` wins (saved to localStorage only when not framed), then the stored value, then the default (`simple` under `NARROW_QUERY`, 640px, else `pixel`), written to `html[data-look]`. The phone default is never saved, so choosing the full version sticks. Pages stay ISR; reading a cookie would make them dynamic.
+- **Markup is gated by CSS, effects by mount.** The `look-pixel:` / `look-simple:` Tailwind variants hide what a look does not show; canvases and WebGL mount only through `LookGate` or `useLook()` (null until hydrated).
+- **The hero is one 2D canvas drawn at low resolution** (`pixel-forest.tsx`): layers are generated once per resize from a seeded RNG, animated parts (snow, smoke, fire, fox, lights, stars) are drawn per frame at ~30 fps, only while visible. Christmas lights and snow are part of the scene, not a seasonal switch.
+- **Projects form from `modelUrl`**, a glTF/GLB per project (admin form "Model"; seeds in `public/models/projects/`, written by `scripts/generate-project-models.ts`, assigned by `scripts/seed-project-models.ts`). The particle morph samples the model's surface; a project without one falls back to its cover image.
+- **`/admin`, `/pdf-preview` and `/auth` never take a look** (`pathTakesLook`): the pixel tokens override `:root` and would restyle the dashboard. `LookRouteGuard` removes the attribute on client navigation into them.
+
 ## Admin API (consumed by desktop and the iPhone apps)
 
 ### Session
