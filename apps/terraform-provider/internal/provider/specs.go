@@ -1,0 +1,136 @@
+package provider
+
+const (
+	nameDesc = "Resource name, unique per group and type: ^[a-z][a-z0-9-]{1,62}$."
+	siteDesc = "Name of the site this belongs to."
+)
+
+func serverProp() propAttr {
+	return propAttr{name: "server", json: "server", codec: stringCodec{}, mode: modeOptionalComputed, replace: true,
+		desc: `Engine: "shared", or "dedicated:<name>". Only "shared" is provisioned.`}
+}
+
+func placementProp() propAttr {
+	return propAttr{name: "placement", json: "placement", codec: stringCodec{}, mode: modeOptionalComputed, replace: true,
+		oneOf: []string{"platform", "host"}, desc: "Where the engine runs: platform or host."}
+}
+
+var siteSpec = &resourceSpec{
+	typeName: "deniz_site",
+	apiType:  "Deniz.Web/sites",
+	desc:     "A deployable site.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		{name: "project_slug", json: "projectSlug", codec: stringCodec{}, mode: modeRequired, replace: true, desc: "Slug of the project the site belongs to; created if absent."},
+		{name: "repository", json: "repository", mode: modeRequired, desc: "Source repository.", codec: objectCodec{fields: []propAttr{
+			{name: "owner", json: "owner", codec: stringCodec{}, mode: modeRequired, desc: "Repository owner."},
+			{name: "name", json: "name", codec: stringCodec{}, mode: modeRequired, desc: "Repository name."},
+			{name: "production_branch", json: "productionBranch", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Branch deployed to production; main when unset."},
+		}}},
+		{name: "root_directory", json: "rootDirectory", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Directory of the app inside the repository."},
+		{name: "framework", json: "framework", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Framework preset."},
+		{name: "builder", json: "builder", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Builder; auto when unset."},
+		{name: "runtime", json: "runtime", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Interpreter override."},
+		{name: "runtime_version", json: "runtimeVersion", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Pinned runtime version."},
+		{name: "health_path", json: "healthPath", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Health check path; / when unset."},
+		{name: "memory_reservation_mb", json: "memoryReservationMb", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Memory reservation in MB; 256 when unset."},
+		{name: "memory_limit_mb", json: "memoryLimitMb", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Memory ceiling in MB."},
+		{name: "cpu_limit", json: "cpuLimit", codec: float64Codec{}, mode: modeOptionalComputed, desc: "CPU weight."},
+		{name: "auto_deploy", json: "autoDeploy", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Deploy on push to the production branch; true when unset."},
+		{name: "preview_deploys", json: "previewDeploys", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Deploy previews; true when unset."},
+		{name: "paused_at", json: "pausedAt", codec: stringCodec{}, mode: modeComputed, desc: "When the site was paused; null while running."},
+	},
+}
+
+var siteSettingsSpec = &resourceSpec{
+	typeName:  "deniz_site_settings",
+	apiType:   "Deniz.Web/sites/settings",
+	desc:      "The environment of a site. Values are plain text or references: @vault(vault/secret), @resource(name).property, or text containing ${@resource(name).property}.",
+	keys:      []keyAttr{{"site", siteDesc}},
+	fixedLast: "default",
+	props: []propAttr{
+		{name: "values", json: "values", codec: settingsCodec{}, mode: modeRequired, desc: "Environment variables by name; replaced as a whole."},
+	},
+}
+
+var siteDomainSpec = &resourceSpec{
+	typeName: "deniz_site_domain",
+	apiType:  "Deniz.Web/sites/domains",
+	desc:     "A hostname served by a site.",
+	keys:     []keyAttr{{"site", siteDesc}, {"hostname", "Hostname of the domain."}},
+	props: []propAttr{
+		{name: "mode", json: "mode", codec: stringCodec{}, mode: modeOptionalComputed, replace: true, desc: "How the hostname is served; chosen from the hostname when unset."},
+		{name: "origin", json: "origin", codec: stringCodec{}, mode: modeComputed, desc: "manual or generated."},
+		{name: "is_primary", json: "isPrimary", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Whether this is the primary domain. A primary domain is demoted by promoting another."},
+		{name: "redirect_to", json: "redirectTo", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Hostname to redirect to; settable once the domain exists."},
+		{name: "status", json: "status", codec: stringCodec{}, mode: modeComputed, volatile: true, desc: "pending, verifying, active or failed."},
+	},
+}
+
+var postgresSpec = &resourceSpec{
+	typeName: "deniz_postgres_database",
+	apiType:  "Deniz.Data/postgresDatabases",
+	desc:     "A Postgres database. Credentials are never exposed; read them through the cloud credentials call.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		serverProp(),
+		placementProp(),
+		{name: "database", json: "database", codec: stringCodec{}, mode: modeComputed, desc: "Name of the database."},
+		{name: "username", json: "username", codec: stringCodec{}, mode: modeComputed, desc: "Name of the database user."},
+	},
+}
+
+var mongoSpec = &resourceSpec{
+	typeName: "deniz_mongo_database",
+	apiType:  "Deniz.Data/mongoDatabases",
+	desc:     "A MongoDB database. Credentials are never exposed; read them through the cloud credentials call.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props:    postgresSpec.props,
+}
+
+var redisSpec = &resourceSpec{
+	typeName: "deniz_redis_cache",
+	apiType:  "Deniz.Data/redisCaches",
+	desc:     "A Redis cache. Credentials are never exposed; read them through the cloud credentials call.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		serverProp(),
+		placementProp(),
+		{name: "key_prefix", json: "keyPrefix", codec: stringCodec{}, mode: modeComputed, desc: "Prefix every key must carry."},
+		{name: "username", json: "username", codec: stringCodec{}, mode: modeComputed, desc: "Name of the Redis user."},
+	},
+}
+
+var bucketSpec = &resourceSpec{
+	typeName: "deniz_bucket",
+	apiType:  "Deniz.Storage/buckets",
+	desc:     "An S3 bucket, addressed by the slug of the project that owns it. Deleting drops the registration, not the objects.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		{name: "bucket", json: "bucket", codec: stringCodec{}, mode: modeRequired, replace: true, desc: "Slug of the project the bucket belongs to."},
+	},
+}
+
+var meiliIndexSpec = &resourceSpec{
+	typeName: "deniz_meili_index",
+	apiType:  "Deniz.Search/meiliIndexes",
+	desc:     "A Meilisearch key scoped to the indexes of a project.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		{name: "index_prefix", json: "indexPrefix", codec: stringCodec{}, mode: modeRequired, replace: true, desc: "Slug of the project whose indexes the key covers."},
+		{name: "key_uid", json: "keyUid", codec: stringCodec{}, mode: modeComputed, desc: "Uid of the key, issued by the search daemon."},
+	},
+}
+
+var keyVaultSpec = &resourceSpec{
+	typeName: "deniz_key_vault",
+	apiType:  "Deniz.KeyVault/vaults",
+	desc:     "A Key Vault. Vault names are unique across groups.",
+	keys:     []keyAttr{{"name", nameDesc}},
+	props: []propAttr{
+		{name: "soft_delete_retention_days", json: "softDeleteRetentionDays", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Days a deleted secret stays recoverable (1 to 90); 14 when unset."},
+		{name: "purge_protection", json: "purgeProtection", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Refuse purging before retention ends; false when unset."},
+	},
+	updateWithPut: true,
+	checkExists:   true,
+}
