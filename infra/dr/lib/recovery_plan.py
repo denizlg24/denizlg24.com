@@ -14,7 +14,7 @@ from r2_catalog import Catalog, UTC, select, timestamp
 from recovery_packages import resolve, policy_hash
 
 
-def plan(catalogs, items, mode):
+def plan(catalogs, items, mode, coresident=False):
     snapshots = []
     package_inventories = []
     version_hash = None
@@ -63,7 +63,10 @@ def plan(catalogs, items, mode):
     restored = sum(s["totals"]["restoredBytes"] for s in snapshots)
     images = sum(s["totals"]["imageBytes"] for s in snapshots)
     required = max(300_000_000_000, (restored * 225 + 99) // 100 + images + 30_000_000_000)
-    return {"schemaVersion": 1, "mode": mode, "source": os.environ.get("DR_RECOVERY_SOURCE", "r2"), "writes": False,
+    bootstrap_phase = ("verify the target already runs Forge, that no Pi-profile root, unit, container, network or port exists, "
+                       "and that its installed runtime is not older than the reviewed baseline; bootstrap only the Pi additions"
+                       if coresident else "provision target and bootstrap pinned packages over Tailscale")
+    return {"schemaVersion": 1, "mode": mode, "source": os.environ.get("DR_RECOVERY_SOURCE", "r2"), "writes": False, "coresident": coresident,
             "metadataVerified": True, "restoreVerified": False, "liveRehearsalPassed": False,
             "createdAt": now.isoformat(), "snapshots": snapshots, "blockers": blockers,
             "preflightCompatible": not blockers, "targetPackages": target_packages,
@@ -75,7 +78,7 @@ def plan(catalogs, items, mode):
                 {"name": "select and authenticate compatible snapshots", "status": "verified"},
                 {"name": "verify signed capacity, package and image inventories", "status": "verified"},
                 *[{"name": name, "status": "not-executed"} for name in [
-                    "provision target and bootstrap pinned packages over Tailscale",
+                    bootstrap_phase,
                     "restore databases, storage, Samba and configuration",
                     "pull immutable GHCR images and restore Forge environments",
                     "verify database semantics, file hashes and local services",
@@ -92,6 +95,7 @@ def main():
     parser.add_argument("--profile", choices=("pi", "forge", "all"), required=True)
     parser.add_argument("--snapshot", default="latest")
     parser.add_argument("--mode", choices=("plan", "simulate"), default="plan")
+    parser.add_argument("--coresident", action="store_true", help="plan a Pi restore onto a host that already runs Forge")
     parser.add_argument("--stage", help="existing recovery work directory; emit stage items for real recovery")
     args = parser.parse_args()
     profiles = ("pi", "forge") if args.profile == "all" else (args.profile,)
@@ -114,7 +118,7 @@ def main():
                                "sourceResticSnapshotId": ready["resticSnapshotId"]})
             print(json.dumps(output))
         else:
-            result = plan(catalogs, items, args.mode)
+            result = plan(catalogs, items, args.mode, args.coresident)
             print(json.dumps(result, indent=2))
             if result["blockers"]:
                 raise SystemExit(2)
