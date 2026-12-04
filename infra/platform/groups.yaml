@@ -22,9 +22,11 @@
 # engines and the family storage account (platform group) and platform-kv
 # (Key Vault is phase 2).
 #
-# Guesses to confirm when reading the dry run: the five shortn *-staging
-# target names, the host Redis instance names, and "shortn (legacy)" being the
-# target `shortn` in project `shortn-v2`.
+# Checked against live Forge on 2026-12-04: the five shortn *-staging target
+# names, the four forge-redis@ instances, `shortn` in project `shortn-v2`, and
+# the stockwatcher worker's target name (`worker`). The three resource rows not
+# listed here (mongodb shortn-staging, postgres macros-db, redis
+# shortn-v2-staging-cache) are soft-deleted, which the backfill skips.
 
 version: 1
 
@@ -142,7 +144,7 @@ groups:
     tags: { product: stockwatcher, stage: prod }
     sites:
       - stockwatcher
-      - stockwatcher-worker
+      - { target: worker, project: stockwatcher, as: stockwatcher-worker }
     resources:
       - { kind: postgres, name: stockwatcher, as: stockwatcher-db }
       - { kind: redis, name: stockwatcher, as: stockwatcher-cache }
