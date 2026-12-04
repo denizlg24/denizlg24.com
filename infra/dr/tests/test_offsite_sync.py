@@ -100,7 +100,8 @@ class World:
         """A real restic snapshot in T1's quarterly repository; returns (generation, snapshotId, resticId)."""
         generation = generation_of(moment)
         repository = self.t1_repository(generation)
-        env = self.restic_env(repository, self.t1_password)
+        # restic reads --time in the local zone; pin it so the UTC moment is the snapshot time.
+        env = dict(self.restic_env(repository, self.t1_password), TZ="UTC")
         if not (repository / "config").exists():
             repository.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["restic", "init"], env=env, check=True, capture_output=True)
@@ -108,7 +109,7 @@ class World:
         (self.source / "payload.txt").write_text(snapshot_id)
         output = subprocess.run(
             ["restic", "backup", "--json", "--host", self.host, "--tag", f"dr-{self.profile}",
-             "--time", moment.strftime("%Y-%m-%d %H:%M:%S"), "."],
+             "--time", moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"), "."],
             cwd=self.source, env=env, check=True, capture_output=True, text=True).stdout
         summary = [json.loads(line) for line in output.splitlines() if '"summary"' in line][-1]
         return generation, snapshot_id, summary["snapshot_id"]

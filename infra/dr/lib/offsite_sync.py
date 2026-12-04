@@ -6,7 +6,9 @@ into it. A snapshot counts as offsite once the drive has the restic snapshot
 and its signed READY manifest, the same rule as the R2 mirror.
 """
 import argparse
+import base64
 import datetime as dt
+import http.client
 import json
 import os
 from pathlib import Path
@@ -100,66 +102,56 @@ def write_textfile(name, lines):
     directory = Path(os.environ.get("DR_TEXTFILE_DIR", "/var/lib/observability/textfile"))
     if not directory.is_dir() or not os.access(directory, os.W_OK):
         return
+    tmp = None
     try:
         with tempfile.NamedTemporaryFile("w", dir=directory, prefix=f".{name}.", delete=False) as handle:
+            tmp = handle.name
             handle.write("\n".join(lines) + "\n")
-        os.chmod(handle.name, 0o644)
-        os.replace(handle.name, directory / f"{name}.prom")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, directory / f"{name}.prom")
     except OSError:
-        pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", choices=("pi", "forge"), required=True)
-    parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--check-only", action="store_true")
-    parser.add_argument("--local-drive", help="mount point of a drive attached to this host (seeding at the bench)")
-    args = parser.parse_args()
-    host = HOSTS[args.profile]
-    env = dict(os.environ)
-    suffix = args.profile.upper()
-    password = str(private_file(env.get(f"DR_OFFSITE_RESTIC_PASSWORD_FILE_{suffix}")
-                                or env.get("DR_OFFSITE_RESTIC_PASSWORD_FILE", "")))
-    local_password = str(private_file(env["DR_RESTIC_PASSWORD_FILE"]))
-    url = env.get("DR_OFFSITE_URL", "")
-    if not args.local_drive and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", url):
-        raise ValueError("DR_OFFSITE_URL must be a bare http(s) origin, or pass --local-drive")
-    target = Target(args.profile, url, args.local_drive)
+class Context:
+    def __init__(self, args):
+        self.args = args
+        self.host = HOSTS[args.profile]
+        self.env = dict(os.environ)
+        suffix = args.profile.upper()
+        self.password = str(private_file(self.env.get(f"DR_OFFSITE_RESTIC_PASSWORD_FILE_{suffix}")
+                                         or self.env.get("DR_OFFSITE_RESTIC_PASSWORD_FILE", "")))
+        self.local_password = str(private_file(self.env["DR_RESTIC_PASSWORD_FILE"]))
+        url = self.env.get("DR_OFFSITE_URL", "")
+        if not args.local_drive and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", url):
+            raise ValueError("DR_OFFSITE_URL must be a bare http(s) origin, or pass --local-drive")
+        self.target = Target(args.profile, url, args.local_drive)
+        self.root = Path(self.env.get("DR_REMOTE_ROOT", "/var/lib/deniz-dr"))
+        if not self.root.is_absolute() or self.root == Path("/"):
+            raise ValueError("unsafe DR_REMOTE_ROOT")
+        self.repositories = sorted((self.root / "repositories" / self.host).glob("????-Q[1-4]"))
+        if not self.repositories:
+            raise ValueError("no local quarterly repositories")
 
-    if not target.online():
-        # The drive lives on someone's PC; being offline is normal. The
-        # offsite heartbeat goes quiet and Better Stack alerts on its grace.
-        print(json.dumps({"writes": False, "skipped": "drive-offline", "host": host}))
-        return 3
 
-    root = Path(env.get("DR_REMOTE_ROOT", "/var/lib/deniz-dr"))
-    if not root.is_absolute() or root == Path("/"):
-        raise ValueError("unsafe DR_REMOTE_ROOT")
-    repositories = sorted((root / "repositories" / host).glob("????-Q[1-4]"))
-    if not repositories:
-        raise ValueError("no local quarterly repositories")
+def select_snapshots(ctx):
+    """Authenticate the READY manifests and pick the local snapshots to copy.
 
-    base = ["restic", "-r", target.repo, "--password-file", password]
-    if target.exists():
-        listing = json.loads(run([*base, "snapshots", "--json", "--no-lock"], env=env))
-    else:
-        if args.execute:
-            # Chunker parameters from the newest generation keep deduplication
-            # working for every snapshot copied from it.
-            run([*base, "init", "--from-repo", str(repositories[-1]),
-                 "--from-password-file", local_password, "--copy-chunker-params"], env=env)
-        listing = []
-    existing = {s.get("original", s["id"]) for s in listing}
-
+    This is the only step that needs the host's profile lock: it reads the
+    local retention state, which `backup` rewrites.
+    """
+    args, host, env = ctx.args, ctx.host, ctx.env
     signers = env.get("DR_ALLOWED_SIGNERS", "/etc/deniz-dr/allowed_signers")
     now = dt.datetime.now(UTC)
-    copied = published = pending = 0
-    newest_capture = None
-    for repository in repositories:
-        local = ["restic", "-r", str(repository), "--password-file", local_password]
+    items = []
+    for repository in ctx.repositories:
+        local = ["restic", "-r", str(repository), "--password-file", ctx.local_password]
         snapshots = json.loads(run([*local, "snapshots", "--json", "--no-lock"], env=env))
-        ready_root = root / "ready" / host / repository.name
+        ready_root = ctx.root / "ready" / host / repository.name
         for manifest in sorted(ready_root.glob("*.json")):
             body = manifest.read_bytes()
             ready = json.loads(body)
@@ -179,43 +171,76 @@ def main():
             run(["ssh-keygen", "-q", "-Y", "verify", "-f", signers, "-I", host,
                  "-n", "deniz-dr-ready", "-s", str(manifest) + ".sig"], input=body)
             capture = dt.datetime.strptime(ready["snapshotId"][len(host) + 1:], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-            newest_capture = max(capture, newest_capture or capture)
-            if snapshot["id"] not in existing:
-                pending += 1
-                if args.execute:
-                    run([*base, "copy", "--from-repo", str(repository),
-                         "--from-password-file", local_password, snapshot["id"]], env=env)
-                    existing.add(snapshot["id"])
-                    copied += 1
-            if args.execute:
-                # Generations share one drive repository, so the generation
-                # prefixes the name. The signature goes first: a manifest
-                # without one does not count.
-                name = f"{repository.name}.{manifest.name}"
-                signature = Path(str(manifest) + ".sig").read_bytes()
-                wrote = False
-                for remote_name, data in [(name + ".sig", signature), (name, body)]:
-                    if not target.manifest_present(remote_name, data):
-                        target.put_manifest(remote_name, data)
-                        wrote = True
-                published += wrote
-    if newest_capture is None or now - newest_capture > dt.timedelta(hours=36):
+            items.append({
+                "repository": str(repository),
+                "generation": repository.name,
+                "manifest": manifest.name,
+                "snapshot": snapshot["id"],
+                "capture": capture.isoformat(),
+                "body": base64.b64encode(body).decode(),
+                "signature": base64.b64encode(Path(str(manifest) + ".sig").read_bytes()).decode(),
+            })
+    if not items:
         raise ValueError("no authenticated capture in the last 36 hours; offsite heartbeat withheld")
+    return {"repositories": [str(r) for r in ctx.repositories], "items": items}
+
+
+def transfer(ctx, plan):
+    args, host, env, target = ctx.args, ctx.host, ctx.env, ctx.target
+    base = ["restic", "-r", target.repo, "--password-file", ctx.password]
+    if target.exists():
+        listing = json.loads(run([*base, "snapshots", "--json", "--no-lock"], env=env))
+    else:
+        if args.execute:
+            # Chunker parameters from the newest generation keep deduplication
+            # working for every snapshot copied from it.
+            run([*base, "init", "--from-repo", plan["repositories"][-1],
+                 "--from-password-file", ctx.local_password, "--copy-chunker-params"], env=env)
+        listing = []
+    existing = {s.get("original", s["id"]) for s in listing}
+
+    copied = published = pending = 0
+    newest_capture = None
+    for item in plan["items"]:
+        capture = dt.datetime.fromisoformat(item["capture"])
+        newest_capture = max(capture, newest_capture or capture)
+        if item["snapshot"] not in existing:
+            pending += 1
+            if args.execute:
+                run([*base, "copy", "--from-repo", item["repository"],
+                     "--from-password-file", ctx.local_password, item["snapshot"]], env=env)
+                existing.add(item["snapshot"])
+                copied += 1
+        if args.execute:
+            # Generations share one drive repository, so the generation
+            # prefixes the name. The signature goes first: a manifest
+            # without one does not count.
+            name = f'{item["generation"]}.{item["manifest"]}'
+            wrote = False
+            for remote_name, data in [(name + ".sig", base64.b64decode(item["signature"])),
+                                      (name, base64.b64decode(item["body"]))]:
+                if not target.manifest_present(remote_name, data):
+                    target.put_manifest(remote_name, data)
+                    wrote = True
+            published += wrote
     final = listing
     if args.execute:
         final = json.loads(run([*base, "snapshots", "--json", "--no-lock"], env=env))
         if not existing.issubset({s.get("original", s["id"]) for s in final}):
             raise ValueError("offsite copy verification failed")
+    completed = dt.datetime.now(UTC)
+    if newest_capture is None or completed - newest_capture > dt.timedelta(hours=36):
+        raise ValueError("no authenticated capture in the last 36 hours; offsite heartbeat withheld")
     print(json.dumps({"writes": args.execute, "host": host, "target": "local-drive" if args.local_drive else "drive",
                       "wouldCopy": pending, "snapshotsCopied": copied, "manifestsPublished": published,
                       "newestCapture": newest_capture.isoformat()}))
     if args.execute:
         label = f'profile="{args.profile}"'
         lines = ["# TYPE deniz_dr_offsite_last_push_timestamp_seconds gauge",
-                 f"deniz_dr_offsite_last_push_timestamp_seconds{{{label}}} {int(now.timestamp())}"]
+                 f"deniz_dr_offsite_last_push_timestamp_seconds{{{label}}} {int(completed.timestamp())}"]
         try:
             ratio = target.free_ratio()
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
             ratio = None
         if ratio is not None:
             lines += ["# TYPE deniz_dr_offsite_free_ratio gauge",
@@ -224,6 +249,36 @@ def main():
         print("DR_STATUS " + json.dumps({"phase": "completed", "capturedAt": newest_capture.isoformat(),
               "snapshotCount": len(final), "snapshotsCopied": copied,
               "verification": "offsite-drive-snapshots-and-signatures"}))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=("pi", "forge"), required=True)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--local-drive", help="mount point of a drive attached to this host (seeding at the bench)")
+    parser.add_argument("--phase", choices=("all", "select", "copy"), default="all",
+                        help="select writes --plan-file; copy consumes it, so the wrapper can drop the host lock between them")
+    parser.add_argument("--plan-file")
+    args = parser.parse_args()
+    if args.phase != "all" and not args.plan_file:
+        raise ValueError("--phase select|copy needs --plan-file")
+    ctx = Context(args)
+
+    if not ctx.target.online():
+        # The drive lives on someone's PC; being offline is normal. The
+        # offsite heartbeat goes quiet and Better Stack alerts on its grace.
+        print(json.dumps({"writes": False, "skipped": "drive-offline", "host": ctx.host}))
+        return 3
+
+    if args.phase == "copy":
+        plan = json.loads(Path(args.plan_file).read_text())
+    else:
+        plan = select_snapshots(ctx)
+        if args.phase == "select":
+            Path(args.plan_file).write_text(json.dumps(plan))
+            return 0
+    transfer(ctx, plan)
     return 0
 
 

@@ -903,7 +903,20 @@ rm -f -- "$backup_json"
 [[ "$restic_snapshot_id" =~ ^[0-9a-f]+$ ]] || dr_die "restic did not return a snapshot id"
 
 dr_phase retention
-restic forget --group-by host --host "$host_name" --tag "dr-${profile}" --keep-within 14d --keep-daily 90 --keep-monthly 12 --prune >/dev/null
+restic forget --group-by host --host "$host_name" --tag "dr-${profile}" --keep-within 14d --keep-daily 90 --keep-monthly 12 >/dev/null
+# Prune is exclusive; an offsite copy reading this repository holds a shared
+# lock for hours. A locked repository defers reclaiming space to the next
+# capture: restic >= 0.17 exits 11 for it, 0.16 (Ubuntu 24.04) exits 1 and says so.
+prune_status=0
+prune_err="$(restic prune 2>&1 >/dev/null)" || prune_status=$?
+if ((prune_status != 0)); then
+  if ((prune_status == 11)) || grep -q 'repository is already locked' <<<"$prune_err"; then
+    printf 'prune deferred: repository locked by another restic process\n' >&2
+  else
+    printf '%s\n' "$prune_err" >&2
+    exit "$prune_status"
+  fi
+fi
 dr_phase repository-verification
 restic check >/dev/null
 

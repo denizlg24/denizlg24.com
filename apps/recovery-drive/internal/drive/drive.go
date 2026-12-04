@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -21,6 +23,7 @@ const (
 	MarkerNamespace = "deniz-recovery-drive"
 	appDir          = ".recovery-drive"
 	ResticDir       = "restic"
+	maxMarkerBytes  = 64 << 10
 )
 
 // Repositories are the only repository names served; anything else is refused
@@ -60,12 +63,9 @@ func (d Drive) ManifestDir(repo string) string {
 // Open returns ErrNoMarker when root carries no marker at all, and another
 // error when a marker is present but does not verify.
 func Open(root string, trusted []ssh.PublicKey) (Drive, error) {
-	raw, err := os.ReadFile(filepath.Join(root, MarkerFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return Drive{}, ErrNoMarker
-	}
+	raw, err := readMarker(filepath.Join(root, MarkerFile))
 	if err != nil {
-		return Drive{}, fmt.Errorf("read marker: %w", err)
+		return Drive{}, err
 	}
 	var env markerEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -89,6 +89,35 @@ func Open(root string, trusted []ssh.PublicKey) (Drive, error) {
 		return Drive{}, fmt.Errorf("marker identity is malformed")
 	}
 	return Drive{Root: root, Identity: id}, nil
+}
+
+func readMarker(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoMarker
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read marker: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("marker is not a regular file")
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoMarker
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read marker: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxMarkerBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read marker: %w", err)
+	}
+	if len(raw) > maxMarkerBytes {
+		return nil, fmt.Errorf("marker exceeds %d bytes", maxMarkerBytes)
+	}
+	return raw, nil
 }
 
 type Config struct {
@@ -146,13 +175,71 @@ func (d Drive) SaveState(st State) error {
 	if err != nil {
 		return err
 	}
-	tmp := d.StatePath() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, d.StatePath()); err != nil {
+	if err := d.writeAtomic(d.StatePath(), raw); err != nil {
 		return err
 	}
 	_ = os.Remove(filepath.Join(d.AppDir(), "._state.json"))
+	return nil
+}
+
+func (d Drive) spentPath() string { return filepath.Join(d.AppDir(), "spent-grants.json") }
+
+// LoadSpentGrants returns the nonces of maintenance grants already ended.
+func (d Drive) LoadSpentGrants() map[string]bool {
+	spent := map[string]bool{}
+	raw, err := os.ReadFile(d.spentPath())
+	if err != nil {
+		return spent
+	}
+	var nonces []string
+	if json.Unmarshal(raw, &nonces) != nil {
+		return spent
+	}
+	for _, n := range nonces {
+		spent[n] = true
+	}
+	return spent
+}
+
+func (d Drive) SaveSpentGrants(spent map[string]bool) error {
+	nonces := make([]string, 0, len(spent))
+	for n := range spent {
+		nonces = append(nonces, n)
+	}
+	sort.Strings(nonces)
+	raw, err := json.Marshal(nonces)
+	if err != nil {
+		return err
+	}
+	return d.writeAtomic(d.spentPath(), raw)
+}
+
+func (d Drive) writeAtomic(path string, raw []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".write-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(raw); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	return nil
 }

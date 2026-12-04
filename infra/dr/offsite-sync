@@ -31,13 +31,21 @@ if [[ "$mode" == --execute ]]; then
     exit 0
   fi
   result=0
+  plan_file="$(mktemp)"
   dr_phase offsite-drive-copy
-  python3 "$script_dir/lib/offsite_sync.py" --profile "$profile" "$mode" ${local_drive[@]+"${local_drive[@]}"} || result=$?
+  # The profile lock covers only snapshot selection. The copy itself relies on
+  # restic's repository lock, so a long upload never makes `backup` miss its
+  # lock deadline; `backup` defers prune while a copy holds the repository.
+  python3 "$script_dir/lib/offsite_sync.py" --profile "$profile" "$mode" --phase select --plan-file "$plan_file" ${local_drive[@]+"${local_drive[@]}"} || result=$?
   dr_unlock "$lock_dir"
+  if ((result == 0)); then
+    python3 "$script_dir/lib/offsite_sync.py" --profile "$profile" "$mode" --phase copy --plan-file "$plan_file" ${local_drive[@]+"${local_drive[@]}"} || result=$?
+  fi
+  rm -f -- "$plan_file"
   case "$result" in
-    0) heartbeat "" ;;
+    0) heartbeat "" || true ;;
     3) printf '%s\n' '{"phase":"skipped","reason":"drive-offline"}' | dr_metrics; exit 0 ;;
-    *) heartbeat /fail; exit "$result" ;;
+    *) heartbeat /fail || true; exit "$result" ;;
   esac
   exit 0
 fi

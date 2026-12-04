@@ -464,11 +464,17 @@ func TestManifestRulesReturnAfterMaintenanceEnds(t *testing.T) {
 
 func TestManifestSizeLimit(t *testing.T) {
 	f := newFixture(t)
-	f.expect(http.MethodPut, "/pi/ready/exactly-1mib", bytes.Repeat([]byte("a"), 1<<20), http.StatusOK)
-	f.expect(http.MethodPut, "/pi/ready/over-1mib", bytes.Repeat([]byte("a"), 1<<20+1), http.StatusRequestEntityTooLarge)
-	f.expect(http.MethodPut, "/pi/ready/way-over", bytes.Repeat([]byte("a"), 3<<20), http.StatusRequestEntityTooLarge)
-	if names := f.listManifests("pi"); !reflect.DeepEqual(names, []string{"exactly-1mib"}) {
-		t.Fatalf("listing = %v, want only the 1 MiB manifest", names)
+	twoMiB := bytes.Repeat([]byte("b"), 2<<20)
+	f.expect(http.MethodPut, "/pi/ready/two-mib", twoMiB, http.StatusOK)
+	got := f.expect(http.MethodGet, "/pi/ready/two-mib", nil, http.StatusOK)
+	if !bytes.Equal(got.body, twoMiB) {
+		t.Fatalf("2 MiB manifest read back as %d bytes, want %d identical bytes", len(got.body), len(twoMiB))
+	}
+	f.expect(http.MethodPut, "/pi/ready/exactly-16mib", bytes.Repeat([]byte("a"), 16<<20), http.StatusOK)
+	f.expect(http.MethodPut, "/pi/ready/over-16mib", bytes.Repeat([]byte("a"), 16<<20+1), http.StatusRequestEntityTooLarge)
+	f.expect(http.MethodPut, "/pi/ready/way-over", bytes.Repeat([]byte("a"), 40<<20), http.StatusRequestEntityTooLarge)
+	if names := f.listManifests("pi"); !reflect.DeepEqual(names, []string{"exactly-16mib", "two-mib"}) {
+		t.Fatalf("listing = %v, want only the manifests within 16 MiB", names)
 	}
 }
 
