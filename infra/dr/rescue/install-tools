@@ -5,8 +5,11 @@ set -Eeuo pipefail
 kit="$(cd "$(dirname "$0")" && pwd)"
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 (cd "$kit" && sha256sum --quiet -c SHA256SUMS) || { echo "STOP: kit checksums do not match" >&2; exit 1; }
-list=/etc/apt/sources.list.d/deniz-dr-rescue.list
-echo "deb [trusted=yes] file:${kit}/debs ./" > "$list"
+list="$(mktemp)"
+trap 'rm -f "$list"' EXIT
+# APT splits sources on whitespace, so the path must be percent-encoded.
+uri_path="$(printf '%s' "$kit/debs" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g')"
+echo "deb [trusted=yes] file:${uri_path} ./" > "$list"
 apt-get update -o Dir::Etc::sourcelist="$list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -qq
 mapfile -t packages < <(grep -vE '^\s*(#|$)' "$kit/packages.txt" 2>/dev/null || true)
 if ((${#packages[@]} == 0)); then
