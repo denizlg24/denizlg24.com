@@ -18,6 +18,6 @@ dr_textfile() {
   if cat >"$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dir/${name}.prom"; then
     return 0
   fi
-  rm -f -- "$tmp"
+  rm -f -- "$tmp" || true
   return 0
 }

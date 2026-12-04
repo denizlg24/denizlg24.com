@@ -24,21 +24,24 @@ for selected in pi forge; do
   # Old snapshots predate offsite credential capture. Only real recovery
   # stages this fallback from the operator's private configuration.
   target="/etc/deniz-dr/r2-${selected}.env"
-  if [[ ! -f "$target" ]]; then
+  if [[ ! -f "$target" && -f "$fallback/r2-${selected}.env" ]]; then
     dr_require_private_file "$fallback/r2-${selected}.env"
     install -m 0600 "$fallback/r2-${selected}.env" "$target"
   fi
-  dr_require_private_file "$target"
-  (
-    set -a
-    # shellcheck disable=SC1090
-    source "/etc/deniz-dr/${selected}.env"
-    # shellcheck disable=SC1090
-    source "$target"
-    set +a
-    : "${DR_R2_SYNC_HEARTBEAT_URL:?offsite heartbeat is required}"
-    PYTHONPATH="$root/lib" python3 -c 'from r2_catalog import r2_env; r2_env()'
-  )
+  # No R2 settings anywhere is a drive-only configuration, not an error.
+  if [[ -f "$target" ]]; then
+    dr_require_private_file "$target"
+    (
+      set -a
+      # shellcheck disable=SC1090
+      source "/etc/deniz-dr/${selected}.env"
+      # shellcheck disable=SC1090
+      source "$target"
+      set +a
+      : "${DR_R2_SYNC_HEARTBEAT_URL:?offsite heartbeat is required}"
+      PYTHONPATH="$root/lib" python3 -c 'from r2_catalog import r2_env; r2_env()'
+    )
+  fi
   signer="$([[ "$selected" == pi ]] && printf pi-cloud || printf forge)"
   key="$(ssh-keygen -y -f "/etc/deniz-dr/${selected}-signing-key")"
   awk -v signer="$signer" '$1 != signer' /etc/deniz-dr/allowed_signers > /etc/deniz-dr/allowed_signers.tmp

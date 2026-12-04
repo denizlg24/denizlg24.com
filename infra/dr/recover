@@ -107,11 +107,17 @@ dr_require_private_file "$config"
 use_drive_source() {
   [[ -n "$drive_url" ]] && DR_OFFSITE_URL="$drive_url"
   [[ "${DR_OFFSITE_URL:-}" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || dr_die "DR_OFFSITE_URL must be a bare http(s) origin for --source drive"
-  : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_PI:?DR_OFFSITE_RESTIC_PASSWORD_FILE_PI is required for --source drive}"
-  : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE:?DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE is required for --source drive}"
-  DR_RESTIC_PASSWORD_FILE_PI="$DR_OFFSITE_RESTIC_PASSWORD_FILE_PI"
-  DR_RESTIC_PASSWORD_FILE_FORGE="$DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE"
-  export DR_OFFSITE_URL DR_RESTIC_PASSWORD_FILE_PI DR_RESTIC_PASSWORD_FILE_FORGE DR_RECOVERY_SOURCE=drive
+  if [[ "$profile" == pi || "$profile" == all ]]; then
+    : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_PI:?DR_OFFSITE_RESTIC_PASSWORD_FILE_PI is required for --source drive}"
+    DR_RESTIC_PASSWORD_FILE_PI="$DR_OFFSITE_RESTIC_PASSWORD_FILE_PI"
+    export DR_RESTIC_PASSWORD_FILE_PI
+  fi
+  if [[ "$profile" == forge || "$profile" == all ]]; then
+    : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE:?DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE is required for --source drive}"
+    DR_RESTIC_PASSWORD_FILE_FORGE="$DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE"
+    export DR_RESTIC_PASSWORD_FILE_FORGE
+  fi
+  export DR_OFFSITE_URL DR_RECOVERY_SOURCE=drive
 }
 if [[ -n "$preview_mode" ]]; then
   [[ "$source_explicit" == false || "$source_kind" == r2 || "$source_kind" == drive ]] || dr_die "metadata rehearsal requires --source r2 or drive"
