@@ -10,10 +10,7 @@ import {
   tokenMatches,
 } from "@repo/cloud-core";
 
-import { SmbAuditTail } from "./audit-tail";
 import { configFromEnv } from "./config";
-import { createSmbAgent } from "./smb-agent";
-import { readSmbSessions } from "./smb-sessions";
 import { watchStream } from "./watch-stream";
 import { WatchBroadcaster } from "./watcher";
 
@@ -44,17 +41,6 @@ if (!(await namespaceIsMounted())) {
   );
   process.exit(1);
 }
-
-// Provisioning is only offered when the script is actually installed, so a
-// host without it answers UNAVAILABLE rather than failing obscurely.
-const smbAgent = config.smbScriptPath
-  ? createSmbAgent(config.smbScriptPath)
-  : undefined;
-
-// Started before the server so a write that arrives with the first request is
-// already attributable. Best-effort by construction: see SmbAuditTail.
-const auditTail = new SmbAuditTail({ namespaceRoot: config.namespaceRoot });
-auditTail.start();
 
 const xattr = new AttrCommandXattrBackend();
 const service = new NamespaceMetadataService(config.namespaceRoot, xattr);
@@ -128,11 +114,8 @@ const server = Bun.serve({
     const response = await handleMetadataRequest(
       service,
       body,
-      smbAgent,
       () => readBranchMarkers(config.branchPaths),
-      (relativePath) => auditTail.writerOf(relativePath),
       tiering,
-      () => readSmbSessions({ auditTail }),
     );
     return Response.json(response, { status: response.ok ? 200 : 409 });
   },
@@ -160,7 +143,6 @@ console.info(
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
-    auditTail.stop();
     watcher.stop();
     server.stop();
     void unlink(config.socketPath).catch(() => {});

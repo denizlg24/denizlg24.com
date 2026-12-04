@@ -20,7 +20,6 @@ export const keys = {
   recent: ["recent"] as const,
   shares: ["shares"] as const,
   share: (id: string) => ["share", id] as const,
-  devices: ["devices"] as const,
   people: ["people"] as const,
   usage: ["usage"] as const,
   search: (q: string, scope: string, page: number) =>

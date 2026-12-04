@@ -24,7 +24,6 @@ import {
   Images,
   Link2,
   LogOut,
-  MonitorSmartphone,
   MoreHorizontal,
   Plus,
   Search,
@@ -194,12 +193,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label="Account"
           >
             <NavLink
-              href="/devices"
-              icon={MonitorSmartphone}
-              label="Devices"
-              active={pathname === "/devices"}
-            />
-            <NavLink
               href="/settings"
               icon={Settings}
               label="Settings"
@@ -308,7 +301,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               onClick={() => setMoreOpen(true)}
               className={cn(
                 "flex h-full w-full flex-col items-center justify-center gap-1 text-[11px]",
-                ["/shares", "/devices", "/settings"].includes(pathname)
+                ["/shares", "/settings"].includes(pathname)
                   ? "text-foreground"
                   : "text-muted-foreground",
               )}
@@ -360,13 +353,6 @@ export function AppShell({ children }: { children: ReactNode }) {
               icon={Link2}
               label="Shared links"
               active={pathname === "/shares"}
-              onNavigate={() => setMoreOpen(false)}
-            />
-            <SheetLink
-              href="/devices"
-              icon={MonitorSmartphone}
-              label="Devices"
-              active={pathname === "/devices"}
               onNavigate={() => setMoreOpen(false)}
             />
             <SheetLink

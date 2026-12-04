@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
  * one over SMB at all, and the unprivileged API identity cannot set one either
  * — which is exactly the split the ADR asks for.
  *
- * Measured on the Pi 2026-08-05 by `infra/scripts/posix-gate1b-xattr-probe.sh`
+ * Measured on the Pi 2026-08-05 by a one-off xattr probe
  * before this was switched: root reads and writes `security.*` on ext4 and
  * through mergerfs `xattr=passthrough`; `cp --preserve=all`, `tar --xattrs`
  * and `rsync -aX` all preserve it; and an unprivileged user cannot write it.

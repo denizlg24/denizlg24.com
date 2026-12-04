@@ -23,7 +23,7 @@ const results: Check[] = [];
 const record = (name: string, ok: boolean, detail = "") =>
   results.push({ detail, name, ok });
 
-const root = process.env.BROKER_ROOT ?? "/srv/deniz-cloud/api-storage";
+const root = process.env.BROKER_ROOT ?? "/srv/deniz-cloud/storage";
 const probeDir = join(root, `.http-probe-${process.pid}`);
 const MB = 1024 * 1024;
 

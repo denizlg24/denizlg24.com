@@ -2,11 +2,9 @@
 Description=Privileged namespace metadata service for the Deniz Cloud API
 Requires=deniz-cloud-storage-namespace.service
 After=deniz-cloud-storage-namespace.service
-# Before smbd too: the SMB unit's ExecStartPre validates the rendered API
-# service, which requires the metadata socket to already exist. It also has to
-# exist before Docker starts the API, or Docker creates a directory at the
-# socket path and the bind mount silently becomes useless.
-Before=deniz-cloud-storage-smb.service deniz-cloud-storage-api-broker.service deniz-cloud-storage-watchdog.service
+# The socket has to exist before Docker starts the API, or Docker creates a
+# directory at the socket path and the bind mount silently becomes useless.
+Before=docker.service deniz-cloud-storage-watchdog.service
 PartOf=deniz-cloud-storage.target
 
 [Service]
@@ -30,13 +28,9 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/bin/cloud-storage-metadata
 # Type=simple calls the service started the moment the process is forked, which
-# is before the binary has bound its socket — so the Before= above ordered the
-# SMB unit ahead of a socket that was not there yet, and its ExecStartPre
-# validation failed with "Metadata socket is absent". smbd's own Restart=
-# recovered two seconds later, but by then the enclosing target's start job had
-# failed and took the API broker's job down with it as a dependency failure,
-# which no Restart= retries. ExecStartPost runs inside the start job, so waiting
-# here is what makes the ordering mean what the Before= says it means.
+# is before the binary has bound its socket. ExecStartPost runs inside the start
+# job, so waiting here is what makes the Before= ordering ahead of Docker mean
+# the socket exists.
 # The socket usually appears within 3 s, but a start on a busy Pi took 13 s on
 # 2026-10-01 and the old 10 s budget failed a release's restart, taking the
 # boundary down with it. 60 s stays inside the default TimeoutStartSec.

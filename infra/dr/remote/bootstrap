@@ -8,10 +8,8 @@ packages=""
 versions=""
 tailscale_key_file=""
 coresident=false
-samba_preferences=""
 cleanup() {
   [[ -z "$tailscale_key_file" ]] || rm -f -- "$tailscale_key_file"
-  [[ -z "$samba_preferences" ]] || rm -f -- "$samba_preferences"
 }
 trap cleanup EXIT
 while (($#)); do
@@ -39,15 +37,12 @@ exec 3>&1
 exec 1>&2
 
 export DEBIAN_FRONTEND=noninteractive
-# Package post-install scripts must not expose a stock Samba listener or start
-# a restored production tunnel before the recovery firewall and explicit
-# cutover unit exist. The DR storage service invokes smbd directly; the DR
-# tunnel has its own unit, so these vendor units remain masked.
-# Forge's own cloudflared stays unmasked on a co-resident host.
-if [[ "$coresident" == true ]]; then
-  systemctl mask smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 || true
-else
-  systemctl mask smbd.service nmbd.service samba-ad-dc.service cloudflared.service >/dev/null 2>&1 || true
+# Package post-install scripts must not start a restored production tunnel
+# before the recovery firewall and explicit cutover unit exist. The DR tunnel
+# has its own unit, so the vendor unit remains masked. Forge's own cloudflared
+# stays unmasked on a co-resident host.
+if [[ "$coresident" == false ]]; then
+  systemctl mask cloudflared.service >/dev/null 2>&1 || true
 fi
 apt-get update -qq
 if [[ "$coresident" == true ]]; then
@@ -79,17 +74,6 @@ printf 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.clou
 
 apt-get update -qq
 fi
-if [[ "$profile" == pi || "$profile" == all ]]; then
-  # Samba's binary packages depend on exactly matching sibling versions.
-  # Prefer the captured source family together, including libldb's distinct
-  # version prefix, instead of mixing the latest security build with the pin.
-  samba_version="$(jq -er .samba "$packages")"
-  samba_preferences=/etc/apt/preferences.d/deniz-dr-recovery-samba.pref
-  [[ ! -L "$samba_preferences" ]] || { echo "STOP: unsafe Samba preference path" >&2; exit 1; }
-  printf 'Package: src:samba:any\nPin: version %s\nPin-Priority: 1001\n\nPackage: src:samba:any\nPin: version *+samba%s\nPin-Priority: 1001\n' \
-    "$samba_version" "${samba_version#*:}" > "$samba_preferences"
-  chmod 0644 "$samba_preferences"
-fi
 install_exact_or_stop() {
   local package="$1" recorded candidate
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' "$packages")"
@@ -118,7 +102,7 @@ install_exact_or_stop() {
 }
 required_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin restic tailscale cloudflared)
 if [[ "$profile" == pi || "$profile" == all ]]; then
-  required_packages+=(cifs-utils fuse3 nftables samba samba-common-bin samba-vfs-modules smbclient)
+  required_packages+=(fuse3)
 fi
 forge_runtime_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin tailscale cloudflared)
 # Forge's runtime is never reinstalled or downgraded; a missing or older one
@@ -216,8 +200,7 @@ if [[ "$profile" == pi || "$profile" == all ]]; then
   install -d -m 0755 \
     /mnt/hdd-disks/d1/deniz-cloud/internal/.capacity \
     /mnt/hdd-disks/d2/deniz-cloud/internal/.capacity \
-    /srv/deniz-cloud/internal/.capacity \
-    /srv/deniz-cloud/api-storage
+    /srv/deniz-cloud/internal/.capacity
   chmod 0755 /mnt/ssd/deniz-cloud/internal/.capacity /mnt/hdd/deniz-cloud/internal/.capacity
 fi
 if [[ "$coresident" == true ]]; then
@@ -252,7 +235,6 @@ ufw default allow outgoing
 ufw allow in on tailscale0 to any port 22 proto tcp comment 'SSH via Tailscale'
 if [[ "$profile" == pi || "$profile" == all ]]; then
   ufw allow in on tailscale0 to any port 443 proto tcp comment 'Storage health probe via Tailscale'
-  ufw allow in on tailscale0 to any port 445 proto tcp comment 'SMB via Tailscale'
 fi
 ufw allow in on tailscale0 to any port 3001 proto tcp comment 'Pi API via Tailscale'
 ufw allow in on tailscale0 to any port 4010 proto tcp comment 'Forge agent via Tailscale'
