@@ -13,10 +13,16 @@ import {
   type ToolSet,
 } from "ai";
 import {
+  chatgptAccessToken,
   claudeSubscriptionCredential,
   subscriptionSelection,
+  subscriptionStatus,
 } from "@/lib/ai-subscriptions/service";
-import { CatalogUnavailableError, LlmModelError } from "@/lib/llm-errors";
+import {
+  CatalogUnavailableError,
+  LlmConfigurationError,
+  LlmModelError,
+} from "@/lib/llm-errors";
 import {
   findModel,
   type GatewayModel,
@@ -47,6 +53,10 @@ import {
   jevModelId,
   runJevEvaluation,
 } from "@/lib/llm-transports/jev-evaluate";
+import {
+  type RealtimeClientSecret,
+  requestRealtimeClientSecret,
+} from "@/lib/llm-transports/openai-realtime";
 import { requestTranscription } from "@/lib/llm-transports/openai-transcription";
 import {
   subscriptionText,
@@ -630,6 +640,144 @@ export async function transcribeAudio({
     durationSeconds: seconds,
     usage,
   };
+}
+
+/**
+ * Realtime speech-to-speech rates per token, USD, hand-maintained for the
+ * the call goes straight to OpenAI (see `openai-realtime.ts` for why).
+ * Audio and text are billed apart on both sides; cached input is one rate.
+ */
+const OPENAI_REALTIME_PRICING: Record<
+  string,
+  {
+    audioInput: number;
+    audioOutput: number;
+    textInput: number;
+    textOutput: number;
+    cachedInput: number;
+  }
+> = {
+  "gpt-realtime-2.1": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 24 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+  "gpt-realtime-2": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 24 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+  "gpt-realtime-2.1-mini": {
+    audioInput: 10 / 1_000_000,
+    audioOutput: 20 / 1_000_000,
+    textInput: 0.6 / 1_000_000,
+    textOutput: 2.4 / 1_000_000,
+    cachedInput: 0.3 / 1_000_000,
+  },
+  "gpt-realtime": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 16 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+};
+
+export type RealtimeBilling = "plan" | "api";
+
+/**
+ * Who pays for realtime: a connected ChatGPT plan when there is one (its
+ * access token opens realtime sessions billed to the subscription, verified
+ * 2026-12-05), else `OPENAI_API_KEY`. `JARVIS_REALTIME_BILLING=api` forces
+ * the key.
+ */
+export async function realtimeBilling(): Promise<RealtimeBilling> {
+  if (process.env.JARVIS_REALTIME_BILLING === "api") return "api";
+  return (await subscriptionStatus()).chatgpt.configured ? "plan" : "api";
+}
+
+async function realtimeCredential(billing: RealtimeBilling): Promise<string> {
+  if (billing === "plan") return chatgptAccessToken();
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new LlmConfigurationError(
+      "Neither a ChatGPT plan nor OPENAI_API_KEY is configured; realtime voice is unavailable",
+    );
+  }
+  return apiKey;
+}
+
+/** A realtime session's short-lived key; the long-lived credential stays here. */
+export async function mintRealtimeSession(request: {
+  session: Record<string, unknown> & { model: string };
+  ttlSeconds: number;
+}): Promise<RealtimeClientSecret & { billing: RealtimeBilling }> {
+  const billing = await realtimeBilling();
+  const secret = await requestRealtimeClientSecret({
+    ...request,
+    bearer: await realtimeCredential(billing),
+  });
+  return { ...secret, billing };
+}
+
+export interface RealtimeUsage {
+  audioInputTokens: number;
+  textInputTokens: number;
+  cachedInputTokens: number;
+  audioOutputTokens: number;
+  textOutputTokens: number;
+}
+
+/** One realtime response's usage, as the phone read it off `response.done`. */
+export async function logRealtimeUsage({
+  model,
+  usage,
+  source,
+  billing,
+}: {
+  model: string;
+  usage: RealtimeUsage;
+  source: string;
+  /** Plan usage is logged at $0, like the other subscription calls. */
+  billing: RealtimeBilling;
+}): Promise<number> {
+  const pricing = OPENAI_REALTIME_PRICING[model];
+  let costUsd = 0;
+  if (billing === "plan") {
+    // Covered by the subscription; nothing is billed per token.
+  } else if (!pricing) {
+    console.warn(
+      `[llm-service] No realtime rate for "${model}"; recording cost as 0`,
+    );
+  } else {
+    // Cached tokens are a subset of the input counts and billed instead of them.
+    const cached = Math.min(
+      usage.cachedInputTokens,
+      usage.audioInputTokens + usage.textInputTokens,
+    );
+    const cachedAudio = Math.min(cached, usage.audioInputTokens);
+    const cachedText = cached - cachedAudio;
+    costUsd =
+      (usage.audioInputTokens - cachedAudio) * pricing.audioInput +
+      (usage.textInputTokens - cachedText) * pricing.textInput +
+      cached * pricing.cachedInput +
+      usage.audioOutputTokens * pricing.audioOutput +
+      usage.textOutputTokens * pricing.textOutput;
+  }
+  await logLlmUsage({
+    llmModel: billing === "plan" ? `chatgpt/${model}` : model,
+    inputTokens: usage.audioInputTokens + usage.textInputTokens,
+    outputTokens: usage.audioOutputTokens + usage.textOutputTokens,
+    costUsd,
+    systemPrompt: "Realtime voice session.",
+    userPrompt: "[realtime audio]",
+    source,
+  });
+  return costUsd;
 }
 
 export interface EvaluateQuestionsRequest<Q extends JevQuestions>

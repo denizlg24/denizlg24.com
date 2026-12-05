@@ -1,0 +1,7 @@
+{
+  "platforms": ["apple"],
+  "apple": {
+    "modules": ["JarvisNativeModule"],
+    "appDelegateSubscribers": ["JarvisAppDelegate"]
+  }
+}

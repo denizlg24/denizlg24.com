@@ -16,6 +16,7 @@ export * from "./dashboard";
 export * from "./dashboard-notifications";
 export * from "./email";
 export * from "./finance";
+export * from "./jarvis";
 export * from "./jev";
 export * from "./journal";
 export * from "./kanban";
