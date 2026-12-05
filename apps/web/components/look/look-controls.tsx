@@ -46,7 +46,7 @@ export function SimplifiedToggle({ className }: { className?: string }) {
 
 export function LookDock() {
   const pathname = usePathname();
-  if (!pathTakesLook(pathname)) return null;
+  if (!pathTakesLook(pathname) || pathname === "/") return null;
   return (
     <div className="fixed right-4 bottom-4 z-40 look-simple:hidden">
       <button

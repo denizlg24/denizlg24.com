@@ -5,6 +5,7 @@ import { Loader2Icon, MailCheck, SendHorizonal, XCircle } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
+import { recordGameEvent } from "@/components/looks/game/progress-store";
 import { StyledLink } from "@/components/styled-link";
 import { sendToSlack } from "@/lib/send-contact-to-slack";
 import { cn } from "@/lib/utils";
@@ -75,6 +76,7 @@ export const ContactForm = () => {
       }
       await sendToSlack({ ...data, ticketId: result.ticketId });
       setStatus({ kind: "sent", ticketId: result.ticketId });
+      recordGameEvent({ kind: "flag", flag: "letter-sent" });
       reset();
     } catch {
       setStatus({

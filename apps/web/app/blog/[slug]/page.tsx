@@ -3,6 +3,7 @@ export const revalidate = 2592000; // Revalidate every 30 days
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { QuestBeacon } from "@/components/looks/game/game-layer";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { DocLinks, DocPage } from "@/components/simple/doc";
 import { getActiveBlogs, getBlogBySlug } from "@/lib/blog";
@@ -74,6 +75,7 @@ export default async function BlogPostPage({
 
   return (
     <>
+      <QuestBeacon path={`/blog/${slug}`} />
       <main className="look-simple:hidden">
         <article className="mx-auto w-full max-w-6xl px-4 pt-4 pb-16">
           <header className="border-b border-border pb-10">

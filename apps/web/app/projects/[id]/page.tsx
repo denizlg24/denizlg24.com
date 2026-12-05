@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ImageZoomButton } from "@/components/image-zoom-button";
+import { QuestBeacon } from "@/components/looks/game/game-layer";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { DocLinks, DocPage } from "@/components/simple/doc";
 import {
@@ -76,6 +77,7 @@ export default async function ProjectPage({
 
   return (
     <>
+      <QuestBeacon path={`/projects/${id}`} />
       <main className="look-simple:hidden">
         <article className="mx-auto w-full max-w-6xl px-4 pt-4 pb-16 animate-in fade-in duration-500">
           <header className="border-b border-border pb-10">
