@@ -902,6 +902,32 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
 - Do not widen either exception without the same kind of evidence: an operation
   the Gateway genuinely cannot carry, not one that is merely inconvenient.
 
+### Jarvis (realtime voice on the phone)
+
+`POST /jarvis/session` → `JarvisSessionRequest` → `{ clientSecret, expiresAt, url, model, conversationId, serverTools }`;
+`POST /jarvis/tools` → `{ conversationId, callId, name, arguments }` → `{ output, ok }`;
+`PUT /jarvis/conversations/{id}` → `{ turns }`; `POST /jarvis/usage` → one
+`response.done` usage. Schemas `@repo/schemas` `jarvis`; code `lib/jarvis/`.
+The app side is `apps/jarvis-mobile/AGENTS.md`.
+
+- **A third direct-provider exception.** OpenAI's realtime API is reached
+  from `lib/llm-transports/openai-realtime.ts` (`OPENAI_API_KEY`). The
+  Gateway has realtime, but only through the AI SDK's normalized protocol
+  (no documented wire format for the native Swift client, no documented
+  semantic VAD or tools for `gpt-realtime-2`, 25-minute sessions); revisit
+  when it documents those. App code calls `mintRealtimeSession`
+  / `logRealtimeUsage` in `llm-service`. The phone holds only a 5-minute
+  ephemeral key. Rates are `OPENAI_REALTIME_PRICING`, hand-maintained.
+- **The session is configured on the server**, never by the phone:
+  instructions (with the MCP server's own instructions and, on a reconnect,
+  a recap of the stored turns), semantic VAD, transcription, voice, and the
+  tool list — device tools from `JARVIS_DEVICE_TOOLS`, then the primary
+  connector's compact surface, the agent built-ins and `delegate_to_agent`.
+- **Server tools run YOLO** with actor `conversation:<id>`, like a voice
+  chat turn; a failure comes back as text for the model, never a 500.
+  `delegate_to_agent` enqueues a background agent run on the unattended
+  model and drains it in-process.
+
 ### System One evaluations (Jev)
 
 `evaluateQuestions()` in `llm-service` asks `typesafe-ai/jev` typed questions

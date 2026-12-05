@@ -33,7 +33,13 @@ import { type IWorkSession, WorkJob, WorkSession } from "@/models/WorkHours";
  */
 
 const HOURS_BUNDLE_ID = "com.denizlg24.hours";
-const LIVE_ACTIVITY_TOPIC = `${HOURS_BUNDLE_ID}.push-type.liveactivity`;
+/** Jarvis carries Hours' Live Activity and the dashboard's alerts. */
+const JARVIS_BUNDLE_ID = "com.denizlg24.jarvis";
+
+function liveActivityTopic(device: IMobileDevice): string {
+  const bundle = device.app === "jarvis" ? JARVIS_BUNDLE_ID : HOURS_BUNDLE_ID;
+  return `${bundle}.push-type.liveactivity`;
+}
 /** The Swift type name ActivityKit instantiates on push-to-start. */
 const ATTRIBUTES_TYPE = "ShiftAttributes";
 
@@ -177,7 +183,7 @@ async function deliver(
       ...request,
       environment: device.environment,
       token,
-      topic: LIVE_ACTIVITY_TOPIC,
+      topic: liveActivityTopic(device),
       pushType: "liveactivity",
     });
     if (result.outcome === "sent") return true;
@@ -205,7 +211,9 @@ export async function pushShiftState(origin: string | null) {
   const sender = apns();
   if (!sender) return;
   await connectDB();
-  const devices = await MobileDevice.find({ app: "hours" });
+  const devices = await MobileDevice.find({
+    app: { $in: ["hours", "jarvis"] },
+  });
   if (devices.length === 0) return;
   const { state, final, jobName } = await currentShift();
   const timestamp = Math.floor(Date.now() / 1000);
@@ -370,7 +378,7 @@ export async function notifyDashboard(push: DashboardPush): Promise<number> {
   if (!sender) return 0;
   await connectDB();
   const devices = await MobileDevice.find({
-    app: "dashboard",
+    app: { $in: ["dashboard", "jarvis"] },
     pushToken: { $exists: true, $ne: null },
   });
   const spec = DASHBOARD_NOTIFICATIONS[push.kind];
@@ -383,7 +391,7 @@ export async function notifyDashboard(push: DashboardPush): Promise<number> {
       const result = await sender.send({
         environment: device.environment,
         token: device.pushToken,
-        topic: DASHBOARD_BUNDLE_ID,
+        topic: device.app === "jarvis" ? JARVIS_BUNDLE_ID : DASHBOARD_BUNDLE_ID,
         pushType: "alert",
         priority: level === "passive" ? 5 : 10,
         collapseId: dashboardCollapseId(push.kind, push.subject),

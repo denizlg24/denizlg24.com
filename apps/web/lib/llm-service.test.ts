@@ -1,12 +1,15 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { tool } from "ai";
 import { z } from "zod";
+import type { RealtimeUsage } from "./llm-service";
 
 // Service facade behavior: legacy alias resolution, capability validation
 // before generation, configurable defaults, lazy credential checks, usage
 // attribution, and cost estimation from catalog pricing.
 
 process.env.AI_GATEWAY_API_KEY ??= "test-gateway-key";
+process.env.MONGODB_URI ??= "mongodb://127.0.0.1:27017/test";
+process.env.MONGO_RESOURCE_URI ??= "mongodb://127.0.0.1:27017/test-resources";
 // The service's agent-loop dependency pulls the tools registry, whose module
 // graph asserts unrelated credentials at import time.
 process.env.RESEND_API_KEY ??= "test-resend-key";
@@ -191,6 +194,7 @@ const {
   generateToolResult,
   getSemanticModel,
   listModels,
+  logRealtimeUsage,
   resolveLegacyAlias,
   resolveEmbeddingModel,
   resolveModel,
@@ -618,5 +622,151 @@ describe("estimateCost", () => {
         outputTokens: 100,
       }),
     ).toBe(0);
+  });
+});
+
+describe("logRealtimeUsage", () => {
+  const MILLION = 1_000_000;
+  const usage = (overrides: Partial<RealtimeUsage>): RealtimeUsage => ({
+    audioInputTokens: 0,
+    textInputTokens: 0,
+    cachedInputTokens: 0,
+    audioOutputTokens: 0,
+    textOutputTokens: 0,
+    ...overrides,
+  });
+  const lastRow = () =>
+    llmUsageCreateMock.mock.calls[
+      llmUsageCreateMock.mock.calls.length - 1
+    ]?.[0];
+
+  test("prices audio in and out at the realtime audio rates", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({ audioInputTokens: MILLION, audioOutputTokens: MILLION }),
+      source: "jarvis",
+    });
+    expect(cost).toBeCloseTo(96, 9);
+  });
+
+  test("prices text in and out at the realtime text rates", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({ textInputTokens: MILLION, textOutputTokens: MILLION }),
+      source: "jarvis",
+    });
+    expect(cost).toBeCloseTo(4 + 24, 9);
+  });
+
+  test("records one usage row with summed input and output tokens", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: 1200,
+        textInputTokens: 300,
+        cachedInputTokens: 1000,
+        audioOutputTokens: 800,
+        textOutputTokens: 150,
+      }),
+      source: "jarvis-voice",
+    });
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      llmModel: "gpt-realtime-2.1",
+      inputTokens: 1500,
+      outputTokens: 950,
+      source: "jarvis-voice",
+    });
+    expect(lastRow()?.costUsd).toBe(cost);
+  });
+
+  test("bills cached tokens at the cached rate, taken from audio input first", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: MILLION,
+        textInputTokens: MILLION,
+        cachedInputTokens: 500_000,
+      }),
+      source: "jarvis",
+    });
+    expect(cost).toBeCloseTo(16 + 4 + 0.2, 9);
+  });
+
+  test("spills cached tokens beyond the audio input into text input", async () => {
+    // 100k audio fully cached, 200k of the text cached, 800k text billed.
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: 100_000,
+        textInputTokens: MILLION,
+        cachedInputTokens: 300_000,
+      }),
+      source: "jarvis",
+    });
+    expect(cost).toBeCloseTo(300_000 * 0.4e-6 + 800_000 * 4e-6, 9);
+  });
+
+  test("caps cached tokens at the total input", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: 100_000,
+        textInputTokens: 100_000,
+        cachedInputTokens: 500_000,
+      }),
+      source: "jarvis",
+    });
+    expect(cost).toBeCloseTo(200_000 * 0.4e-6, 9);
+  });
+
+  test("prices a realistic mixed response", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: 1200,
+        textInputTokens: 300,
+        cachedInputTokens: 1000,
+        audioOutputTokens: 800,
+        textOutputTokens: 150,
+      }),
+      source: "jarvis",
+    });
+    const expected =
+      200 * 32e-6 + 1000 * 0.4e-6 + 300 * 4e-6 + 800 * 64e-6 + 150 * 24e-6;
+    expect(cost).toBeCloseTo(expected, 12);
+    expect(cost).toBeCloseTo(0.0628, 12);
+  });
+
+  test("costs nothing for an empty response but still logs it", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({}),
+      source: "jarvis",
+    });
+    expect(cost).toBe(0);
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+    });
+  });
+
+  test("records an unknown model at zero cost and still logs the row", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-unknown",
+      usage: usage({ audioInputTokens: 5000, textOutputTokens: 200 }),
+      source: "jarvis",
+    });
+    expect(cost).toBe(0);
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      llmModel: "gpt-realtime-unknown",
+      inputTokens: 5000,
+      outputTokens: 200,
+      costUsd: 0,
+      source: "jarvis",
+    });
   });
 });
