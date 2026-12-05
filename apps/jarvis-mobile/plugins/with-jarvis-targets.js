@@ -37,6 +37,7 @@ module.exports = (config) => {
     entitlements: {
       "com.apple.security.application-groups": [appGroup],
       "com.apple.developer.usernotifications.time-sensitive": true,
+      "com.apple.developer.weatherkit": true,
     },
   });
   config = withExtensionTarget(config, {

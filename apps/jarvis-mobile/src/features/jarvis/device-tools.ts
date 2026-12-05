@@ -18,6 +18,8 @@ export const JARVIS_NOTIFICATION_PREFIX = "jarvis.";
 export interface DeviceToolContext {
   /** Called by `end_session`; the runtime hangs up once the reply is spoken. */
   hangUp: () => void;
+  /** Apple Weather data was used; the screen must show its attribution link. */
+  weatherShown: (legalUrl: string) => void;
 }
 
 function native() {
@@ -224,6 +226,19 @@ const handlers: { [N in JarvisDeviceToolName]: Runner } = {
     async (input) => {
       await Clipboard.setStringAsync(input.text);
       return { copied: input.text.length };
+    },
+  ),
+  get_weather: define(
+    JARVIS_DEVICE_TOOLS.get_weather.input,
+    async (input, context) => {
+      const forecast = await native().weather(
+        input.place ?? null,
+        input.days ?? 3,
+      );
+      if (typeof forecast.attribution === "string") {
+        context.weatherShown(forecast.attribution);
+      }
+      return forecast;
     },
   ),
   device_status: define(JARVIS_DEVICE_TOOLS.device_status.input, async () => {

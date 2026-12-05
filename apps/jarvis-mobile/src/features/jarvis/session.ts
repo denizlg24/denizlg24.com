@@ -30,6 +30,8 @@ export interface JarvisSnapshot {
   message: string | null;
   conversationId: string | null;
   model: string | null;
+  /** Apple Weather's legal page, once this conversation used weather data. */
+  weatherAttribution: string | null;
 }
 
 export interface JarvisLevels {
@@ -52,6 +54,7 @@ let snapshot: JarvisSnapshot = {
   message: null,
   conversationId: null,
   model: null,
+  weatherAttribution: null,
 };
 let levels: JarvisLevels = { input: 0, output: 0 };
 const listeners = new Set<() => void>();
@@ -136,6 +139,7 @@ async function runTool(name: string, callId: string, rawArguments: string) {
       hangUp: () => {
         hangUpRequested = true;
       },
+      weatherShown: (legalUrl) => set({ weatherAttribution: legalUrl }),
     });
   } else if (session) {
     output = await api
@@ -301,7 +305,13 @@ export async function startJarvis(
   set({
     status: "starting",
     message: null,
-    ...(resume ? {} : { transcript: emptyTranscript, conversationId: null }),
+    ...(resume
+      ? {}
+      : {
+          transcript: emptyTranscript,
+          conversationId: null,
+          weatherAttribution: null,
+        }),
   });
   try {
     if (!(await JarvisNative.requestMicrophone())) {
@@ -362,5 +372,10 @@ export function setJarvisMuted(muted: boolean) {
 export function newJarvisConversation() {
   if (snapshot.status === "live") stopJarvis();
   lastActivityAt = 0;
-  set({ transcript: emptyTranscript, conversationId: null, message: null });
+  set({
+    transcript: emptyTranscript,
+    conversationId: null,
+    message: null,
+    weatherAttribution: null,
+  });
 }

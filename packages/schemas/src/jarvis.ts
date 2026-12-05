@@ -255,6 +255,18 @@ export const JARVIS_DEVICE_TOOLS = {
     description: "Copy text to the phone's clipboard.",
     input: z.object({ text: z.string().max(20_000) }),
   },
+  get_weather: {
+    description:
+      "Apple Weather: now, the next 12 hours and the daily forecast, for a named place or (omitted) where the phone is.",
+    input: z.object({
+      place: z
+        .string()
+        .max(120)
+        .optional()
+        .describe("City or address; omit for the current location."),
+      days: z.number().int().min(1).max(10).optional(),
+    }),
+  },
   device_status: {
     description:
       "The phone's local time, zone, battery level and charging state, and what is playing.",

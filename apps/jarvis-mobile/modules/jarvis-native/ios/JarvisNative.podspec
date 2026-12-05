@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'WidgetKit', 'CoreSpotlight', 'Security', 'ActivityKit', 'AVFoundation', 'EventKit', 'MusicKit'
+  s.frameworks = 'WidgetKit', 'CoreSpotlight', 'Security', 'ActivityKit', 'AVFoundation', 'EventKit', 'MusicKit', 'WeatherKit', 'CoreLocation'
   s.weak_frameworks = 'AlarmKit'
 
   # Intents/ is compiled into the app target and the widget extension by the

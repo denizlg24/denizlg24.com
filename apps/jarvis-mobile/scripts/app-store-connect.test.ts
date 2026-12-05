@@ -17,6 +17,7 @@ import {
 } from "./app-store-connect";
 
 const GROUPS = "com.apple.security.application-groups";
+const WEATHERKIT = "com.apple.developer.weatherkit";
 
 const app = signingTarget("Jarvis");
 const widgets = signingTarget("JarvisWidgetExtension");
@@ -38,6 +39,7 @@ const signedApp = (): Record<string, unknown> => ({
   "aps-environment": "production",
   [GROUPS]: [APP_GROUP],
   "com.apple.developer.usernotifications.time-sensitive": true,
+  [WEATHERKIT]: true,
 });
 
 const signedExtension = (
@@ -111,12 +113,36 @@ describe("missingCapabilities", () => {
 });
 
 describe("missingPortalCapabilities", () => {
-  test("the app needs time-sensitive notifications from the portal", () => {
+  test("the app needs time-sensitive notifications, WeatherKit and MusicKit from the portal", () => {
     expect(missingPortalCapabilities([], app)).toEqual([
       "USERNOTIFICATIONS_TIMESENSITIVE",
+      "WEATHER_KIT",
+      "MUSIC_KIT",
     ]);
+  });
+
+  test("reports only the portal capabilities still absent, in order", () => {
     expect(
       missingPortalCapabilities(["USERNOTIFICATIONS_TIMESENSITIVE"], app),
+    ).toEqual(["WEATHER_KIT", "MUSIC_KIT"]);
+    expect(missingPortalCapabilities(["WEATHER_KIT"], app)).toEqual([
+      "USERNOTIFICATIONS_TIMESENSITIVE",
+      "MUSIC_KIT",
+    ]);
+    expect(
+      missingPortalCapabilities(
+        ["MUSIC_KIT", "USERNOTIFICATIONS_TIMESENSITIVE"],
+        app,
+      ),
+    ).toEqual(["WEATHER_KIT"]);
+  });
+
+  test("the app needs nothing more once every portal capability is on", () => {
+    expect(
+      missingPortalCapabilities(
+        ["MUSIC_KIT", "WEATHER_KIT", "USERNOTIFICATIONS_TIMESENSITIVE"],
+        app,
+      ),
     ).toEqual([]);
   });
 
@@ -148,7 +174,11 @@ describe("entitlementProblems", () => {
   test("a correct unsigned app without signing keys has no problems", () => {
     expect(
       entitlementProblems(
-        { "aps-environment": "development", [GROUPS]: [APP_GROUP] },
+        {
+          "aps-environment": "development",
+          [GROUPS]: [APP_GROUP],
+          [WEATHERKIT]: true,
+        },
         { signed: false },
       ),
     ).toEqual([]);
@@ -173,6 +203,12 @@ describe("entitlementProblems", () => {
     expect(entitlementProblems(without(signedApp(), GROUPS))).toContain(
       `missing ${GROUPS}`,
     );
+  });
+
+  test("reports the app's missing WeatherKit entitlement", () => {
+    expect(entitlementProblems(without(signedApp(), WEATHERKIT))).toEqual([
+      `missing ${WEATHERKIT}`,
+    ]);
   });
 
   test("time-sensitive notifications are optional on the app", () => {
@@ -211,6 +247,17 @@ describe("entitlementProblems", () => {
         "unexpected entitlement aps-environment",
         "unexpected entitlement com.apple.developer.usernotifications.time-sensitive",
       ]);
+    }
+  });
+
+  test("WeatherKit is unexpected on an extension", () => {
+    for (const target of extensions) {
+      expect(
+        entitlementProblems(
+          { ...signedExtension(target.bundleIdentifier), [WEATHERKIT]: true },
+          { target },
+        ),
+      ).toEqual([`unexpected entitlement ${WEATHERKIT}`]);
     }
   });
 

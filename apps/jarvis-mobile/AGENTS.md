@@ -33,6 +33,8 @@ Activity and App Intent the three apps had. Single-user copy rules apply.
   `features/jarvis/device-tools.ts`): AlarmKit alarms and timers, local
   notifications (prefix `jarvis.`; Hours owns `hours.`, the dashboard
   `local.`), Apple Reminders (EventKit), Apple Music (MusicKit system player),
+  Apple Weather (WeatherKit, a named place or the current location; Apple's
+  attribution link shows on the Jarvis screen once weather was used),
   URLs, Shortcuts, clipboard, device status, `end_session`. Everything else is
   a server tool posted to `/jarvis/tools`: the primary MCP connector's compact
   surface (catalog tools), the in-app agent's built-ins (sandbox, runtime,
@@ -107,11 +109,11 @@ every push to main touching the app archives with App Store profiles
 `bun apps/jarvis-mobile/scripts/setup-release-secrets.ts` to copy them from
 `.env.ios`; until then the job exits green with a notice.
 
-One-time portal steps the API cannot do: the App Store Connect app record for
-`com.denizlg24.jarvis`; the App Group `group.com.denizlg24.jarvis` on all
-three bundle ids (a first `bun run ios:device` with automatic signing does
-it); Time Sensitive Notifications on the app id; the MusicKit App Service on
-the app id. `store-profile.ts` fails naming any portal capability still off.
+Portal-only setup (done 2026-12-05): the App Store Connect app record
+("Jarvis - denizlg24"), the App Group on all three bundle ids, and Time
+Sensitive Notifications, WeatherKit and MusicKit on the app id.
+`store-profile.ts` fails naming any of those capabilities if it is ever
+turned off; the API cannot enable them.
 
 ## Run and checks
 

@@ -199,6 +199,10 @@ public class JarvisNativeModule: Module {
       try await JarvisMusic.control(action)
     }
 
+    AsyncFunction("weather") { (place: String?, days: Int) -> [String: Any] in
+      try await JarvisWeather.forecast(place: place, days: days)
+    }
+
     AsyncFunction("deviceStatus") { () -> [String: Any] in
       await MainActor.run {
         let device = UIDevice.current

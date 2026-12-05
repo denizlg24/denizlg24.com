@@ -27,6 +27,7 @@ const EXPECTED_TOOLS = [
   "open_url",
   "run_shortcut",
   "set_clipboard",
+  "get_weather",
   "device_status",
   "end_session",
 ];
@@ -41,6 +42,12 @@ describe("device tools", () => {
     );
     expect(Object.keys(JARVIS_DEVICE_TOOLS).sort()).toEqual(
       [...EXPECTED_TOOLS].sort(),
+    );
+  });
+
+  test("are declared in order, get_weather between set_clipboard and device_status", () => {
+    expect(Array.from<string>(JARVIS_DEVICE_TOOL_NAMES)).toEqual(
+      EXPECTED_TOOLS,
     );
   });
 
@@ -198,6 +205,35 @@ describe("music_control", () => {
   test("rejects anything else", () => {
     expect(ok(input, { action: "shuffle" })).toBe(false);
     expect(ok(input, {})).toBe(false);
+  });
+});
+
+describe("get_weather", () => {
+  const input = JARVIS_DEVICE_TOOLS.get_weather.input;
+
+  test("is a device tool", () => {
+    expect(isJarvisDeviceTool("get_weather")).toBe(true);
+  });
+
+  test("takes no arguments", () => {
+    expect(ok(input, {})).toBe(true);
+  });
+
+  test("caps the place at 120 characters", () => {
+    expect(ok(input, { place: "Porto" })).toBe(true);
+    expect(ok(input, { place: "x".repeat(120) })).toBe(true);
+    expect(ok(input, { place: "x".repeat(121) })).toBe(false);
+    expect(ok(input, { place: 42 })).toBe(false);
+  });
+
+  test("takes whole days from 1 to 10", () => {
+    expect(ok(input, { days: 1 })).toBe(true);
+    expect(ok(input, { days: 10 })).toBe(true);
+    expect(ok(input, { place: "Porto", days: 3 })).toBe(true);
+  });
+
+  test.each([0, 11, 2.5])("rejects %p days", (days) => {
+    expect(ok(input, { days })).toBe(false);
   });
 });
 

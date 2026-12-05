@@ -89,14 +89,25 @@ export const SIGNING_TARGETS = [
     name: "Jarvis",
     profileName: "Jarvis App Store",
     capabilities: ["APP_GROUPS", "PUSH_NOTIFICATIONS"],
-    // The API refuses to enable this one; it is a checkbox in the portal.
-    portalCapabilities: ["USERNOTIFICATIONS_TIMESENSITIVE"],
+    // The API refuses to enable these; they are checkboxes in the portal.
+    // MusicKit has no entitlement but its App Service must be on for the
+    // catalog to answer.
+    portalCapabilities: [
+      "USERNOTIFICATIONS_TIMESENSITIVE",
+      "WEATHER_KIT",
+      "MUSIC_KIT",
+    ],
     entitlements: [
       "aps-environment",
       "com.apple.security.application-groups",
       "com.apple.developer.usernotifications.time-sensitive",
+      "com.apple.developer.weatherkit",
     ],
-    required: ["aps-environment", "com.apple.security.application-groups"],
+    required: [
+      "aps-environment",
+      "com.apple.security.application-groups",
+      "com.apple.developer.weatherkit",
+    ],
   },
   {
     target: "JarvisWidgetExtension",

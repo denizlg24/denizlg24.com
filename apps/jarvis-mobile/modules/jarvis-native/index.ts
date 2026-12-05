@@ -87,6 +87,8 @@ type JarvisNativeModule = {
     shuffle: boolean,
   ): Promise<NativeRecord>;
   musicControl(action: string): Promise<NativeRecord>;
+  /** Apple Weather for a place name, or the current location when null. */
+  weather(place: string | null, days: number): Promise<NativeRecord>;
   deviceStatus(): Promise<NativeRecord>;
 
   addListener<E extends keyof JarvisNativeEvents>(

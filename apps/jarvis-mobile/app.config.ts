@@ -45,6 +45,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       NSAlarmKitUsageDescription:
         "Jarvis sets the alarms and timers you ask for.",
       NSAppleMusicUsageDescription: "Jarvis plays the music you ask for.",
+      NSLocationWhenInUseUsageDescription:
+        "Jarvis looks up the weather where you are.",
       NSRemindersFullAccessUsageDescription:
         "Jarvis adds, lists and completes your reminders.",
       LSApplicationQueriesSchemes: ["shortcuts", "music"],

@@ -10,6 +10,7 @@ import {
   Text,
 } from "@repo/native-ui";
 import { getToolLabel } from "@repo/schemas";
+import * as Linking from "expo-linking";
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { useEffect, useRef } from "react";
@@ -128,7 +129,8 @@ function Turn({ turn }: { turn: TranscriptTurn }) {
 export function JarvisScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { status, transcript, muted, message } = useJarvis();
+  const { status, transcript, muted, message, weatherAttribution } =
+    useJarvis();
   const scroll = useRef<ScrollView>(null);
   const live = status === "live";
 
@@ -183,6 +185,18 @@ export function JarvisScreen() {
           </View>
         ))}
       </ScrollView>
+
+      {weatherAttribution ? (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => void Linking.openURL(weatherAttribution)}
+          style={styles.attribution}
+        >
+          <Text variant="caption2" tone="tertiary" align="center">
+            Weather · Legal
+          </Text>
+        </Pressable>
+      ) : null}
 
       <View style={[styles.controls, { paddingBottom: insets.bottom + 72 }]}>
         <Pressable
@@ -265,4 +279,5 @@ const styles = StyleSheet.create({
   },
   primary: { width: 64, height: 64, backgroundColor: colors.tint },
   disabled: { opacity: 0.4 },
+  attribution: { paddingTop: spacing.sm },
 });
