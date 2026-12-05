@@ -1,16 +1,21 @@
 <!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
 <!-- END:nextjs-agent-rules -->
 
 ## Public site looks (pixel, simple)
 
-The public pages render in one of two looks: `pixel` (default: a dark forest palette, Pixelify Sans for every `font-calistoga`, the snowy pixel-art hero in `components/looks/pixel/`, particle-morph projects and a record-wall blog) and `simple` (one document page; `/projects`, `/blog`, `/now` and `/contact` hand over to its sections, and project and post pages render a document version). A forest look existed briefly and was removed; a stored `forest` resolves to `pixel`.
+The public pages render in one of two looks: `pixel` (default: a dark forest palette, Pixelify Sans for every `font-calistoga`, a playable top-down RPG as the home page in `components/looks/game/`, particle-morph projects and a record-wall blog) and `simple` (one document page; `/projects`, `/blog`, `/now` and `/contact` hand over to its sections, and project and post pages render a document version). A forest look existed briefly and was removed; a stored `forest` resolves to `pixel`.
 
 - **Picked before paint, never on the server.** `lookBootScript` (`lib/look.ts`) runs inline in `<head>`: `?look=` wins (saved to localStorage only when not framed), then the stored value, then the default (`simple` under `NARROW_QUERY`, 640px, else `pixel`), written to `html[data-look]`. The phone default is never saved, so choosing the full version sticks. Pages stay ISR; reading a cookie would make them dynamic.
 - **Markup is gated by CSS, effects by mount.** The `look-pixel:` / `look-simple:` Tailwind variants hide what a look does not show; canvases and WebGL mount only through `LookGate` or `useLook()` (null until hydrated).
-- **The hero is one 2D canvas drawn at low resolution** (`pixel-forest.tsx`): layers are generated once per resize from a seeded RNG, animated parts (snow, smoke, fire, fox, lights, stars) are drawn per frame at ~30 fps, only while visible. Christmas lights and snow are part of the scene, not a seasonal switch.
+- **The pixel home is a game, Lopes Hollow** (`components/looks/game/`): a Christmas-night village on one low-res 2D canvas, every sprite drawn in code (`sprites.ts`), no image assets. `world.ts` is the pure, seeded layout and collision (buildings, paths, the lake, the Trail of Years); `engine.ts` the loop, ice physics, snowballs, particles and the lighting pass; `village-game.tsx` the HUD, dialogue, panels and touch controls. Each section of the site is a place: the cabin is About and the résumé, presents are projects (one per active project, at most `MAX_PRESENTS`), the library the blog, the Trail of Years signposts the timeline, the post office the contact form, the clock tower `/now`. Content comes from `loadGameData` on the server, so the page stays ISR. The canvas runs only while on screen and the tab is visible.
+- **Progress is local and site-wide.** `progress.ts` is the pure model (events, idempotent `applyEvent`, 14 achievements, levels); `progress-store.ts` keeps it in localStorage (`denizlg24:quest`). `GameLayer` in the root layout shows achievement toasts and a way back to the village on every pixel page; `QuestBeacon` on project and post pages grants page XP; the contact form records `letter-sent` on success. Adding a place or achievement means a new id in `progress.ts`, which `parseProgress` otherwise drops from storage.
 - **Projects form from `modelUrl`**, a glTF/GLB per project (admin form "Model"; seeds in `public/models/projects/`, written by `scripts/generate-project-models.ts`, assigned by `scripts/seed-project-models.ts`). The particle morph samples the model's surface; a project without one falls back to its cover image.
 - **`/admin`, `/pdf-preview` and `/auth` never take a look** (`pathTakesLook`): the pixel tokens override `:root` and would restyle the dashboard. `LookRouteGuard` removes the attribute on client navigation into them.
 
