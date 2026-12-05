@@ -915,7 +915,14 @@ The app side is `apps/jarvis-mobile/AGENTS.md`.
   Gateway has realtime, but only through the AI SDK's normalized protocol
   (no documented wire format for the native Swift client, no documented
   semantic VAD or tools for `gpt-realtime-2`, 25-minute sessions); revisit
-  when it documents those. App code calls `mintRealtimeSession`
+  when it documents those. **A connected ChatGPT plan pays when there is
+  one**: its access token (`chatgptAccessToken`, Models settings → ChatGPT)
+  mints realtime sessions billed to the subscription, logged as
+  `chatgpt/<model>` at $0; otherwise `OPENAI_API_KEY` and the hand-kept
+  rates. `JARVIS_REALTIME_BILLING=api` forces the key. Verified 2026-12-05
+  with an exhausted API org: the plan token got a completed response. It is
+  the same undocumented use of a plan token as the subscription chat
+  transport, and can stop working the same way. App code calls `mintRealtimeSession`
   / `logRealtimeUsage` in `llm-service`. The phone holds only a 5-minute
   ephemeral key. Rates are `OPENAI_REALTIME_PRICING`, hand-maintained.
 - **The session is configured on the server**, never by the phone:

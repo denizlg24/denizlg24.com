@@ -1,6 +1,6 @@
 import { jarvisUsageSchema } from "@repo/schemas";
 import { type NextRequest, NextResponse } from "next/server";
-import { logRealtimeUsage } from "@/lib/llm-service";
+import { logRealtimeUsage, realtimeBilling } from "@/lib/llm-service";
 import { requireAdmin } from "@/lib/require-admin";
 
 /** One realtime response's usage; the phone is the only party that sees `response.done`. */
@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
   const costUsd = await logRealtimeUsage({
     model,
     source: "jarvis",
+    billing: await realtimeBilling(),
     usage: {
       audioInputTokens: audioIn,
       textInputTokens:

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LlmConfigurationError, LlmTransportError } from "@/lib/llm-errors";
+import { LlmTransportError } from "@/lib/llm-errors";
 
 /**
  * The third provider call outside the Vercel AI Gateway, after transcription
@@ -9,7 +9,9 @@ import { LlmConfigurationError, LlmTransportError } from "@/lib/llm-errors";
  * native client, no documented semantic VAD or function tools for
  * `openai/gpt-realtime-2`, and a 25-minute session cap. Jarvis's audio runs
  * in Swift against OpenAI's documented wire protocol, so the phone gets a
- * short-lived OpenAI key minted here; the API key never leaves the server.
+ * short-lived OpenAI key minted here; the long-lived credential (an API key,
+ * or the connected ChatGPT plan's token — see `realtimeCredential` in
+ * `llm-service`) never leaves the server.
  * Revisit when the Gateway documents those. App code still calls `llm-service`.
  */
 
@@ -27,25 +29,22 @@ export interface RealtimeClientSecret {
 }
 
 export async function requestRealtimeClientSecret({
+  bearer,
   session,
   ttlSeconds,
   signal,
 }: {
+  /** An API key, or a ChatGPT plan's access token (billed to the plan). */
+  bearer: string;
   /** A GA `session` object (`type: "realtime"`); `model` is required. */
   session: Record<string, unknown> & { model: string };
   ttlSeconds: number;
   signal?: AbortSignal;
 }): Promise<RealtimeClientSecret> {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new LlmConfigurationError(
-      "OPENAI_API_KEY is not configured; realtime voice is unavailable",
-    );
-  }
   const response = await fetch(`${REALTIME_BASE}/client_secrets`, {
     method: "POST",
     headers: {
-      authorization: `Bearer ${apiKey}`,
+      authorization: `Bearer ${bearer}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({

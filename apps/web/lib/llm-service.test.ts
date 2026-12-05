@@ -1,4 +1,12 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  test,
+} from "bun:test";
 import { tool } from "ai";
 import { z } from "zod";
 import type { RealtimeUsage } from "./llm-service";
@@ -24,15 +32,24 @@ const llmUsageCreateMock = mock(
   async (_entry: Record<string, unknown>) => ({}),
 );
 mock.module("@/lib/mongodb", () => ({ connectDB: async () => {} }));
+let chatgptConfigured = false;
 mock.module("@/lib/ai-subscriptions/service", () => ({
+  subscriptionStatus: async () => ({
+    activeProvider: "gateway" as const,
+    chatgpt: {
+      configured: chatgptConfigured,
+      model: null,
+      hostId: "test-host",
+      accountLabel: null,
+    },
+    claude: { configured: false, model: null },
+  }),
   subscriptionSelection: async () => ({ provider: "gateway" }),
   activeSubscriptionModel: async () => null,
   claudeSubscriptionCredential: async () => {
     throw new Error("Not selected");
   },
-  chatgptAccessToken: async () => {
-    throw new Error("Not selected");
-  },
+  chatgptAccessToken: async () => "test-chatgpt-access-token",
 }));
 mock.module("@/lib/ai-connections/gateway", () => ({
   getGatewayCredential: async () => {
@@ -195,6 +212,7 @@ const {
   getSemanticModel,
   listModels,
   logRealtimeUsage,
+  realtimeBilling,
   resolveLegacyAlias,
   resolveEmbeddingModel,
   resolveModel,
@@ -645,6 +663,7 @@ describe("logRealtimeUsage", () => {
       model: "gpt-realtime-2.1",
       usage: usage({ audioInputTokens: MILLION, audioOutputTokens: MILLION }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBeCloseTo(96, 9);
   });
@@ -654,6 +673,7 @@ describe("logRealtimeUsage", () => {
       model: "gpt-realtime-2.1",
       usage: usage({ textInputTokens: MILLION, textOutputTokens: MILLION }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBeCloseTo(4 + 24, 9);
   });
@@ -669,6 +689,7 @@ describe("logRealtimeUsage", () => {
         textOutputTokens: 150,
       }),
       source: "jarvis-voice",
+      billing: "api",
     });
     expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
     expect(lastRow()).toMatchObject({
@@ -689,6 +710,7 @@ describe("logRealtimeUsage", () => {
         cachedInputTokens: 500_000,
       }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBeCloseTo(16 + 4 + 0.2, 9);
   });
@@ -703,6 +725,7 @@ describe("logRealtimeUsage", () => {
         cachedInputTokens: 300_000,
       }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBeCloseTo(300_000 * 0.4e-6 + 800_000 * 4e-6, 9);
   });
@@ -716,6 +739,7 @@ describe("logRealtimeUsage", () => {
         cachedInputTokens: 500_000,
       }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBeCloseTo(200_000 * 0.4e-6, 9);
   });
@@ -731,6 +755,7 @@ describe("logRealtimeUsage", () => {
         textOutputTokens: 150,
       }),
       source: "jarvis",
+      billing: "api",
     });
     const expected =
       200 * 32e-6 + 1000 * 0.4e-6 + 300 * 4e-6 + 800 * 64e-6 + 150 * 24e-6;
@@ -743,6 +768,7 @@ describe("logRealtimeUsage", () => {
       model: "gpt-realtime-2.1",
       usage: usage({}),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBe(0);
     expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
@@ -758,6 +784,7 @@ describe("logRealtimeUsage", () => {
       model: "gpt-realtime-unknown",
       usage: usage({ audioInputTokens: 5000, textOutputTokens: 200 }),
       source: "jarvis",
+      billing: "api",
     });
     expect(cost).toBe(0);
     expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
@@ -768,5 +795,128 @@ describe("logRealtimeUsage", () => {
       costUsd: 0,
       source: "jarvis",
     });
+  });
+
+  test("plan billing costs nothing and logs the model under chatgpt/", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({
+        audioInputTokens: 1200,
+        textInputTokens: 300,
+        cachedInputTokens: 1000,
+        audioOutputTokens: 800,
+        textOutputTokens: 150,
+      }),
+      source: "jarvis-voice",
+      billing: "plan",
+    });
+    expect(cost).toBe(0);
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      llmModel: "chatgpt/gpt-realtime-2.1",
+      inputTokens: 1500,
+      outputTokens: 950,
+      costUsd: 0,
+      source: "jarvis-voice",
+    });
+  });
+
+  test("plan billing costs nothing even at volumes the API would charge", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({ audioInputTokens: MILLION, audioOutputTokens: MILLION }),
+      source: "jarvis",
+      billing: "plan",
+    });
+    expect(cost).toBe(0);
+    expect(lastRow()?.costUsd).toBe(0);
+  });
+
+  test("plan billing logs an unknown model under chatgpt/ at zero cost", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-unknown",
+      usage: usage({ audioInputTokens: 5000, textOutputTokens: 200 }),
+      source: "jarvis",
+      billing: "plan",
+    });
+    expect(cost).toBe(0);
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      llmModel: "chatgpt/gpt-realtime-unknown",
+      inputTokens: 5000,
+      outputTokens: 200,
+      costUsd: 0,
+      source: "jarvis",
+    });
+  });
+
+  test("plan billing still logs an empty response", async () => {
+    const cost = await logRealtimeUsage({
+      model: "gpt-realtime-2.1",
+      usage: usage({}),
+      source: "jarvis",
+      billing: "plan",
+    });
+    expect(cost).toBe(0);
+    expect(llmUsageCreateMock).toHaveBeenCalledTimes(1);
+    expect(lastRow()).toMatchObject({
+      llmModel: "chatgpt/gpt-realtime-2.1",
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+    });
+  });
+});
+
+describe("realtimeBilling", () => {
+  const ENV = "JARVIS_REALTIME_BILLING";
+  let saved: string | undefined;
+
+  beforeEach(() => {
+    saved = process.env[ENV];
+    delete process.env[ENV];
+    chatgptConfigured = false;
+  });
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env[ENV];
+    else process.env[ENV] = saved;
+    chatgptConfigured = false;
+  });
+
+  test("bills the plan when a ChatGPT subscription is configured", async () => {
+    chatgptConfigured = true;
+    expect(await realtimeBilling()).toBe("plan");
+  });
+
+  test("bills the API when no ChatGPT subscription is configured", async () => {
+    chatgptConfigured = false;
+    expect(await realtimeBilling()).toBe("api");
+  });
+
+  test("the api override wins over a configured subscription", async () => {
+    process.env[ENV] = "api";
+    chatgptConfigured = true;
+    expect(await realtimeBilling()).toBe("api");
+  });
+
+  test("the api override with no subscription is still api", async () => {
+    process.env[ENV] = "api";
+    chatgptConfigured = false;
+    expect(await realtimeBilling()).toBe("api");
+  });
+
+  test("an env value other than api defers to the subscription", async () => {
+    process.env[ENV] = "plan";
+    chatgptConfigured = true;
+    expect(await realtimeBilling()).toBe("plan");
+    chatgptConfigured = false;
+    expect(await realtimeBilling()).toBe("api");
+  });
+
+  test("an empty env value defers to the subscription", async () => {
+    process.env[ENV] = "";
+    chatgptConfigured = true;
+    expect(await realtimeBilling()).toBe("plan");
   });
 });

@@ -46,8 +46,9 @@ Activity and App Intent the three apps had. Single-user copy rules apply.
   playing. A drop or the 60-minute session limit reconnects into the same
   conversation (the server recaps the last turns into the new instructions);
   a conversation idle for 15 minutes starts fresh.
-- **Usage** is reported from each `response.done` to `/jarvis/usage` and
-  priced in `llm-service` (`OPENAI_REALTIME_PRICING`, hand-maintained).
+- **Usage** is reported from each `response.done` to `/jarvis/usage`. A
+  connected ChatGPT plan pays for sessions (logged at $0); without one,
+  `OPENAI_API_KEY` does and `llm-service` prices it (`OPENAI_REALTIME_PRICING`).
 - **Ways in:** the Jarvis tab's orb, `jarvis://listen`, `AskJarvisIntent`
   (Siri "Ask Jarvis", Shortcuts, Action Button) and the Ask Jarvis Control
   Center control. Intents set `jarvis.pendingURL`; `JarvisRuntime` takes it

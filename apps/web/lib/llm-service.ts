@@ -13,10 +13,16 @@ import {
   type ToolSet,
 } from "ai";
 import {
+  chatgptAccessToken,
   claudeSubscriptionCredential,
   subscriptionSelection,
+  subscriptionStatus,
 } from "@/lib/ai-subscriptions/service";
-import { CatalogUnavailableError, LlmModelError } from "@/lib/llm-errors";
+import {
+  CatalogUnavailableError,
+  LlmConfigurationError,
+  LlmModelError,
+} from "@/lib/llm-errors";
 import {
   findModel,
   type GatewayModel,
@@ -681,12 +687,41 @@ const OPENAI_REALTIME_PRICING: Record<
   },
 };
 
-/** A realtime session's short-lived key; the API key stays here. */
+export type RealtimeBilling = "plan" | "api";
+
+/**
+ * Who pays for realtime: a connected ChatGPT plan when there is one (its
+ * access token opens realtime sessions billed to the subscription, verified
+ * 2026-12-05), else `OPENAI_API_KEY`. `JARVIS_REALTIME_BILLING=api` forces
+ * the key.
+ */
+export async function realtimeBilling(): Promise<RealtimeBilling> {
+  if (process.env.JARVIS_REALTIME_BILLING === "api") return "api";
+  return (await subscriptionStatus()).chatgpt.configured ? "plan" : "api";
+}
+
+async function realtimeCredential(billing: RealtimeBilling): Promise<string> {
+  if (billing === "plan") return chatgptAccessToken();
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new LlmConfigurationError(
+      "Neither a ChatGPT plan nor OPENAI_API_KEY is configured; realtime voice is unavailable",
+    );
+  }
+  return apiKey;
+}
+
+/** A realtime session's short-lived key; the long-lived credential stays here. */
 export async function mintRealtimeSession(request: {
   session: Record<string, unknown> & { model: string };
   ttlSeconds: number;
-}): Promise<RealtimeClientSecret> {
-  return requestRealtimeClientSecret(request);
+}): Promise<RealtimeClientSecret & { billing: RealtimeBilling }> {
+  const billing = await realtimeBilling();
+  const secret = await requestRealtimeClientSecret({
+    ...request,
+    bearer: await realtimeCredential(billing),
+  });
+  return { ...secret, billing };
 }
 
 export interface RealtimeUsage {
@@ -702,14 +737,19 @@ export async function logRealtimeUsage({
   model,
   usage,
   source,
+  billing,
 }: {
   model: string;
   usage: RealtimeUsage;
   source: string;
+  /** Plan usage is logged at $0, like the other subscription calls. */
+  billing: RealtimeBilling;
 }): Promise<number> {
   const pricing = OPENAI_REALTIME_PRICING[model];
   let costUsd = 0;
-  if (!pricing) {
+  if (billing === "plan") {
+    // Covered by the subscription; nothing is billed per token.
+  } else if (!pricing) {
     console.warn(
       `[llm-service] No realtime rate for "${model}"; recording cost as 0`,
     );
@@ -729,7 +769,7 @@ export async function logRealtimeUsage({
       usage.textOutputTokens * pricing.textOutput;
   }
   await logLlmUsage({
-    llmModel: model,
+    llmModel: billing === "plan" ? `chatgpt/${model}` : model,
     inputTokens: usage.audioInputTokens + usage.textInputTokens,
     outputTokens: usage.audioOutputTokens + usage.textOutputTokens,
     costUsd,
