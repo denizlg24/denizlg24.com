@@ -124,6 +124,7 @@ if [[ -n "$preview_mode" ]]; then
   [[ -z "$target_host" && -z "$provider" && "$check_only" == false && "$no_cutover" == false && "$accept_stale_snapshot" == false && "$pi_physically_isolated" == false && "$accept_tooling_update" == false && "$reuse_databases" == false ]] \
     || dr_die "--plan/--simulate cannot be combined with execution, stale override or target options"
   set -a
+  # shellcheck disable=SC1090
   source "$config"
   set +a
   dr_require_commands python3 restic ssh-keygen
