@@ -11,8 +11,10 @@ import {
 const CLONE = "Cloning into '/work/shortn-web'...";
 const INSTALL = "Installing dependencies: bun install --frozen-lockfile";
 const BUILD = "Building: bun run build";
-const PUSH = "Pushing image ghcr.io/denizlg24/shortn-web:0123456";
-const DEPLOY = "Deploying container shortn-web-0123456";
+const PUSH = "#12 exporting to image";
+const DEPLOY =
+  "[agent 2026-12-06T10:00:00.000Z] health check http://127.0.0.1:41234/api/health";
+const DEPLOY_OK = "[agent 2026-12-06T10:00:02.000Z] healthy (HTTP 200)";
 const NOISE = "  ok";
 
 describe("BUILD_PHASES", () => {
@@ -32,11 +34,41 @@ describe("BUILD_PHASES", () => {
 });
 
 describe("detectPhases", () => {
+  test("a full build log splits into all five phases", () => {
+    const texts = [
+      CLONE, // 0
+      NOISE,
+      INSTALL, // 2
+      NOISE,
+      NOISE,
+      BUILD, // 5
+      NOISE,
+      PUSH, // 7
+      DEPLOY, // 8
+      DEPLOY_OK,
+    ];
+    expect(detectPhases(texts)).toEqual([
+      { phase: "clone", start: 0, end: 2 },
+      { phase: "install", start: 2, end: 5 },
+      { phase: "build", start: 5, end: 7 },
+      { phase: "push", start: 7, end: 8 },
+      { phase: "deploy", start: 8, end: 10 },
+    ]);
+  });
+
   test("lines before the first phase belong to no span", () => {
     const texts = [NOISE, NOISE, CLONE, NOISE, BUILD, NOISE];
     expect(detectPhases(texts)).toEqual([
       { phase: "clone", start: 2, end: 4 },
       { phase: "build", start: 4, end: 6 },
+    ]);
+  });
+
+  test("a skipped phase is simply absent", () => {
+    expect(detectPhases([CLONE, NOISE, BUILD, NOISE, DEPLOY])).toEqual([
+      { phase: "clone", start: 0, end: 2 },
+      { phase: "build", start: 2, end: 4 },
+      { phase: "deploy", start: 4, end: 5 },
     ]);
   });
 
@@ -47,6 +79,13 @@ describe("detectPhases", () => {
       { phase: "install", start: 1, end: 2 },
       { phase: "build", start: 2, end: 6 },
       { phase: "push", start: 6, end: 7 },
+    ]);
+  });
+
+  test("a repeated mention of the current phase does not open a second span", () => {
+    expect(detectPhases([BUILD, BUILD, NOISE, DEPLOY, DEPLOY_OK])).toEqual([
+      { phase: "build", start: 0, end: 3 },
+      { phase: "deploy", start: 3, end: 5 },
     ]);
   });
 
