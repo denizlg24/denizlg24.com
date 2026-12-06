@@ -47,7 +47,13 @@ export type ConsoleScope =
   /** `/infra/*`: redirected to Forge by next.config; never rendered. */
   | { kind: "infra" }
   | { kind: "group"; group: string }
-  | { kind: "resource"; group: string; id: ParsedResourceId }
+  | {
+      kind: "resource";
+      group: string;
+      id: ParsedResourceId;
+      /** Set on a site's deployment page, which sits under the site. */
+      deploymentId?: string;
+    }
   /** A `/g/...` path that names no valid group or resource. */
   | { kind: "unknown" };
 
@@ -64,6 +70,15 @@ export function scopeOf(pathname: string): ConsoleScope {
   if (provider === undefined || !provider.startsWith("Deniz.")) {
     return { kind: "group", group };
   }
+  const deployment = parseDeploymentPath(group, rest);
+  if (deployment) {
+    return {
+      kind: "resource",
+      group,
+      id: deployment.siteId,
+      deploymentId: deployment.deploymentId,
+    };
+  }
   const path = parseResourcePath(group, rest);
   return path ? { kind: "resource", group, id: path.id } : { kind: "unknown" };
 }
@@ -72,6 +87,7 @@ export function scopeOf(pathname: string): ConsoleScope {
 export function resourceTabOf(pathname: string): ResourceTab | null {
   const [first, group, ...rest] = pathname.split("/").filter(Boolean);
   if (first !== "g" || group === undefined) return null;
+  if (parseDeploymentPath(group, rest)) return "deployments";
   return parseResourcePath(group, rest)?.tab ?? null;
 }
 
@@ -88,6 +104,8 @@ export function isTabActive(
 export const RESOURCE_TABS = [
   "overview",
   "deployments",
+  "logs",
+  "console",
   "settings",
   "domains",
   "slots",
@@ -105,6 +123,8 @@ export type ResourceTab = (typeof RESOURCE_TABS)[number];
 export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
   overview: "Overview",
   deployments: "Deployments",
+  logs: "Logs",
+  console: "Console",
   settings: "Settings",
   domains: "Domains",
   slots: "Slots",
@@ -121,7 +141,14 @@ export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
 const DATA_TABS: readonly ResourceTab[] = ["connection"];
 
 const TYPE_TABS: Partial<Record<ResourceType, readonly ResourceTab[]>> = {
-  "Deniz.Web/sites": ["deployments", "settings", "domains", "slots"],
+  "Deniz.Web/sites": [
+    "deployments",
+    "logs",
+    "console",
+    "settings",
+    "domains",
+    "slots",
+  ],
   "Deniz.Data/postgresDatabases": DATA_TABS,
   "Deniz.Data/mongoDatabases": DATA_TABS,
   "Deniz.Data/redisCaches": DATA_TABS,
@@ -186,4 +213,42 @@ export function resourceTabHref(
   const href = resourceHref(typeof id === "string" ? id : formatResourceId(id));
   if (href === null) return null;
   return tab === "overview" ? href : `${href}/${tab}`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface DeploymentPath {
+  siteId: ParsedResourceId;
+  deploymentId: string;
+}
+
+/**
+ * `[Deniz.Web, sites, {site}, deployments, {uuid}]`: a site's deployment
+ * page. Checked before the resource parse, whose child shape it also fits.
+ * Null for anything else, including a non-uuid last segment.
+ */
+export function parseDeploymentPath(
+  group: string,
+  segments: readonly string[],
+): DeploymentPath | null {
+  if (segments.length !== 5) return null;
+  const [provider, type, site, tab, deploymentId] = segments;
+  if (provider !== "Deniz.Web" || type !== "sites" || tab !== "deployments") {
+    return null;
+  }
+  if (site === undefined || deploymentId === undefined) return null;
+  if (!UUID.test(deploymentId)) return null;
+  const siteId = resourceIdFromSegments(group, [provider, type, site]);
+  return siteId ? { siteId, deploymentId: deploymentId.toLowerCase() } : null;
+}
+
+/** A deployment's page under its site; null when `siteId` is not a site id. */
+export function deploymentHref(
+  siteId: ParsedResourceId | string,
+  deploymentId: string,
+): string | null {
+  const parsed = typeof siteId === "string" ? parseResourceId(siteId) : siteId;
+  if (parsed?.type !== "Deniz.Web/sites") return null;
+  const base = resourceTabHref(parsed, "deployments");
+  return base ? `${base}/${deploymentId}` : null;
 }
