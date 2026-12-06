@@ -7,12 +7,12 @@ import {
   tagsSchema,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
-import { CopyButton } from "@repo/ui/copy-button";
 import { JsonEditor, useJsonDraft } from "@repo/ui/json-editor";
 import { Section } from "@repo/ui/section";
 import { Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
 import { z } from "zod";
+import { CodeBlock } from "@/components/console/code-block";
 import { stableJson } from "@/lib/console/diff";
 import { usePlan, useResourceEdit } from "./edit-context";
 import { canApply, PlanView } from "./plan-view";
@@ -92,30 +92,29 @@ export function JsonTab() {
     <Section
       title={editing ? "JSON · tags and properties" : "JSON"}
       actions={
-        editing ? undefined : (
-          <>
-            <CopyButton value={json} label="Copy JSON" />
-            {writer ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-                onClick={() => setEditing(true)}
-              >
-                <Pencil />
-                Edit
-              </Button>
-            ) : null}
-          </>
-        )
+        writer && !editing ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={() => setEditing(true)}
+          >
+            <Pencil />
+            Edit
+          </Button>
+        ) : undefined
       }
     >
       {editing ? (
         <JsonEditing onClose={() => setEditing(false)} />
       ) : (
-        <pre className="max-h-[40rem] overflow-auto rounded-md bg-surface px-4 py-3 font-mono text-xs leading-relaxed text-accent-strong">
-          {json}
-        </pre>
+        <CodeBlock
+          code={json}
+          label={resource.id}
+          language="json"
+          copyLabel="Copy JSON"
+          maxHeight="max-h-[min(40rem,70dvh)]"
+        />
       )}
     </Section>
   );

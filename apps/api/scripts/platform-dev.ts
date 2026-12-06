@@ -19,7 +19,10 @@
  * Overrides: PLATFORM_DEV_API_PORT (3001, where apps/cloud looks),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
- * PLATFORM_DEV_SIGN_IN_PORT (3011).
+ * PLATFORM_DEV_SIGN_IN_PORT (3011), PLATFORM_DEV_CLOUD_PORT (3002, the console;
+ * must be one of the API's trusted localhost origins), PLATFORM_DEV_NAME
+ * ("platform-dev", the prefix of every container and the volume, so a second
+ * stack can run beside the first).
  */
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -57,8 +60,9 @@ const API_DIR = resolve(ROOT, "apps/api");
 const MIGRATIONS_DIR = resolve(ROOT, "packages/cloud-core/drizzle");
 const MANIFEST_PATH = resolve(ROOT, "infra/platform/groups.yaml");
 
-const CONTAINER = "platform-dev-pg";
-const VOLUME = "platform-dev-pgdata";
+const NAME = process.env.PLATFORM_DEV_NAME ?? "platform-dev";
+const CONTAINER = `${NAME}-pg`;
+const VOLUME = `${NAME}-pgdata`;
 const IMAGE = "postgres:17";
 const DB_NAME = "denizcloud_platform_dev";
 const PG_PORT = Number(process.env.PLATFORM_DEV_PG_PORT ?? 54329);
@@ -70,7 +74,8 @@ const ENGINE_PORTS = {
 const MEILI_KEY = "platform-dev-meili-master-key";
 const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
-const CLOUD_ORIGIN = "http://localhost:3002";
+const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
+const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
 
 // A throwaway local database, so every secret below is a fixed constant: the
 // volume survives restarts and its sealed values must stay readable.
@@ -263,7 +268,7 @@ async function startEngine(
   env: Record<string, string> = {},
   command: string[] = [],
 ): Promise<void> {
-  const container = `platform-dev-${name}`;
+  const container = `${NAME}-${name}`;
   await exec(["docker", "rm", "--force", container]);
   if (portInUse(hostPort)) {
     fail(
@@ -647,7 +652,7 @@ async function main(): Promise<void> {
 platform-dev is up
   API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
   Postgres    ${databaseUrl()}
-  console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev   (:3002)
+  console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
   username    ${OWNER.username}

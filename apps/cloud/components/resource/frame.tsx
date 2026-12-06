@@ -11,6 +11,7 @@ import { Skeleton } from "@repo/ui/skeleton";
 import { RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
+import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
 import { shortAge } from "@/lib/console/format";
 import type { ResourceTab } from "@/lib/console/routes";
@@ -229,7 +230,10 @@ export function ResourceFrame({ id, tab }: { id: string; tab: ResourceTab }) {
       writer={writer}
     >
       <ConsolePage className="gap-8">
-        <FrameHeader id={parsed} />
+        <div className="flex flex-col gap-5">
+          <FrameHeader id={parsed} />
+          <ScopeTabs />
+        </div>
         <TabBody id={parsed} tab={tab} />
       </ConsolePage>
     </ResourceEditProvider>
