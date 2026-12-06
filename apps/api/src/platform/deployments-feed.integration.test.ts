@@ -203,13 +203,22 @@ const DEPLOYMENTS: SeedDeployment[] = [
 ];
 
 /**
- * Live sites' runs, newest first. d7..d9 share a millisecond but not a
- * microsecond; d10 and d11 share an instant exactly, so only their pair is
- * fixed, not their order. d5 (soft-deleted site) and d6 (no site) never show.
+ * Live sites' runs, newest first at millisecond precision, ties by id
+ * descending. d7..d9 share a millisecond; their microseconds (d8 > d9 > d7)
+ * disagree with id order on purpose, and id order wins. d10 and d11 share an
+ * instant exactly. d5 (soft-deleted site) and d6 (no site) never show.
  */
-const ORDERED_HEAD = [DEP.d3, DEP.d4, DEP.d2, DEP.d8, DEP.d9, DEP.d7, DEP.d1];
-const TIED_TAIL = [DEP.d10, DEP.d11];
-const ALL_LIVE = [...ORDERED_HEAD, ...TIED_TAIL];
+const ALL_LIVE = [
+  DEP.d3,
+  DEP.d4,
+  DEP.d2,
+  DEP.d9,
+  DEP.d8,
+  DEP.d7,
+  DEP.d1,
+  DEP.d11,
+  DEP.d10,
+];
 
 function ids(items: readonly { id: string }[]): string[] {
   return items.map((item) => item.id);
@@ -493,17 +502,19 @@ describeDb("GET /platform/v1/deployments", () => {
   });
 
   describe("listing", () => {
-    test("lists live sites' deployments newest first", async () => {
+    test("lists live sites' deployments newest first, same-millisecond runs by id descending", async () => {
       const page = await feed();
-      expect(ids(page.value).slice(0, ORDERED_HEAD.length)).toEqual(
-        ORDERED_HEAD,
-      );
-      expect(ids(page.value).slice(ORDERED_HEAD.length).sort()).toEqual(
-        [...TIED_TAIL].sort(),
-      );
-      expect(page.value.length).toBe(ALL_LIVE.length);
+      expect(ids(page.value)).toEqual(ALL_LIVE);
       expect(page.nextCursor).toBeNull();
       expectNewestFirst(page.value);
+    });
+
+    test("createdAt is exposed at millisecond precision", async () => {
+      for (const item of (await feed()).value) {
+        expect(item.createdAt).toMatch(
+          /T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2})$/,
+        );
+      }
     });
 
     test("excludes deployments of a soft-deleted site", async () => {
@@ -560,15 +571,15 @@ describeDb("GET /platform/v1/deployments", () => {
 
   describe("filters", () => {
     test("group narrows to that group's sites", async () => {
-      const page = await feed("?group=alpha");
-      expect(ids(page.value).slice(0, 5)).toEqual([
+      expect(ids((await feed("?group=alpha")).value)).toEqual([
         DEP.d3,
         DEP.d2,
         DEP.d8,
         DEP.d7,
         DEP.d1,
+        DEP.d11,
+        DEP.d10,
       ]);
-      expect(ids(page.value).slice(5).sort()).toEqual([...TIED_TAIL].sort());
     });
 
     test("group and site narrow to one site", async () => {
@@ -651,8 +662,7 @@ describeDb("GET /platform/v1/deployments", () => {
 
     for (const limit of [1, 2, 3, 4]) {
       test(`following cursors at limit ${limit} yields the single-request order, ties included`, async () => {
-        const full = ids((await feed()).value);
-        expect(await followPages("", limit)).toEqual(full);
+        expect(await followPages("", limit)).toEqual(ALL_LIVE);
       });
     }
 
