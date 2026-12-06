@@ -622,7 +622,7 @@ sign in as the superuser
   password    ${OWNER.password}
   TOTP secret ${secretBase32}   (current code ${totp(OWNER.totpSecret)})
 
-browser on localhost: paste in the devtools console of ${CLOUD_ORIGIN}, then reload
+browser on localhost: open ${CLOUD_ORIGIN}/healthz (the app itself redirects to sign-in before you can paste), paste this in its devtools console, then open ${CLOUD_ORIGIN}
   ${cookie
     .split("; ")
     .map((pair) => `document.cookie=${JSON.stringify(`${pair}; path=/`)};`)
