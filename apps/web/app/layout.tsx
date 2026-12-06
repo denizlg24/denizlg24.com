@@ -7,6 +7,7 @@ import { Footer } from "@/components/footer";
 import { Header } from "@/components/header";
 import { LookDock } from "@/components/look/look-controls";
 import { LookRouteGuard } from "@/components/look/look-route-guard";
+import { GameLayer } from "@/components/looks/game/game-layer";
 import { lookBootScript } from "@/lib/look";
 
 const inter = Inter({
@@ -117,6 +118,7 @@ export default function RootLayout({
         {children}
         <Footer />
         <LookDock />
+        <GameLayer />
         <Toaster />
         <Analytics />
       </body>

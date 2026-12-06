@@ -50,7 +50,7 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   never enforced; tighten it as components are touched.
 - **Playwright e2e is `bun run test:e2e`**, not `test`, so `turbo test` and CI
   skip it. It starts its own OIDC and Flex fixtures and a dev server on 3290.
-- Dev runs on port 3013 (`bun run dev:stockwatcher` at the root). The tenant
+- Dev runs on port 3013 (`just stockwatcher`). The tenant
   client needs `http://localhost:3013/auth/callback` registered for local
   sign-in; preview mode works without it.
 - **Credits are a Postgres ledger, Stripe only takes the money.** Stripe never

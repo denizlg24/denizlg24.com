@@ -1,4 +1,4 @@
-import { modelSettingSchema } from "@repo/schemas";
+import { modelSettingSchema, parseSubscriptionModel } from "@repo/schemas";
 import { DEFAULT_TTS_MODEL, TTS_MODELS, voicesForModel } from "@repo/tts";
 import { type NextRequest, NextResponse } from "next/server";
 import { getModelSettings, setModelSetting } from "@/lib/llm-model-settings";
@@ -48,7 +48,11 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = (await request.json()) as Record<string, unknown>;
-    const modelKeys = ["semanticModel", "unattendedModel"] as const;
+    const modelKeys = [
+      "semanticModel",
+      "unattendedModel",
+      "jarvisViewModel",
+    ] as const;
     const touchedModels = modelKeys.filter((key) => key in body);
     const touchesTts = ["ttsModel", "ttsVoice", "ttsInstructions"].some(
       (key) => key in body,
@@ -65,6 +69,19 @@ export async function PATCH(request: NextRequest) {
       if (!parsed.success) {
         return NextResponse.json(
           { error: `${key} must be a model id or null` },
+          { status: 400 },
+        );
+      }
+      if (
+        key === "jarvisViewModel" &&
+        parsed.data &&
+        parseSubscriptionModel(parsed.data)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "jarvisViewModel needs a Gateway model: a subscription model cannot run the view composer's tool loop",
+          },
           { status: 400 },
         );
       }

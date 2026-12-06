@@ -9,6 +9,8 @@ export const appSettingsSchema = z.object({
   effectiveSemanticModel: z.string(),
   unattendedModel: modelSettingSchema,
   effectiveUnattendedModel: z.string(),
+  jarvisViewModel: modelSettingSchema,
+  effectiveJarvisViewModel: z.string(),
   ttsModel: modelSettingSchema,
   effectiveTtsModel: z.string(),
   ttsVoice: z.string().nullable(),

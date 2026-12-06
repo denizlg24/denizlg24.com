@@ -1,0 +1,136 @@
+import { JarvisNative } from "@modules/jarvis-native";
+import { colors, Hairline, haptics, Row, Section, Text } from "@repo/native-ui";
+import { formatMinutes } from "@repo/utils";
+import {
+  ActionSheetIOS,
+  Linking,
+  StyleSheet,
+  Switch,
+  View,
+} from "react-native";
+import type { ReminderSettings } from "@/features/hours/reminders/plan";
+import {
+  setReminderSettings,
+  useReminderSettings,
+} from "@/features/hours/reminders/settings";
+
+function choose<T extends number>(
+  title: string,
+  options: readonly T[],
+  label: (value: T) => string,
+  onPick: (value: T) => void,
+) {
+  ActionSheetIOS.showActionSheetWithOptions(
+    {
+      title,
+      options: [...options.map(label), "Cancel"],
+      cancelButtonIndex: options.length,
+    },
+    (index) => {
+      const value = options[index];
+      if (value === undefined) return;
+      haptics.selection();
+      onPick(value);
+    },
+  );
+}
+
+const hours = (value: number) =>
+  value === 0 ? "Off" : `${formatMinutes(value * 60)} h`;
+const minutes = (value: number) => (value === 0 ? "Off" : `${value} min`);
+
+export function HoursSection() {
+  const settings = useReminderSettings();
+  const activities = JarvisNative?.activitiesEnabled() ?? false;
+  const set = (patch: Partial<ReminderSettings>) => setReminderSettings(patch);
+
+  return (
+    <Section title="Hours">
+      <Row
+        title="Still checked in"
+        value={hours(settings.longShiftHours)}
+        chevron
+        onPress={() =>
+          choose("After", [0, 8, 9, 10, 11, 12] as const, hours, (value) =>
+            set({ longShiftHours: value }),
+          )
+        }
+      />
+      <Row
+        title="Break due"
+        value={hours(settings.breakAfterHours)}
+        chevron
+        onPress={() =>
+          choose("After working", [0, 4, 5, 5.5, 6] as const, hours, (value) =>
+            set({ breakAfterHours: value }),
+          )
+        }
+      />
+      <Row
+        title="Break over"
+        value={minutes(settings.breakLengthMinutes)}
+        chevron
+        onPress={() =>
+          choose("After", [0, 15, 30, 45, 60] as const, minutes, (value) =>
+            set({ breakLengthMinutes: value }),
+          )
+        }
+      />
+      <ToggleRow
+        title="Weekly target"
+        value={settings.weeklyTarget}
+        onChange={(value) => set({ weeklyTarget: value })}
+      />
+      <ToggleRow
+        title="Payday"
+        value={settings.payday}
+        onChange={(value) => set({ payday: value })}
+      />
+      <Row
+        title="Live Activities"
+        value={activities ? "On" : "Off"}
+        chevron={!activities}
+        separator={false}
+        onPress={activities ? undefined : () => void Linking.openSettings()}
+      />
+    </Section>
+  );
+}
+
+function ToggleRow({
+  title,
+  value,
+  onChange,
+  separator = true,
+}: {
+  title: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+  separator?: boolean;
+}) {
+  return (
+    <View>
+      <View style={styles.toggle}>
+        <Text variant="body">{title}</Text>
+        <Switch
+          value={value}
+          trackColor={{ true: colors.working }}
+          onValueChange={(next) => {
+            haptics.selection();
+            onChange(next);
+          }}
+        />
+      </View>
+      {separator ? <Hairline /> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  toggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 52,
+  },
+});

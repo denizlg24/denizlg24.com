@@ -26,7 +26,7 @@ const mobileDeviceSchema = new mongoose.Schema<IMobileDevice>(
     app: {
       type: String,
       required: true,
-      enum: ["hours", "voice", "location", "dashboard"],
+      enum: ["hours", "voice", "location", "dashboard", "jarvis"],
     },
     environment: {
       type: String,

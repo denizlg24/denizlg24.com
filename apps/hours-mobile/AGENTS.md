@@ -1,5 +1,7 @@
 # Hours for iPhone
 
+> Superseded by Jarvis (`apps/jarvis-mobile`), which carries Hours, its widgets, Live Activity and intents. Kept building until Jarvis is on the phone; new work goes there.
+
 The `/admin/hours` PWA as a native app (`com.denizlg24.hours`), for one user.
 Single-user copy rules apply: no explanatory text, terse surfaces. Not
 published: `bun run ios:device` installs a Release build signed with a

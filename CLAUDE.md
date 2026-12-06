@@ -108,9 +108,13 @@ Macros:
 
 Owner-only native apps:
 
-- `apps/hours-mobile/`, `apps/voice-mobile/`, `apps/location-mobile/`,
-  `apps/dashboard-mobile/` — Expo SDK 57 iPhone apps, unpublished, installed
-  from the Mac with `bun run ios:device`, built unsigned by `personal-ios.yml`.
+- `apps/jarvis-mobile/` — Expo SDK 57 iPhone app: the realtime voice agent
+  (gpt-realtime, semantic VAD, MCP + sandbox + device tools) with the old
+  Dashboard and Hours apps folded in. TestFlight on every push to main
+  (`jarvis-ios.yml`, environment `jarvis-release`).
+- `apps/location-mobile/`, and the superseded `apps/hours-mobile/` and
+  `apps/voice-mobile/` — Expo SDK 57 iPhone apps, unpublished, installed from
+  the Mac with `bun run ios:device`, built unsigned by `personal-ios.yml`.
 - `apps/tally-macos/` — SwiftUI menu-bar app: Claude seat usage and
   switching, Codex limits, LLM spend. `tally-v*` releases, never "latest".
 - `apps/stream/`, `apps/stream-mobile/`, `apps/stream-desktop/` — the family
@@ -150,7 +154,7 @@ Packages:
 and docs. A harness against a running service is an `e2e`
 (`apps/api/scripts/*-e2e.ts`); a check on a built image is `verify`.
 
-Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. `bun run dev:auth` runs api, auth (3008) and mcp (3009) together.
+Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. Local dev goes through `just` (`just` lists recipes): `just auth` runs api, auth (3008) and mcp (3009) together.
 
 ### Changelogs and version bumps
 
@@ -406,6 +410,7 @@ you are touching before changing it:
 | Status page and incident triage | `apps/status/AGENTS.md` |
 | Macros API and moderation · iPhone/Android app | `apps/macros/AGENTS.md` · `apps/macros-mobile/AGENTS.md` |
 | Nutrition API | `apps/nutrition/AGENTS.md` |
-| Hours, Voice, Dashboard, Location for iPhone | `apps/{hours,voice,dashboard,location}-mobile/AGENTS.md` |
+| Jarvis for iPhone (voice agent, dashboard, Hours) | `apps/jarvis-mobile/AGENTS.md` |
+| Location (and superseded Hours, Voice) for iPhone | `apps/{location,hours,voice}-mobile/AGENTS.md` |
 | Envoy CLI releases | `apps/envoy-cli/AGENTS.md` |
 | Stream, Stockwatcher, Tally, TV launcher | their own `AGENTS.md` |

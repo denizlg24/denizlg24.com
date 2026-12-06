@@ -16,7 +16,7 @@
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
-    "ai": "^7.0.187",
+    "ai": "^7.0.189",
     "lucide-react": "^1.85.0",
     "mongodb": "^7.6.0",
     "next": "16.4.6",

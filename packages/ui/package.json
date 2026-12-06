@@ -20,7 +20,7 @@
     "@streamdown/code": "^1.1.1",
     "@streamdown/math": "^1.0.4",
     "@tanstack/react-table": "^8.21.3",
-    "ai": "^7.0.187",
+    "ai": "^7.0.189",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

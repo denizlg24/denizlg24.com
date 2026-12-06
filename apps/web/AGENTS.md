@@ -1,16 +1,21 @@
 <!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
 <!-- END:nextjs-agent-rules -->
 
 ## Public site looks (pixel, simple)
 
-The public pages render in one of two looks: `pixel` (default: a dark forest palette, Pixelify Sans for every `font-calistoga`, the snowy pixel-art hero in `components/looks/pixel/`, particle-morph projects and a record-wall blog) and `simple` (one document page; `/projects`, `/blog`, `/now` and `/contact` hand over to its sections, and project and post pages render a document version). A forest look existed briefly and was removed; a stored `forest` resolves to `pixel`.
+The public pages render in one of two looks: `pixel` (default: a dark forest palette, Pixelify Sans for every `font-calistoga`, a playable top-down RPG as the home page in `components/looks/game/`, particle-morph projects and a record-wall blog) and `simple` (one document page; `/projects`, `/blog`, `/now` and `/contact` hand over to its sections, and project and post pages render a document version). A forest look existed briefly and was removed; a stored `forest` resolves to `pixel`.
 
 - **Picked before paint, never on the server.** `lookBootScript` (`lib/look.ts`) runs inline in `<head>`: `?look=` wins (saved to localStorage only when not framed), then the stored value, then the default (`simple` under `NARROW_QUERY`, 640px, else `pixel`), written to `html[data-look]`. The phone default is never saved, so choosing the full version sticks. Pages stay ISR; reading a cookie would make them dynamic.
 - **Markup is gated by CSS, effects by mount.** The `look-pixel:` / `look-simple:` Tailwind variants hide what a look does not show; canvases and WebGL mount only through `LookGate` or `useLook()` (null until hydrated).
-- **The hero is one 2D canvas drawn at low resolution** (`pixel-forest.tsx`): layers are generated once per resize from a seeded RNG, animated parts (snow, smoke, fire, fox, lights, stars) are drawn per frame at ~30 fps, only while visible. Christmas lights and snow are part of the scene, not a seasonal switch.
+- **The pixel home is a game, Lopes Hollow** (`components/looks/game/`): a Christmas-night village on one low-res 2D canvas, every sprite drawn in code (`sprites.ts`), no image assets. `world.ts` is the pure, seeded layout and collision (buildings, paths, the lake, the Trail of Years); `engine.ts` the loop, ice physics, snowballs, particles and the lighting pass; `village-game.tsx` the HUD, dialogue, panels and touch controls. Each section of the site is a place: the cabin is About and the résumé, presents are projects (one per active project, at most `MAX_PRESENTS`), the library the blog, the Trail of Years signposts the timeline, the post office the contact form, the clock tower `/now`. Content comes from `loadGameData` on the server, so the page stays ISR. The canvas runs only while on screen and the tab is visible.
+- **Progress is local and site-wide.** `progress.ts` is the pure model (events, idempotent `applyEvent`, 14 achievements, levels); `progress-store.ts` keeps it in localStorage (`denizlg24:quest`). `GameLayer` in the root layout shows achievement toasts and a way back to the village on every pixel page; `QuestBeacon` on project and post pages grants page XP; the contact form records `letter-sent` on success. Adding a place or achievement means a new id in `progress.ts`, which `parseProgress` otherwise drops from storage.
 - **Projects form from `modelUrl`**, a glTF/GLB per project (admin form "Model"; seeds in `public/models/projects/`, written by `scripts/generate-project-models.ts`, assigned by `scripts/seed-project-models.ts`). The particle morph samples the model's surface; a project without one falls back to its cover image.
 - **`/admin`, `/pdf-preview` and `/auth` never take a look** (`pathTakesLook`): the pixel tokens override `:root` and would restyle the dashboard. `LookRouteGuard` removes the attribute on client navigation into them.
 
@@ -766,7 +771,7 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
 - **Conversations store `UIMessage[]` (`format: "ui"`).** A row without
   `format` predates the loop and is Anthropic-shaped; `storedMessagesToUI`
   converts it on read, the next save rewrites it, and
-  `bun run conversations:migrate` (dry-run unless `--apply`) settles the rest.
+  `just migrate conversations` (dry-run unless `--apply`) settles the rest.
   Page context and recalled memory images are appended to the model messages
   only (`lib/agent/model-messages.ts`) and never stored.
 - **Evidence is derived per part, with ids stable across saves.** One UI
@@ -901,6 +906,59 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
     it still transcribes but logs $0 and warns.
 - Do not widen either exception without the same kind of evidence: an operation
   the Gateway genuinely cannot carry, not one that is merely inconvenient.
+
+### Jarvis (realtime voice on the phone)
+
+`POST /jarvis/session` → `JarvisSessionRequest` → `{ clientSecret, expiresAt, url, model, conversationId, serverTools }`;
+`POST /jarvis/tools` → `{ conversationId, callId, name, arguments }` → `{ output, ok }`;
+`PUT /jarvis/conversations/{id}` → `{ turns }`; `POST /jarvis/usage` → one
+`response.done` usage. Schemas `@repo/schemas` `jarvis` and `jarvis-view`; code
+`lib/jarvis/`. The app side is `apps/jarvis-mobile/AGENTS.md`.
+`GET /jarvis/alerts/{id}` → `JarvisAlert`; `GET|POST /jarvis/views`,
+`POST /jarvis/views/{id}/refresh`, `DELETE /jarvis/views/{id}`,
+`PUT /jarvis/views/order` → pinned views (`JarvisPinnedView[]`).
+
+- **A third direct-provider exception.** OpenAI's realtime API is reached
+  from `lib/llm-transports/openai-realtime.ts` (`OPENAI_API_KEY`). The
+  Gateway has realtime, but only through the AI SDK's normalized protocol
+  (no documented wire format for the native Swift client, no documented
+  semantic VAD or tools for `gpt-realtime-2`, 25-minute sessions); revisit
+  when it documents those. **A connected ChatGPT plan pays when there is
+  one**: its access token (`chatgptAccessToken`, Models settings → ChatGPT)
+  mints realtime sessions billed to the subscription, logged as
+  `chatgpt/<model>` at $0; otherwise `OPENAI_API_KEY` and the hand-kept
+  rates. `JARVIS_REALTIME_BILLING=api` forces the key. Verified 2026-12-05
+  with an exhausted API org: the plan token got a completed response. It is
+  the same undocumented use of a plan token as the subscription chat
+  transport, and can stop working the same way. App code calls `mintRealtimeSession`
+  / `logRealtimeUsage` in `llm-service`. The phone holds only a 5-minute
+  ephemeral key. Rates are `OPENAI_REALTIME_PRICING`, hand-maintained.
+- **The session is configured on the server**, never by the phone:
+  instructions (with the MCP server's own instructions and, on a reconnect,
+  a recap of the stored turns), semantic VAD, transcription, voice, and the
+  tool list — device tools from `JARVIS_DEVICE_TOOLS`, then the primary
+  connector's compact surface, the agent built-ins and `delegate_to_agent`.
+- **Session modes.** `mode: "brief"` gathers the morning brief server-side
+  first (`lib/jarvis/brief.ts`: today, urgent mail, memory reviews; 4 s budget,
+  every source optional) and puts it in the instructions as data; `"alert"`
+  loads the `JarvisAlert` by id and marks it handled. The phone sends
+  `response.create` itself so Jarvis speaks first. Device context (place,
+  weather, battery, now playing) goes into the prompt. Default voice `cedar`.
+- **`compose_view` is a server tool that runs a model.** `lib/jarvis/compose.ts`
+  runs the `jarvisViewModel` setting (Gateway only, never follows a
+  subscription) through `generateStructuredWithTools` with the primary
+  connector's `catalog_search/describe/read` only, validates against
+  `jarvisViewSchema`, retries once, 30 s hard cap. The route passes `view`
+  through; `pin: true` stores it in `JarvisPinnedView`, which `refresh`
+  re-composes from the stored request.
+- **Alerts are made inside `notifyDashboard`**, once per push, for the kinds in
+  `JARVIS_ALERT_KINDS`; Jarvis installs get `jarvis://listen?alert=<id>`,
+  dashboard installs keep their URL. `DashboardPush.context` is detail for the
+  model and is never shown in the push. TTL 7 days.
+- **Server tools run YOLO** with actor `conversation:<id>`, like a voice
+  chat turn; a failure comes back as text for the model, never a 500.
+  `delegate_to_agent` enqueues a background agent run on the unattended
+  model and drains it in-process.
 
 ### System One evaluations (Jev)
 
