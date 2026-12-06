@@ -121,6 +121,7 @@
           "minimum": 1
         },
         "cutoverRequested": { "type": "boolean" },
+        "coresident": { "const": true },
         "intendedMutations": {
           "type": "array",
           "minItems": 1,
