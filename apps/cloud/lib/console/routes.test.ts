@@ -1,12 +1,23 @@
 import { describe, expect, test } from "bun:test";
 
-import { RESOURCE_TYPES } from "@repo/schemas/platform";
+import {
+  type ParsedResourceId,
+  RESOURCE_TYPES,
+  type ResourceType,
+} from "@repo/schemas/platform";
 
 import {
   isTabActive,
+  parseResourcePath,
+  RESOURCE_TAB_LABEL,
+  RESOURCE_TABS,
+  type ResourceTab,
   resourceHref,
   resourceIdFromSegments,
+  resourceTabHref,
+  resourceTabOf,
   scopeOf,
+  tabsForType,
 } from "./routes";
 import { idOf } from "./test-fixtures";
 
@@ -227,5 +238,315 @@ describe("isTabActive", () => {
 
   test("a non-root tab is not active on an unrelated path", () => {
     expect(isTabActive("/resources", "/groups", roots)).toBe(false);
+  });
+});
+
+const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
+
+function ownTabsOf(type: ResourceType): ResourceTab[] {
+  switch (type) {
+    case "Deniz.Web/sites":
+      return ["settings", "domains", "slots"];
+    case "Deniz.Data/postgresDatabases":
+    case "Deniz.Data/mongoDatabases":
+    case "Deniz.Data/redisCaches":
+      return ["connection"];
+    case "Deniz.KeyVault/vaults":
+      return ["secrets", "keys"];
+    case "Deniz.KeyVault/vaults/secrets":
+      return ["versions"];
+    default:
+      return [];
+  }
+}
+
+describe("tabsForType", () => {
+  test.each([...RESOURCE_TYPES])(
+    "%s has overview, its own tabs, then references, activity, access and json",
+    (type) => {
+      expect(tabsForType(type)).toEqual([
+        "overview",
+        ...ownTabsOf(type),
+        ...COMMON_TABS,
+      ]);
+    },
+  );
+
+  test("sites get settings, domains and slots", () => {
+    expect(tabsForType("Deniz.Web/sites")).toEqual([
+      "overview",
+      "settings",
+      "domains",
+      "slots",
+      "references",
+      "activity",
+      "access",
+      "json",
+    ]);
+  });
+
+  test("a type with no tabs of its own gets only overview and the common tabs", () => {
+    expect(tabsForType("Deniz.Storage/buckets")).toEqual([
+      "overview",
+      "references",
+      "activity",
+      "access",
+      "json",
+    ]);
+  });
+});
+
+describe("RESOURCE_TAB_LABEL", () => {
+  test.each([...RESOURCE_TABS])("%s has a non-empty label", (tab) => {
+    expect(RESOURCE_TAB_LABEL[tab].trim().length).toBeGreaterThan(0);
+  });
+
+  test("every tab a type can show has a label", () => {
+    for (const type of RESOURCE_TYPES) {
+      for (const tab of tabsForType(type)) {
+        expect(typeof RESOURCE_TAB_LABEL[tab]).toBe("string");
+        expect(RESOURCE_TAB_LABEL[tab].length).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+describe("parseResourcePath", () => {
+  const siteId: ParsedResourceId = {
+    group: "shortn-prod",
+    type: "Deniz.Web/sites",
+    names: ["shortn-api"],
+  };
+
+  test("an even number of segments after the provider is a resource on overview", () => {
+    expect(
+      parseResourcePath("shortn-prod", ["Deniz.Web", "sites", "shortn-api"]),
+    ).toEqual({ id: siteId, tab: "overview" });
+  });
+
+  test("a trailing odd segment is the tab", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "settings",
+      ]),
+    ).toEqual({ id: siteId, tab: "settings" });
+  });
+
+  test("a site path ending in domains is the site's domains tab, not a child id", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "domains",
+      ]),
+    ).toEqual({ id: siteId, tab: "domains" });
+  });
+
+  test("a child id with no tab is the child on overview", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-web",
+        "domains",
+        "shortn.dev",
+      ]),
+    ).toEqual({
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.Web/sites/domains",
+        names: ["shortn-web", "shortn.dev"],
+      },
+      tab: "overview",
+    });
+  });
+
+  test("a child id with a trailing tab is the child on that tab", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.KeyVault",
+        "vaults",
+        "shortn-kv",
+        "secrets",
+        "jwt",
+        "versions",
+      ]),
+    ).toEqual({
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.KeyVault/vaults/secrets",
+        names: ["shortn-kv", "jwt"],
+      },
+      tab: "versions",
+    });
+  });
+
+  test.each([
+    ["a malformed id (unknown type)", ["Deniz.Web", "apps", "abc"]],
+    ["a malformed id (unknown provider)", ["Deniz.Foo", "sites", "abc"]],
+    ["no segments", []],
+    ["a provider alone", ["Deniz.Web"]],
+    ["an unknown tab", ["Deniz.Web", "sites", "shortn-api", "bogus"]],
+    [
+      "an explicit overview segment",
+      ["Deniz.Web", "sites", "shortn-api", "overview"],
+    ],
+    [
+      "a tab the type does not have (settings on postgres)",
+      ["Deniz.Data", "postgresDatabases", "db-main", "settings"],
+    ],
+    [
+      "a tab the type does not have (versions on a site)",
+      ["Deniz.Web", "sites", "shortn-api", "versions"],
+    ],
+    [
+      "a tab the type does not have (connection on a bucket)",
+      ["Deniz.Storage", "buckets", "files", "connection"],
+    ],
+  ])("returns null for %s", (_label, segments) => {
+    expect(parseResourcePath("shortn-prod", segments)).toBeNull();
+  });
+
+  test("returns null for an invalid group name", () => {
+    expect(
+      parseResourcePath("Shortn_Prod", ["Deniz.Web", "sites", "shortn-api"]),
+    ).toBeNull();
+  });
+
+  test("accepts every tab of every type and inverts resourceTabHref", () => {
+    for (const type of RESOURCE_TYPES) {
+      const depth = type.split("/").length - 1;
+      const names =
+        depth === 1 ? ["thing-one"] : ["thing-one", "child.example.com"];
+      const id = { group: "grp-a", type, names };
+      for (const tab of tabsForType(type)) {
+        const href = resourceTabHref(id, tab);
+        expect(href).not.toBeNull();
+        const [empty, g, group, ...segments] = (href ?? "").split("/");
+        expect(empty).toBe("");
+        expect(g).toBe("g");
+        expect(parseResourcePath(group ?? "", segments)).toEqual({ id, tab });
+      }
+    }
+  });
+});
+
+describe("resourceTabHref", () => {
+  test("overview is the bare resource URL", () => {
+    expect(resourceTabHref(SITE_ID, "overview")).toBe(
+      "/g/shortn-prod/Deniz.Web/sites/shortn-api",
+    );
+  });
+
+  test("any other tab is the resource URL plus /{tab}", () => {
+    expect(resourceTabHref(SITE_ID, "settings")).toBe(
+      "/g/shortn-prod/Deniz.Web/sites/shortn-api/settings",
+    );
+    expect(resourceTabHref(SECRET_ID, "versions")).toBe(
+      "/g/shortn-prod/Deniz.KeyVault/vaults/shortn-kv/secrets/jwt/versions",
+    );
+  });
+
+  test("a parsed id gives the same URL as its string form", () => {
+    const parsed: ParsedResourceId = {
+      group: "shortn-prod",
+      type: "Deniz.Web/sites/domains",
+      names: ["shortn-web", "shortn.dev"],
+    };
+    expect(resourceTabHref(parsed, "activity")).toBe(
+      "/g/shortn-prod/Deniz.Web/sites/shortn-web/domains/shortn.dev/activity",
+    );
+    expect(resourceTabHref(parsed, "overview")).toBe(resourceHref(DOMAIN_ID));
+  });
+
+  test.each([
+    ["an empty string", ""],
+    ["a group id", "/resourceGroups/shortn-prod"],
+    ["a console path", "/g/shortn-prod/Deniz.Web/sites/shortn-api"],
+  ])("returns null for %s", (_label, id) => {
+    expect(resourceTabHref(id, "overview")).toBeNull();
+    expect(resourceTabHref(id, "json")).toBeNull();
+  });
+});
+
+describe("resourceTabOf", () => {
+  test("a bare resource path is on overview", () => {
+    expect(resourceTabOf("/g/shortn-prod/Deniz.Web/sites/shortn-api")).toBe(
+      "overview",
+    );
+  });
+
+  test("a resource path with a trailing tab is on that tab", () => {
+    expect(
+      resourceTabOf("/g/shortn-prod/Deniz.Web/sites/shortn-api/settings"),
+    ).toBe("settings");
+    expect(
+      resourceTabOf(
+        "/g/shortn-prod/Deniz.KeyVault/vaults/shortn-kv/secrets/jwt/versions",
+      ),
+    ).toBe("versions");
+  });
+
+  test.each([
+    "/",
+    "/groups",
+    "/infra",
+    "/infra/disks",
+    "/g/shortn-prod",
+    "/g/shortn-prod/activity",
+    "/g/shortn-prod/Deniz.Web/sites/shortn-api/bogus",
+    "/g/shortn-prod/Deniz.Data/postgresDatabases/db-main/settings",
+  ])("%s has no resource tab", (pathname) => {
+    expect(resourceTabOf(pathname)).toBeNull();
+  });
+});
+
+describe("scopeOf with resource tabs", () => {
+  test("a resource path with a trailing tab is the resource scope with the bare id", () => {
+    expect(
+      scopeOf("/g/shortn-prod/Deniz.Web/sites/shortn-api/settings"),
+    ).toEqual({
+      kind: "resource",
+      group: "shortn-prod",
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.Web/sites",
+        names: ["shortn-api"],
+      },
+    });
+  });
+
+  test("a site path ending in domains is the site's scope", () => {
+    expect(
+      scopeOf("/g/shortn-prod/Deniz.Web/sites/shortn-api/domains"),
+    ).toEqual({
+      kind: "resource",
+      group: "shortn-prod",
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.Web/sites",
+        names: ["shortn-api"],
+      },
+    });
+  });
+
+  test("a child resource path with a trailing tab is the child's scope", () => {
+    expect(
+      scopeOf(
+        "/g/shortn-prod/Deniz.KeyVault/vaults/shortn-kv/secrets/jwt/versions",
+      ),
+    ).toEqual({
+      kind: "resource",
+      group: "shortn-prod",
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.KeyVault/vaults/secrets",
+        names: ["shortn-kv", "jwt"],
+      },
+    });
   });
 });
