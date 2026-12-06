@@ -2,7 +2,7 @@
 
 import { FilterTabs } from "@repo/ui/toolbar";
 import { useState } from "react";
-import { CodeView } from "@/components/console/code-view";
+import { CodeBlock } from "@/components/console/code-block";
 
 type View = "json" | "terraform";
 
@@ -42,15 +42,19 @@ export function RequestRail({
         ) : null}
       </div>
       {shown === "json" ? (
-        <CodeView
+        <CodeBlock
           label={`${method} ${path}`}
+          language="json"
           code={JSON.stringify(body, null, 2)}
+          copyLabel="Copy request"
           maxHeight="max-h-[calc(100dvh-14rem)]"
         />
       ) : (
-        <CodeView
+        <CodeBlock
           label="main.tf"
+          language="hcl"
           code={hcl ?? ""}
+          copyLabel="Copy Terraform"
           maxHeight="max-h-[calc(100dvh-14rem)]"
         />
       )}

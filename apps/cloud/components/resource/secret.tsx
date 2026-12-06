@@ -8,7 +8,6 @@ import {
   secretValueSchema,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
-import { SecretValue } from "@repo/ui/secret-value";
 import { Section } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { Switch } from "@repo/ui/switch";
@@ -17,6 +16,7 @@ import { cn } from "@repo/ui/utils";
 import { Eye, EyeOff, Plus } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { CodeBlock } from "@/components/console/code-block";
 import { CallerIcon } from "@/components/console/glyphs";
 import { SuggestInput } from "@/components/console/suggest-input";
 import { useNow } from "@/components/console/use-now";
@@ -101,9 +101,11 @@ function RevealedValue({
 }) {
   return (
     <div className="flex max-w-2xl min-w-0 flex-col gap-1.5">
-      <SecretValue
+      <CodeBlock
         label={`v${revealed.secret.version}`}
-        value={revealed.secret.value}
+        code={revealed.secret.value}
+        copyLabel={`Copy v${revealed.secret.version}`}
+        maxHeight="max-h-48"
       />
       <div className="flex items-center gap-2">
         <div aria-hidden className="h-px flex-1 overflow-hidden bg-border">

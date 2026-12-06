@@ -193,7 +193,7 @@ export function ChildList({
                   style={style}
                   className={cn(
                     grid,
-                    "relative -mx-2 min-h-9 rounded-md px-2 text-[13px] transition-colors hover:bg-surface/60",
+                    "relative -mx-2 min-h-9 px-2 text-[13px] transition-colors hover:bg-surface/60",
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">

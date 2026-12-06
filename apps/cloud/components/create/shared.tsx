@@ -46,25 +46,6 @@ export function groupOptions(
     }));
 }
 
-/** The structured error a failed write or operation carries. */
-export function ErrorDetail({ error }: { error: PlatformErrorDetail }) {
-  return (
-    <div role="alert" className="flex flex-col gap-1 text-xs">
-      <p className="break-words text-status-critical">
-        <span className="font-mono">{error.code}</span> {error.message}
-      </p>
-      {error.details?.map((detail) => (
-        <p
-          key={`${detail.code}-${detail.message}`}
-          className="break-words pl-3 text-muted-foreground"
-        >
-          <span className="font-mono">{detail.code}</span> {detail.message}
-        </p>
-      ))}
-    </div>
-  );
-}
-
 export function detailOf(error: unknown): PlatformErrorDetail {
   return {
     code: isApiError(error) ? error.code : "REQUEST_FAILED",

@@ -8,6 +8,7 @@ import { Layers, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { ErrorBlock } from "@/components/console/code-block";
 import {
   newRow,
   rowsInvalid,
@@ -27,7 +28,7 @@ import { ALL, estateQuery, groupsQuery } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { CheckMark, ChoiceInput, FieldRow, TextInput } from "./controls";
 import { RequestRail } from "./request-rail";
-import { detailOf, ErrorDetail, GROUP_TYPE, typeOptions } from "./shared";
+import { detailOf, GROUP_TYPE, typeOptions } from "./shared";
 
 const STARTING_KEYS = ["product", "stage"];
 
@@ -188,7 +189,7 @@ export function CreateGroup() {
             ) : (
               <p className="text-xs text-muted-foreground">—</p>
             )}
-            {failure ? <ErrorDetail error={failure} /> : null}
+            {failure ? <ErrorBlock error={failure} /> : null}
             <div className="flex items-center gap-1 pt-1">
               <Button disabled={!ready} onClick={() => void create()}>
                 Apply
