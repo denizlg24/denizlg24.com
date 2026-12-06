@@ -109,7 +109,9 @@ export class ConsoleTicketStore {
     const stored = this.#tickets.get(key);
     if (!stored) return null;
     this.#tickets.delete(key);
-    return stored.expiresAt > this.#now() ? stored : null;
+    if (stored.expiresAt <= this.#now()) return null;
+    const { expiresAt: _expiresAt, ...binding } = stored;
+    return binding;
   }
 }
 
