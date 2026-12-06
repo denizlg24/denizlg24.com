@@ -93,6 +93,11 @@ export const groupActivityQuerySchema = listQuerySchema.extend({
 });
 export type GroupActivityQuery = z.infer<typeof groupActivityQuerySchema>;
 
+export const activityQuerySchema = groupActivityQuerySchema.extend({
+  group: groupNameSchema.optional(),
+});
+export type ActivityQuery = z.infer<typeof activityQuerySchema>;
+
 export const resourceActivityQuerySchema = listQuerySchema.extend({
   caller: platformCallerSchema.optional(),
   since: platformDateTimeSchema.optional(),
