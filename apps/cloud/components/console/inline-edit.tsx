@@ -1,9 +1,10 @@
 "use client";
 
 import { errorMessage } from "@repo/cloud-ui/api-error";
+import { Button } from "@repo/ui/button";
 import { cn } from "@repo/ui/utils";
 import { Check, Loader2, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Completion } from "@/lib/console/reference-complete";
 import { SuggestInput } from "./suggest-input";
 
@@ -11,9 +12,13 @@ const NO_COMPLETION = (): Completion | null => null;
 
 /**
  * A value that edits in place: click (or Enter) turns it into an input,
- * validated on every keystroke, Enter commits, Escape restores. Leaving the
- * field commits a valid change and drops an untouched one. A rejected commit
- * keeps the draft and shows the reason beside it.
+ * validated on every keystroke, Enter commits, Escape restores. A rejected
+ * commit keeps the draft and shows the reason beside it.
+ *
+ * Without `preview`, leaving the field commits a valid change and drops an
+ * untouched one. With `preview` (a what-if of the draft), the edit is a write
+ * that must be seen before it applies: leaving keeps the draft open with
+ * Apply and Cancel, and Enter applies only once `ready`.
  */
 export function InlineEdit({
   value,
@@ -25,6 +30,10 @@ export function InlineEdit({
   mono = false,
   display,
   className,
+  onDraftChange,
+  preview,
+  ready = true,
+  inputMode,
 }: {
   value: string;
   onCommit: (next: string) => Promise<void>;
@@ -38,12 +47,29 @@ export function InlineEdit({
   /** How the value reads when not editing; defaults to the raw text. */
   display?: ReactNode;
   className?: string;
+  /** The open draft on every keystroke, null once the editor closes. */
+  onDraftChange?: (draft: string | null) => void;
+  /** Shown under the input while a changed draft is open. */
+  preview?: ReactNode;
+  /** With `preview`: whether the draft may be applied yet. */
+  ready?: boolean;
+  inputMode?: "text" | "decimal" | "numeric";
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const issue = editing ? (validate?.(draft) ?? null) : null;
+  const previewed = preview !== undefined;
+  const changed = draft !== value;
+  const report = useRef(onDraftChange);
+  useEffect(() => {
+    report.current = onDraftChange;
+  });
+
+  useEffect(() => {
+    report.current?.(editing ? draft : null);
+  }, [editing, draft]);
 
   const start = () => {
     setDraft(value);
@@ -51,12 +77,17 @@ export function InlineEdit({
     setEditing(true);
   };
 
+  const close = () => {
+    setEditing(false);
+    setFailure(null);
+  };
+
   const commit = async () => {
-    if (draft === value) {
-      setEditing(false);
+    if (!changed) {
+      close();
       return;
     }
-    if (issue) return;
+    if (issue || (previewed && !ready)) return;
     setPending(true);
     setFailure(null);
     try {
@@ -88,7 +119,7 @@ export function InlineEdit({
 
   const message = issue ?? failure;
   return (
-    <div className={cn("flex min-w-0 flex-col gap-1", className)}>
+    <div className={cn("flex min-w-0 flex-col gap-1.5 py-1", className)}>
       <div className="flex min-w-0 items-center gap-1">
         <SuggestInput
           aria-label={label}
@@ -99,6 +130,7 @@ export function InlineEdit({
           invalid={message !== null}
           placeholder={placeholder}
           disabled={pending}
+          inputMode={inputMode}
           className={cn(mono && "font-mono text-xs")}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -106,11 +138,13 @@ export function InlineEdit({
               void commit();
             } else if (event.key === "Escape") {
               event.preventDefault();
-              setEditing(false);
+              close();
             }
           }}
           onBlur={() => {
-            if (!pending) void commit();
+            if (pending) return;
+            if (!changed) close();
+            else if (!previewed) void commit();
           }}
         />
         <span className="flex size-5 shrink-0 items-center justify-center">
@@ -118,7 +152,7 @@ export function InlineEdit({
             <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
           ) : message ? (
             <X aria-hidden className="size-3.5 text-status-critical" />
-          ) : draft !== value ? (
+          ) : changed ? (
             <Check aria-hidden className="size-3.5 text-status-good" />
           ) : null}
         </span>
@@ -127,6 +161,31 @@ export function InlineEdit({
         <p role="alert" className="text-xs text-status-critical">
           {message}
         </p>
+      ) : null}
+      {previewed && changed && !issue ? (
+        <div className="flex min-w-0 flex-col gap-1.5 border-l-2 border-border pl-2.5">
+          {preview}
+          <div className="flex items-center gap-1">
+            <Button
+              size="sm"
+              disabled={!ready || pending}
+              // Keep focus off the input's blur path: a mousedown would blur first.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void commit()}
+            >
+              Apply
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pending}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={close}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );
