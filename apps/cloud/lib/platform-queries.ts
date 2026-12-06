@@ -1,6 +1,8 @@
 import {
   type ActivityEntry,
+  type DeploymentFeedItem,
   isResourceType,
+  LIST_LIMIT_MAX,
   type Lock,
   type Operation,
   type Resource,
@@ -9,7 +11,7 @@ import {
   type ResourceType,
   type SecretVersion,
 } from "@repo/schemas/platform";
-import { platform, type Tagged } from "./platform";
+import { collectAll, platform, type Tagged } from "./platform";
 import { createQuery } from "./platform-store";
 
 /** Single-key families use this key. */
@@ -137,3 +139,52 @@ function resourceTypeOrThrow(value: string): ResourceType {
   if (!isResourceType(value)) throw new Error(`Unknown type ${value}`);
   return value;
 }
+
+/** Feeds read this many pages of the largest size: the newest 1000 entries. */
+export const FEED_PAGES = 2;
+export const FEED_CAP = FEED_PAGES * LIST_LIMIT_MAX;
+
+export const operationsFeedQuery = createQuery<Operation[]>(() =>
+  collectAll(
+    (cursor) => platform.operations.list({ cursor, limit: LIST_LIMIT_MAX }),
+    FEED_PAGES,
+  ),
+);
+
+export const activityFeedQuery = createQuery<ActivityEntry[]>(() =>
+  collectAll(
+    (cursor) => platform.activity.list({ cursor, limit: LIST_LIMIT_MAX }),
+    FEED_PAGES,
+  ),
+);
+
+export const deploymentsFeedQuery = createQuery<DeploymentFeedItem[]>(() =>
+  collectAll(
+    (cursor) => platform.deployments.list({ cursor, limit: LIST_LIMIT_MAX }),
+    FEED_PAGES,
+  ),
+);
+
+/** Key for `siteDeploymentsQuery`: `group|site`. */
+export function siteKey(group: string, site: string): string {
+  return `${group}|${site}`;
+}
+
+export const siteDeploymentsQuery = createQuery<DeploymentFeedItem[]>((key) => {
+  const [group = "", site = ""] = key.split("|");
+  return collectAll(
+    (cursor) =>
+      platform.deployments.list({
+        group,
+        site,
+        cursor,
+        limit: LIST_LIMIT_MAX,
+      }),
+    FEED_PAGES,
+  );
+});
+
+/** Every live resource of a group, children included: what an export holds. */
+export const groupExportResourcesQuery = createQuery<Resource[]>((group) =>
+  platform.groups.allResources(group, { children: "true" }),
+);

@@ -4,7 +4,7 @@ import { type Operation, parseResourceId } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@repo/ui/popover";
 import { cn } from "@repo/ui/utils";
-import { ListChecks } from "lucide-react";
+import { ArrowRight, ListChecks } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { operationVerb, shortAge, shortDuration } from "@/lib/console/format";
@@ -148,6 +148,14 @@ export function OperationsIndicator() {
             onNavigate={() => setOpen(false)}
           />
         </div>
+        <Link
+          href="/operations"
+          onClick={() => setOpen(false)}
+          className="flex h-9 items-center gap-1.5 border-t px-3 text-xs text-muted-foreground transition-colors hover:bg-surface/70 hover:text-accent-strong"
+        >
+          All operations
+          <ArrowRight className="size-3" />
+        </Link>
       </PopoverContent>
     </Popover>
   );

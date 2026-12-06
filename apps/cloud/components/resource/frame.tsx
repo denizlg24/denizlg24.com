@@ -17,6 +17,7 @@ import type { ResourceTab } from "@/lib/console/routes";
 import { platform } from "@/lib/platform";
 import { deletedResourcesQuery, resourceQuery } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
+import { ResourceMenu } from "./delete-resource";
 import {
   ResourceEditProvider,
   refreshAfterWrite,
@@ -29,6 +30,7 @@ import { OverviewTab } from "./overview";
 import { ReferencesTab } from "./references";
 import { SecretVersionsTab } from "./secret";
 import { SiteSettingsTab } from "./settings-editor";
+import { SiteDeploymentsTab } from "./site-deployments";
 import {
   AccessTab,
   ActivityTab,
@@ -146,7 +148,7 @@ function FrameHeader({ id }: { id: ParsedResourceId }) {
   const { resource, conflict, reload, operation, dismissOperation } =
     useResourceEdit();
   return (
-    <ResourceTitle id={id} resource={resource}>
+    <ResourceTitle id={id} resource={resource} actions={<ResourceMenu />}>
       {conflict ? (
         <ConflictLine paths={conflict.paths} onReload={() => void reload()} />
       ) : null}
@@ -162,6 +164,8 @@ function TabBody({ id, tab }: { id: ParsedResourceId; tab: ResourceTab }) {
   switch (tab) {
     case "overview":
       return <OverviewTab />;
+    case "deployments":
+      return <SiteDeploymentsTab resource={resource} />;
     case "settings":
       return <SiteSettingsTab siteId={id} />;
     case "domains":

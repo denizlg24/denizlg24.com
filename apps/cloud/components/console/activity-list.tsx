@@ -50,11 +50,14 @@ export function useActivityFilters(
   entries: readonly ActivityEntry[],
   prefix: string,
   withGroup: boolean,
+  withVerb = false,
 ) {
   const url = useUrlState();
   const query = url.get(`${prefix}q`);
   const callers = url.getAll(`${prefix}caller`);
   const groups = url.getAll(`${prefix}group`);
+  const verbs = url.getAll(`${prefix}verb`);
+  const verbOf = (entry: ActivityEntry) => describeAction(entry.action).verb;
 
   const seenGroups = [
     ...new Set(entries.flatMap((entry) => (entry.group ? [entry.group] : []))),
@@ -81,15 +84,35 @@ export function useActivityFilters(
     facets.push({
       key: "group",
       label: "Group",
-      options: seenGroups.map((group) => ({ value: group, label: group })),
+      options: seenGroups.map((group) => ({
+        value: group,
+        label: group,
+        hint: entries.filter((entry) => entry.group === group).length,
+      })),
       selected: groups,
       onChange: (value) => url.set({ [`${prefix}group`]: value }),
+    });
+  }
+
+  if (withVerb) {
+    const seenVerbs = [...new Set(entries.map(verbOf))].sort();
+    facets.push({
+      key: "verb",
+      label: "Verb",
+      options: seenVerbs.map((verb) => ({
+        value: verb,
+        label: verb,
+        hint: entries.filter((entry) => verbOf(entry) === verb).length,
+      })),
+      selected: verbs,
+      onChange: (value) => url.set({ [`${prefix}verb`]: value }),
     });
   }
 
   const filtered = entries.filter(
     (entry) =>
       (callers.length === 0 || callers.includes(entry.caller)) &&
+      (verbs.length === 0 || verbs.includes(verbOf(entry))) &&
       (groups.length === 0 ||
         (entry.group !== null && groups.includes(entry.group))) &&
       matchesQuery(query, activityText(entry)),

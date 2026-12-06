@@ -1,7 +1,10 @@
 "use client";
 
+import { Button } from "@repo/ui/button";
 import { EmptyState } from "@repo/ui/empty-state";
 import { FilterTabs } from "@repo/ui/toolbar";
+import { Plus } from "lucide-react";
+import Link from "next/link";
 import { FilterBar } from "@/components/console/filter-bar";
 import { HealthDot } from "@/components/console/glyphs";
 import { GroupMatrix, MatrixSkeleton } from "@/components/console/group-matrix";
@@ -121,6 +124,12 @@ export function Groups() {
           },
         ]}
       >
+        <Button size="sm" asChild className="order-last ml-2">
+          <Link href="/new?type=group">
+            <Plus />
+            New group
+          </Link>
+        </Button>
         <FilterTabs
           value={sort}
           onChange={(value) =>

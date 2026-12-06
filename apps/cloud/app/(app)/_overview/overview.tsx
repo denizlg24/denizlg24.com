@@ -1,12 +1,15 @@
 "use client";
 
+import { errorMessage } from "@repo/cloud-ui/api-error";
+import type { Resource } from "@repo/schemas/platform";
+import { Button } from "@repo/ui/button";
 import { Section } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { Stat, StatGroup, type StatTone } from "@repo/ui/stat";
 import { cn } from "@repo/ui/utils";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, KeyRound, Loader2, RotateCcw } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useState } from "react";
 import {
   ActivityList,
   ActivitySkeleton,
@@ -18,6 +21,10 @@ import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
 import {
+  refreshAfterWrite,
+  useTrackedOperation,
+} from "@/components/resource/edit-context";
+import {
   type AttentionItem,
   type AttentionKind,
   buildAttention,
@@ -28,8 +35,9 @@ import {
   summarizeGroups,
 } from "@/lib/console/estate";
 import { shortAge } from "@/lib/console/format";
-import { resourceHref } from "@/lib/console/routes";
+import { resourceHref, resourceTabHref } from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
+import { platform } from "@/lib/platform";
 import {
   ALL,
   activityQuery,
@@ -85,7 +93,93 @@ const KIND_LABEL: Record<AttentionKind, string> = {
   secret: "Expiring secret",
 };
 
-function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
+/**
+ * The one inline fix a row offers. Retry re-sends the failed resource's
+ * desired state as a PUT, the API's way to resume a failed create or update;
+ * Rotate opens the secret's new-version composer.
+ */
+function AttentionAction({
+  item,
+  resource,
+}: {
+  item: AttentionItem;
+  resource: Resource | null;
+}) {
+  const tracked = useTrackedOperation();
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  if (item.kind === "secret") {
+    const href = resourceTabHref(item.resourceId, "versions");
+    return href ? (
+      <Button variant="outline" size="sm" asChild>
+        <Link href={`${href}?compose=1`}>
+          <KeyRound />
+          Rotate
+        </Link>
+      </Button>
+    ) : null;
+  }
+  if (item.kind !== "failed" || !resource) return null;
+  const operation = tracked.operation;
+  const open =
+    operation?.status === "Accepted" || operation?.status === "Running";
+
+  const retry = async () => {
+    setPending(true);
+    setFailure(null);
+    try {
+      const result = await platform.writes.put(
+        resource.id,
+        { tags: resource.tags, properties: resource.properties },
+        { ifMatch: resource.etag },
+      );
+      if (result.kind === "accepted") tracked.track(result.operation);
+      else refreshAfterWrite(resource.id);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <span className="flex items-center gap-2">
+      {failure ? (
+        <span
+          role="alert"
+          title={failure}
+          className="hidden max-w-48 truncate text-xs text-status-critical md:inline"
+        >
+          {failure}
+        </span>
+      ) : operation && !open ? (
+        <span className="text-xs text-muted-foreground">
+          {operation.status}
+        </span>
+      ) : null}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={pending || open}
+        onClick={() => void retry()}
+      >
+        {pending || open ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+        Retry
+      </Button>
+    </span>
+  );
+}
+
+function AttentionRow({
+  item,
+  resource,
+  now,
+}: {
+  item: AttentionItem;
+  resource: Resource | null;
+  now: number;
+}) {
   const href = resourceHref(item.resourceId);
   const reason = (
     <>
@@ -94,61 +188,64 @@ function AttentionRow({ item, now }: { item: AttentionItem; now: number }) {
       {item.kind === "secret" ? ` ${shortAge(item.at, now)}` : null}
     </>
   );
-  const content: ReactNode = (
-    <>
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 self-start rounded-full mt-[7px]",
-          item.severity === "critical"
-            ? "bg-status-critical"
-            : "bg-status-warning",
-        )}
-      />
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate text-[13px] font-medium text-accent-strong">
-          {item.name}
+  return (
+    <li className="relative -mx-2 rounded-md px-2 transition-colors hover:bg-surface/70 has-[a:focus-visible]:bg-surface/70">
+      <div className="grid grid-cols-[0.375rem_minmax(0,1fr)_auto_3rem] items-center gap-x-3 py-2 md:grid-cols-[0.375rem_minmax(0,16rem)_minmax(0,1fr)_auto_3.5rem] md:gap-x-4">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 self-start rounded-full mt-[7px]",
+            item.severity === "critical"
+              ? "bg-status-critical"
+              : "bg-status-warning",
+          )}
+        />
+        <span className="flex min-w-0 flex-col">
+          {href ? (
+            <Link
+              href={href}
+              className="truncate text-[13px] font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
+            >
+              {item.name}
+            </Link>
+          ) : (
+            <span className="truncate text-[13px] font-medium text-accent-strong">
+              {item.name}
+            </span>
+          )}
+          <span className="truncate font-mono text-[11px] text-muted-foreground">
+            {item.group ?? "—"}
+          </span>
+          <span className="truncate text-xs text-foreground md:hidden">
+            {reason}
+          </span>
         </span>
-        <span className="truncate font-mono text-[11px] text-muted-foreground">
-          {item.group ?? "—"}
-        </span>
-        <span className="truncate text-xs text-foreground md:hidden">
+        <span className="hidden min-w-0 truncate text-[13px] text-foreground md:block">
           {reason}
         </span>
-      </span>
-      <span className="hidden min-w-0 truncate text-[13px] text-foreground md:block">
-        {reason}
-      </span>
-      <time
-        dateTime={item.at}
-        className="text-right text-xs tabular-nums text-muted-foreground"
-      >
-        {item.kind === "secret" ? null : shortAge(item.at, now)}
-      </time>
-    </>
-  );
-  const className =
-    "grid grid-cols-[0.375rem_minmax(0,1fr)_3rem] items-center gap-x-3 py-2 md:grid-cols-[0.375rem_minmax(0,16rem)_minmax(0,1fr)_3.5rem] md:gap-x-4";
-  return (
-    <li>
-      {href ? (
-        <Link
-          href={href}
-          className={cn(
-            className,
-            "-mx-2 rounded-md px-2 transition-colors hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none",
-          )}
+        <span className="relative z-10 flex justify-end">
+          <AttentionAction item={item} resource={resource} />
+        </span>
+        <time
+          dateTime={item.at}
+          className="text-right text-xs tabular-nums text-muted-foreground"
         >
-          {content}
-        </Link>
-      ) : (
-        <div className={className}>{content}</div>
-      )}
+          {item.kind === "secret" ? null : shortAge(item.at, now)}
+        </time>
+      </div>
     </li>
   );
 }
 
-function Attention({ items, now }: { items: AttentionItem[]; now: number }) {
+function Attention({
+  items,
+  resources,
+  now,
+}: {
+  items: AttentionItem[];
+  resources: readonly Resource[];
+  now: number;
+}) {
   const url = useUrlState();
   const query = url.get("aq");
   const kinds = url.getAll("akind");
@@ -190,7 +287,15 @@ function Attention({ items, now }: { items: AttentionItem[]; now: number }) {
       ) : (
         <ul className="flex flex-col divide-y divide-border/60">
           {shown.map((item) => (
-            <AttentionRow key={item.key} item={item} now={now} />
+            <AttentionRow
+              key={item.key}
+              item={item}
+              resource={
+                resources.find((resource) => resource.id === item.resourceId) ??
+                null
+              }
+              now={now}
+            />
           ))}
         </ul>
       )}
@@ -309,6 +414,11 @@ export function Overview() {
             label="Running"
             value={running}
             tone={running > 0 ? "warning" : "muted"}
+            href={
+              running > 0
+                ? "/operations?status=Running&status=Accepted"
+                : undefined
+            }
           />
           <Figure
             label="Expiring ≤14d"
@@ -321,7 +431,9 @@ export function Overview() {
         <FiguresSkeleton />
       )}
 
-      {ready ? <Attention items={attention} now={now} /> : null}
+      {ready ? (
+        <Attention items={attention} resources={resources} now={now} />
+      ) : null}
 
       <Section
         title="Groups"

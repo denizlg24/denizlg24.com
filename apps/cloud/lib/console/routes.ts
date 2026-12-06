@@ -37,6 +37,9 @@ export const PLATFORM_TABS = [
   { href: "/", label: "Overview" },
   { href: "/groups", label: "Groups" },
   { href: "/resources", label: "Resources" },
+  { href: "/deployments", label: "Deployments" },
+  { href: "/operations", label: "Operations" },
+  { href: "/activity", label: "Activity" },
 ] as const;
 
 export const INFRA_PAGES = [
@@ -95,6 +98,7 @@ export function isTabActive(
 
 export const RESOURCE_TABS = [
   "overview",
+  "deployments",
   "settings",
   "domains",
   "slots",
@@ -111,6 +115,7 @@ export type ResourceTab = (typeof RESOURCE_TABS)[number];
 
 export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
   overview: "Overview",
+  deployments: "Deployments",
   settings: "Settings",
   domains: "Domains",
   slots: "Slots",
@@ -127,7 +132,7 @@ export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
 const DATA_TABS: readonly ResourceTab[] = ["connection"];
 
 const TYPE_TABS: Partial<Record<ResourceType, readonly ResourceTab[]>> = {
-  "Deniz.Web/sites": ["settings", "domains", "slots"],
+  "Deniz.Web/sites": ["deployments", "settings", "domains", "slots"],
   "Deniz.Data/postgresDatabases": DATA_TABS,
   "Deniz.Data/mongoDatabases": DATA_TABS,
   "Deniz.Data/redisCaches": DATA_TABS,
