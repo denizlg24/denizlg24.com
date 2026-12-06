@@ -10,6 +10,19 @@ public class JarvisAppDelegate: ExpoAppDelegateSubscriber {
 
   public func application(
     _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    MainActor.assumeIsolated { JarvisLocation.shared.resume() }
+    JarvisBedside.shared.restore()
+    return true
+  }
+
+  public func applicationWillTerminate(_ application: UIApplication) {
+    JarvisBedside.shared.warnTerminated()
+  }
+
+  public func application(
+    _ application: UIApplication,
     continue userActivity: NSUserActivity,
     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
   ) -> Bool {

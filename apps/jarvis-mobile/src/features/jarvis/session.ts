@@ -1,16 +1,21 @@
 import { JarvisNative, type RealtimeState } from "@modules/jarvis-native";
 import {
   isJarvisDeviceTool,
+  type JarvisSessionMode,
   type JarvisSessionRequest,
   type JarvisSessionResponse,
   type JarvisToolResult,
   type JarvisTranscript,
   type JarvisUsage,
+  type JarvisView,
   jarvisUsageSchema,
 } from "@repo/schemas";
 import { useSyncExternalStore } from "react";
+import { pinnedViewsKey } from "@/api/jarvis-views";
 import { api } from "@/lib/api";
-import { getSettings } from "@/lib/settings";
+import { queryClient } from "@/lib/query";
+import { getSettings, isAlertHandled, markAlertHandled } from "@/lib/settings";
+import { collectDeviceContext } from "./device-context";
 import { runDeviceTool } from "./device-tools";
 import {
   applyRealtimeEvent,
@@ -19,6 +24,8 @@ import {
   settledTurns,
   type TranscriptState,
 } from "./transcript";
+import { wakeBriefDue } from "./wake-time";
+import { finishWakeup, readWakeup } from "./wakeup";
 
 export type JarvisStatus = "idle" | "starting" | "live" | "error";
 
@@ -32,6 +39,16 @@ export interface JarvisSnapshot {
   model: string | null;
   /** Apple Weather's legal page, once this conversation used weather data. */
   weatherAttribution: string | null;
+  /** What Jarvis put on the screen (`show_view`, `compose_view`), until dismissed. */
+  view: JarvisView | null;
+}
+
+export interface StartOptions {
+  continueConversation?: boolean;
+  /** `brief` and `alert` have Jarvis speak first; `talk` waits for him. */
+  mode?: JarvisSessionMode;
+  /** With mode `alert`: the alert the tapped push carried. */
+  alertId?: string;
 }
 
 export interface JarvisLevels {
@@ -46,6 +63,7 @@ const SAVE_DEBOUNCE_MS = 2_000;
 const HANG_UP_MAX_MS = 12_000;
 const HANG_UP_SILENCE_MS = 900;
 const MAX_RECONNECTS = 2;
+const LIVE_WAIT_MS = 20_000;
 
 let snapshot: JarvisSnapshot = {
   status: "idle",
@@ -55,6 +73,7 @@ let snapshot: JarvisSnapshot = {
   conversationId: null,
   model: null,
   weatherAttribution: null,
+  view: null,
 };
 let levels: JarvisLevels = { input: 0, output: 0 };
 const listeners = new Set<() => void>();
@@ -70,6 +89,14 @@ let hangUpTimer: ReturnType<typeof setInterval> | null = null;
 let quietSince: number | null = null;
 /** Tool calls of the response in flight, by call id. */
 const pendingCalls = new Map<string, Promise<void>>();
+/** Images `look` took this turn; the model sees them just before it continues. */
+let pendingImages: string[] = [];
+let speakFirst = false;
+let responseActive = false;
+/** A `sayToJarvis` item is waiting for the current response and its tool round to end. */
+let responseDeferred = false;
+let sessionMode: JarvisSessionMode = "talk";
+let finishWakeOnOpen = false;
 
 function set(patch: Partial<JarvisSnapshot>) {
   snapshot = { ...snapshot, ...patch };
@@ -98,6 +125,18 @@ export function useJarvisLevels(): JarvisLevels {
 
 function send(event: Record<string, unknown>) {
   JarvisNative?.realtimeSend(JSON.stringify(event));
+}
+
+/** Asks for a response; exactly one is outstanding at a time. */
+function requestResponse() {
+  responseActive = true;
+  responseDeferred = false;
+  send({ type: "response.create" });
+}
+
+function resetResponseFlow() {
+  responseActive = false;
+  responseDeferred = false;
 }
 
 function scheduleSave() {
@@ -140,6 +179,9 @@ async function runTool(name: string, callId: string, rawArguments: string) {
         hangUpRequested = true;
       },
       weatherShown: (legalUrl) => set({ weatherAttribution: legalUrl }),
+      showView: showJarvisView,
+      currentView: () => snapshot.view,
+      attachImage: (dataUrl) => pendingImages.push(dataUrl),
     });
   } else if (session) {
     output = await api
@@ -153,7 +195,13 @@ async function runTool(name: string, callId: string, rawArguments: string) {
         },
       })
       .then(
-        (result) => result.output,
+        (result) => {
+          if (result.view) set({ view: result.view });
+          if (name === "compose_view" && pinRequested(rawArguments)) {
+            void queryClient.invalidateQueries({ queryKey: pinnedViewsKey });
+          }
+          return result.output;
+        },
         (error: unknown) =>
           `Error: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -164,6 +212,20 @@ async function runTool(name: string, callId: string, rawArguments: string) {
     type: "conversation.item.create",
     item: { type: "function_call_output", call_id: callId, output },
   });
+}
+
+function pinRequested(rawArguments: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(rawArguments);
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "pin" in parsed &&
+      parsed.pin === true
+    );
+  } catch {
+    return false;
+  }
 }
 
 interface ResponseDone {
@@ -183,8 +245,23 @@ async function continueAfterTools(event: ResponseDone) {
   if (calls.length === 0) return;
   await Promise.all(calls);
   pendingCalls.clear();
+  const images = pendingImages;
+  pendingImages = [];
   if (hangUpRequested) return;
-  send({ type: "response.create" });
+  if (images.length > 0) {
+    send({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: images.map((image) => ({
+          type: "input_image",
+          image_url: image,
+        })),
+      },
+    });
+  }
+  requestResponse();
 }
 
 function watchHangUp() {
@@ -223,11 +300,18 @@ function handleEvent(json: string) {
       if (name && callId) pendingCalls.set(callId, runTool(name, callId, args));
       break;
     }
+    case "response.created":
+      responseActive = true;
+      break;
     case "response.done": {
       const done = event as ResponseDone;
+      responseActive = false;
       reportUsage(done.response?.usage);
       scheduleSave();
       void continueAfterTools(done);
+      if (responseDeferred && pendingCalls.size === 0 && !hangUpRequested) {
+        requestResponse();
+      }
       if (hangUpRequested) watchHangUp();
       break;
     }
@@ -241,12 +325,22 @@ function handleState(state: RealtimeState, message: string) {
   if (state === "open") {
     reconnects = 0;
     set({ status: "live", message: null });
+    if (finishWakeOnOpen) {
+      finishWakeOnOpen = false;
+      void finishWakeup();
+    }
+    if (speakFirst) {
+      speakFirst = false;
+      requestResponse();
+    }
     return;
   }
   if (state === "connecting") return;
   // closed or failed
   void saveTranscript();
   pendingCalls.clear();
+  pendingImages = [];
+  resetResponseFlow();
   if (hangUpTimer) clearInterval(hangUpTimer);
   hangUpTimer = null;
   const expected = userStopped || hangUpRequested;
@@ -281,26 +375,56 @@ export function wireJarvis(): () => void {
       levels = next;
       for (const listener of levelListeners) listener();
     }),
+    JarvisNative.addListener("onWakeBrief", () => {
+      void startJarvis({ mode: "brief" });
+    }),
   ];
+  resumeMissedWakeBrief();
   return () => {
     wired = false;
     for (const subscription of subscriptions) subscription.remove();
   };
 }
 
-export async function startJarvis(
-  options: { continueConversation?: boolean } = {},
-) {
+/**
+ * The wake-up fired while JavaScript was not running (the app was reloaded
+ * or relaunched by the user): the brief is still owed.
+ */
+function resumeMissedWakeBrief() {
+  const wake = readWakeup();
+  if (!wake || !wakeBriefDue(wake, new Date())) return;
+  if (snapshot.status === "idle" || snapshot.status === "error") {
+    void startJarvis({ mode: "brief" });
+  }
+}
+
+export async function startJarvis(options: StartOptions = {}) {
   if (!JarvisNative) {
     set({ status: "error", message: "The native module is not built in." });
     return;
   }
+  const mode = options.mode ?? "talk";
   if (snapshot.status === "starting") return;
+  if (mode === "alert" && options.alertId) {
+    if (isAlertHandled(options.alertId)) return;
+    markAlertHandled(options.alertId);
+  }
+  if (snapshot.status === "live") {
+    // An alert or the wake-up brief replaces whatever conversation is open.
+    if (mode === "talk" && !options.continueConversation) return;
+    if (mode === "brief" && sessionMode === "brief") return;
+    if (mode !== "talk") stopJarvis();
+  }
+  sessionMode = mode;
+  resetResponseFlow();
   userStopped = false;
   hangUpRequested = false;
+  speakFirst = mode !== "talk";
+  finishWakeOnOpen = mode === "brief";
   const resume =
     options.continueConversation ||
-    (snapshot.conversationId !== null &&
+    (mode === "talk" &&
+      snapshot.conversationId !== null &&
       Date.now() - lastActivityAt < CONTINUE_WITHIN_MS);
   set({
     status: "starting",
@@ -311,10 +435,17 @@ export async function startJarvis(
           transcript: emptyTranscript,
           conversationId: null,
           weatherAttribution: null,
+          view: null,
         }),
   });
   try {
-    if (!(await JarvisNative.requestMicrophone())) {
+    const [microphone, device] = await Promise.all([
+      JarvisNative.requestMicrophone(),
+      mode === "talk" && resume
+        ? Promise.resolve(undefined)
+        : collectDeviceContext(mode),
+    ]);
+    if (!microphone) {
       throw new Error("Microphone access is off for Jarvis in Settings.");
     }
     const prefs = getSettings().jarvis;
@@ -323,6 +454,11 @@ export async function startJarvis(
       locale: Intl.DateTimeFormat().resolvedOptions().locale,
       voice: prefs.voice,
       eagerness: prefs.eagerness,
+      mode,
+      ...(mode === "alert" && options.alertId
+        ? { alertId: options.alertId }
+        : {}),
+      ...(device ? { device } : {}),
       ...(resume && snapshot.conversationId
         ? { conversationId: snapshot.conversationId }
         : {}),
@@ -336,6 +472,8 @@ export async function startJarvis(
     await JarvisNative.realtimeStart(session.url, session.clientSecret);
     JarvisNative.realtimeMute(snapshot.muted);
   } catch (error) {
+    speakFirst = false;
+    finishWakeOnOpen = false;
     set({
       status: "error",
       message: error instanceof Error ? error.message : String(error),
@@ -343,8 +481,63 @@ export async function startJarvis(
   }
 }
 
+export function showJarvisView(view: JarvisView | null) {
+  set({ view });
+}
+
+function waitUntilLive(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (snapshot.status === "live") return done(resolve);
+      if (snapshot.status === "error") {
+        return done(() =>
+          reject(new Error(snapshot.message ?? "Jarvis could not start.")),
+        );
+      }
+      if (snapshot.status === "idle") {
+        return done(() => reject(new Error("Jarvis is not running.")));
+      }
+    };
+    const timer = setTimeout(
+      () => done(() => reject(new Error("Jarvis took too long to start."))),
+      LIVE_WAIT_MS,
+    );
+    const done = (settle: () => void) => {
+      clearTimeout(timer);
+      listeners.delete(check);
+      settle();
+    };
+    listeners.add(check);
+    check();
+  });
+}
+
+/** Says `text` to Jarvis as if he had spoken it, starting a session when none is live. */
+export async function sayToJarvis(text: string): Promise<void> {
+  if (snapshot.status === "idle" || snapshot.status === "error") {
+    await startJarvis();
+  }
+  await waitUntilLive();
+  send({
+    type: "conversation.item.create",
+    item: {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text }],
+    },
+  });
+  if (responseActive || pendingCalls.size > 0) {
+    responseDeferred = true;
+    return;
+  }
+  requestResponse();
+}
+
 export function stopJarvis() {
   userStopped = true;
+  pendingCalls.clear();
+  pendingImages = [];
+  resetResponseFlow();
   if (hangUpTimer) clearInterval(hangUpTimer);
   hangUpTimer = null;
   JarvisNative?.realtimeStop();
@@ -377,5 +570,6 @@ export function newJarvisConversation() {
     conversationId: null,
     message: null,
     weatherAttribution: null,
+    view: null,
   });
 }

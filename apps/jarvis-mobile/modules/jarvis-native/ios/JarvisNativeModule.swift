@@ -10,7 +10,15 @@ public class JarvisNativeModule: Module {
   public func definition() -> ModuleDefinition {
     Name("JarvisNative")
 
-    Events("onRealtimeEvent", "onRealtimeState", "onRealtimeLevels")
+    Events(
+      "onRealtimeEvent", "onRealtimeState", "onRealtimeLevels", "onWakeBrief")
+
+    OnCreate {
+      JarvisBedside.shared.onBrief = { [weak self] in
+        let payload: [String: Any] = [:]
+        self?.sendEvent("onWakeBrief", payload)
+      }
+    }
 
     // MARK: Session and settings
 
@@ -126,19 +134,37 @@ public class JarvisNativeModule: Module {
       guard let endpoint = URL(string: url) else {
         throw JarvisNativeError.invalid("Not a realtime URL")
       }
-      self.realtime?.stop(reason: "replaced")
+      let previous = self.realtime
+      self.realtime = nil
+      previous?.stop(reason: "replaced")
       let session = JarvisRealtime()
-      session.onEvent = { [weak self] json in
-        self?.sendEvent("onRealtimeEvent", ["json": json])
+      session.onEvent = { [weak self, weak session] json in
+        guard let self, let session, self.realtime === session else { return }
+        self.sendEvent("onRealtimeEvent", ["json": json])
       }
-      session.onState = { [weak self] state, message in
-        self?.sendEvent("onRealtimeState", ["state": state.rawValue, "message": message ?? ""])
+      session.onState = { [weak self, weak session] state, message in
+        // A replaced or stopped socket's late close must not touch the new one.
+        guard let self, let session, self.realtime === session else { return }
+        if state == .closed || state == .failed {
+          JarvisBedside.shared.setRealtimeActive(false)
+          JarvisBedside.shared.resumeAfterRealtime()
+        }
+        self.sendEvent("onRealtimeState", ["state": state.rawValue, "message": message ?? ""])
       }
       session.onLevels = { [weak self] input, output in
         self?.sendEvent("onRealtimeLevels", ["input": input, "output": output])
       }
       self.realtime = session
-      try await MainActor.run { try session.start(url: endpoint, secret: secret) }
+      JarvisBedside.shared.setRealtimeActive(true)
+      JarvisBedside.shared.yieldToRealtime()
+      do {
+        try await MainActor.run { try session.start(url: endpoint, secret: secret) }
+      } catch {
+        self.realtime = nil
+        JarvisBedside.shared.setRealtimeActive(false)
+        JarvisBedside.shared.resumeAfterRealtime()
+        throw error
+      }
     }
 
     Function("realtimeSend") { (json: String) in
@@ -152,6 +178,66 @@ public class JarvisNativeModule: Module {
     Function("realtimeStop") {
       self.realtime?.stop(reason: nil)
       self.realtime = nil
+      JarvisBedside.shared.setRealtimeActive(false)
+      JarvisBedside.shared.resumeAfterRealtime()
+    }
+
+    // MARK: Wake-up
+
+    /// A `{ fireAt, song?, musicSeconds, alarmId? }` wake-up as JSON: stored,
+    /// and the app keeps itself alive until it fires.
+    Function("bedsideArm") { (json: String) in
+      try JarvisBedside.shared.arm(json: json)
+    }
+
+    Function("bedsideState") { () -> String? in
+      JarvisBedside.storedJson()
+    }
+
+    Function("bedsideClear") {
+      JarvisBedside.shared.clear()
+    }
+
+    AsyncFunction("setWakeBackup") { (dateIso: String, label: String) -> [String: Any] in
+      guard let date = JarvisDates.parse(dateIso) else {
+        throw JarvisNativeError.invalid("Not a date: \(dateIso)")
+      }
+      return try await JarvisAlarms.setWakeBackup(at: date, label: label)
+    }
+
+    // MARK: Location
+
+    Function("locationStatus") { () -> String in
+      JarvisLocation.shared.status()
+    }
+
+    AsyncFunction("requestLocation") { (always: Bool) -> String in
+      await JarvisLocation.shared.request(always: always)
+    }
+
+    /// Null without permission or a fix; never prompts.
+    AsyncFunction("currentLocation") { (timeoutMs: Int) -> [String: Any]? in
+      await JarvisLocation.shared.currentRecord(timeout: Double(timeoutMs) / 1000)
+    }
+
+    AsyncFunction("geocodePlace") { (query: String) -> [String: Any]? in
+      await JarvisLocation.shared.geocode(query)
+    }
+
+    AsyncFunction("addPlaceReminder") { (json: String) in
+      guard let data = json.data(using: .utf8),
+        let reminder = try? JSONDecoder().decode(JarvisLocation.PlaceReminder.self, from: data)
+      else { throw JarvisNativeError.invalid("Not a place reminder.") }
+      try await JarvisLocation.shared.addReminder(reminder)
+    }
+
+    AsyncFunction("listPlaceReminders") { () -> String in
+      let data = (try? JSONEncoder().encode(await JarvisLocation.shared.listReminders())) ?? Data()
+      return String(data: data, encoding: .utf8) ?? "[]"
+    }
+
+    AsyncFunction("cancelPlaceReminder") { (id: String) -> Bool in
+      await JarvisLocation.shared.removeReminder(id: id)
     }
 
     // MARK: Device tools
@@ -199,8 +285,9 @@ public class JarvisNativeModule: Module {
       try await JarvisMusic.control(action)
     }
 
-    AsyncFunction("weather") { (place: String?, days: Int) -> [String: Any] in
-      try await JarvisWeather.forecast(place: place, days: days)
+    AsyncFunction("weather") { (place: String?, days: Int, lastKnownOnly: Bool?) -> [String: Any] in
+      try await JarvisWeather.forecast(
+        place: place, days: days, lastKnownOnly: lastKnownOnly ?? false)
     }
 
     AsyncFunction("deviceStatus") { () -> [String: Any] in

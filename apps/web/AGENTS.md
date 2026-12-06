@@ -912,8 +912,11 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
 `POST /jarvis/session` → `JarvisSessionRequest` → `{ clientSecret, expiresAt, url, model, conversationId, serverTools }`;
 `POST /jarvis/tools` → `{ conversationId, callId, name, arguments }` → `{ output, ok }`;
 `PUT /jarvis/conversations/{id}` → `{ turns }`; `POST /jarvis/usage` → one
-`response.done` usage. Schemas `@repo/schemas` `jarvis`; code `lib/jarvis/`.
-The app side is `apps/jarvis-mobile/AGENTS.md`.
+`response.done` usage. Schemas `@repo/schemas` `jarvis` and `jarvis-view`; code
+`lib/jarvis/`. The app side is `apps/jarvis-mobile/AGENTS.md`.
+`GET /jarvis/alerts/{id}` → `JarvisAlert`; `GET|POST /jarvis/views`,
+`POST /jarvis/views/{id}/refresh`, `DELETE /jarvis/views/{id}`,
+`PUT /jarvis/views/order` → pinned views (`JarvisPinnedView[]`).
 
 - **A third direct-provider exception.** OpenAI's realtime API is reached
   from `lib/llm-transports/openai-realtime.ts` (`OPENAI_API_KEY`). The
@@ -935,6 +938,23 @@ The app side is `apps/jarvis-mobile/AGENTS.md`.
   a recap of the stored turns), semantic VAD, transcription, voice, and the
   tool list — device tools from `JARVIS_DEVICE_TOOLS`, then the primary
   connector's compact surface, the agent built-ins and `delegate_to_agent`.
+- **Session modes.** `mode: "brief"` gathers the morning brief server-side
+  first (`lib/jarvis/brief.ts`: today, urgent mail, memory reviews; 4 s budget,
+  every source optional) and puts it in the instructions as data; `"alert"`
+  loads the `JarvisAlert` by id and marks it handled. The phone sends
+  `response.create` itself so Jarvis speaks first. Device context (place,
+  weather, battery, now playing) goes into the prompt. Default voice `cedar`.
+- **`compose_view` is a server tool that runs a model.** `lib/jarvis/compose.ts`
+  runs the `jarvisViewModel` setting (Gateway only, never follows a
+  subscription) through `generateStructuredWithTools` with the primary
+  connector's `catalog_search/describe/read` only, validates against
+  `jarvisViewSchema`, retries once, 30 s hard cap. The route passes `view`
+  through; `pin: true` stores it in `JarvisPinnedView`, which `refresh`
+  re-composes from the stored request.
+- **Alerts are made inside `notifyDashboard`**, once per push, for the kinds in
+  `JARVIS_ALERT_KINDS`; Jarvis installs get `jarvis://listen?alert=<id>`,
+  dashboard installs keep their URL. `DashboardPush.context` is detail for the
+  model and is never shown in the push. TTL 7 days.
 - **Server tools run YOLO** with actor `conversation:<id>`, like a voice
   chat turn; a failure comes back as text for the model, never a 500.
   `delegate_to_agent` enqueues a background agent run on the unattended

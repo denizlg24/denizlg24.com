@@ -2,14 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import {
   isJarvisDeviceTool,
+  JARVIS_COMPOSE_VIEW_TOOL,
   JARVIS_DEVICE_TOOL_NAMES,
   JARVIS_DEVICE_TOOLS,
   JARVIS_VOICES,
+  jarvisComposeViewInputSchema,
   jarvisSessionRequestSchema,
   jarvisToolCallSchema,
+  jarvisToolResultSchema,
   jarvisTranscriptSchema,
   jarvisUsageSchema,
 } from "./jarvis";
+import { type JarvisView, jarvisViewSchema } from "./jarvis-view";
 
 const EXPECTED_TOOLS = [
   "set_alarm",
@@ -29,6 +33,17 @@ const EXPECTED_TOOLS = [
   "set_clipboard",
   "get_weather",
   "device_status",
+  "show_view",
+  "dismiss_view",
+  "pin_view",
+  "set_wakeup",
+  "get_wakeup",
+  "cancel_wakeup",
+  "look",
+  "get_location",
+  "remind_at_place",
+  "list_place_reminders",
+  "cancel_place_reminder",
   "end_session",
 ];
 
@@ -45,7 +60,7 @@ describe("device tools", () => {
     );
   });
 
-  test("are declared in order, get_weather between set_clipboard and device_status", () => {
+  test("are declared in order", () => {
     expect(Array.from<string>(JARVIS_DEVICE_TOOL_NAMES)).toEqual(
       EXPECTED_TOOLS,
     );
@@ -58,6 +73,7 @@ describe("device tools", () => {
   });
 
   test.each([
+    "compose_view",
     "catalog_read",
     "delegate_to_agent",
     "toString",
@@ -237,6 +253,208 @@ describe("get_weather", () => {
   });
 });
 
+describe("set_wakeup", () => {
+  const input = JARVIS_DEVICE_TOOLS.set_wakeup.input;
+
+  test("takes a 24-hour HH:mm time", () => {
+    expect(ok(input, { time: "07:00" })).toBe(true);
+    expect(ok(input, { time: "00:00" })).toBe(true);
+    expect(ok(input, { time: "23:59" })).toBe(true);
+  });
+
+  test.each(["7:00", "24:00", "07:60", ""])("rejects the time %p", (time) => {
+    expect(ok(input, { time })).toBe(false);
+  });
+
+  test("requires a time", () => {
+    expect(ok(input, {})).toBe(false);
+  });
+
+  test("accepts an optional YYYY-MM-DD date", () => {
+    expect(ok(input, { time: "07:00", date: "2026-12-06" })).toBe(true);
+    expect(ok(input, { time: "07:00", date: "2026-12-6" })).toBe(false);
+    expect(ok(input, { time: "07:00", date: "06/12/2026" })).toBe(false);
+  });
+
+  test("a song needs a query of 1 to 200 characters", () => {
+    expect(ok(input, { time: "07:00", song: { query: "Clair de Lune" } })).toBe(
+      true,
+    );
+    expect(ok(input, { time: "07:00", song: { query: "x".repeat(200) } })).toBe(
+      true,
+    );
+    expect(ok(input, { time: "07:00", song: { query: "x".repeat(201) } })).toBe(
+      false,
+    );
+    expect(ok(input, { time: "07:00", song: { query: "" } })).toBe(false);
+    expect(ok(input, { time: "07:00", song: {} })).toBe(false);
+  });
+
+  test.each(["song", "album", "playlist", "artist"])(
+    "a song may be a %p",
+    (kind) => {
+      expect(ok(input, { time: "07:00", song: { query: "q", kind } })).toBe(
+        true,
+      );
+    },
+  );
+
+  test("rejects another song kind", () => {
+    expect(
+      ok(input, { time: "07:00", song: { query: "q", kind: "track" } }),
+    ).toBe(false);
+  });
+
+  test("plays music for whole seconds from 0 to 900", () => {
+    expect(ok(input, { time: "07:00", music_seconds: 0 })).toBe(true);
+    expect(ok(input, { time: "07:00", music_seconds: 900 })).toBe(true);
+  });
+
+  test.each([-1, 901, 1.5])("rejects %p music seconds", (music_seconds) => {
+    expect(ok(input, { time: "07:00", music_seconds })).toBe(false);
+  });
+
+  test("accepts every field together", () => {
+    expect(
+      ok(input, {
+        time: "06:45",
+        date: "2026-12-07",
+        song: { query: "Morning Mood", kind: "song" },
+        music_seconds: 120,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("look", () => {
+  const input = JARVIS_DEVICE_TOOLS.look.input;
+
+  test.each(["camera", "screenshot", "photo"])("looks at the %p", (source) => {
+    expect(ok(input, { source })).toBe(true);
+  });
+
+  test("rejects another source", () => {
+    expect(ok(input, { source: "video" })).toBe(false);
+  });
+
+  test("requires a source", () => {
+    expect(ok(input, {})).toBe(false);
+  });
+});
+
+describe("remind_at_place", () => {
+  const input = JARVIS_DEVICE_TOOLS.remind_at_place.input;
+  const reminder = { place: "Home", on: "arrive", message: "Water the plants" };
+
+  test("takes a place, a trigger and a message", () => {
+    expect(ok(input, reminder)).toBe(true);
+    expect(ok(input, { ...reminder, on: "leave" })).toBe(true);
+  });
+
+  test.each(["place", "on", "message"] as const)("requires %s", (key) => {
+    const { [key]: _omitted, ...rest } = reminder;
+    expect(ok(input, rest)).toBe(false);
+  });
+
+  test("rejects a trigger other than arrive or leave", () => {
+    expect(ok(input, { ...reminder, on: "enter" })).toBe(false);
+  });
+
+  test.each(["place", "message"] as const)(
+    "%s is 1 to 200 characters",
+    (key) => {
+      expect(ok(input, { ...reminder, [key]: "x".repeat(200) })).toBe(true);
+      expect(ok(input, { ...reminder, [key]: "x".repeat(201) })).toBe(false);
+      expect(ok(input, { ...reminder, [key]: "" })).toBe(false);
+    },
+  );
+
+  test("takes a whole radius from 100 to 5000 metres", () => {
+    expect(ok(input, { ...reminder, radius_m: 100 })).toBe(true);
+    expect(ok(input, { ...reminder, radius_m: 5000 })).toBe(true);
+  });
+
+  test.each([99, 5001, 150.5])("rejects a radius of %p", (radius_m) => {
+    expect(ok(input, { ...reminder, radius_m })).toBe(false);
+  });
+
+  test("repeat is a boolean", () => {
+    expect(ok(input, { ...reminder, repeat: true })).toBe(true);
+    expect(ok(input, { ...reminder, repeat: false })).toBe(true);
+    expect(ok(input, { ...reminder, repeat: "yes" })).toBe(false);
+  });
+});
+
+const sampleView: JarvisView = {
+  title: "Spend",
+  request: "what did I spend this week",
+  blocks: [
+    {
+      type: "stats",
+      items: [{ label: "Week", value: "€212", tone: "warning" }],
+    },
+    {
+      type: "chart",
+      kind: "bar",
+      series: [
+        {
+          label: "€",
+          points: [
+            { x: "Mon", y: 40 },
+            { x: "Tue", y: 172 },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+describe("show_view", () => {
+  const input = JARVIS_DEVICE_TOOLS.show_view.input;
+
+  test("takes a view", () => {
+    expect(ok(input, sampleView)).toBe(true);
+  });
+
+  test.each([
+    ["a valid view", sampleView],
+    ["a view with a subtitle", { ...sampleView, subtitle: "this week" }],
+    ["a view with no blocks", { ...sampleView, blocks: [] }],
+    [
+      "a view with 41 blocks",
+      {
+        ...sampleView,
+        blocks: Array.from({ length: 41 }, () => ({ type: "divider" })),
+      },
+    ],
+    ["a view without a title", { request: "r", blocks: [{ type: "divider" }] }],
+    [
+      "a view with an 81-character title",
+      { ...sampleView, title: "x".repeat(81) },
+    ],
+    [
+      "a view with an unknown block",
+      { ...sampleView, blocks: [{ type: "video" }] },
+    ],
+    ["an empty object", {}],
+  ])("agrees with jarvisViewSchema on %s", (_label, value) => {
+    expect(ok(input, value)).toBe(ok(jarvisViewSchema, value));
+  });
+});
+
+describe("tools that take no arguments", () => {
+  test.each([
+    "dismiss_view",
+    "pin_view",
+    "get_wakeup",
+    "cancel_wakeup",
+    "get_location",
+    "list_place_reminders",
+  ] as const)("%s accepts an empty object", (name) => {
+    expect(ok(JARVIS_DEVICE_TOOLS[name].input, {})).toBe(true);
+  });
+});
+
 describe("jarvisSessionRequestSchema", () => {
   test("requires a non-empty time zone", () => {
     expect(ok(jarvisSessionRequestSchema, { timeZone: "Europe/Lisbon" })).toBe(
@@ -402,6 +620,189 @@ describe("jarvisUsageSchema", () => {
         model: "m",
         usage: { output_tokens: count },
       }),
+    ).toBe(false);
+  });
+});
+
+describe("session request modes and device context", () => {
+  const session = (extra: Record<string, unknown>) =>
+    ok(jarvisSessionRequestSchema, { timeZone: "Europe/Lisbon", ...extra });
+
+  test.each(["talk", "brief", "alert"])("accepts the %p mode", (mode) => {
+    expect(session({ mode })).toBe(true);
+  });
+
+  test("rejects another mode", () => {
+    expect(session({ mode: "chat" })).toBe(false);
+  });
+
+  test("accepts an alert id", () => {
+    expect(session({ mode: "alert", alertId: "a1" })).toBe(true);
+  });
+
+  test("still requires a time zone when device context is sent", () => {
+    expect(
+      ok(jarvisSessionRequestSchema, { device: { weather: "Clear" } }),
+    ).toBe(false);
+  });
+
+  test("accepts a full device context", () => {
+    expect(
+      session({
+        mode: "brief",
+        device: {
+          location: {
+            latitude: 41.1579,
+            longitude: -8.6291,
+            accuracy: 12,
+            place: "Porto",
+          },
+          weather: "Clear, 14°",
+          battery: { level: 0.42, charging: false },
+          nowPlaying: "Bon Iver — Holocene",
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test("accepts an empty device context", () => {
+    expect(session({ device: {} })).toBe(true);
+  });
+
+  test("accepts latitude and longitude at their limits", () => {
+    for (const [latitude, longitude] of [
+      [-90, -180],
+      [90, 180],
+      [0, 0],
+    ]) {
+      expect(session({ device: { location: { latitude, longitude } } })).toBe(
+        true,
+      );
+    }
+  });
+
+  test.each([
+    [90.0001, 0],
+    [-91, 0],
+    [0, 180.0001],
+    [0, -181],
+  ])("rejects latitude %p, longitude %p", (latitude, longitude) => {
+    expect(session({ device: { location: { latitude, longitude } } })).toBe(
+      false,
+    );
+  });
+
+  test("location requires both coordinates", () => {
+    expect(session({ device: { location: { latitude: 41 } } })).toBe(false);
+    expect(session({ device: { location: { longitude: -8 } } })).toBe(false);
+  });
+
+  test("accuracy is not negative", () => {
+    expect(
+      session({
+        device: { location: { latitude: 0, longitude: 0, accuracy: 0 } },
+      }),
+    ).toBe(true);
+    expect(
+      session({
+        device: { location: { latitude: 0, longitude: 0, accuracy: -1 } },
+      }),
+    ).toBe(false);
+  });
+
+  test("caps weather at 2000 characters", () => {
+    expect(session({ device: { weather: "x".repeat(2000) } })).toBe(true);
+    expect(session({ device: { weather: "x".repeat(2001) } })).toBe(false);
+  });
+
+  test("battery level runs from 0 to 1", () => {
+    expect(session({ device: { battery: { level: 0, charging: true } } })).toBe(
+      true,
+    );
+    expect(
+      session({ device: { battery: { level: 1, charging: false } } }),
+    ).toBe(true);
+  });
+
+  test.each([1.5, -0.1])("rejects a battery level of %p", (level) => {
+    expect(session({ device: { battery: { level, charging: true } } })).toBe(
+      false,
+    );
+  });
+
+  test("battery charging is a required boolean", () => {
+    expect(session({ device: { battery: { level: 0.5 } } })).toBe(false);
+    expect(
+      session({ device: { battery: { level: 0.5, charging: "yes" } } }),
+    ).toBe(false);
+  });
+});
+
+describe("jarvisToolResultSchema", () => {
+  test("accepts an output and an ok flag", () => {
+    expect(ok(jarvisToolResultSchema, { output: "done", ok: true })).toBe(true);
+  });
+
+  test("accepts a valid view", () => {
+    expect(
+      ok(jarvisToolResultSchema, {
+        output: "shown",
+        ok: true,
+        view: sampleView,
+      }),
+    ).toBe(true);
+  });
+
+  test("rejects an invalid view", () => {
+    expect(
+      ok(jarvisToolResultSchema, {
+        output: "shown",
+        ok: true,
+        view: { ...sampleView, blocks: [] },
+      }),
+    ).toBe(false);
+    expect(
+      ok(jarvisToolResultSchema, {
+        output: "shown",
+        ok: true,
+        view: { title: "t" },
+      }),
+    ).toBe(false);
+  });
+
+  test("keeps the view when parsing", () => {
+    const parsed = jarvisToolResultSchema.parse({
+      output: "shown",
+      ok: true,
+      view: sampleView,
+    });
+    expect(parsed.view).toEqual(sampleView);
+  });
+});
+
+describe("compose_view", () => {
+  test("is named compose_view", () => {
+    expect(JARVIS_COMPOSE_VIEW_TOOL).toBe("compose_view");
+  });
+
+  test("takes a request of 1 to 500 characters", () => {
+    expect(ok(jarvisComposeViewInputSchema, { request: "my week" })).toBe(true);
+    expect(ok(jarvisComposeViewInputSchema, { request: "x".repeat(500) })).toBe(
+      true,
+    );
+    expect(ok(jarvisComposeViewInputSchema, { request: "x".repeat(501) })).toBe(
+      false,
+    );
+    expect(ok(jarvisComposeViewInputSchema, { request: "" })).toBe(false);
+    expect(ok(jarvisComposeViewInputSchema, {})).toBe(false);
+  });
+
+  test("pin is an optional boolean", () => {
+    expect(
+      ok(jarvisComposeViewInputSchema, { request: "my week", pin: true }),
+    ).toBe(true);
+    expect(
+      ok(jarvisComposeViewInputSchema, { request: "my week", pin: "yes" }),
     ).toBe(false);
   });
 });

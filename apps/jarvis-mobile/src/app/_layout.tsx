@@ -1,6 +1,5 @@
 import { useAuthState } from "@repo/native-auth/react";
 import {
-  colors,
   navigationFonts,
   useNavigationColors,
   useStackOptions,
@@ -18,11 +17,9 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { useColorScheme } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { HoursSync } from "@/features/hours/native/hours-sync";
 import { JarvisRuntime } from "@/features/jarvis/runtime";
-import { NotificationsSync } from "@/features/notifications/notifications-sync";
 import { SignIn } from "@/features/shell/sign-in";
-import { SpotlightSync } from "@/features/spotlight/spotlight-sync";
+import { BackgroundSync } from "@/features/sync/background-sync";
 import { auth } from "@/lib/auth";
 import {
   forgetQueries,
@@ -35,22 +32,7 @@ void SplashScreen.preventAutoHideAsync();
 void auth.hydrate();
 restoreQueries();
 
-export const unstable_settings = { initialRouteName: "(tabs)" };
-
-const sheet = {
-  presentation: "formSheet",
-  sheetGrabberVisible: true,
-  headerShown: true,
-  contentStyle: { backgroundColor: colors.background },
-} as const;
-
-/** A screen pushed over the tabs that draws its own large title. */
-const pushed = {
-  headerShown: true,
-  title: "",
-  headerTransparent: true,
-  headerShadowVisible: false,
-} as const;
+export const unstable_settings = { initialRouteName: "index" };
 
 function useNavigationTheme(): Theme {
   const base = useColorScheme() === "dark" ? DarkTheme : DefaultTheme;
@@ -85,94 +67,23 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           {state.status === "signed-in" ? (
             <>
-              <NotificationsSync />
-              <SpotlightSync />
-              <HoursSync />
+              <BackgroundSync />
               <JarvisRuntime />
               <Stack screenOptions={stackOptions}>
-                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                <Stack.Screen
-                  name="chat"
-                  options={{ presentation: "modal", headerShown: false }}
-                />
-                <Stack.Screen
-                  name="board-picture"
-                  options={{
-                    presentation: "fullScreenModal",
-                    headerShown: false,
-                  }}
-                />
-                <Stack.Screen
-                  name="compose"
-                  options={{ presentation: "modal", headerShown: true }}
-                />
-                <Stack.Screen
-                  name="event"
-                  options={{ ...sheet, sheetAllowedDetents: [0.75, 1] }}
-                />
-                <Stack.Screen
-                  name="order"
-                  options={{ ...sheet, sheetAllowedDetents: [0.7, 1] }}
-                />
-                <Stack.Screen
-                  name="workspace-new"
-                  options={{ ...sheet, sheetAllowedDetents: [0.75, 1] }}
-                />
-                <Stack.Screen
-                  name="workspace-capture"
-                  options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }}
-                />
-                <Stack.Screen
-                  name="note-new"
-                  options={{ ...sheet, sheetAllowedDetents: [0.5, 1] }}
-                />
-                <Stack.Screen
-                  name="board-note"
-                  options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }}
-                />
-                <Stack.Screen name="calendar/index" options={pushed} />
-                <Stack.Screen
-                  name="calendar/course/[id]"
-                  options={{ ...pushed, title: "" }}
-                />
-                <Stack.Screen name="hours/index" options={pushed} />
-                <Stack.Screen name="hours/history" options={pushed} />
-                <Stack.Screen name="hours/pay" options={pushed} />
-                <Stack.Screen
-                  name="hours/shift"
-                  options={{
-                    ...sheet,
-                    presentation: "modal",
-                    title: "Shift",
-                  }}
-                />
-                <Stack.Screen
-                  name="hours/earlier"
-                  options={{
-                    ...sheet,
-                    headerShown: false,
-                    sheetAllowedDetents: "fitToContents",
-                  }}
-                />
-                <Stack.Screen
-                  name="hours/jobs"
-                  options={{
-                    ...sheet,
-                    title: "Jobs",
-                    sheetAllowedDetents: [0.7, 1],
-                  }}
-                />
-                <Stack.Screen
-                  name="hours/settings"
-                  options={{
-                    ...sheet,
-                    title: "Reminders",
-                    sheetAllowedDetents: [0.7, 1],
-                  }}
-                />
+                <Stack.Screen name="index" options={{ headerShown: false }} />
+                <Stack.Screen name="authenticator" />
+                <Stack.Screen name="settings" />
+                <Stack.Screen name="ai-connections" />
+                <Stack.Screen name="listen" options={{ headerShown: false }} />
+                <Stack.Screen name="brief" options={{ headerShown: false }} />
+                <Stack.Screen name="jarvis" options={{ headerShown: false }} />
                 <Stack.Screen
                   name="oauth/callback"
                   options={{ headerShown: false }}
+                />
+                <Stack.Screen
+                  name="+not-found"
+                  options={{ headerShown: false, animation: "none" }}
                 />
               </Stack>
             </>

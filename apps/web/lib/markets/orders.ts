@@ -727,6 +727,7 @@ export async function runOrderEngine(
             kind: "margin_call",
             title: `Margin call · ${portfolio.name}`,
             subject: portfolioId,
+            context: `${portfolio.name} is ${performance.margin.marginCallAmount.toFixed(2)} short of maintenance margin.`,
             url: `dashboard://money/portfolio/${portfolioId}`,
           });
         }

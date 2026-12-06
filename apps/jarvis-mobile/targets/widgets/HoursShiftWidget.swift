@@ -8,7 +8,7 @@ struct ShiftWidget: Widget {
       ShiftWidgetView(snapshot: entry.snapshot)
         .foregroundStyle(Color.themeLabel)
         .containerBackground(Color.themeBackground, for: .widget)
-        .widgetURL(URL(string: "hours://"))
+        .widgetURL(URL(string: "jarvis://hours"))
     }
     .configurationDisplayName("Shift")
     .description("The running shift, with check in and out.")

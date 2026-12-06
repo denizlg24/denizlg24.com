@@ -1,8 +1,8 @@
 import { JarvisNative, type SpotlightItem } from "@modules/jarvis-native";
 import { useEffect } from "react";
 import { useSemesterOverview } from "@/api/calendar";
-import { useContacts } from "@/api/inbox";
-import { useNotes } from "@/api/more";
+import { useContacts } from "@/api/contacts";
+import { useNotes } from "@/api/notes";
 import { contactItems, courseItems, noteItems } from "./items";
 
 function index(domain: SpotlightItem["domain"], items: SpotlightItem[]) {
@@ -16,7 +16,7 @@ function index(domain: SpotlightItem["domain"], items: SpotlightItem[]) {
  * result is opened by `JarvisRuntime`, which owns the pending link.
  */
 export function SpotlightSync() {
-  const notes = useNotes("");
+  const notes = useNotes();
   const contacts = useContacts();
   const overview = useSemesterOverview();
 

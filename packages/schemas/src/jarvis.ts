@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { jarvisViewSchema } from "./jarvis-view";
 
 /**
  * Jarvis, the iPhone app's realtime voice agent. Web mints the realtime
@@ -25,6 +26,37 @@ export type JarvisVoice = z.infer<typeof jarvisVoiceSchema>;
 export const jarvisEagernessSchema = z.enum(["low", "medium", "high", "auto"]);
 export type JarvisEagerness = z.infer<typeof jarvisEagernessSchema>;
 
+/**
+ * Why a session opens. `talk` waits for him to speak; `brief` (the wake-up)
+ * and `alert` (a proactive push he tapped) have Jarvis speak first.
+ */
+export const jarvisSessionModeSchema = z.enum(["talk", "brief", "alert"]);
+export type JarvisSessionMode = z.infer<typeof jarvisSessionModeSchema>;
+
+/** What the phone knows that the server cannot look up, sent at session start. */
+export const jarvisDeviceContextSchema = z.object({
+  location: z
+    .object({
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      accuracy: z.number().nonnegative().optional(),
+      /** Reverse-geocoded, e.g. "Rua X, Porto". */
+      place: z.string().max(200).optional(),
+    })
+    .optional(),
+  /** Apple Weather now and today, already summarised on the phone. */
+  weather: z.string().max(2_000).optional(),
+  battery: z
+    .object({
+      level: z.number().min(0).max(1),
+      charging: z.boolean(),
+    })
+    .optional(),
+  /** What is playing in the Music app. */
+  nowPlaying: z.string().max(300).optional(),
+});
+export type JarvisDeviceContext = z.infer<typeof jarvisDeviceContextSchema>;
+
 export const jarvisSessionRequestSchema = z.object({
   /** IANA zone of the phone, so "at seven" means seven where he is. */
   timeZone: z.string().trim().min(1).max(64),
@@ -33,6 +65,10 @@ export const jarvisSessionRequestSchema = z.object({
   eagerness: jarvisEagernessSchema.optional(),
   /** Continue a Jarvis conversation instead of starting a new one. */
   conversationId: z.string().trim().min(1).max(64).optional(),
+  mode: jarvisSessionModeSchema.optional(),
+  /** With mode `alert`: the alert the tapped push carried. */
+  alertId: z.string().trim().min(1).max(64).optional(),
+  device: jarvisDeviceContextSchema.optional(),
 });
 export type JarvisSessionRequest = z.infer<typeof jarvisSessionRequestSchema>;
 
@@ -62,6 +98,8 @@ export const jarvisToolResultSchema = z.object({
   /** What the model reads as `function_call_output`; errors are text too. */
   output: z.string(),
   ok: z.boolean(),
+  /** `compose_view` puts its view here; the phone shows it. */
+  view: jarvisViewSchema.optional(),
 });
 export type JarvisToolResult = z.infer<typeof jarvisToolResultSchema>;
 
@@ -104,6 +142,24 @@ export const jarvisUsageSchema = z.object({
   }),
 });
 export type JarvisUsage = z.infer<typeof jarvisUsageSchema>;
+
+/**
+ * Something the server thought worth calling him about (an incident, an
+ * urgent email, a margin call). The push opens `jarvis://listen?alert=<id>`,
+ * and the session it starts opens with Jarvis explaining it.
+ */
+export const jarvisAlertSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  title: z.string(),
+  body: z.string().optional(),
+  /** Longer detail for the model, never shown in the push. */
+  context: z.string().optional(),
+  createdAt: z.iso.datetime(),
+  /** Set once a session opened on it. */
+  handledAt: z.iso.datetime().optional(),
+});
+export type JarvisAlert = z.infer<typeof jarvisAlertSchema>;
 
 // ── Device tools ────────────────────────────────────────────────────────────
 // Declared to the model by the server, executed by the phone. Arguments are
@@ -272,6 +328,84 @@ export const JARVIS_DEVICE_TOOLS = {
       "The phone's local time, zone, battery level and charging state, and what is playing.",
     input: z.object({}),
   },
+  show_view: {
+    description:
+      "Put a view on his screen from data you already have: a few stats, a short list, a small table or chart, action buttons. For anything data-dense or that needs fetching, use compose_view instead. Replaces the view on screen.",
+    input: jarvisViewSchema,
+  },
+  dismiss_view: {
+    description: "Take the current view off his screen.",
+    input: z.object({}),
+  },
+  pin_view: {
+    description:
+      "Pin the view on screen to his home screen; it is re-composed from its request whenever he opens it.",
+    input: z.object({}),
+  },
+  set_wakeup: {
+    description:
+      "Wake him up: at the time, his song plays in Apple Music, then you start talking and give the morning brief unprompted. A real alarm rings a few minutes later as a backup if the phone could not wake him. One wake-up at a time; setting another replaces it. Use this for 'wake me up at…', set_alarm for plain alarms.",
+    input: z.object({
+      time: clockTime,
+      date: localDay.optional(),
+      song: z
+        .object({
+          query: z.string().min(1).max(200),
+          kind: z.enum(["song", "album", "playlist", "artist"]).optional(),
+        })
+        .optional()
+        .describe("What to wake him with; his default wake song when omitted."),
+      music_seconds: z
+        .number()
+        .int()
+        .min(0)
+        .max(900)
+        .optional()
+        .describe("How long the song plays before you start the brief."),
+    }),
+  },
+  get_wakeup: {
+    description: "The wake-up currently set, if any: time, song, backup alarm.",
+    input: z.object({}),
+  },
+  cancel_wakeup: {
+    description: "Cancel the wake-up and its backup alarm.",
+    input: z.object({}),
+  },
+  look: {
+    description:
+      "See something: open the camera for him to take a photo, or take his latest screenshot or photo from the library. The image is attached to the conversation for you to look at.",
+    input: z.object({
+      source: z.enum(["camera", "screenshot", "photo"]),
+    }),
+  },
+  get_location: {
+    description:
+      "Where the phone is now: coordinates, accuracy and the street address.",
+    input: z.object({}),
+  },
+  remind_at_place: {
+    description:
+      "Notify him when he arrives at or leaves a place: an address, a named place, or 'here' for where he is now.",
+    input: z.object({
+      place: z.string().min(1).max(200),
+      on: z.enum(["arrive", "leave"]),
+      message: z.string().min(1).max(200),
+      radius_m: z.number().int().min(100).max(5_000).optional(),
+      repeat: z
+        .boolean()
+        .optional()
+        .describe("Keep it after it fires; one-off when omitted."),
+    }),
+  },
+  list_place_reminders: {
+    description: "List the place reminders Jarvis set, with ids.",
+    input: z.object({}),
+  },
+  cancel_place_reminder: {
+    description: "Cancel a place reminder by id.",
+    input: z.object({ id: z.string().min(1) }),
+  },
   end_session: {
     description:
       "Hang up: end this voice session after your final sentence. Use when he says goodbye or is done.",
@@ -297,3 +431,18 @@ export type JarvisDeviceToolInput<N extends JarvisDeviceToolName> = z.infer<
 
 /** The server tool that hands a job to the full in-app agent. */
 export const JARVIS_DELEGATE_TOOL = "delegate_to_agent";
+
+/** The server tool that fetches data and composes a view for the phone. */
+export const JARVIS_COMPOSE_VIEW_TOOL = "compose_view";
+
+export const jarvisComposeViewInputSchema = z.object({
+  request: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("What to show, in his words: 'my budget this month'."),
+  pin: z.boolean().optional().describe("Also pin it to his home screen."),
+});
+export type JarvisComposeViewInput = z.infer<
+  typeof jarvisComposeViewInputSchema
+>;

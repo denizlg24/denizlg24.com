@@ -7,8 +7,8 @@ import WeatherKit
 /// attribution beside displayed weather; the result carries the legal URL and
 /// the screen shows it.
 enum JarvisWeather {
-  static func forecast(place: String?, days: Int) async throws -> [String: Any] {
-    let (location, name) = try await resolve(place)
+  static func forecast(place: String?, days: Int, lastKnownOnly: Bool = false) async throws -> [String: Any] {
+    let (location, name) = try await resolve(place, lastKnownOnly: lastKnownOnly)
     let weather = try await WeatherService.shared.weather(for: location)
     let attribution = try? await WeatherService.shared.attribution
     let metric = Locale.current.measurementSystem != .us
@@ -69,7 +69,7 @@ enum JarvisWeather {
     return result
   }
 
-  private static func resolve(_ place: String?) async throws -> (CLLocation, String) {
+  private static func resolve(_ place: String?, lastKnownOnly: Bool) async throws -> (CLLocation, String) {
     let geocoder = CLGeocoder()
     if let place, !place.isEmpty {
       guard let mark = try await geocoder.geocodeAddressString(place).first,
@@ -77,7 +77,7 @@ enum JarvisWeather {
       else { throw JarvisNativeError.notFound("No place called \(place).") }
       return (location, label(mark) ?? place)
     }
-    let location = try await currentLocation()
+    let location = try await currentLocation(lastKnownOnly: lastKnownOnly)
     let mark = try? await geocoder.reverseGeocodeLocation(location).first
     return (location, mark.flatMap(label) ?? "Current location")
   }
@@ -88,13 +88,21 @@ enum JarvisWeather {
 
   /// One fix, asking for when-in-use access the first time; a cached fix
   /// under ten minutes old is good enough for weather.
-  private static func currentLocation() async throws -> CLLocation {
+  private static func currentLocation(lastKnownOnly: Bool) async throws -> CLLocation {
     let manager = await MainActor.run { CLLocationManager() }
     let status = await MainActor.run { manager.authorizationStatus }
     if status == .denied || status == .restricted {
       throw JarvisNativeError.denied("Location is off for Jarvis; name a place instead.")
     }
-    if let cached = await MainActor.run(body: { manager.location }),
+    if status == .notDetermined {
+      throw JarvisNativeError.denied("Location is not allowed yet; name a place instead.")
+    }
+    let known = await MainActor.run { manager.location }
+    if lastKnownOnly {
+      guard let known else { throw JarvisNativeError.unavailable("No known location.") }
+      return known
+    }
+    if let cached = known,
       Date().timeIntervalSince(cached.timestamp) < 600
     {
       return cached
