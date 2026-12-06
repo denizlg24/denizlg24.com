@@ -246,7 +246,7 @@ const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
 function ownTabsOf(type: ResourceType): ResourceTab[] {
   switch (type) {
     case "Deniz.Web/sites":
-      return ["settings", "domains", "slots"];
+      return ["deployments", "settings", "domains", "slots"];
     case "Deniz.Data/postgresDatabases":
     case "Deniz.Data/mongoDatabases":
     case "Deniz.Data/redisCaches":
@@ -272,9 +272,10 @@ describe("tabsForType", () => {
     },
   );
 
-  test("sites get settings, domains and slots", () => {
+  test("sites get deployments, settings, domains and slots", () => {
     expect(tabsForType("Deniz.Web/sites")).toEqual([
       "overview",
+      "deployments",
       "settings",
       "domains",
       "slots",
@@ -333,6 +334,28 @@ describe("parseResourcePath", () => {
         "settings",
       ]),
     ).toEqual({ id: siteId, tab: "settings" });
+  });
+
+  test("a site path ending in deployments is the site's deployments tab", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+      ]),
+    ).toEqual({ id: siteId, tab: "deployments" });
+  });
+
+  test("a deployments segment on a type without that tab is refused", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Storage",
+        "buckets",
+        "files",
+        "deployments",
+      ]),
+    ).toBeNull();
   });
 
   test("a site path ending in domains is the site's domains tab, not a child id", () => {
