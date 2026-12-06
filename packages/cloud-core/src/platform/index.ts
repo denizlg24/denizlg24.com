@@ -4,6 +4,7 @@ export * from "./backfill";
 export * from "./backfill-diff";
 export * from "./backfill-store";
 export * from "./classify";
+export * from "./deployments";
 export * from "./diff";
 export * from "./kms";
 export * from "./locks";

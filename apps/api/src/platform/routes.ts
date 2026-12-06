@@ -5,6 +5,7 @@ import {
   getResource,
   listAllActivity,
   listAllResources,
+  listDeploymentFeed,
   listGroupReferences,
   listGroups,
   listReferences,
@@ -18,6 +19,7 @@ import {
   allResourcesQuerySchema,
   buildPlatformOpenApiDocument,
   childResourceParamsSchema,
+  deploymentFeedQuerySchema,
   groupParamsSchema,
   listQuerySchema,
   referenceQuerySchema,
@@ -90,6 +92,15 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   app.get("/activity", async (context) =>
     context.json(
       await listAllActivity(db, activityQuerySchema.parse(context.req.query())),
+    ),
+  );
+
+  app.get("/deployments", async (context) =>
+    context.json(
+      await listDeploymentFeed(
+        db,
+        deploymentFeedQuerySchema.parse(context.req.query()),
+      ),
     ),
   );
 
