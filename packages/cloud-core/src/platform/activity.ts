@@ -1,17 +1,19 @@
 import {
   type ActivityEntry,
+  type ActivityQuery,
   activityEntrySchema,
   formatEtag,
   type GroupActivityQuery,
   type PlatformCaller,
   type ResourceActivityQuery,
 } from "@repo/schemas/platform";
-import { and, desc, eq, gte, like, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, like, lt, or, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { type RmActivityRow, rmActivity } from "../db/platform-schema";
 import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
+import { escapeLike } from "./like";
 import { findGroupRow, type Page } from "./registry";
 
 export interface ActivityEntryInput {
@@ -53,6 +55,11 @@ function toEntry(row: RmActivityRow): ActivityEntry {
   });
 }
 
+// The cursor carries milliseconds while a row written with now() has
+// microseconds; comparing raw would skip siblings sharing the cursor row's
+// millisecond.
+const activityMillis = sql`date_trunc('milliseconds', ${rmActivity.ts})`;
+
 async function page(
   db: Database,
   conditions: (SQL | undefined)[],
@@ -61,10 +68,11 @@ async function page(
 ): Promise<Page<ActivityEntry>> {
   if (cursor !== undefined) {
     const { ts, id } = decodeTimeCursor(cursor);
+    const cursorTs = sql`${ts.toISOString()}::timestamptz`;
     conditions.push(
       or(
-        lt(rmActivity.ts, ts),
-        and(eq(rmActivity.ts, ts), lt(rmActivity.id, id)),
+        sql`${activityMillis} < ${cursorTs}`,
+        and(sql`${activityMillis} = ${cursorTs}`, lt(rmActivity.id, id)),
       ),
     );
   }
@@ -72,7 +80,7 @@ async function page(
     .select()
     .from(rmActivity)
     .where(and(...conditions))
-    .orderBy(desc(rmActivity.ts), desc(rmActivity.id))
+    .orderBy(desc(activityMillis), desc(rmActivity.id))
     .limit(limit + 1);
   const slice = rows.slice(0, limit);
   const last = slice.at(-1);
@@ -81,10 +89,6 @@ async function page(
     nextCursor:
       rows.length > limit && last ? encodeTimeCursor(last.ts, last.id) : null,
   };
-}
-
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 /** Everything written in a group, newest first; a group that never existed is a 404. */
@@ -98,6 +102,29 @@ export async function listGroupActivity(
     db,
     [
       eq(rmActivity.groupName, group),
+      query.caller ? eq(rmActivity.caller, query.caller) : undefined,
+      query.since ? gte(rmActivity.ts, new Date(query.since)) : undefined,
+      query.resourceId
+        ? or(
+            eq(rmActivity.resourceId, query.resourceId),
+            like(rmActivity.resourceId, `${escapeLike(query.resourceId)}/%`),
+          )
+        : undefined,
+    ],
+    query.limit,
+    query.cursor,
+  );
+}
+
+/** Every write in every group, newest first. */
+export async function listAllActivity(
+  db: Database,
+  query: ActivityQuery,
+): Promise<Page<ActivityEntry>> {
+  return page(
+    db,
+    [
+      query.group ? eq(rmActivity.groupName, query.group) : undefined,
       query.caller ? eq(rmActivity.caller, query.caller) : undefined,
       query.since ? gte(rmActivity.ts, new Date(query.since)) : undefined,
       query.resourceId

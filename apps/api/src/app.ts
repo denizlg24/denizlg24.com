@@ -42,6 +42,7 @@ import {
   type PublicSignUpResult,
   publicSignUpInputSchema,
 } from "@repo/schemas/cloud";
+import { PLATFORM_CALLER_HEADER } from "@repo/schemas/platform";
 import { and, eq, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -424,6 +425,15 @@ export const apiCorsHeaders = [
   "Upload-Metadata",
   "Upload-Offset",
   TURNSTILE_HEADER,
+] as const;
+
+/** The Resource Manager's conditional-write and caller headers, which a browser console sends. */
+export const platformCorsHeaders = [
+  "Content-Type",
+  "Authorization",
+  "If-Match",
+  "If-None-Match",
+  PLATFORM_CALLER_HEADER,
 ] as const;
 
 export function createCloudApiApp(options: CloudApiOptions) {
@@ -1464,6 +1474,31 @@ export function createCloudApiApp(options: CloudApiOptions) {
   }
 
   if (options.resourceManager) {
+    // Before the guard, so a preflight is answered without a session.
+    for (const path of ["/platform/v1", "/platform/v1/*"]) {
+      app.use(
+        path,
+        cors({
+          allowHeaders: [...platformCorsHeaders],
+          allowMethods: [
+            "GET",
+            "HEAD",
+            "PUT",
+            "PATCH",
+            "POST",
+            "DELETE",
+            "OPTIONS",
+          ],
+          credentials: true,
+          exposeHeaders: ["ETag", "Operation-Location", "Retry-After"],
+          maxAge: 600,
+          origin: (origin) =>
+            isCloudAuthTrustedOrigin(origin, options.trustedOrigins)
+              ? origin
+              : undefined,
+        }),
+      );
+    }
     guardSuperuser("/platform/v1");
     app.route("/platform/v1", options.resourceManager);
   }

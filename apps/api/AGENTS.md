@@ -34,6 +34,23 @@
   passwords), `S3_CREDENTIAL_ENCRYPTION_KEY`, and the legacy `S3_ACCESS_KEY_ID` /
   `S3_SECRET_ACCESS_KEY` pair that dependent projects still sign with.
 
+## Local Resource Manager (`just platform-dev`)
+
+`apps/api/scripts/platform-dev.ts` boots the real API against a throwaway
+Postgres (named volume `platform-dev-pgdata`) plus empty Redis, Mongo and
+Meilisearch containers, so `apps/cloud` can be built against `/platform/v1`
+without a fixture adapter. First run seeds legacy tables from
+`infra/platform/groups.yaml` (the real manifest, counts and all) and runs the
+real `platform-backfill.ts`; vaults and locks go through the API's own routes,
+settings through `writeSiteSettings`. Failed resources, operation history,
+the one Running operation, spread timestamps and group tags on resources are
+written below the API on purpose. `--reset` drops the volume. The Running
+operation is re-seeded on every start because the API fails open operations at
+boot. Sign-in is the real username, password and TOTP flow for a seeded
+superuser with fixed dev credentials; nothing in `src/` knows about it, so
+there is no bypass to leave enabled. `/platform/v1` answers CORS for the same
+trusted origins as `/api/*`.
+
 ## Migration and cutover scripts
 
 `apps/api/scripts/` (`cutover:*` in its package.json) share one harness in
