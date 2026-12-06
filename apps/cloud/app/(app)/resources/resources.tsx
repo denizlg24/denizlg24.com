@@ -64,7 +64,7 @@ function ResourceRow({ resource, now }: { resource: Resource; now: number }) {
   const href = resourceHref(resource.id) ?? groupHref(resource.group);
   const busy = resource.provisioningState !== "Succeeded";
   return (
-    <li className="relative -mx-2 rounded-md px-2 transition-colors hover:bg-surface/60 has-[a:focus-visible]:bg-surface/70">
+    <li className="relative -mx-2 px-2 transition-colors hover:bg-surface/60 has-[a:focus-visible]:bg-surface/70">
       <div className={`${ROW} min-h-9 py-1.5 md:py-0`}>
         <span className="flex min-w-0 items-center gap-2.5">
           <StateDot state={resource.provisioningState} />

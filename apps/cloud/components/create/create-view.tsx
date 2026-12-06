@@ -16,6 +16,7 @@ import { Plus, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { ErrorBlock } from "@/components/console/code-block";
 import type { ComboboxOption } from "@/components/console/combobox";
 import { HealthDot, KindIcon } from "@/components/console/glyphs";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
@@ -72,13 +73,7 @@ import { useQuery } from "@/lib/platform-store";
 import { CheckMark, ChoiceInput, FieldRow, TextInput } from "./controls";
 import { CreateGroup } from "./create-group";
 import { RequestRail } from "./request-rail";
-import {
-  detailOf,
-  ErrorDetail,
-  GROUP_TYPE,
-  groupOptions,
-  typeOptions,
-} from "./shared";
+import { detailOf, GROUP_TYPE, groupOptions, typeOptions } from "./shared";
 
 /** `/new`: the type picker until a type is chosen, then its form. */
 export function CreateView() {
@@ -118,7 +113,7 @@ function TypePicker({ group }: { group: string }) {
                 <li key={item.value}>
                   <Link
                     href={href(item.value)}
-                    className="-mx-2 flex h-10 items-center gap-3 rounded-md px-2 text-[13px] transition-colors hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none"
+                    className="-mx-2 flex h-10 items-center gap-3 px-2 text-[13px] transition-colors hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none"
                   >
                     <span className="flex size-4 items-center justify-center text-muted-foreground [&_svg]:size-4">
                       {item.icon}
@@ -442,7 +437,7 @@ function CreateResource({
               ) : null}
               {phase.kind === "failed" ? (
                 <div className="flex flex-col gap-3 border-l-2 border-status-critical pl-3">
-                  {operation ? null : <ErrorDetail error={phase.error} />}
+                  {operation ? null : <ErrorBlock error={phase.error} />}
                   <div className="flex items-center gap-1">
                     <Button
                       size="sm"

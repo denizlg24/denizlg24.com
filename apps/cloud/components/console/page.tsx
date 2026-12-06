@@ -2,7 +2,7 @@ import { Unreachable } from "@repo/cloud-ui/unreachable";
 import { cn } from "@repo/ui/utils";
 import type { ReactNode } from "react";
 
-/** The console's content column, aligned under the header's crumb. */
+/** The console's content column, under the shell's crumb line or title. */
 export function ConsolePage({
   className,
   children,
@@ -13,7 +13,7 @@ export function ConsolePage({
   return (
     <div
       className={cn(
-        "mx-auto flex w-full max-w-7xl flex-col gap-10 px-4 pt-6 pb-16 md:px-8 md:pt-8",
+        "mx-auto flex w-full max-w-7xl flex-col gap-10 px-4 pt-4 pb-16 md:px-8 md:pt-5",
         className,
       )}
     >

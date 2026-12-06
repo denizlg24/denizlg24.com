@@ -218,7 +218,7 @@ export function DeploymentList({
               key={item.id}
               id={`deployment-${item.id}`}
               className={cn(
-                "relative -mx-2 rounded-md px-2 transition-colors hover:bg-surface/60 has-[a:focus-visible]:bg-surface/70",
+                "relative -mx-2 px-2 transition-colors hover:bg-surface/60 has-[a:focus-visible]:bg-surface/70",
                 highlight === item.id && "bg-surface/80 dark:bg-surface",
               )}
             >

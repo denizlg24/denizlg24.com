@@ -189,7 +189,7 @@ function AttentionRow({
     </>
   );
   return (
-    <li className="relative -mx-2 rounded-md px-2 transition-colors hover:bg-surface/70 has-[a:focus-visible]:bg-surface/70">
+    <li className="relative -mx-2 px-2 transition-colors hover:bg-surface/70 has-[a:focus-visible]:bg-surface/70">
       <div className="grid grid-cols-[0.375rem_minmax(0,1fr)_auto_3rem] items-center gap-x-3 py-2 md:grid-cols-[0.375rem_minmax(0,16rem)_minmax(0,1fr)_auto_3.5rem] md:gap-x-4">
         <span
           aria-hidden
