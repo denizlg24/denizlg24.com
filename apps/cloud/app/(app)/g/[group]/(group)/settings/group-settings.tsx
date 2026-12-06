@@ -11,7 +11,6 @@ import {
   type ResourceGroup,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
-import { CopyButton } from "@repo/ui/copy-button";
 import { Section } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { Switch } from "@repo/ui/switch";
@@ -24,7 +23,7 @@ import {
 import { Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
-import { CodeView } from "@/components/console/code-view";
+import { CodeBlock } from "@/components/console/code-block";
 import { LockLine } from "@/components/console/lock-line";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import {
@@ -314,9 +313,12 @@ function ExportSection({
     );
   } else if (format === "json") {
     body = (
-      <CodeView
+      <CodeBlock
         label={`${group.name}.json`}
+        language="json"
+        copyLabel="Copy JSON"
         code={`${JSON.stringify(applyManifest(group, resources.data), null, 2)}\n`}
+        maxHeight="max-h-[32rem]"
       />
     );
   } else {
@@ -339,7 +341,13 @@ function ExportSection({
             ).map((name) => ({ value: name, label: name }))}
           />
         </div>
-        <CodeView label={file} code={files[file] || "\n"} />
+        <CodeBlock
+          label={file}
+          language="hcl"
+          copyLabel={`Copy ${file}`}
+          code={files[file] || "\n"}
+          maxHeight="max-h-[32rem]"
+        />
         <p className="text-xs text-muted-foreground">{TFVARS_FILE} withheld</p>
       </div>
     );
@@ -361,19 +369,7 @@ function ExportSection({
         />
       }
     >
-      <div className="flex min-w-0 items-center gap-2 rounded-md bg-surface/70 py-1 pr-1 pl-3 dark:bg-surface">
-        <span aria-hidden className="font-mono text-xs text-muted-foreground">
-          $
-        </span>
-        <code className="min-w-0 flex-1 truncate font-mono text-xs text-accent-strong">
-          {command}
-        </code>
-        <CopyButton
-          value={command}
-          label="Copy command"
-          className="size-6 shrink-0 text-muted-foreground"
-        />
-      </div>
+      <CodeBlock code={command} prompt="$" copyLabel="Copy command" />
       {body}
     </Section>
   );

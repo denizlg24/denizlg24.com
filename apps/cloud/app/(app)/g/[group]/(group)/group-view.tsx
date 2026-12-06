@@ -1,23 +1,10 @@
 "use client";
-
-import { pluralize } from "@repo/cloud-ui/format";
 import {
   formatGroupId,
-  type Lock,
   PROVISIONING_STATES,
   type Resource,
-  resourceTypeProvider,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@repo/ui/dropdown-menu";
 import { SectionLabel } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { cn } from "@repo/ui/utils";
@@ -26,30 +13,17 @@ import {
   ChevronDown,
   Lock as LockIcon,
   Map as MapIcon,
-  Plus,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
 import { FilterBar } from "@/components/console/filter-bar";
-import { CallerIcon, KindIcon, StateDot } from "@/components/console/glyphs";
+import { KindIcon, StateDot } from "@/components/console/glyphs";
 import { LaneMap } from "@/components/console/lane-map";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
-import {
-  CREATABLE_TYPES,
-  CREATE_LABEL,
-  type CreatableType,
-} from "@/lib/console/create-model";
-import { shortAge } from "@/lib/console/format";
 import { buildGroupModel, type GroupRow } from "@/lib/console/group-model";
-import {
-  KIND_LABEL,
-  type Kind,
-  kindOf,
-  PROVIDER_LABEL,
-  TYPE_LABEL,
-} from "@/lib/console/kinds";
+import { KIND_LABEL, type Kind, kindOf, TYPE_LABEL } from "@/lib/console/kinds";
 import { layoutLanes, neighbourhood } from "@/lib/console/lanes";
 import { resourceHref } from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
@@ -181,7 +155,7 @@ function ResourceListRow({
         onBlur={() => onHover(null)}
         className={cn(
           ROW,
-          "-mx-2 rounded-md px-2 transition-[background-color,opacity] duration-150 hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none",
+          "-mx-2 px-2 transition-[background-color,opacity] duration-150 hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none",
           state === "active" && "bg-surface",
           state === "related" && "bg-surface/50",
           state === "dim" && "opacity-50",
@@ -222,7 +196,7 @@ function ResourceListRow({
             <li key={child.id}>
               <Link
                 href={resourceHref(child.id) ?? "#"}
-                className="-mx-2 flex h-8 items-center gap-2 rounded-md px-2 text-[13px] text-foreground hover:bg-surface/70"
+                className="-mx-2 flex h-8 items-center gap-2 px-2 text-[13px] text-foreground hover:bg-surface/70"
               >
                 <StateDot state={child.provisioningState} />
                 <span className="truncate">{child.name}</span>
@@ -239,10 +213,6 @@ function ResourceListRow({
 function GroupSkeleton() {
   return (
     <ConsolePage className="gap-8">
-      <div className="flex flex-col gap-3">
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-3 w-80" />
-      </div>
       <div className="grid gap-10 lg:grid-cols-[minmax(0,58fr)_minmax(0,42fr)]">
         <div className="flex flex-col gap-6">
           {[4, 3, 1].map((rows, section) => (
@@ -280,70 +250,10 @@ function GroupSkeleton() {
 function NotFound({ group }: { group: string }) {
   return (
     <ConsolePage>
-      <div className="flex flex-col gap-2">
-        <h1 className="font-calistoga text-3xl text-accent-strong">{group}</h1>
-        <p className="font-mono text-xs text-muted-foreground">
-          {formatGroupId(group)} · Not found
-        </p>
-      </div>
+      <p className="font-mono text-xs text-muted-foreground">
+        {formatGroupId(group)} · Not found
+      </p>
     </ConsolePage>
-  );
-}
-
-function NewMenu({ group }: { group: string }) {
-  const byProvider = new Map<string, CreatableType[]>();
-  for (const type of CREATABLE_TYPES) {
-    const provider = PROVIDER_LABEL[resourceTypeProvider(type)];
-    byProvider.set(provider, [...(byProvider.get(provider) ?? []), type]);
-  }
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button size="sm" className="gap-1">
-          <Plus />
-          New
-          <ChevronDown className="size-3 opacity-70" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        {[...byProvider].map(([provider, types], index) => (
-          <DropdownMenuGroup key={provider}>
-            {index > 0 ? <DropdownMenuSeparator /> : null}
-            <DropdownMenuLabel className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-              {provider}
-            </DropdownMenuLabel>
-            {types.map((type) => (
-              <DropdownMenuItem key={type} asChild>
-                <Link
-                  href={`/new?type=${encodeURIComponent(type)}&group=${encodeURIComponent(group)}`}
-                >
-                  <KindIcon kind={kindOf(type)} />
-                  {CREATE_LABEL[type]}
-                </Link>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuGroup>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function LockBadge({ locks }: { locks: Lock[] }) {
-  if (locks.length === 0) return null;
-  return (
-    <span className="flex flex-wrap items-center gap-3">
-      {locks.map((lock) => (
-        <span
-          key={lock.id}
-          title={lock.notes ?? undefined}
-          className="inline-flex items-center gap-1.5 text-xs text-accent-strong"
-        >
-          <LockIcon aria-hidden className="size-3 text-muted-foreground" />
-          {lock.level}
-        </span>
-      ))}
-    </span>
   );
 }
 
@@ -397,22 +307,7 @@ export function GroupView({ group }: { group: string }) {
   const layout = layoutLanes(model.nodes, model.edges);
   const focus = hovered ? neighbourhood(layout.edges, hovered) : null;
 
-  const groupLocks = (locks.data ?? []).filter(
-    (lock) => lock.scope === groupData.id,
-  );
   const lockedIds = new Set((locks.data ?? []).map((lock) => lock.scope));
-
-  const latest = resources.reduce<Resource | null>(
-    (best, resource) =>
-      !best ||
-      resource.systemData.lastModifiedAt > best.systemData.lastModifiedAt
-        ? resource
-        : best,
-    null,
-  );
-  const siteCount = resources.filter(
-    (resource) => resource.type === "Deniz.Web/sites",
-  ).length;
 
   const matches = (resource: Resource) =>
     (kinds.length === 0 || kinds.includes(kindOf(resource.type))) &&
@@ -449,48 +344,6 @@ export function GroupView({ group }: { group: string }) {
 
   return (
     <ConsolePage className="gap-8">
-      <header className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-          <h1 className="min-w-0 font-calistoga text-3xl leading-tight text-accent-strong break-words">
-            {groupData.name}
-          </h1>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <LockBadge locks={groupLocks} />
-            <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-              {Object.entries(groupData.tags).map(([key, value], index) => (
-                <span key={key} title={key}>
-                  {index > 0 ? (
-                    <span className="mr-1.5 text-border">·</span>
-                  ) : null}
-                  {value}
-                </span>
-              ))}
-            </span>
-            <NewMenu group={groupData.name} />
-          </div>
-        </div>
-        <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {pluralize(resources.length, "resource")}
-          </span>
-          <span className="text-border">·</span>
-          <span className="tabular-nums">{pluralize(siteCount, "site")}</span>
-          {latest ? (
-            <>
-              <span className="text-border">·</span>
-              <span className="inline-flex items-center gap-1">
-                last change {shortAge(latest.systemData.lastModifiedAt, now)} by
-                <CallerIcon
-                  caller={latest.systemData.lastModifiedBy}
-                  className="size-3"
-                />
-                {latest.systemData.lastModifiedBy}
-              </span>
-            </>
-          ) : null}
-        </p>
-      </header>
-
       <FilterBar
         primary
         query={query}

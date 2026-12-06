@@ -8,6 +8,7 @@ import { cn } from "@repo/ui/utils";
 import { ChevronDown } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { CodeBlock, CopyInline } from "@/components/console/code-block";
 import { Combobox } from "@/components/console/combobox";
 import { InlineEdit } from "@/components/console/inline-edit";
 import { useNow } from "@/components/console/use-now";
@@ -27,6 +28,7 @@ import { canApply, PlanView } from "./plan-view";
 import type { ProposedChange } from "./writers";
 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const INLINE_JSON_MAX = 48;
 
 /** A read-only property value: ids link, instants read as dates, null is a dash. */
 export function PropertyValue({ value }: { value: unknown }) {
@@ -40,12 +42,11 @@ export function PropertyValue({ value }: { value: unknown }) {
       : null;
     if (href) {
       return (
-        <Link
-          href={href}
-          className="font-mono text-xs break-all hover:underline"
-        >
-          {value.split("/").at(-1)}
-        </Link>
+        <CopyInline value={value} label="Copy id">
+          <Link href={href} className="font-mono text-xs hover:underline">
+            {value.split("/").at(-1)}
+          </Link>
+        </CopyInline>
       );
     }
     if (ISO_INSTANT.test(value)) {
@@ -73,10 +74,17 @@ export function PropertyValue({ value }: { value: unknown }) {
       <span className="font-mono text-xs tabular-nums">{String(value)}</span>
     );
   }
+  const compact = JSON.stringify(value);
+  if (compact.length <= INLINE_JSON_MAX) {
+    return <span className="font-mono text-xs break-words">{compact}</span>;
+  }
   return (
-    <span className="font-mono text-xs break-words">
-      {JSON.stringify(value)}
-    </span>
+    <CodeBlock
+      code={JSON.stringify(value, null, 2)}
+      language="json"
+      maxHeight="max-h-48"
+      className="my-1"
+    />
   );
 }
 

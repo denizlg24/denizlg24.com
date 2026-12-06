@@ -5,6 +5,7 @@ import { Properties, Property } from "@repo/ui/properties";
 import { Section } from "@repo/ui/section";
 import { Stat, StatGroup } from "@repo/ui/stat";
 import Link from "next/link";
+import { ErrorBlock } from "@/components/console/code-block";
 import { useNow } from "@/components/console/use-now";
 import { editableFields, fieldKey } from "@/lib/console/fields";
 import { shortAge } from "@/lib/console/format";
@@ -236,12 +237,7 @@ export function OverviewTab() {
       ) : null}
       {isSecret ? <SecretValueSection resource={resource} /> : null}
       {resource.provisioningError ? (
-        <p className="border-l-2 border-status-critical pl-3 text-[13px] text-status-critical">
-          <span className="font-mono text-xs">
-            {resource.provisioningError.code}
-          </span>{" "}
-          {resource.provisioningError.message}
-        </p>
+        <ErrorBlock error={resource.provisioningError} />
       ) : null}
       <PropertiesSection resource={resource} />
       <TagsEditor />

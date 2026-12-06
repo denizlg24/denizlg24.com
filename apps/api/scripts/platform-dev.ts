@@ -27,7 +27,8 @@
  * PLATFORM_DEV_AGENT_PORT (random),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
- * PLATFORM_DEV_SIGN_IN_PORT (3011).
+ * PLATFORM_DEV_SIGN_IN_PORT (3011), PLATFORM_DEV_CLOUD_PORT (3002, the console;
+ * must be one of the API's trusted localhost origins).
  */
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -88,7 +89,8 @@ const AGENT_PORT = Number(process.env.PLATFORM_DEV_AGENT_PORT ?? 0);
 const AGENT_TOKEN = "platform-dev-agent-token";
 const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
-const CLOUD_ORIGIN = "http://localhost:3002";
+const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
+const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
 
 // A throwaway local database, so every secret below is a fixed constant: the
 // volume survives restarts and its sealed values must stay readable.
@@ -719,7 +721,7 @@ async function main(): Promise<void> {
 platform-dev is up
   API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
   Postgres    ${databaseUrl()}
-  console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev   (:3002)
+  console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
   username    ${OWNER.username}

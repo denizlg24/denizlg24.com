@@ -14,6 +14,7 @@ import { cn } from "@repo/ui/utils";
 import { Loader2, X } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { ErrorBlock } from "@/components/console/code-block";
 import {
   CallerIcon,
   KindIcon,
@@ -218,10 +219,7 @@ export function OperationLine({
         {shortDuration(elapsed)}
       </span>
       {operation.error ? (
-        <span className="basis-full text-xs break-words text-status-critical">
-          <span className="font-mono">{operation.error.code}</span>{" "}
-          {operation.error.message}
-        </span>
+        <ErrorBlock error={operation.error} className="order-last basis-full" />
       ) : null}
       {!open ? (
         <Button

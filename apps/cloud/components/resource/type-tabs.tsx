@@ -14,6 +14,7 @@ import {
   ActivitySkeleton,
   useActivityFilters,
 } from "@/components/console/activity-list";
+import { CodeBlock } from "@/components/console/code-block";
 import { FilterBar } from "@/components/console/filter-bar";
 import { KindIcon } from "@/components/console/glyphs";
 import { shortAge } from "@/lib/console/format";
@@ -417,12 +418,7 @@ export function ConnectionTab({ resource }: { resource: Resource }) {
   return (
     <div className="flex flex-col gap-10">
       <Section title="Reference">
-        <div className="flex min-w-0 items-center gap-2 rounded-md bg-surface py-1 pr-1 pl-3">
-          <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-accent-strong">
-            {snippet}
-          </code>
-          <CopyButton value={snippet} label="Copy reference" />
-        </div>
+        <CodeBlock code={snippet} copyLabel="Copy reference" />
         <p className="font-mono text-xs text-muted-foreground">
           {server} · {placement}
         </p>
@@ -435,7 +431,7 @@ export function ConnectionTab({ resource }: { resource: Resource }) {
             return (
               <li
                 key={property}
-                className="grid min-h-9 grid-cols-[minmax(0,1fr)_1.75rem] items-center gap-x-4 border-b border-border/60 py-1 text-[13px] md:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1.3fr)_1.75rem]"
+                className="group/ref grid min-h-9 grid-cols-[minmax(0,1fr)_1.75rem] items-center gap-x-4 border-b border-border/60 py-1 text-[13px] md:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1.3fr)_1.75rem]"
               >
                 <span className="font-mono text-xs text-muted-foreground">
                   {property}
@@ -469,7 +465,7 @@ export function ConnectionTab({ resource }: { resource: Resource }) {
                 <CopyButton
                   value={reference}
                   label={`Copy ${property} reference`}
-                  className="col-start-2 row-span-2 row-start-1 md:col-start-auto md:row-span-1 md:row-start-auto"
+                  className="col-start-2 row-span-2 row-start-1 text-muted-foreground opacity-60 transition-opacity group-hover/ref:opacity-100 focus-visible:opacity-100 md:col-start-auto md:row-span-1 md:row-start-auto"
                 />
               </li>
             );
