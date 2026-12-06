@@ -3,7 +3,6 @@
 import { ThemeToggle } from "@repo/cloud-ui/theme";
 import { UnreachableBanner } from "@repo/cloud-ui/unreachable";
 import { usePoll } from "@repo/cloud-ui/use-poll";
-import { formatResourceId } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
 import {
   DropdownMenu,
@@ -19,15 +18,16 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import { useSession } from "@/components/session-provider";
 import { api } from "@/lib/api";
-import { topLevelOf } from "@/lib/console/kinds";
 import {
   type ConsoleScope,
   groupHref,
   INFRA_PAGES,
   isTabActive,
   PLATFORM_TABS,
-  resourceHref,
+  RESOURCE_TAB_LABEL,
+  resourceTabHref,
   scopeOf,
+  tabsForType,
 } from "@/lib/console/routes";
 import { CommandPalette } from "./command-palette";
 import { Crumbs } from "./crumbs";
@@ -53,10 +53,11 @@ function tabsFor(scope: ConsoleScope): { tabs: Tab[]; roots: string[] } {
       };
     }
     case "resource": {
-      const href =
-        resourceHref(formatResourceId(topLevelOf(scope.id))) ??
-        groupHref(scope.group);
-      return { tabs: [{ href, label: "Overview" }], roots: [] };
+      const tabs = tabsForType(scope.id.type).flatMap((tab) => {
+        const href = resourceTabHref(scope.id, tab);
+        return href ? [{ href, label: RESOURCE_TAB_LABEL[tab] }] : [];
+      });
+      return { tabs, roots: tabs.slice(0, 1).map((tab) => tab.href) };
     }
     default:
       return { tabs: [...PLATFORM_TABS], roots: ["/"] };
