@@ -310,11 +310,19 @@ describeDb("site runtime resolution", () => {
       ).toEqual({ status: 404, code: "SITE_NOT_FOUND" });
     });
 
-    test("answers 404 SITE_NOT_FOUND for a site in a group that does not exist", async () => {
+    test("answers 404 GROUP_NOT_FOUND for a site in a group that does not exist", async () => {
       await site("alpha", "web");
       expect(
         await failure(resolveSiteContainer(db, siteId("zulu", "web"))),
-      ).toEqual({ status: 404, code: "SITE_NOT_FOUND" });
+      ).toEqual({ status: 404, code: "GROUP_NOT_FOUND" });
+    });
+
+    test("answers 404 GROUP_NOT_FOUND for a named deployment when the group does not exist", async () => {
+      const target = await site("alpha", "web");
+      const id = await deployment(target);
+      expect(
+        await failure(resolveSiteContainer(db, siteId("zulu", "web"), id)),
+      ).toEqual({ status: 404, code: "GROUP_NOT_FOUND" });
     });
 
     test("answers 404 SITE_NOT_FOUND for a deleted site, even with a live container", async () => {
@@ -444,6 +452,14 @@ describeDb("site runtime resolution", () => {
       expect(
         await failure(loadSiteDeployment(db, siteId("alpha", "web"), foreign)),
       ).toEqual({ status: 404, code: "DEPLOYMENT_NOT_FOUND" });
+    });
+
+    test("answers 404 GROUP_NOT_FOUND when the site's group does not exist", async () => {
+      const target = await site("alpha", "web");
+      const id = await deployment(target);
+      expect(
+        await failure(loadSiteDeployment(db, siteId("zulu", "web"), id)),
+      ).toEqual({ status: 404, code: "GROUP_NOT_FOUND" });
     });
 
     test("answers 404 SITE_NOT_FOUND for a missing or deleted site", async () => {
