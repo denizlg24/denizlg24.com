@@ -17,6 +17,11 @@ import {
 } from "@repo/utils/apns";
 import { headers } from "next/headers";
 import { after } from "next/server";
+import {
+  createJarvisAlert,
+  JARVIS_ALERT_KINDS,
+  jarvisAlertUrl,
+} from "@/lib/jarvis/alerts";
 import { connectDB } from "@/lib/mongodb";
 import { type IMobileDevice, MobileDevice } from "@/models/MobileDevice";
 import { type IWorkSession, WorkJob, WorkSession } from "@/models/WorkHours";
@@ -33,7 +38,13 @@ import { type IWorkSession, WorkJob, WorkSession } from "@/models/WorkHours";
  */
 
 const HOURS_BUNDLE_ID = "com.denizlg24.hours";
-const LIVE_ACTIVITY_TOPIC = `${HOURS_BUNDLE_ID}.push-type.liveactivity`;
+/** Jarvis carries Hours' Live Activity and the dashboard's alerts. */
+const JARVIS_BUNDLE_ID = "com.denizlg24.jarvis";
+
+function liveActivityTopic(device: IMobileDevice): string {
+  const bundle = device.app === "jarvis" ? JARVIS_BUNDLE_ID : HOURS_BUNDLE_ID;
+  return `${bundle}.push-type.liveactivity`;
+}
 /** The Swift type name ActivityKit instantiates on push-to-start. */
 const ATTRIBUTES_TYPE = "ShiftAttributes";
 
@@ -177,7 +188,7 @@ async function deliver(
       ...request,
       environment: device.environment,
       token,
-      topic: LIVE_ACTIVITY_TOPIC,
+      topic: liveActivityTopic(device),
       pushType: "liveactivity",
     });
     if (result.outcome === "sent") return true;
@@ -205,7 +216,9 @@ export async function pushShiftState(origin: string | null) {
   const sender = apns();
   if (!sender) return;
   await connectDB();
-  const devices = await MobileDevice.find({ app: "hours" });
+  const devices = await MobileDevice.find({
+    app: { $in: ["hours", "jarvis"] },
+  });
   if (devices.length === 0) return;
   const { state, final, jobName } = await currentShift();
   const timestamp = Math.floor(Date.now() / 1000);
@@ -341,6 +354,11 @@ export interface DashboardPush {
   subject: string;
   /** `dashboard://…`: the screen a tap opens. */
   url?: string;
+  /**
+   * Detail for Jarvis when he opens on this alert: never shown in the push,
+   * so it may carry what the body must not.
+   */
+  context?: string;
   /** Overrides the kind's own level, e.g. a resolved incident is passive. */
   level?: NotificationLevel;
 }
@@ -370,20 +388,44 @@ export async function notifyDashboard(push: DashboardPush): Promise<number> {
   if (!sender) return 0;
   await connectDB();
   const devices = await MobileDevice.find({
-    app: "dashboard",
+    app: { $in: ["dashboard", "jarvis"] },
     pushToken: { $exists: true, $ne: null },
   });
   const spec = DASHBOARD_NOTIFICATIONS[push.kind];
   const level = push.level ?? spec.level;
   let sent = 0;
+  let alertUrl: string | undefined;
+  const wantsAlert =
+    JARVIS_ALERT_KINDS.has(push.kind) &&
+    devices.some(
+      (device) =>
+        device.app === "jarvis" &&
+        device.pushToken &&
+        notificationEnabled(device.notifications, push.kind),
+    );
+  if (wantsAlert) {
+    try {
+      alertUrl = jarvisAlertUrl(
+        await createJarvisAlert({
+          kind: push.kind,
+          title: push.title,
+          ...(push.body ? { body: push.body } : {}),
+          ...(push.context ? { context: push.context } : {}),
+        }),
+      );
+    } catch (error) {
+      console.error("[mobile-push] creating the Jarvis alert failed", error);
+    }
+  }
   for (const device of devices) {
     if (!device.pushToken) continue;
     if (!notificationEnabled(device.notifications, push.kind)) continue;
+    const url = device.app === "jarvis" && alertUrl ? alertUrl : push.url;
     try {
       const result = await sender.send({
         environment: device.environment,
         token: device.pushToken,
-        topic: DASHBOARD_BUNDLE_ID,
+        topic: device.app === "jarvis" ? JARVIS_BUNDLE_ID : DASHBOARD_BUNDLE_ID,
         pushType: "alert",
         priority: level === "passive" ? 5 : 10,
         collapseId: dashboardCollapseId(push.kind, push.subject),
@@ -398,7 +440,7 @@ export async function notifyDashboard(push: DashboardPush): Promise<number> {
             "thread-id": spec.group,
           },
           kind: push.kind,
-          ...(push.url ? { url: push.url } : {}),
+          ...(url ? { url } : {}),
         },
       });
       if (result.outcome === "sent") {

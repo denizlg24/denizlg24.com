@@ -12,11 +12,18 @@ import { connectDB } from "./mongodb";
 export const DEFAULT_SEMANTIC_MODEL = "deepseek/deepseek-v3.2";
 export const DEFAULT_UNATTENDED_MODEL = "anthropic/claude-haiku-4.5";
 
-export type ModelSettingKey = "semanticModel" | "unattendedModel";
+/** Composes Jarvis views: needs tool use and structured output, and speed. */
+export const DEFAULT_JARVIS_VIEW_MODEL = "google/gemini-3.8-flash";
+
+export type ModelSettingKey =
+  | "semanticModel"
+  | "unattendedModel"
+  | "jarvisViewModel";
 
 const DEFAULTS: Record<ModelSettingKey, string> = {
   semanticModel: DEFAULT_SEMANTIC_MODEL,
   unattendedModel: DEFAULT_UNATTENDED_MODEL,
+  jarvisViewModel: DEFAULT_JARVIS_VIEW_MODEL,
 };
 
 const CACHE_TTL_MS = 60_000;
@@ -44,6 +51,9 @@ async function loadModelSettings(): Promise<Record<ModelSettingKey, string>> {
         settings?.semanticModel?.trim() || active || DEFAULT_SEMANTIC_MODEL,
       unattendedModel:
         settings?.unattendedModel?.trim() || active || DEFAULT_UNATTENDED_MODEL,
+      // Never follows a subscription: the composer needs the Gateway tool loop.
+      jarvisViewModel:
+        settings?.jarvisViewModel?.trim() || DEFAULT_JARVIS_VIEW_MODEL,
     };
     cached = { values, fetchedAt: Date.now() };
     return values;
@@ -66,11 +76,18 @@ export async function getUnattendedModel(): Promise<string> {
   return (await loadModelSettings()).unattendedModel;
 }
 
+/** Model for composing Jarvis views (tool loop + structured output). */
+export async function getJarvisViewModel(): Promise<string> {
+  return (await loadModelSettings()).jarvisViewModel;
+}
+
 export async function getModelSettings(): Promise<{
   semanticModel: string | null;
   unattendedModel: string | null;
+  jarvisViewModel: string | null;
   effectiveSemanticModel: string;
   effectiveUnattendedModel: string;
+  effectiveJarvisViewModel: string;
 }> {
   await connectDB();
   const settings = await AppSettings.findById("singleton")
@@ -80,8 +97,10 @@ export async function getModelSettings(): Promise<{
   return {
     semanticModel: settings?.semanticModel ?? null,
     unattendedModel: settings?.unattendedModel ?? null,
+    jarvisViewModel: settings?.jarvisViewModel ?? null,
     effectiveSemanticModel: effective.semanticModel,
     effectiveUnattendedModel: effective.unattendedModel,
+    effectiveJarvisViewModel: effective.jarvisViewModel,
   };
 }
 

@@ -1,6 +1,6 @@
 # Markets data relay
 
-The relay serves Yahoo Finance data through yfinance and economic observations through FRED. Web and desktop Markets screens use it through their existing admin API. Other apps can use the HTTP API from a trusted backend or open a WebSocket with a short-lived token minted by their backend.
+The relay serves Yahoo Finance data through yfinance and economic observations through FRED, and it is the central fetcher and historical archive for all market data (see Market data layer). Web and desktop Markets screens use it through their existing admin API. Other apps can use the HTTP API from a trusted backend or open a WebSocket with a short-lived token minted by their backend.
 
 ## Run locally
 
@@ -38,6 +38,102 @@ Send `Authorization: Bearer <token>` with each request. Set `MARKETS_DATA_TOKEN`
 History resolutions are `1min`, `5min`, `15min`, `30min`, `1hour`, `1day`, `1week`, and `1month`. Yahoo limits intraday history by resolution. Daily and longer bars use the exchange calendar date at midnight UTC. Intraday bars use the actual UTC timestamp. With `adjusted=false`, history uses Yahoo's Close and OHLC fields, which can still reflect stock splits. Financial statement values retain Yahoo's original reporting units and field names. The paper-trading ledger reads the same data through web's Mongo cache, storing raw and adjusted daily bars side by side.
 
 The HTTP service marks expired results served during an upstream failure as stale. The health endpoint `/healthz` reports worker readiness and the current streaming connection state. Yahoo market-data timing depends on the exchange and instrument. FRED observations follow the publisher's release schedule and can be revised.
+
+## Personal data archive
+
+The relay can also collect datasets whose free sources are non-commercial or forbid redistribution into its own Postgres database, so history accrues for the owner's personal use. Stockwatcher reads the wsb, play and flights endpoints (`apps/stockwatcher/lib/alt/archive`); the endpoints sit behind the same data token. With `MARKETS_ARCHIVE_DATABASE_URL` unset the archive is off and the relay behaves as before. `/healthz` reports `archive: { enabled, ready }`.
+
+Collectors, each on its own jittered interval with failure backoff (capped at six hours) and one run in flight at a time:
+
+| Collector | Source | Interval | Tables |
+| --- | --- | --- | --- |
+| `wsb` | ApeWisdom `wallstreetbets` and `all-stocks`, page 1 | 15 min | `archive_wsb` |
+| `play` | Google Play store pages for about 55 ticker to package ids | checked every 3 h, one row per package per UTC day | `archive_play` |
+| `flights` | FAA registry owners matched to listed companies (daily at most), then adsb.lol positions, OpenSky anonymous as fallback | registry 6 h check, positions 3 min | `archive_faa_registry`, `archive_flight_positions`, `archive_flights` |
+| `feargreed` | CNN Fear & Greed graphdata | 15 min during the US session, hourly otherwise | `archive_fear_greed`, `archive_fear_greed_daily` |
+| `data` | The market data layer's warmers (`data:<name>`: IBKR borrow, FINRA short interest, CFTC, Treasury auctions, …) | per warmer | `data_documents`, `data_versions` |
+
+Tables are created on startup and are append-only with natural keys. `archive_collector_state` holds each collector's last run, success and error, and a restart waits out the remaining interval instead of refetching. `feargreed` stores a snapshot only when CNN's score or source timestamp changes, and upserts the daily history it returns on every run.
+
+Flights are derived, not copied: an aircraft reported on the ground and then airborne opens a flight, and a ground fix closes it. A flight whose aircraft goes quiet for 30 minutes closes at the last position heard with `arrival_observed = false`, and one first seen airborne has `departure_observed = false`. Positions are stored on state changes and every five minutes while airborne. Aircraft that only appear as Mode S without a position are not stored. The FAA zip is read over HTTP range requests by `python/zip_member.py` (standard library only), so nothing large touches the read-only filesystem or tmpfs. Owner patterns are in `src/archive/flight-companies.ts`; Amazon is limited to fixed-wing aircraft because most of its registrations are drones, and NetJets is left out on purpose.
+
+Read endpoints, all `GET`, bounded by `limit` (default 500, at most 5000) and newest first:
+
+| Path | Parameters |
+| --- | --- |
+| `/v1/archive/status` | Per collector: last run, last success, last error, failure streak, row counts |
+| `/v1/archive/wsb` | `ticker`, `from`, `filter=wallstreetbets\|all-stocks`, `limit` |
+| `/v1/archive/play` | `ticker`, `from`, `limit` |
+| `/v1/archive/flights` | `ticker`, `from`, `icao24`, `view=flights\|positions\|registry`, `limit` |
+| `/v1/archive/fear-greed` | `from`, `view=snapshots\|daily`, `limit` |
+
+Setup on the Pi:
+
+```sh
+docker exec -i deniz-cloud-postgres-1 psql -U admin -d denizcloud -c 'CREATE DATABASE markets_archive'
+```
+
+Then add to `/opt/markets-relay/.env.markets` and redeploy the relay:
+
+```sh
+MARKETS_ARCHIVE_DATABASE_URL=postgres://user:pass@host.docker.internal:5433/markets_archive
+# optional: comma-separated subset of wsb,play,flights,feargreed,data (default all)
+MARKETS_ARCHIVE_COLLECTORS=
+# optional: replace the Play app list; inline JSON or a path readable in the container
+# [{"ticker":"META","package":"com.facebook.katana"}]
+MARKETS_ARCHIVE_PLAY_APPS=
+```
+
+The compose service maps `host.docker.internal` to the host gateway, which is how the container reaches Postgres published on host port 5433. If the database is down at boot the relay retries every 30 seconds in the background. The Play and CNN sources are scraped and can change without notice; a page that no longer parses is recorded as a failure rather than as nulls. adsb.lol allows about one request per ten seconds, so the flight poll sends one request for up to 300 aircraft.
+
+## Market data layer
+
+The relay is the one place market data is fetched and archived. Stockwatcher calls no publisher itself; it reads these datasets.
+
+`GET /v1/data` lists the datasets. `GET /v1/data/<dataset>?…` returns one as `{ data, source, asOf, fetchedAt, stale }`. Errors answer `{ detail, transient }` with the publisher's meaning kept: 400 for bad input, 404 for nothing to show, 503 for a source that is off, 502 for an upstream failure. The datasets cover:
+
+- Short data (`shorts.*`: FINRA, IBKR stock loan, SEC fails-to-deliver, the Nasdaq threshold list).
+- CFTC positioning (`cot.*`), Treasury (`treasury.*`) and FRED (`fred.*`).
+- SEC 13F, N-PORT, DEF 14A and raw EDGAR (`13f.*`, `etf.holdings`, `comp.exec`, `sec.*`).
+- Congress, FEC, USAspending, WARN, Wikipedia attention, App Store and Polymarket.
+- Off-exchange volume, raw Yahoo (`yahoo.chart|spark|search|trending|summary|options`), news sources, Fear & Greed, Fama-French factors, MOEX and the Nasdaq earnings calendar.
+
+Two endpoints read the store without fetching. `GET /v1/data/document?source=&key=` returns one stored document. `GET /v1/data/versions?source=&key=&limit=` returns that document's archived payloads, newest first.
+
+Code is in `src/data`:
+
+- **`store.ts`**: `data_documents` holds the current copy of every document. `data_versions` keeps each distinct payload a refreshing document has had, which is the historical archive for sources that publish only a current view.
+- **What gets versioned**: payloads over 1 MB and documents with ttl 0 keep only their current copy, and so does any `cached({ versions: false })` call (raw Yahoo bars, the raw IBKR file). Those keep their history in purpose-built documents instead.
+- **Storage location**: both tables live in the archive database (`MARKETS_ARCHIVE_DATABASE_URL`). Without it, documents live in memory and nothing is archived.
+- **`alt/cache.ts` `cached()`**: a read-through over the store. A failed refresh serves the last good copy marked stale, and a transient failure cools the source for two minutes. `alt/passthrough.ts` `readThrough` does the same for Yahoo and SEC but without the cooldown. Immutable documents (a 13F by accession) are kept forever.
+- **`alt/registry.ts`**: the handlers, plus the warmers that run as `data:<name>` archive collectors. They are in `MARKETS_ARCHIVE_COLLECTORS`'s default set, or you can name `data` explicitly.
+- **`local.ts`**: gives the data code in-process access to the Python worker's routes and to the archive reads.
+
+Domain notes:
+
+- **Names to tickers**: government records name companies, not tickers. `alt/entities.ts` resolves names against SEC's ticker file. It accepts a shortened prefix only when every dropped word is a division word, and has curated overrides for brands and subsidiaries. Fix a wrong match there.
+- **Borrow history**: IBKR publishes only its current stock-loan file, and iBorrowDesk refuses automated clients. So `data:ibkr-borrow` appends every snapshot to first-letter documents (`ibkr-borrow-history`). It keeps every fee change, or 5% move in lendable shares, for two weeks, then one closing point per day, for 120 days.
+- **Licences**: ApeWisdom/Reddit, Google Play and ADS-B are non-commercial sources. They are exposed by the owner's choice and read from the archive tables above.
+- **Blocked sources**: LDA and Senate eFD answered 403 (Akamai) to every client tried on 2026-11-28, and patents need `USPTO_API_KEY`. Stockwatcher keeps those functions unwired.
+- **Growth**: `sec.text` stores filing text up to 15M characters per path, and nothing prunes old documents yet.
+
+Publisher keys and identity are read here, not in Stockwatcher:
+
+| Variable | Use |
+| --- | --- |
+| `SEC_USER_AGENT` | Contact string SEC requires on every request |
+| `FRED_API_KEY` | Optional; without it FRED is read through its CSV endpoint |
+| `FEC_API_KEY` | FEC PAC data; `DEMO_KEY` allows about ten calls an hour |
+| `FINNHUB_API_KEY` | Finnhub company news; without it that source answers a permanent 503 |
+| `OPENFIGI_API_KEY`, `LDA_API_KEY`, `USPTO_API_KEY` | Optional |
+
+To carry over what Stockwatcher's old cache accumulated (borrow history, App Store snapshots, immutable filings), run this once before Stockwatcher switches over:
+
+```sh
+STOCKWATCHER_DATABASE_URL=… MARKETS_ARCHIVE_DATABASE_URL=… bun scripts/import-stockwatcher-cache.ts [--execute]
+```
+
+It is a dry run without `--execute`, and it keeps any document the relay already holds with a newer fetch.
 
 ## WebSocket
 

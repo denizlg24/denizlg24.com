@@ -813,8 +813,9 @@ export const financeEnvelopeSchema = z.object({
   /** Per-period cap for `capped`, total target for `sinking`. */
   limitMinor: z.number().int().nonnegative(),
   period: financeEnvelopePeriodSchema,
-  /** Day the monthly/quarterly/yearly grid starts on, for payday alignment.
-   *  Capped at 28 so every month has one. Ignored for `weekly`. */
+  /** Day the quarterly/yearly grid starts on, capped at 28 so every month has
+   *  one. A monthly envelope follows the pay cycle instead and reads this only
+   *  while no salary is known. Ignored for `weekly`. */
   periodStartDay: z.number().int().min(1).max(28),
   rollover: financeEnvelopeRolloverSchema,
   /** No period before this counts, and it floors the rollover walk-back. */
@@ -830,23 +831,35 @@ export const financeEnvelopeSchema = z.object({
 });
 export type FinanceEnvelope = z.infer<typeof financeEnvelopeSchema>;
 
-export const financeEnvelopeInputSchema = z.object({
+const financeEnvelopeFields = {
   name: z.string().trim().min(1).max(80),
-  kind: financeEnvelopeKindSchema.default("capped"),
-  categories: z.array(z.string().trim().min(1).max(60)).max(40).default([]),
-  includeUncategorized: z.boolean().default(false),
+  kind: financeEnvelopeKindSchema,
+  categories: z.array(z.string().trim().min(1).max(60)).max(40),
+  includeUncategorized: z.boolean(),
   accountId: z.string().min(1).optional(),
   // No currency: an envelope is always in the base currency, because its spend
   // is measured from base-converted ledger rows.
   limitMinor: z.number().int().nonnegative(),
-  period: financeEnvelopePeriodSchema.default("monthly"),
-  periodStartDay: z.number().int().min(1).max(28).default(1),
-  rollover: financeEnvelopeRolloverSchema.default("none"),
+  period: financeEnvelopePeriodSchema,
+  periodStartDay: z.number().int().min(1).max(28),
+  rollover: financeEnvelopeRolloverSchema,
   startDate: isoDateSchema.optional(),
   targetDate: isoDateSchema.optional(),
-  status: z.enum(["active", "archived"]).default("active"),
+  status: z.enum(["active", "archived"]),
   sortOrder: z.number().int().optional(),
   notes: z.string().trim().max(2_000).optional(),
+};
+
+export const financeEnvelopeInputSchema = z.object({
+  ...financeEnvelopeFields,
+  kind: financeEnvelopeFields.kind.default("capped"),
+  categories: financeEnvelopeFields.categories.default([]),
+  includeUncategorized:
+    financeEnvelopeFields.includeUncategorized.default(false),
+  period: financeEnvelopeFields.period.default("monthly"),
+  periodStartDay: financeEnvelopeFields.periodStartDay.default(1),
+  rollover: financeEnvelopeFields.rollover.default("none"),
+  status: financeEnvelopeFields.status.default("active"),
 });
 export type FinanceEnvelopeInput = z.infer<typeof financeEnvelopeInputSchema>;
 /** What a caller sends: the schema fills in kind, period, rollover and status,
@@ -855,7 +868,11 @@ export type FinanceEnvelopeInputPayload = z.input<
   typeof financeEnvelopeInputSchema
 >;
 
-export const financeEnvelopeUpdateSchema = financeEnvelopeInputSchema
+// Built from the fields without their defaults: zod 4 applies a default even
+// inside `.partial()`, so a PATCH naming only `startDate` used to reset
+// categories to [] and rollover to "none".
+export const financeEnvelopeUpdateSchema = z
+  .object(financeEnvelopeFields)
   .partial()
   .extend({ notes: z.string().trim().max(2_000).nullable().optional() });
 export type FinanceEnvelopeUpdate = z.infer<typeof financeEnvelopeUpdateSchema>;
@@ -1091,6 +1108,10 @@ export type FinanceBudgetSuggestionDecision = z.infer<
 
 export const financeBudgetTotalsSchema = z.object({
   currency: financeCurrencySchema,
+  /** The budget month: the pay cycle, from payday to the day before the next,
+   *  or the calendar month while no salary is known. Inclusive. */
+  periodStart: isoDateSchema,
+  periodEnd: isoDateSchema,
   /** Sum of capped limits plus this period's required sinking contributions. */
   plannedMinor: z.number().int().nonnegative(),
   spentMinor: z.number().int(),

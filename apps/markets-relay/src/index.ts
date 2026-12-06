@@ -7,6 +7,9 @@ import {
   relayClientMessageSchema,
 } from "@repo/markets/schemas";
 import type { Server, ServerWebSocket } from "bun";
+import { startArchive } from "./archive";
+import { handleDataRequest } from "./data/api";
+import { configureLocal } from "./data/local";
 import { type UpstreamStatus, YahooStream } from "./yahoo-stream";
 
 function log(message: string): void {
@@ -49,9 +52,13 @@ const worker = Bun.spawn({
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stopping = true;
+    archive.stop();
     worker.kill(signal);
   });
 }
+
+const archive = startArchive({ python, workerDir });
+configureLocal({ workerUrl, archive: (url) => archive.handle(url) });
 
 const port = Number(process.env.PORT ?? 3004);
 const allowedOrigins = (process.env.MARKETS_RELAY_ALLOWED_ORIGINS ?? "")
@@ -212,7 +219,8 @@ const server = Bun.serve({
         {
           status: healthy ? "ok" : "unavailable",
           upstream: upstream.getStatus(),
-          providers: ["yahoo", "fred"],
+          providers: ["yahoo", "fred", "data"],
+          archive: { enabled: archive.enabled, ready: archive.ready() },
           clients: clients.size,
           subscriptions: subscriptionUnion().size,
           version: process.env.APP_VERSION ?? "dev",
@@ -233,6 +241,12 @@ const server = Bun.serve({
             headers: { Allow: "GET" },
           },
         );
+      }
+      if (url.pathname.startsWith("/v1/archive/")) {
+        return archive.handle(url);
+      }
+      if (url.pathname === "/v1/data" || url.pathname.startsWith("/v1/data/")) {
+        return handleDataRequest(url);
       }
       return dataResponse(url, request.signal);
     }

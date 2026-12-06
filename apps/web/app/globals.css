@@ -6,13 +6,45 @@
 @source "../../../packages/latex-editor/src/**/*.{ts,tsx}";
 @plugin "@tailwindcss/typography";
 
+@custom-variant look-pixel (&:where([data-look="pixel"] *));
+@custom-variant look-simple (&:where([data-look="simple"] *));
+
 @theme inline {
   --font-inter: var(--font-inter);
   --font-calistoga: var(--font-calistoga);
+  --font-pixel: var(--font-pixel);
+}
+
+html[data-look="pixel"] {
+  color-scheme: dark;
+  --background: #131c16;
+  --surface: #1c271e;
+  --muted: #2a3a2c;
+  --accent: #f0b860;
+  --accent-strong: #f1e6c2;
+  --foreground: #ddd5b8;
+  --muted-foreground: #b0b896;
+  --border: #34473a;
+  --primary: #f0b860;
+  --primary-foreground: #131c16;
+  --secondary: #1c271e;
+  --secondary-foreground: #ddd5b8;
+  --ring: #f0b860;
+}
+
+/* next/font declares --font-calistoga on <body>, so the override has to land there too. */
+html[data-look="pixel"] body {
+  --font-calistoga: var(--font-pixel);
+}
+
+html[data-look="pixel"] ::selection {
+  background: #f0b860;
+  color: #131c16;
 }
 
 @theme {
   --animate-status-glow: status-glow 4s ease-in-out infinite;
+  --animate-twinkle: twinkle 2.4s ease-in-out infinite;
   --animate-status-sheen: status-sheen 4s ease-in-out infinite;
 
   @keyframes status-glow {
@@ -24,6 +56,16 @@
     50% {
       opacity: 0.65;
       transform: scale(1.08);
+    }
+  }
+
+  @keyframes twinkle {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
     }
   }
 

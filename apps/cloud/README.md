@@ -18,7 +18,7 @@ quietly pointing this app at production.
 ## Local development
 
 ```sh
-bun run cloud:dev:infra                       # from repo root: postgres/mongo/redis/meili/docker-proxy
+just infra up                                # from repo root: postgres/mongo/redis/meili/docker-proxy
 PORT=3001 bun --env-file=.env run --cwd apps/api dev
 NEXT_PUBLIC_CLOUD_API_URL=http://localhost:3001 bun run --cwd apps/cloud dev   # serves on :3002
 ```

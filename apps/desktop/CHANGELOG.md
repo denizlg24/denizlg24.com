@@ -7,6 +7,56 @@ under `### Added`, `### Changed`, `### Fixed`; inside a release only bullets,
 paragraphs, **bold**, `code` and links are understood. `bun run bump:desktop
 <patch|minor|major>` opens the entry for the next version.
 
+## 3.8.3 — 2026-11-30
+
+### Changed
+- Monthly budgets reset the day the salary lands instead of on the 1st. The budget totals, unbudgeted spend and their alerts follow the same pay cycle, and the budget header shows its dates.
+- A monthly envelope no longer asks for a start day; quarterly and yearly ones still do.
+
+### Fixed
+- A salary that lands early or further off the estimate still starts a new budget cycle.
+
+## 3.8.2 — 2026-11-26
+
+### Added
+- Holdings are priced live from market quotes and refresh every minute while open; the header says whether prices are live or from the last IBKR statement.
+- Task and mail views filtered to open cards or pending mail get a one-click complete or mark-reviewed button. The row disappears at once and comes back if the change fails.
+
+### Changed
+- Views on Home and other pages show their last rows instantly when you come back and refresh in the background, instead of loading from scratch each time.
+
+### Fixed
+- Holdings listed on Euronext in a second currency (Amundi Physical Gold as GOLD in EUR) are quoted on the right line instead of a dead USD one.
+
+## 3.8.1 — 2026-11-24
+
+### Fixed
+- A surface mounted on Home or a module filled only the top 150 px of the page area instead of the whole window.
+
+## 3.8.0 — 2026-11-24
+
+### Added
+- Surfaces: whole-window apps written by you or an agent (any look, any library), mounted in place of Home or a module, or opened from ⌘P. Data and actions come from the `window.deniz` bridge to every MCP tool. Settings → Surfaces edits code and assets, shows runtime errors and reverts revisions. ⌘⇧E switches back to the default UI.
+
+### Fixed
+- The connector menu counted every tool in the MCP catalog (270) where the agent is handed about 19; Settings shows the catalog count separately.
+
+## 3.7.0 — 2026-11-24
+
+### Added
+- The agent keeps working when you close or reload the window. Reopening
+  the thread picks the reply up where it is, live, and the last thread
+  reopens for 12 hours after a restart.
+- Messages sent while the agent is replying are queued, shown above the
+  composer, and sent in order; each can be removed before it goes.
+- The agent can ask questions with options. Answering continues the same
+  reply.
+
+### Changed
+- Stop ends the reply on the server too, so a stopped turn no longer keeps
+  running behind the window. Whatever it had written stays, marked as
+  interrupted.
+
 ## 3.6.2 — 2026-11-19
 
 ### Fixed
