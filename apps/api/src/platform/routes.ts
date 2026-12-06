@@ -27,7 +27,8 @@ import {
   resourceParamsSchema,
 } from "@repo/schemas/platform";
 import { Hono } from "hono";
-
+import type { ConsoleService } from "./console";
+import { consoleRoutes } from "./console-routes";
 import { parsedIdOrThrow, resourcePathParams } from "./http";
 import { tfStateRoutes } from "./tfstate-routes";
 import { vaultRoutes } from "./vault-routes";
@@ -41,6 +42,8 @@ export interface ResourceManagerRouteOptions {
   providers?: ProviderRegistry;
   /** Runs accepted asynchronous operations; defaults to the API process. */
   schedule?: Scheduler;
+  /** Null or absent on a host with no deploy agent; runtime routes then answer 503. */
+  console?: ConsoleService | null;
 }
 
 /**
@@ -52,6 +55,7 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
 
   // Before the generic resource routes so vault verbs never fall through to them.
+  app.route("/", consoleRoutes({ db, console: options.console ?? null }));
   app.route("/", vaultRoutes({ db, kms: options.kms }));
   app.route("/", tfStateRoutes({ db, kms: options.kms }));
   app.route(

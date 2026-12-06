@@ -1,5 +1,6 @@
 export * from "./classification";
 export * from "./common";
+export * from "./console";
 export * from "./deployments";
 export * from "./groups";
 export * from "./manifest";

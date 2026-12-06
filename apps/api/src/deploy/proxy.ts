@@ -68,7 +68,7 @@ export class DeployAgentProxy {
         // request timeout would cut the stream off mid-build, which is
         // precisely when someone is watching it.
         signal: stream
-          ? undefined
+          ? rest.signal
           : AbortSignal.timeout(timeoutMs ?? this.#timeoutMs),
       });
     } catch (error) {
@@ -103,13 +103,34 @@ export class DeployAgentProxy {
     return this.#call(path, { method: "DELETE" });
   }
 
+  /** Where and how to open a WebSocket to the agent; the token never leaves the headers. */
+  websocketTarget(path: string): {
+    url: string;
+    headers: Record<string, string>;
+  } {
+    const url = new URL(`${this.#baseUrl}${path}`);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return {
+      url: url.toString(),
+      headers: { authorization: `Bearer ${this.#token}` },
+    };
+  }
+
   /**
    * Returns the upstream response with its body untouched. The caller returns
    * this object straight out of the handler — copying the body through a
    * `ReadableStream` of its own is what turns a tail into a buffer.
    */
   async stream(path: string, signal?: AbortSignal): Promise<Response> {
-    const upstream = await this.#call(path, { method: "GET", stream: true });
+    // The caller's signal aborts the fetch itself. Cancelling `upstream.body`
+    // from a listener instead throws once the body belongs to the Response
+    // below (a stream being read is locked), and that throw escaped the
+    // listener and killed the process on every client disconnect.
+    const upstream = await this.#call(path, {
+      method: "GET",
+      stream: true,
+      signal,
+    });
     const headers = new Headers();
     for (const [name, value] of upstream.headers) {
       if (!HOP_BY_HOP.has(name.toLowerCase())) headers.set(name, value);
@@ -118,11 +139,6 @@ export class DeployAgentProxy {
     // whole stream and delivers it when the build ends.
     headers.set("cache-control", "no-cache, no-transform");
     headers.set("x-accel-buffering", "no");
-    if (signal) {
-      signal.addEventListener("abort", () => void upstream.body?.cancel(), {
-        once: true,
-      });
-    }
     return new Response(upstream.body, {
       status: upstream.status,
       headers,
