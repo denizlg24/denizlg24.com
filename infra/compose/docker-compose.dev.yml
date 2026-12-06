@@ -1,7 +1,7 @@
 # Dev dependencies for the cloud rewrite (plans 002+). Apps run on the host via
 # `bun --watch` against these services; no app containers here.
 #
-# Usage: `bun run cloud:dev:infra` (loads infra/compose/.env.dev).
+# Usage: `just infra up` (loads infra/compose/.env.dev).
 # Copy infra/compose/.env.dev.example -> infra/compose/.env.dev first.
 
 name: deniz-cloud-dev
