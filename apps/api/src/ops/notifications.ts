@@ -259,7 +259,12 @@ export class NotificationDispatcher {
 
   async dispatch(
     payload: NotificationPayload,
-    options: { cooldownMinutes?: number; force?: boolean } = {},
+    options: {
+      cooldownMinutes?: number;
+      force?: boolean;
+      /** Restricts delivery; the event is still recorded. Omitted: all channels. */
+      channels?: readonly NotificationChannel[];
+    } = {},
   ): Promise<DispatchResult> {
     const eventKey = `${payload.type}:${payload.subjectKey}`;
     const now = this.now();
@@ -279,10 +284,12 @@ export class NotificationDispatcher {
 
     const deliveries = await Promise.all(
       this.notifiers.map(async (notifier): Promise<NotificationDelivery> => {
-        if (!notifier.enabled) {
+        const selected =
+          !options.channels || options.channels.includes(notifier.channel);
+        if (!notifier.enabled || !selected) {
           return {
             channel: notifier.channel,
-            enabled: false,
+            enabled: notifier.enabled && selected,
             sent: false,
             error: null,
           };
