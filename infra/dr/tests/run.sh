@@ -18,6 +18,12 @@ for script in \
   "$dr_root"/install-host \
   "$dr_root"/r2-sync \
   "$dr_root"/r2-retention \
+  "$dr_root"/offsite-sync \
+  "$dr_root"/drive-enrol \
+  "$dr_root"/drive-maintenance \
+  "$dr_root"/rescue/build-kit \
+  "$dr_root"/rescue/install-tools \
+  "$dr_root"/rescue/prepare-stick \
   "$dr_root"/recover \
   "$dr_root"/rehearse \
   "$dr_root"/report \
@@ -45,6 +51,10 @@ for script in \
 done
 
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_r2.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_sync.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_dr_textfile.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_phases.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_drive_scripts.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_remote_r2.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_physical_fence.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_pg_globals.py'

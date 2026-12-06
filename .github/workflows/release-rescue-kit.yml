@@ -1,0 +1,77 @@
+name: Rescue kit
+
+# The rescue stick's kit (plan 040 §5.6): bench tools as an offline apt
+# repository for Ubuntu 24.04, plus infra/dr. Rebuilt whenever infra/dr
+# changes on main and published on one rolling `rescue-kit` release, never
+# latest. infra/dr/rescue/prepare-stick writes it onto the stick.
+
+on:
+  pull_request:
+    paths:
+      - "infra/dr/rescue/**"
+      - ".github/workflows/release-rescue-kit.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "infra/dr/**"
+      - "!infra/dr/**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rescue-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: sudo infra/dr/rescue/build-kit "$RUNNER_TEMP/kit"
+
+      # The proof that matters: a system with no package sources installs
+      # every tool from the kit alone.
+      - name: Install offline in a clean container
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/kit/deniz-dr:/kit:ro" ubuntu:24.04 bash -euc '
+            rm -f /etc/apt/sources.list.d/ubuntu.sources; rm -rf /var/lib/apt/lists/*
+            cp -a /kit /tmp/kit && /tmp/kit/install-tools
+            for c in ddrescue cryptsetup smartctl nvme restic age jq mergerfs; do command -v "$c"; done'
+
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          asset="$RUNNER_TEMP/deniz-dr-rescue-kit.tar.zst"
+          sudo tar -C "$RUNNER_TEMP/kit" --zstd -cf "$asset" deniz-dr
+          (cd "$RUNNER_TEMP" && sha256sum "${asset##*/}") | tee "$asset.sha256"
+          title="Rescue kit (${GITHUB_SHA::12})"
+          notes="Bench tools and infra/dr at ${GITHUB_SHA::12}. Write it to the stick with infra/dr/rescue/prepare-stick."
+          # The previous kit stays downloadable until the new assets are in:
+          # upload over the existing release, then move its tag.
+          if gh release view rescue-kit >/dev/null 2>&1; then
+            gh release upload rescue-kit "$asset" "$asset.sha256" --clobber
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/rescue-kit" \
+              -f sha="${{ github.sha }}" -F force=true >/dev/null
+            gh release edit rescue-kit --latest=false --title "$title" --notes "$notes"
+          else
+            gh release create rescue-kit "$asset" "$asset.sha256" \
+              --latest=false \
+              --target "${{ github.sha }}" \
+              --title "$title" \
+              --notes "$notes"
+          fi

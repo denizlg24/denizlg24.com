@@ -133,6 +133,18 @@ export const drJobs = [
     job: "r2-sync",
   },
   {
+    id: "dr:pi:offsite",
+    name: "Pi · recovery drive copy",
+    profile: "pi",
+    job: "offsite",
+  },
+  {
+    id: "dr:forge:offsite",
+    name: "Forge · recovery drive copy",
+    profile: "forge",
+    job: "offsite",
+  },
+  {
     id: "dr:pi:r2-retention",
     name: "Pi · R2 retention",
     profile: "pi",

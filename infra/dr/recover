@@ -13,6 +13,7 @@ profile=""
 snapshot="latest"
 source_kind=icloud
 source_explicit=false
+drive_url=""
 preview_mode=""
 check_only=false
 no_cutover=false
@@ -31,7 +32,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: recover [--config FILE] --profile pi|forge|all --snapshot latest|ID|PI_ID,FORGE_ID [target]
   --host root@IP
-  --source icloud|r2
+  --source icloud|r2|drive
   --check-only
   --plan | --simulate | --rehearsal (R2 metadata only; no target or bulk storage)
   --no-cutover
@@ -49,7 +50,12 @@ the mirrored repository out of iCloud Drive through the Mac bridge. "r2" reads
 the repository directly from object storage, which needs no hydration, no
 locally staged copy of the repository, and no working iCloud - only the restic
 password and the R2 credentials. Prefer it unless iCloud holds the only copy of
-the snapshot you need.
+the snapshot you need. "drive" reads the offsite recovery drive through the
+Recovery Drive app over the tailnet (DR_OFFSITE_URL, or --drive-url), with the
+drive's own restic passwords (DR_OFFSITE_RESTIC_PASSWORD_FILE_PI/_FORGE). At
+the bench, run the app on the machine the drive is plugged into. The target
+must be able to reach the app: the tag:recovery-drive ACL admits Forge and the
+owner's devices only.
 USAGE
 }
 
@@ -60,6 +66,7 @@ while (($#)); do
     --profile) profile="${2:-}"; shift 2 ;;
     --snapshot) snapshot="${2:-}"; shift 2 ;;
     --source) source_kind="${2:-}"; source_explicit=true; shift 2 ;;
+    --drive-url) drive_url="${2:-}"; shift 2 ;;
     --plan) preview_mode=plan; shift ;;
     --simulate | --rehearsal) preview_mode=simulate; shift ;;
     --check-only) check_only=true; shift ;;
@@ -78,17 +85,37 @@ done
 [[ "$profile" == pi || "$profile" == forge || "$profile" == all ]] || { usage; exit 2; }
 [[ "$reuse_databases" == false || "$profile" == pi || "$profile" == all ]] || dr_die "database reuse requires a Pi profile"
 [[ "$pi_physically_isolated" == false || "$profile" == pi || "$profile" == all ]] || dr_die "physical Pi isolation requires a Pi profile"
-[[ "$source_kind" == icloud || "$source_kind" == r2 ]] || { usage; exit 2; }
+[[ "$source_kind" == icloud || "$source_kind" == r2 || "$source_kind" == drive ]] || { usage; exit 2; }
+[[ -z "$drive_url" || "$source_kind" == drive ]] || dr_die "--drive-url needs --source drive"
 dr_require_private_file "$config"
 # shellcheck disable=SC1090
+# The drive's repositories have their own passwords (040 §5.3). Swapping them
+# in here means every later restic call reads the drive with the right one.
+use_drive_source() {
+  [[ -n "$drive_url" ]] && DR_OFFSITE_URL="$drive_url"
+  [[ "${DR_OFFSITE_URL:-}" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || dr_die "DR_OFFSITE_URL must be a bare http(s) origin for --source drive"
+  if [[ "$profile" == pi || "$profile" == all ]]; then
+    : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_PI:?DR_OFFSITE_RESTIC_PASSWORD_FILE_PI is required for --source drive}"
+    DR_RESTIC_PASSWORD_FILE_PI="$DR_OFFSITE_RESTIC_PASSWORD_FILE_PI"
+    export DR_RESTIC_PASSWORD_FILE_PI
+  fi
+  if [[ "$profile" == forge || "$profile" == all ]]; then
+    : "${DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE:?DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE is required for --source drive}"
+    DR_RESTIC_PASSWORD_FILE_FORGE="$DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE"
+    export DR_RESTIC_PASSWORD_FILE_FORGE
+  fi
+  export DR_OFFSITE_URL DR_RECOVERY_SOURCE=drive
+}
 if [[ -n "$preview_mode" ]]; then
-  [[ "$source_explicit" == false || "$source_kind" == r2 ]] || dr_die "metadata rehearsal requires --source r2"
+  [[ "$source_explicit" == false || "$source_kind" == r2 || "$source_kind" == drive ]] || dr_die "metadata rehearsal requires --source r2 or drive"
   [[ -z "$target_host" && -z "$provider" && "$check_only" == false && "$no_cutover" == false && "$accept_stale_snapshot" == false && "$pi_physically_isolated" == false && "$accept_tooling_update" == false && "$reuse_databases" == false ]] \
     || dr_die "--plan/--simulate cannot be combined with execution, stale override or target options"
   set -a
+  # shellcheck disable=SC1090
   source "$config"
   set +a
   dr_require_commands python3 restic ssh-keygen
+  if [[ "$source_kind" == drive ]]; then use_drive_source; fi
   exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode"
 fi
 set -a
@@ -111,6 +138,8 @@ if [[ "$source_kind" == icloud ]]; then
   [[ -x "$DR_ICLOUD_HELPER" && ! -L "$DR_ICLOUD_HELPER" ]] \
     || dr_die "native iCloud helper is not installed: ${DR_ICLOUD_HELPER}; run infra/dr/macos/install"
   export DR_ICLOUD_HELPER
+elif [[ "$source_kind" == drive ]]; then
+  use_drive_source
 else
   dr_require_commands r2-object
   : "${R2_ENDPOINT:?R2_ENDPOINT is required for --source r2}"
@@ -226,7 +255,7 @@ hydrate_one() {
 # Forge-only uses the surviving Pi control plane. Combined and Pi recovery need
 # the Pi snapshot; combined additionally needs Forge host config and images.
 pi_snapshot="$snapshot"; forge_snapshot="$snapshot"
-if [[ "$source_kind" == r2 ]]; then
+if [[ "$source_kind" == r2 || "$source_kind" == drive ]]; then
   selected="$(python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --stage "$work")"
 else
 if [[ "$profile" == all ]]; then
@@ -266,7 +295,7 @@ while IFS= read -r item; do
   restore_bytes="$(RESTIC_REPOSITORY="$item_repository" RESTIC_PASSWORD_FILE="$hydrated_password_file" \
     restic stats --mode restore-size --json "$restic_id" | jq -er '.total_size | select(type=="number" and .>=0)')" \
     || dr_die "restic could not calculate local restore size"
-  if [[ "$source_kind" == r2 && "$check_only" == false ]]; then
+  if [[ "$source_kind" != icloud && "$check_only" == false ]]; then
     # Authenticate the small metadata locally; restore the payload on the
     # capacity-checked target instead of requiring a second full disk on Mac.
     install -d -m 0700 "$path/restored/meta"
@@ -644,7 +673,7 @@ copy_snapshot() {
   local host="$1" item local_root manifest_root
   item="$(jq -c --arg host "$host" '.[] | select(.host==$host)' <<< "$selected")"
   [[ -n "$item" ]] || dr_die "missing selected snapshot: ${host}"
-  if [[ "$source_kind" == r2 ]]; then
+  if [[ "$source_kind" != icloud ]]; then
     local password_file credentials expected_manifest
     case "$host" in
       pi-cloud) password_file="$DR_RESTIC_PASSWORD_FILE_PI" ;;
@@ -654,8 +683,10 @@ copy_snapshot() {
     credentials="$work/r2-restore-${host}.json"
     python3 - "$password_file" "$credentials" <<'R2_CREDENTIALS'
 import json, os, pathlib, sys
-credentials = {key: os.environ[key] for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")}
-credentials["AWS_DEFAULT_REGION"] = os.environ.get("AWS_DEFAULT_REGION", "auto")
+credentials = {}
+if os.environ.get("DR_RECOVERY_SOURCE") != "drive":
+    credentials = {key: os.environ[key] for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")}
+    credentials["AWS_DEFAULT_REGION"] = os.environ.get("AWS_DEFAULT_REGION", "auto")
 credentials["RESTIC_PASSWORD"] = pathlib.Path(sys.argv[1]).read_text().strip()
 pathlib.Path(sys.argv[2]).write_text(json.dumps(credentials))
 R2_CREDENTIALS
@@ -745,10 +776,10 @@ if ! phase_done install-continuity; then
     | ssh "${ssh_opts[@]}" "$ssh_host" 'install -d -m 0755 /opt/deniz-cloud/infra && tar -C /opt/deniz-cloud -xf -'
   continuity_command='set -e; getent group deniz-dr >/dev/null || groupadd --system deniz-dr; install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -d -m 0700 /var/lib/deniz-dr/staging /var/lib/deniz-dr/external-state /etc/deniz-dr; setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -m 0644 /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.timer /etc/systemd/system/; systemctl daemon-reload'
   if [[ "$profile" == pi || "$profile" == all ]]; then
-    continuity_command+='; systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-external-export.timer 2>/dev/null || true'
+    continuity_command+='; systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer 2>/dev/null || true'
   fi
   if [[ "$profile" == forge || "$profile" == all ]]; then
-    continuity_command+='; id forge >/dev/null 2>&1; usermod -a -G deniz-dr forge; systemctl disable --now deniz-dr-backup@forge.timer deniz-dr-heartbeat@forge.timer deniz-dr-r2-sync@forge.timer deniz-dr-r2-retention@forge.timer 2>/dev/null || true'
+    continuity_command+='; id forge >/dev/null 2>&1; usermod -a -G deniz-dr forge; systemctl disable --now deniz-dr-backup@forge.timer deniz-dr-heartbeat@forge.timer deniz-dr-r2-sync@forge.timer deniz-dr-r2-retention@forge.timer deniz-dr-offsite@forge.timer 2>/dev/null || true'
   fi
   ssh "${ssh_opts[@]}" "$ssh_host" "$continuity_command"
   # Future snapshots contain per-profile R2 settings; older snapshots use a
