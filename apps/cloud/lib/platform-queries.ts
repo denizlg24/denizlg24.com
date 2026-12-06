@@ -1,0 +1,97 @@
+import type {
+  ActivityEntry,
+  Lock,
+  Operation,
+  Resource,
+  ResourceGroup,
+  ResourceReference,
+} from "@repo/schemas/platform";
+import { platform, type Tagged } from "./platform";
+import { createQuery } from "./platform-store";
+
+/** Single-key families use this key. */
+export const ALL = "all";
+
+export const groupsQuery = createQuery<ResourceGroup[]>(() =>
+  platform.groups.all(),
+);
+
+/** Every live top-level resource; the estate is small enough to hold whole. */
+export const estateQuery = createQuery<Resource[]>(() =>
+  platform.resources.all(),
+);
+
+export const secretsQuery = createQuery<Resource[]>(() =>
+  platform.resources.all({ type: "Deniz.KeyVault/vaults/secrets" }),
+);
+
+export const groupQuery = createQuery<Tagged<ResourceGroup>>((group) =>
+  platform.groups.get(group),
+);
+
+export interface GroupContents {
+  resources: Resource[];
+  slots: Resource[];
+  secrets: Resource[];
+}
+
+export const groupContentsQuery = createQuery<GroupContents>(async (group) => {
+  const [resources, slots, secrets] = await Promise.all([
+    platform.groups.allResources(group),
+    platform.groups.allResources(group, { type: "Deniz.Web/sites/slots" }),
+    platform.groups.allResources(group, {
+      type: "Deniz.KeyVault/vaults/secrets",
+    }),
+  ]);
+  return { resources, slots, secrets };
+});
+
+export const groupReferencesQuery = createQuery<ResourceReference[]>((group) =>
+  platform.groups.references(group),
+);
+
+export const groupLocksQuery = createQuery<Lock[]>((group) =>
+  platform.groups.locks(group),
+);
+
+const ACTIVITY_LIMIT = 100;
+
+export const groupActivityQuery = createQuery<ActivityEntry[]>(
+  async (group) =>
+    (await platform.groups.activity(group, { limit: ACTIVITY_LIMIT })).value,
+);
+
+export const activityQuery = createQuery<ActivityEntry[]>(
+  async () => (await platform.activity.list({ limit: ACTIVITY_LIMIT })).value,
+);
+
+export const resourceQuery = createQuery<Tagged<Resource>>((id) =>
+  platform.resources.get(id),
+);
+
+/** `GET /resources?q=`: a case-insensitive substring of the name. */
+export const resourceSearchQuery = createQuery<Resource[]>(
+  async (q) => (await platform.resources.list({ q, limit: 20 })).value,
+);
+
+export interface OperationsSnapshot {
+  running: Operation[];
+  recent: Operation[];
+}
+
+export const operationsQuery = createQuery<OperationsSnapshot>(async () => {
+  // Open operations are asked for by status: a long-running one can sit
+  // behind any number of newer finished ones in the plain recent list.
+  const [accepted, running, recent] = await Promise.all([
+    platform.operations.list({ status: "Accepted", limit: 50 }),
+    platform.operations.list({ status: "Running", limit: 50 }),
+    platform.operations.list({ limit: 25 }),
+  ]);
+  return {
+    running: [...running.value, ...accepted.value],
+    recent: recent.value.filter(
+      (operation) =>
+        operation.status !== "Running" && operation.status !== "Accepted",
+    ),
+  };
+});

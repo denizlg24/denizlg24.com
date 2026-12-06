@@ -17,6 +17,7 @@ export interface RequestOptions {
   body?: unknown;
   query?: Query;
   timeoutMs?: number;
+  headers?: Record<string, string>;
 }
 
 // Without a deadline a stalled connection keeps `usePoll` in `loading` forever
@@ -48,10 +49,12 @@ export async function sendRequest(
       method: options.method ?? "GET",
       credentials: "include",
       signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      headers:
-        options.body !== undefined
+      headers: {
+        ...options.headers,
+        ...(options.body !== undefined
           ? { "Content-Type": "application/json" }
-          : undefined,
+          : {}),
+      },
       body:
         options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
