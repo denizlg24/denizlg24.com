@@ -130,8 +130,8 @@ export function checkName(name: string, taken: ReadonlySet<string>): NameCheck {
 }
 
 /**
- * The value that occurs most often; ties go to the one seen first. Null for
- * an empty list.
+ * The value that occurs most often; on a tie, the one that reached the top
+ * count first. Null for an empty list.
  */
 export function mostCommon<T>(values: readonly T[]): T | null {
   const counts = new Map<T, number>();
