@@ -7,7 +7,9 @@ import {
 } from "@repo/schemas/platform";
 
 import {
+  deploymentHref,
   isTabActive,
+  parseDeploymentPath,
   parseResourcePath,
   RESOURCE_TAB_LABEL,
   RESOURCE_TABS,
@@ -246,7 +248,7 @@ const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
 function ownTabsOf(type: ResourceType): ResourceTab[] {
   switch (type) {
     case "Deniz.Web/sites":
-      return ["deployments", "settings", "domains", "slots"];
+      return ["deployments", "logs", "console", "settings", "domains", "slots"];
     case "Deniz.Data/postgresDatabases":
     case "Deniz.Data/mongoDatabases":
     case "Deniz.Data/redisCaches":
@@ -272,10 +274,12 @@ describe("tabsForType", () => {
     },
   );
 
-  test("sites get deployments, settings, domains and slots", () => {
+  test("sites get deployments, logs, console, settings, domains and slots", () => {
     expect(tabsForType("Deniz.Web/sites")).toEqual([
       "overview",
       "deployments",
+      "logs",
+      "console",
       "settings",
       "domains",
       "slots",
@@ -570,6 +574,209 @@ describe("scopeOf with resource tabs", () => {
         type: "Deniz.KeyVault/vaults/secrets",
         names: ["shortn-kv", "jwt"],
       },
+    });
+  });
+});
+
+const DEPLOYMENT_UUID = "0f8e2c3a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+const DEPLOYMENT_UUID_UPPER = "0F8E2C3A-1B2C-4D5E-8F90-A1B2C3D4E5F6";
+const SITE_PARSED: ParsedResourceId = {
+  group: "shortn-prod",
+  type: "Deniz.Web/sites",
+  names: ["shortn-api"],
+};
+
+describe("site deployment pages", () => {
+  const path = `/g/shortn-prod/Deniz.Web/sites/shortn-api/deployments/${DEPLOYMENT_UUID}`;
+
+  test("a site's deployment page is the site's resource scope carrying the deployment id", () => {
+    expect(scopeOf(path)).toEqual({
+      kind: "resource",
+      group: "shortn-prod",
+      id: SITE_PARSED,
+      deploymentId: DEPLOYMENT_UUID,
+    });
+  });
+
+  test("an upper-case deployment id in the path is carried lower-case in the scope", () => {
+    expect(
+      scopeOf(
+        `/g/shortn-prod/Deniz.Web/sites/shortn-api/deployments/${DEPLOYMENT_UUID_UPPER}`,
+      ),
+    ).toEqual({
+      kind: "resource",
+      group: "shortn-prod",
+      id: SITE_PARSED,
+      deploymentId: DEPLOYMENT_UUID,
+    });
+  });
+
+  test("a site's deployment page sits on the deployments tab", () => {
+    expect(resourceTabOf(path)).toBe("deployments");
+  });
+});
+
+describe("parseDeploymentPath", () => {
+  test("reads the site id and the deployment id", () => {
+    expect(
+      parseDeploymentPath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        DEPLOYMENT_UUID,
+      ]),
+    ).toEqual({ siteId: SITE_PARSED, deploymentId: DEPLOYMENT_UUID });
+  });
+
+  test("accepts an upper-case uuid and returns it lower-case", () => {
+    expect(
+      parseDeploymentPath("shortn-prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        DEPLOYMENT_UUID_UPPER,
+      ]),
+    ).toEqual({ siteId: SITE_PARSED, deploymentId: DEPLOYMENT_UUID });
+  });
+
+  test.each([
+    [
+      "a non-uuid last segment",
+      ["Deniz.Web", "sites", "shortn-api", "deployments", "latest"],
+    ],
+    [
+      "a uuid without hyphens",
+      [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        "0f8e2c3a1b2c4d5e8f90a1b2c3d4e5f6",
+      ],
+    ],
+    [
+      "a uuid with a character too many",
+      [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        `${DEPLOYMENT_UUID}0`,
+      ],
+    ],
+    [
+      "the deployments tab with no id",
+      ["Deniz.Web", "sites", "shortn-api", "deployments"],
+    ],
+    [
+      "a trailing segment after the id",
+      [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        DEPLOYMENT_UUID,
+        "logs",
+      ],
+    ],
+    [
+      "another child collection of the site",
+      ["Deniz.Web", "sites", "shortn-api", "domains", DEPLOYMENT_UUID],
+    ],
+    [
+      "a type that is not a site",
+      ["Deniz.Storage", "buckets", "files", "deployments", DEPLOYMENT_UUID],
+    ],
+    [
+      "another provider",
+      ["Deniz.Data", "sites", "shortn-api", "deployments", DEPLOYMENT_UUID],
+    ],
+    [
+      "a slot path in front of the deployments segment",
+      [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "slots",
+        "staging",
+        "deployments",
+        DEPLOYMENT_UUID,
+      ],
+    ],
+    ["no segments", []],
+  ])("returns null for %s", (_label, segments) => {
+    expect(parseDeploymentPath("shortn-prod", segments)).toBeNull();
+  });
+
+  test("returns null for an invalid group name", () => {
+    expect(
+      parseDeploymentPath("Shortn_Prod", [
+        "Deniz.Web",
+        "sites",
+        "shortn-api",
+        "deployments",
+        DEPLOYMENT_UUID,
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe("deploymentHref", () => {
+  test("is the site's deployments tab URL plus the deployment id", () => {
+    expect(deploymentHref(SITE_ID, DEPLOYMENT_UUID)).toBe(
+      `/g/shortn-prod/Deniz.Web/sites/shortn-api/deployments/${DEPLOYMENT_UUID}`,
+    );
+  });
+
+  test("extends the deployments tab URL of the same site", () => {
+    expect(deploymentHref(SITE_ID, DEPLOYMENT_UUID)).toBe(
+      `${resourceTabHref(SITE_ID, "deployments")}/${DEPLOYMENT_UUID}`,
+    );
+  });
+
+  test("a parsed site id gives the same URL as its string form", () => {
+    expect(deploymentHref(SITE_PARSED, DEPLOYMENT_UUID)).toBe(
+      deploymentHref(SITE_ID, DEPLOYMENT_UUID),
+    );
+  });
+
+  test.each([
+    ["a site's child (a domain)", DOMAIN_ID],
+    ["a secret", SECRET_ID],
+    [
+      "a bucket",
+      "/resourceGroups/shortn-prod/providers/Deniz.Storage/buckets/files",
+    ],
+    ["an empty string", ""],
+    ["a console path", "/g/shortn-prod/Deniz.Web/sites/shortn-api"],
+  ])("returns null for %s", (_label, id) => {
+    expect(deploymentHref(id, DEPLOYMENT_UUID)).toBeNull();
+  });
+
+  test("returns null for a parsed id that is not a site", () => {
+    expect(
+      deploymentHref(
+        {
+          group: "shortn-prod",
+          type: "Deniz.Web/sites/slots",
+          names: ["shortn-api", "staging"],
+        },
+        DEPLOYMENT_UUID,
+      ),
+    ).toBeNull();
+  });
+
+  test("round-trips through parseDeploymentPath", () => {
+    const href = deploymentHref(SITE_ID, DEPLOYMENT_UUID);
+    expect(href).not.toBeNull();
+    const [empty, g, group, ...segments] = (href ?? "").split("/");
+    expect(empty).toBe("");
+    expect(g).toBe("g");
+    expect(parseDeploymentPath(group ?? "", segments)).toEqual({
+      siteId: SITE_PARSED,
+      deploymentId: DEPLOYMENT_UUID,
     });
   });
 });

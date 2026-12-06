@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import type { DeploymentKind, DeploymentStatus } from "@repo/schemas/cloud";
+import type { DeploymentFeedItem } from "@repo/schemas/platform";
 
 import {
   type AttentionItem,
   type AttentionKind,
   buildAttention,
+  type ConsoleAttentionItem,
+  failedDeployments,
+  withDeploymentAttention,
 } from "./attention";
 import {
   DAY,
@@ -279,5 +284,299 @@ describe("buildAttention order", () => {
       now: NOW,
     });
     expect(reversed).toEqual(build());
+  });
+});
+
+let deploymentCounter = 0;
+
+function deployment(input: {
+  site: string;
+  group?: string;
+  kind?: DeploymentKind;
+  status: DeploymentStatus;
+  createdAt: number;
+  gitSha?: string;
+}): DeploymentFeedItem {
+  deploymentCounter += 1;
+  const suffix = deploymentCounter.toString(16).padStart(12, "0");
+  const group = input.group ?? "shortn-prod";
+  return {
+    id: `00000000-0000-4000-a000-${suffix}`,
+    siteId: `/resourceGroups/${group}/providers/Deniz.Web/sites/${input.site}`,
+    site: input.site,
+    group,
+    kind: input.kind ?? "production",
+    status: input.status,
+    gitRef: "refs/heads/main",
+    gitSha: input.gitSha ?? "abcdef0123456789abcdef0123456789abcdef01",
+    gitMessage: null,
+    hostname: `${input.site}.example.com`,
+    createdAt: iso(input.createdAt),
+    startedAt: iso(input.createdAt + MINUTE),
+    readyAt: null,
+    buildDurationMs: null,
+  };
+}
+
+const webProdFailed = deployment({
+  site: "web",
+  status: "failed",
+  createdAt: NOW - HOUR,
+  gitSha: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+});
+const webProdOlderFailed = deployment({
+  site: "web",
+  status: "failed",
+  createdAt: NOW - 3 * HOUR,
+});
+const webPreviewReady = deployment({
+  site: "web",
+  kind: "preview",
+  status: "ready",
+  createdAt: NOW - 30 * MINUTE,
+});
+const webPreviewFailed = deployment({
+  site: "web",
+  kind: "preview",
+  status: "failed",
+  createdAt: NOW - 2 * HOUR,
+});
+const apiPreviewFailed = deployment({
+  site: "api",
+  kind: "preview",
+  status: "failed",
+  createdAt: NOW - 5 * HOUR,
+  gitSha: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+});
+const apiProdStale = deployment({
+  site: "api",
+  status: "failed",
+  createdAt: NOW - 25 * HOUR,
+});
+const workerFailed = deployment({
+  site: "worker",
+  status: "failed",
+  createdAt: NOW - 2 * HOUR,
+});
+const workerQueuedLater = deployment({
+  site: "worker",
+  status: "queued",
+  createdAt: NOW - HOUR,
+});
+const otherGroupWebFailed = deployment({
+  site: "web",
+  group: "other-prod",
+  status: "failed",
+  createdAt: NOW - 4 * HOUR,
+});
+const otherGroupWebReadyEarlier = deployment({
+  site: "web",
+  group: "other-prod",
+  status: "ready",
+  createdAt: NOW - 6 * HOUR,
+});
+const nearlyADayFailed = deployment({
+  site: "edge",
+  status: "failed",
+  createdAt: NOW - 23 * HOUR,
+});
+
+const FEED: DeploymentFeedItem[] = [
+  webProdOlderFailed,
+  apiProdStale,
+  webPreviewReady,
+  workerQueuedLater,
+  nearlyADayFailed,
+  webProdFailed,
+  otherGroupWebReadyEarlier,
+  apiPreviewFailed,
+  workerFailed,
+  webPreviewFailed,
+  otherGroupWebFailed,
+];
+
+const EXPECTED_FAILED = [
+  webProdFailed,
+  otherGroupWebFailed,
+  apiPreviewFailed,
+  nearlyADayFailed,
+];
+
+describe("failedDeployments", () => {
+  test("lists the newest run of each site and kind when it failed in the last day, newest first", () => {
+    expect(failedDeployments(FEED, NOW)).toEqual(EXPECTED_FAILED);
+  });
+
+  test("a failure replaced by a later failure of the same site and kind is not listed", () => {
+    expect(failedDeployments(FEED, NOW)).not.toContain(webProdOlderFailed);
+  });
+
+  test("a failure replaced by a later run of any status is not listed", () => {
+    const ids = failedDeployments(FEED, NOW).map((item) => item.id);
+    expect(ids).not.toContain(webPreviewFailed.id);
+    expect(ids).not.toContain(workerFailed.id);
+  });
+
+  test("a failure older than a day is not listed", () => {
+    expect(failedDeployments(FEED, NOW).map((item) => item.id)).not.toContain(
+      apiProdStale.id,
+    );
+  });
+
+  test("sites with the same name in different groups are separate", () => {
+    expect(
+      failedDeployments([webProdFailed, otherGroupWebFailed], NOW),
+    ).toEqual([webProdFailed, otherGroupWebFailed]);
+  });
+
+  test("a production and a preview failure of one site are both listed", () => {
+    const prod = deployment({
+      site: "solo",
+      status: "failed",
+      createdAt: NOW - HOUR,
+    });
+    const preview = deployment({
+      site: "solo",
+      kind: "preview",
+      status: "failed",
+      createdAt: NOW - 2 * HOUR,
+    });
+    expect(failedDeployments([preview, prod], NOW)).toEqual([prod, preview]);
+  });
+
+  test("input order does not matter", () => {
+    expect(failedDeployments([...FEED].reverse(), NOW)).toEqual(
+      EXPECTED_FAILED,
+    );
+    const rotated = [...FEED.slice(4), ...FEED.slice(0, 4)];
+    expect(failedDeployments(rotated, NOW)).toEqual(EXPECTED_FAILED);
+  });
+
+  test("no deployments gives none", () => {
+    expect(failedDeployments([], NOW)).toEqual([]);
+  });
+
+  test("only successful runs gives none", () => {
+    expect(failedDeployments([webPreviewReady], NOW)).toEqual([]);
+  });
+});
+
+function item(
+  kind: AttentionItem["kind"],
+  resourceId: string,
+  at: number,
+  severity: AttentionItem["severity"] = "critical",
+): AttentionItem {
+  return {
+    key: `${kind}:${resourceId}`,
+    kind,
+    severity,
+    resourceId,
+    name: resourceId.split("/").at(-1) ?? resourceId,
+    group: "shortn-prod",
+    reason: kind,
+    at: iso(at),
+  };
+}
+
+const failedA = item("failed", "/r/a", NOW - HOUR);
+const failedB = item("failed", "/r/b", NOW - 2 * HOUR);
+const opCritical = item("operation", "/r/c", NOW - 30 * MINUTE);
+const opWarning = item("operation", "/r/d", NOW - HOUR, "warning");
+const secretRow = item("secret", "/r/e", NOW + DAY, "warning");
+
+describe("withDeploymentAttention", () => {
+  const twoFailures = [webProdFailed, apiPreviewFailed];
+
+  test("puts failed deployments after the failed resources and before the rest", () => {
+    const keys = withDeploymentAttention(
+      [failedA, failedB, opCritical, opWarning, secretRow],
+      twoFailures,
+      NOW,
+    ).map((row) => row.key);
+    expect(keys).toEqual([
+      failedA.key,
+      failedB.key,
+      `deployment:${webProdFailed.id}`,
+      `deployment:${apiPreviewFailed.id}`,
+      opCritical.key,
+      opWarning.key,
+      secretRow.key,
+    ]);
+  });
+
+  test("with no failed resources the deployments come first", () => {
+    const keys = withDeploymentAttention(
+      [opCritical, secretRow],
+      twoFailures,
+      NOW,
+    ).map((row) => row.key);
+    expect(keys).toEqual([
+      `deployment:${webProdFailed.id}`,
+      `deployment:${apiPreviewFailed.id}`,
+      opCritical.key,
+      secretRow.key,
+    ]);
+  });
+
+  test("with only failed resources the deployments come last", () => {
+    const keys = withDeploymentAttention([failedA], twoFailures, NOW).map(
+      (row) => row.key,
+    );
+    expect(keys).toEqual([
+      failedA.key,
+      `deployment:${webProdFailed.id}`,
+      `deployment:${apiPreviewFailed.id}`,
+    ]);
+  });
+
+  test("with no failed deployments the rows are unchanged", () => {
+    const items = [failedA, opCritical, secretRow];
+    expect(
+      withDeploymentAttention(items, [webPreviewReady, workerQueuedLater], NOW),
+    ).toEqual(items);
+  });
+
+  test("lists only what failedDeployments keeps, in its order", () => {
+    const deploymentIds = withDeploymentAttention([failedA], FEED, NOW).flatMap(
+      (row) => (row.kind === "deployment" ? [row.deploymentId] : []),
+    );
+    expect(deploymentIds).toEqual(EXPECTED_FAILED.map((d) => d.id));
+  });
+
+  test("a deployment row is critical and names the deployment and its short sha", () => {
+    const row = withDeploymentAttention([], [webProdFailed], NOW)[0];
+    expect(row).toMatchObject({
+      key: `deployment:${webProdFailed.id}`,
+      kind: "deployment",
+      severity: "critical",
+      reason: "Deploy failed · 1111111",
+      at: webProdFailed.createdAt,
+      deploymentId: webProdFailed.id,
+    });
+  });
+
+  test("the short sha is the first seven characters", () => {
+    const row = withDeploymentAttention([], [apiPreviewFailed], NOW)[0];
+    expect(row?.reason).toBe("Deploy failed · 2222222");
+  });
+
+  test("keeps the existing rows as they were", () => {
+    const rows: ConsoleAttentionItem[] = withDeploymentAttention(
+      [failedA, opCritical],
+      [webProdFailed],
+      NOW,
+    );
+    expect(rows[0]).toEqual(failedA);
+    expect(rows[2]).toEqual(opCritical);
+  });
+
+  test("works on buildAttention's own rows", () => {
+    const built = build();
+    const failedCount = ofKind(built, "failed").length;
+    const rows = withDeploymentAttention(built, [webProdFailed], NOW);
+    expect(rows).toHaveLength(built.length + 1);
+    expect(rows[failedCount]?.kind).toBe("deployment");
+    expect(rows.filter((row) => row.kind !== "deployment")).toEqual(built);
   });
 });

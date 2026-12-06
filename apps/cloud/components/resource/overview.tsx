@@ -6,12 +6,19 @@ import { Section } from "@repo/ui/section";
 import { Stat, StatGroup } from "@repo/ui/stat";
 import Link from "next/link";
 import { ErrorBlock } from "@/components/console/code-block";
+import { DeploymentDot } from "@/components/console/deployment-list";
 import { useNow } from "@/components/console/use-now";
+import { shortSha } from "@/lib/console/feeds";
 import { editableFields, fieldKey } from "@/lib/console/fields";
 import { shortAge } from "@/lib/console/format";
-import { resourceTabHref } from "@/lib/console/routes";
+import { deploymentHref, resourceTabHref } from "@/lib/console/routes";
 import { expiryState } from "@/lib/console/secret-state";
-import { childrenKey, childrenQuery } from "@/lib/platform-queries";
+import {
+  childrenKey,
+  childrenQuery,
+  siteDeploymentsQuery,
+  siteKey,
+} from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { useResourceEdit } from "./edit-context";
 import { PropertyField, PropertyValue } from "./property-field";
@@ -79,33 +86,49 @@ function memory(reservation: number, limit: number | null): string {
 
 function SiteSummary({ resource }: { resource: Resource }) {
   const now = useNow();
-  const deployments = useQuery(
-    childrenQuery,
-    childrenKey(resource.group, "Deniz.Web/sites/deployments"),
+  const feed = useQuery(
+    siteDeploymentsQuery,
+    siteKey(resource.group, resource.name),
+    { intervalMs: 15_000 },
   );
   if (resource.type !== "Deniz.Web/sites") return null;
   const site = resource.properties;
-  const production = (deployments.data ?? [])
-    .filter(
-      (deployment) =>
-        deployment.id.startsWith(`${resource.id}/`) &&
-        deployment.type === "Deniz.Web/sites/deployments" &&
-        deployment.properties.kind === "production",
-    )
-    .sort((a, b) =>
-      b.systemData.createdAt.localeCompare(a.systemData.createdAt),
-    )[0];
+  const deployments = feed.data ?? [];
+  const production = deployments.find(
+    (deployment) =>
+      deployment.kind === "production" && deployment.status === "ready",
+  );
+  const latest = deployments[0];
+  const showLatest = latest !== undefined && latest.id !== production?.id;
   return (
     <StatGroup className="sm:grid-cols-[repeat(auto-fit,minmax(7rem,1fr))]">
-      {production?.type === "Deniz.Web/sites/deployments" ? (
+      {production ? (
         <Stat
           label="Production"
           value={
-            <span className="font-mono text-xl">
-              {production.properties.gitSha.slice(0, 7)}
-            </span>
+            <Link
+              href={deploymentHref(resource.id, production.id) ?? "#"}
+              className="font-mono text-xl hover:underline"
+            >
+              {shortSha(production.gitSha)}
+            </Link>
           }
-          hint={shortAge(production.systemData.createdAt, now)}
+          hint={shortAge(production.createdAt, now)}
+        />
+      ) : null}
+      {showLatest && latest ? (
+        <Stat
+          label="Latest"
+          value={
+            <Link
+              href={deploymentHref(resource.id, latest.id) ?? "#"}
+              className="inline-flex items-center gap-2 font-mono text-xl hover:underline"
+            >
+              <DeploymentDot status={latest.status} />
+              {shortSha(latest.gitSha)}
+            </Link>
+          }
+          hint={`${latest.status} · ${shortAge(latest.createdAt, now)}`}
         />
       ) : null}
       <Stat

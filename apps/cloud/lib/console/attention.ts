@@ -1,4 +1,5 @@
 import {
+  type DeploymentFeedItem,
   type Operation,
   parseResourceId,
   type Resource,
@@ -101,4 +102,68 @@ export function buildAttention(input: {
     if (a.kind === "secret") return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
     return a.at < b.at ? 1 : a.at > b.at ? -1 : 0;
   });
+}
+
+/**
+ * Failed deployments from the last day that are still the newest run of their
+ * site and kind: one that a later deployment (of any status) replaced has been
+ * dealt with. Input order does not matter; output is newest first.
+ */
+export function failedDeployments(
+  deployments: readonly DeploymentFeedItem[],
+  now: number,
+): DeploymentFeedItem[] {
+  const newest = new Map<string, DeploymentFeedItem>();
+  for (const deployment of deployments) {
+    const key = `${deployment.siteId}|${deployment.kind}`;
+    const seen = newest.get(key);
+    if (!seen || deployment.createdAt > seen.createdAt) {
+      newest.set(key, deployment);
+    }
+  }
+  return [...newest.values()]
+    .filter(
+      (deployment) =>
+        deployment.status === "failed" &&
+        now - Date.parse(deployment.createdAt) <= FAILED_OPERATION_WINDOW_MS,
+    )
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+export interface DeploymentAttentionItem
+  extends Omit<AttentionItem, "kind" | "severity"> {
+  kind: "deployment";
+  severity: "critical";
+  deploymentId: string;
+}
+
+export type ConsoleAttentionItem = AttentionItem | DeploymentAttentionItem;
+
+/**
+ * `buildAttention`'s rows with `failedDeployments` added as critical
+ * `deployment` rows, placed after the failed resources and before everything
+ * else; the rest of the order is kept.
+ */
+export function withDeploymentAttention(
+  items: readonly AttentionItem[],
+  deployments: readonly DeploymentFeedItem[],
+  now: number,
+): ConsoleAttentionItem[] {
+  const rows: DeploymentAttentionItem[] = failedDeployments(
+    deployments,
+    now,
+  ).map((deployment) => ({
+    key: `deployment:${deployment.id}`,
+    kind: "deployment",
+    severity: "critical",
+    resourceId: deployment.siteId,
+    name: deployment.site,
+    group: deployment.group,
+    reason: `Deploy failed · ${deployment.gitSha.slice(0, 7)}`,
+    at: deployment.createdAt,
+    deploymentId: deployment.id,
+  }));
+  const split = items.findIndex((item) => item.kind !== "failed");
+  const at = split < 0 ? items.length : split;
+  return [...items.slice(0, at), ...rows, ...items.slice(at)];
 }

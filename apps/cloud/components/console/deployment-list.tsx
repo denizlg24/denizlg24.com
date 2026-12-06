@@ -17,7 +17,11 @@ import {
   shortSha,
 } from "@/lib/console/feeds";
 import { shortAge, shortDuration } from "@/lib/console/format";
-import { groupHref, resourceTabHref } from "@/lib/console/routes";
+import {
+  deploymentHref,
+  groupHref,
+  resourceTabHref,
+} from "@/lib/console/routes";
 import type { SortState } from "@/lib/console/sort";
 import type { Facet } from "./filter-bar";
 import { SortHeader } from "./sort-header";
@@ -202,12 +206,24 @@ export function DeploymentList({
         {items.map((item) => {
           const tone = deploymentTone(item.status);
           const duration = deploymentDuration(item, now);
-          const href = `${resourceTabHref(item.siteId, "deployments") ?? groupHref(item.group)}?d=${item.id}`;
+          const href =
+            deploymentHref(item.siteId, item.id) ??
+            `${resourceTabHref(item.siteId, "deployments") ?? groupHref(item.group)}?d=${item.id}`;
+          // Without a site column the commit is the row's link.
           const commit = (
             <span className="flex min-w-0 items-baseline gap-2">
-              <span className="shrink-0 font-mono text-xs text-foreground">
-                {shortSha(item.gitSha)}
-              </span>
+              {showSite ? (
+                <span className="shrink-0 font-mono text-xs text-foreground">
+                  {shortSha(item.gitSha)}
+                </span>
+              ) : (
+                <Link
+                  href={href}
+                  className="shrink-0 font-mono text-xs text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
+                >
+                  {shortSha(item.gitSha)}
+                </Link>
+              )}
               <span className="min-w-0 truncate text-[13px] text-muted-foreground">
                 {item.gitMessage ?? "—"}
               </span>
