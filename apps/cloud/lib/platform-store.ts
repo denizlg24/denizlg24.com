@@ -95,7 +95,11 @@ export class QueryFamily<T> {
       })
       .catch((error: unknown) => {
         entry.fetchedAt = Date.now();
+        const gone = isApiError(error) && error.status === 404;
         this.set(key, {
+          // Stale data survives an outage, never a 404: a deleted resource
+          // must leave the screen, not linger as if it still existed.
+          ...(gone ? { data: undefined } : {}),
           error: errorMessage(error),
           status: isApiError(error) ? error.status : null,
           unreachable: isUnreachable(error),

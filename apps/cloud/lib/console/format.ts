@@ -84,13 +84,15 @@ export function describeAction(action: string): ActionDescription {
 
 /** The present-tense label for an operation's action: `Apply`, `Update`. */
 export function operationVerb(action: string): string {
-  const last = action.split("/").at(-1) ?? action;
+  // Vault actions carry a qualifier: `…/secrets/reveal:v1`.
+  const last = (action.split("/").at(-1) ?? action).split(":")[0] ?? action;
   const verb: Record<string, string> = {
     put: "Apply",
     patch: "Update",
     delete: "Delete",
     recover: "Recover",
     purge: "Purge",
+    reveal: "Reveal",
   };
   return verb[last] ?? last;
 }

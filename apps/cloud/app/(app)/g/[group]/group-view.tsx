@@ -6,8 +6,18 @@ import {
   type Lock,
   PROVISIONING_STATES,
   type Resource,
+  resourceTypeProvider,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@repo/ui/dropdown-menu";
 import { SectionLabel } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { cn } from "@repo/ui/utils";
@@ -16,6 +26,7 @@ import {
   ChevronDown,
   Lock as LockIcon,
   Map as MapIcon,
+  Plus,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
@@ -25,9 +36,20 @@ import { LaneMap } from "@/components/console/lane-map";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
+import {
+  CREATABLE_TYPES,
+  CREATE_LABEL,
+  type CreatableType,
+} from "@/lib/console/create-model";
 import { shortAge } from "@/lib/console/format";
 import { buildGroupModel, type GroupRow } from "@/lib/console/group-model";
-import { KIND_LABEL, type Kind, kindOf, TYPE_LABEL } from "@/lib/console/kinds";
+import {
+  KIND_LABEL,
+  type Kind,
+  kindOf,
+  PROVIDER_LABEL,
+  TYPE_LABEL,
+} from "@/lib/console/kinds";
 import { layoutLanes, neighbourhood } from "@/lib/console/lanes";
 import { resourceHref } from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
@@ -268,6 +290,45 @@ function NotFound({ group }: { group: string }) {
   );
 }
 
+function NewMenu({ group }: { group: string }) {
+  const byProvider = new Map<string, CreatableType[]>();
+  for (const type of CREATABLE_TYPES) {
+    const provider = PROVIDER_LABEL[resourceTypeProvider(type)];
+    byProvider.set(provider, [...(byProvider.get(provider) ?? []), type]);
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" className="gap-1">
+          <Plus />
+          New
+          <ChevronDown className="size-3 opacity-70" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        {[...byProvider].map(([provider, types], index) => (
+          <DropdownMenuGroup key={provider}>
+            {index > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuLabel className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+              {provider}
+            </DropdownMenuLabel>
+            {types.map((type) => (
+              <DropdownMenuItem key={type} asChild>
+                <Link
+                  href={`/new?type=${encodeURIComponent(type)}&group=${encodeURIComponent(group)}`}
+                >
+                  <KindIcon kind={kindOf(type)} />
+                  {CREATE_LABEL[type]}
+                </Link>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function LockBadge({ locks }: { locks: Lock[] }) {
   if (locks.length === 0) return null;
   return (
@@ -405,6 +466,7 @@ export function GroupView({ group }: { group: string }) {
                 </span>
               ))}
             </span>
+            <NewMenu group={groupData.name} />
           </div>
         </div>
         <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">

@@ -187,3 +187,60 @@ export function upsertWriter(id: string, resource: Resource | null): Writer {
     id,
   );
 }
+
+function numberOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+/**
+ * The writer behind the create page. Vaults are created through their own
+ * route, which the what-if does not plan, so their plan is the local diff
+ * from nothing; everything else plans and applies through the registry.
+ */
+export function createWriter(type: ResourceType, id: string): Writer {
+  if (type !== "Deniz.KeyVault/vaults") return upsertWriter(id, null);
+  return {
+    plan: async (change) => {
+      const diffs = [
+        ...diffValues({}, change.properties ?? {}, "properties"),
+        ...diffValues({}, change.tags ?? {}, "tags"),
+      ];
+      return {
+        change: "create",
+        diffs,
+        execution: "sync",
+        blockedBy: null,
+        local: true,
+      };
+    },
+    apply(change) {
+      const properties = change.properties ?? {};
+      const purge = properties.purgeProtection;
+      return platform.vault.put(
+        id,
+        {
+          tags: change.tags,
+          properties: {
+            softDeleteRetentionDays: numberOrUndefined(
+              properties.softDeleteRetentionDays,
+            ),
+            purgeProtection: typeof purge === "boolean" ? purge : undefined,
+          },
+        },
+        { ifNoneMatch: "*" },
+      );
+    },
+  };
+}
+
+/** Re-sends a failed create: the row exists now, so no `If-None-Match`. */
+export function retryWriter(type: ResourceType, id: string): Writer {
+  const create = createWriter(type, id);
+  return {
+    plan: create.plan,
+    apply: (change) =>
+      type === "Deniz.KeyVault/vaults"
+        ? create.apply(change, null)
+        : platform.writes.put(id, change, {}),
+  };
+}
