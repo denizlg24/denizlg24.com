@@ -47,7 +47,7 @@ function TaskRow({
     <TableRow>
       <TableCell>
         <Link
-          href={`/tasks/${task.id}`}
+          href={`/infra/tasks/${task.id}`}
           className="text-sm font-medium hover:underline"
         >
           {task.name}
