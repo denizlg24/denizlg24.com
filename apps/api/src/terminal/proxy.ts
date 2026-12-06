@@ -1,3 +1,4 @@
+import { EXEC_CLOSE } from "@repo/schemas/cloud";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import WebSocket, { type RawData } from "ws";
 
@@ -14,11 +15,22 @@ interface PendingMessage {
 
 export interface TerminalProxySocketData {
   gatewayUrl: string;
+  /** Sent on the upstream handshake; the terminal daemon takes its ticket in the URL instead. */
+  upstreamHeaders?: Record<string, string>;
+  /** Called once when the browser side closes, after the upstream is told. */
+  onClose?: (code: number) => void;
   pending: PendingMessage[];
   pendingBytes: number;
   upstream?: WebSocket;
   upstreamPaused: boolean;
 }
+
+const UPSTREAM_REFUSAL_CODES = new Map([
+  [403, { code: EXEC_CLOSE.forbidden, reason: "Refused" }],
+  [404, { code: EXEC_CLOSE.notFound, reason: "Container not found" }],
+  [409, { code: EXEC_CLOSE.notFound, reason: "Container is not running" }],
+  [429, { code: EXEC_CLOSE.busy, reason: "Too many open sessions" }],
+]);
 
 function validCloseCode(code: number): number {
   return code >= 1_000 &&
@@ -63,7 +75,10 @@ export const terminalProxyWebsocket: WebSocketHandler<TerminalProxySocketData> =
   {
     data: {} as TerminalProxySocketData,
     open(socket) {
-      const upstream = new WebSocket(socket.data.gatewayUrl);
+      const upstream = new WebSocket(socket.data.gatewayUrl, {
+        headers: socket.data.upstreamHeaders,
+        handshakeTimeout: 10_000,
+      });
       socket.data.upstream = upstream;
       upstream.binaryType = "arraybuffer";
       upstream.on("open", () => {
@@ -86,6 +101,17 @@ export const terminalProxyWebsocket: WebSocketHandler<TerminalProxySocketData> =
       upstream.on("close", (code, reason) => {
         if (socket.readyState === 1) {
           socket.close(validCloseCode(code), reason.toString().slice(0, 120));
+        }
+      });
+      upstream.on("unexpected-response", (_request, response) => {
+        const refused = UPSTREAM_REFUSAL_CODES.get(response.statusCode ?? 0);
+        response.destroy();
+        upstream.terminate();
+        if (socket.readyState === 1) {
+          socket.close(
+            refused?.code ?? 1011,
+            refused?.reason ?? "Terminal upstream unavailable",
+          );
         }
       });
       upstream.on("error", () => {
@@ -129,6 +155,7 @@ export const terminalProxyWebsocket: WebSocketHandler<TerminalProxySocketData> =
       }
     },
     close(socket, code, reason) {
+      socket.data.onClose?.(code);
       const upstream = socket.data.upstream;
       if (
         upstream &&

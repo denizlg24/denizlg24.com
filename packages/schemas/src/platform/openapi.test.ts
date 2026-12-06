@@ -8,6 +8,7 @@ import {
 const RESOURCE_PATH =
   "/resourceGroups/{group}/providers/{provider}/{type}/{name}";
 const CHILD_PATH = `${RESOURCE_PATH}/{childType}/{childName}`;
+const SITE_PATH = "/resourceGroups/{group}/providers/Deniz.Web/sites/{name}";
 
 const METHODS = ["get", "put", "patch", "post", "delete"] as const;
 
@@ -49,9 +50,9 @@ describe("buildPlatformOpenApiDocument", () => {
     expect(doc.openapi).toBe("3.1.0");
   });
 
-  test("the contract version is 1.1.0 and is the document's info.version", () => {
-    expect(PLATFORM_OPENAPI_VERSION).toBe("1.1.0");
-    expect(doc.info.version).toBe("1.1.0");
+  test("the contract version is 1.2.0 and is the document's info.version", () => {
+    expect(PLATFORM_OPENAPI_VERSION).toBe("1.2.0");
+    expect(doc.info.version).toBe("1.2.0");
   });
 
   test("documents the group paths", () => {
@@ -114,6 +115,30 @@ describe("buildPlatformOpenApiDocument", () => {
       /\/vaults\/\{[^}]+\}\/secrets\/\{[^}]+\}\/versions\/\{[^}]+\}$/,
     );
     expect(methodsOf(version)).toContain("patch");
+  });
+
+  test("documents console ticket minting as POST only on a site", () => {
+    expect(methodsOf(`${SITE_PATH}/console/tickets`)).toEqual(["post"]);
+  });
+
+  test("documents the console WebSocket as a GET on a site", () => {
+    const sockets = paths.filter(
+      (path) =>
+        path.startsWith(`${SITE_PATH}/console`) &&
+        path !== `${SITE_PATH}/console/tickets`,
+    );
+    expect(sockets).toHaveLength(1);
+    expect(methodsOf(sockets[0] ?? "")).toEqual(["get"]);
+  });
+
+  test("documents a site's runtime logs as GET only", () => {
+    expect(methodsOf(`${SITE_PATH}/runtimeLogs`)).toEqual(["get"]);
+  });
+
+  test("documents a deployment's build logs as GET only", () => {
+    expect(
+      methodsOf(`${SITE_PATH}/deployments/{deploymentId}/buildLogs`),
+    ).toEqual(["get"]);
   });
 
   test("every $ref points at an existing components schema", () => {

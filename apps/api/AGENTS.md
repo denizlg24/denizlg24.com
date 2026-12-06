@@ -51,6 +51,29 @@ superuser with fixed dev credentials; nothing in `src/` knows about it, so
 there is no bypass to leave enabled. `/platform/v1` answers CORS for the same
 trusted origins as `/api/*`.
 
+The deploy agent is a stub (`scripts/lib/platform-dev-agent.ts`) that still
+answers `{}` to everything it does not implement, but serves the runtime
+features for real: runtime logs and the exec WebSocket are the deploy agent's
+own `DockerClient` and `createExecSocket` driven against the local docker
+daemon (socket read from `docker context inspect`), so a console session here is
+a real shell. `denizlg24`, `cloud` and `mcp` are backed by one
+`redis:7-alpine` container each (image already on disk, `forge.deployment`
+labels, a loop printing request-like lines; sh only, no bash) mapped to the
+site's newest ready production deployment; the mapping is rewritten on every
+start because container ids change. `storage`, `auth` and `status` get one open
+deployment each (queued, building, deploying). Build logs are simulated: a
+finished deployment replays its whole stored log at once, an open one runs a
+fresh ~32 s build for every viewer, entering at the point its status implies.
+Containers that do not carry a `forge.deployment` label (the Postgres and
+engine containers) are refused by the exec socket, as on Forge.
+
+`PLATFORM_DEV_NAME` (default `platform-dev`) prefixes every container and the
+volume (`<name>-pg`, `<name>-pgdata`, `<name>-app-<site>`), so a second
+instance runs beside the first when it also sets `PLATFORM_DEV_API_PORT`,
+`_PG_PORT`, `_REDIS_PORT`, `_MONGO_PORT`, `_MEILI_PORT`, `_SIGN_IN_PORT` and
+`PLATFORM_DEV_AGENT_PORT` (random by default). Stop an instance by its own
+pid; never `pkill -f platform-dev`, which stops everyone's.
+
 ## Migration and cutover scripts
 
 `apps/api/scripts/` (`cutover:*` in its package.json) share one harness in
