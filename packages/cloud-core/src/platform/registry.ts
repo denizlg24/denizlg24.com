@@ -413,7 +413,7 @@ export async function listReferences(
     .from(rmReferences)
     .where(direction)
     .orderBy(asc(rmReferences.createdAt), asc(rmReferences.id));
-  return toReferences(db, edges, () => true);
+  return toReferences(db, edges, bothEndsLive);
 }
 
 /**
@@ -441,11 +441,11 @@ export async function listGroupReferences(
       ),
     )
     .orderBy(asc(rmReferences.createdAt), asc(rmReferences.id));
-  return toReferences(
-    db,
-    edges,
-    (from, to) => from.row.deletedAt === null && to.row.deletedAt === null,
-  );
+  return toReferences(db, edges, bothEndsLive);
+}
+
+function bothEndsLive(from: ResourceRecord, to: ResourceRecord): boolean {
+  return from.row.deletedAt === null && to.row.deletedAt === null;
 }
 
 async function toReferences(
