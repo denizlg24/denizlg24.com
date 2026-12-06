@@ -1,5 +1,3 @@
-import { Redirect } from "expo-router";
+import { JarvisScreen } from "@/features/jarvis/jarvis-screen";
 
-export default function Index() {
-  return <Redirect href="/jarvis" />;
-}
+export default JarvisScreen;

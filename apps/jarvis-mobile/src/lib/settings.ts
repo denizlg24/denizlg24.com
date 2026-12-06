@@ -20,9 +20,19 @@ const settingsSchema = z.object({
     .object({
       voice: jarvisVoiceSchema.default("marin"),
       eagerness: jarvisEagernessSchema.default("auto"),
+      wakeSong: z
+        .object({
+          query: z.string().min(1).max(200),
+          kind: z.enum(["song", "album", "playlist", "artist"]).optional(),
+        })
+        .nullable()
+        .optional(),
+      wakeMusicSeconds: z.number().int().min(0).max(900).optional(),
     })
     .default({ voice: "marin", eagerness: "auto" }),
+  handledAlerts: z.array(z.string()).default([]),
 });
+const HANDLED_ALERTS_MAX = 50;
 export type Settings = z.infer<typeof settingsSchema>;
 
 function read(): Settings {
@@ -45,6 +55,18 @@ function write(next: Settings) {
   current = next;
   JarvisNative?.setSettings(JSON.stringify(next));
   for (const listener of listeners) listener();
+}
+
+export function isAlertHandled(alertId: string) {
+  return current.handledAlerts.includes(alertId);
+}
+
+export function markAlertHandled(alertId: string) {
+  const rest = current.handledAlerts.filter((id) => id !== alertId);
+  write({
+    ...current,
+    handledAlerts: [...rest, alertId].slice(-HANDLED_ALERTS_MAX),
+  });
 }
 
 export function setNotificationPrefs(prefs: DashboardNotificationPrefs) {

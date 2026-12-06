@@ -7,7 +7,7 @@ struct WeekWidget: Widget {
       WeekWidgetView(snapshot: entry.snapshot)
         .foregroundStyle(Color.themeLabel)
         .containerBackground(Color.themeBackground, for: .widget)
-        .widgetURL(URL(string: "hours://pay"))
+        .widgetURL(URL(string: "jarvis://hours/pay"))
     }
     .configurationDisplayName("Week")
     .description("This week against its target, the month, and the next payout.")

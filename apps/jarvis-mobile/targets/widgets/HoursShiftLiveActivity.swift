@@ -11,7 +11,7 @@ struct ShiftLiveActivity: Widget {
       LockScreenShift(attributes: context.attributes, state: context.state)
         .padding(16)
         .activityBackgroundTint(nil)
-        .widgetURL(URL(string: "hours://"))
+        .widgetURL(URL(string: "jarvis://hours"))
     } dynamicIsland: { context in
       let state = context.state
       return DynamicIsland {
@@ -43,7 +43,7 @@ struct ShiftLiveActivity: Widget {
         Image(systemName: state.status == "break" ? "cup.and.saucer.fill" : "clock.fill")
           .foregroundStyle(state.status == "break" ? Color.themeBreak : Color.themeWorking)
       }
-      .widgetURL(URL(string: "hours://"))
+      .widgetURL(URL(string: "jarvis://hours"))
     }
   }
 }

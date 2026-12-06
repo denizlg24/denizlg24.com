@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { useEffect } from "react";
 import { AppState } from "react-native";
 import { pathFromUrl } from "@/features/notifications/routing";
+import { sessionForLink } from "./links";
 import { startJarvis, wireJarvis } from "./session";
 
 /**
@@ -19,9 +20,10 @@ export function JarvisRuntime() {
   useEffect(() => {
     const take = () => {
       const link = JarvisNative?.takePendingUrl() ?? null;
-      if (link === "jarvis://listen") {
-        router.navigate("/jarvis");
-        void startJarvis();
+      const request = sessionForLink(link);
+      if (request) {
+        router.navigate("/");
+        void startJarvis(request);
         return;
       }
       const path = pathFromUrl(link);

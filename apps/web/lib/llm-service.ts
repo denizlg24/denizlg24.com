@@ -4,6 +4,7 @@ import { parseSubscriptionModel } from "@repo/schemas";
 import {
   type FlexibleSchema,
   generateText as generateTextOnce,
+  isStepCount,
   jsonSchema,
   type LanguageModelUsage,
   type ModelMessage,
@@ -96,7 +97,8 @@ export type LlmPurpose =
   | "speech-narrate"
   | "nutrition-label"
   | "stream-recommend"
-  | "stream-assistant";
+  | "stream-assistant"
+  | "jarvis-view";
 
 // Catalog capabilities each purpose requires before a request is sent.
 // Per-request needs (tools/web search in chat) are added on top of these.
@@ -130,6 +132,7 @@ const PURPOSE_REQUIRED_TAGS: Record<LlmPurpose, string[]> = {
   "nutrition-label": ["vision", "structured-output"],
   "stream-recommend": ["structured-output"],
   "stream-assistant": ["structured-output"],
+  "jarvis-view": ["tool-use", "structured-output"],
 };
 
 /**
@@ -1568,6 +1571,75 @@ export async function generateStructured<T>({
     systemPrompt: system,
     userPrompt:
       images.length > 0 ? `${prompt}\n[${images.length} image(s)]` : prompt,
+    source,
+  });
+
+  return { output: result.output, model: resolved.id, usage };
+}
+
+export interface GenerateStructuredWithToolsRequest<T>
+  extends Omit<GenerateStructuredRequest<T>, "images"> {
+  /** Executed in-process by the model's own loop; pass read-only tools only. */
+  tools: ToolSet;
+  maxSteps: number;
+}
+
+/**
+ * `generateStructured` with a tool loop in front: the model may call `tools`
+ * to gather data for up to `maxSteps` steps, then answers against `schema`.
+ * Gateway models only; a subscription model has no AI SDK tool loop here.
+ */
+export async function generateStructuredWithTools<T>({
+  purpose,
+  source,
+  model,
+  system,
+  prompt,
+  schema,
+  tools,
+  maxSteps,
+  fast = false,
+  timeoutMs,
+  signal,
+}: GenerateStructuredWithToolsRequest<T>): Promise<StructuredResult<T>> {
+  if (parseSubscriptionModel(model)) {
+    throw new LlmModelError(
+      "This operation needs a Gateway model; pick one in Models settings.",
+    );
+  }
+  const resolved = await resolveModel({ model, purpose });
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const result = await generateTextOnce({
+    model: await gatewayLanguageModel(resolved.id),
+    system,
+    prompt,
+    tools,
+    stopWhen: isStepCount(maxSteps),
+    output: Output.object({ schema }),
+    providerOptions: fast ? fastProviderOptions(resolved.id) : undefined,
+    maxRetries: 1,
+    abortSignal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+
+  const inputTokens = result.totalUsage.inputTokens ?? 0;
+  const outputTokens = result.totalUsage.outputTokens ?? 0;
+  const usage = {
+    inputTokens,
+    outputTokens,
+    costUsd: estimateCost({
+      catalogModel: resolved.catalogModel,
+      inputTokens,
+      outputTokens,
+    }),
+  };
+
+  logLlmUsage({
+    llmModel: resolved.id,
+    inputTokens,
+    outputTokens,
+    costUsd: usage.costUsd,
+    systemPrompt: system,
+    userPrompt: prompt,
     source,
   });
 

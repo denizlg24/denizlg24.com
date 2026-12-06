@@ -66,6 +66,42 @@ enum JarvisAlarms {
     #endif
   }
 
+  /// The wake-up's backup: rings if the bedside timer could not wake him, and
+  /// its second button opens Jarvis to brief him.
+  static func setWakeBackup(at date: Date, label: String) async throws -> [String: Any] {
+    #if canImport(AlarmKit)
+      guard #available(iOS 26.0, *) else {
+        throw JarvisNativeError.unavailable("Alarms need iOS 26.")
+      }
+      try await authorize()
+      let title = LocalizedStringResource(stringLiteral: label)
+      let brief = AlarmButton(text: "Brief me", textColor: .white, systemImageName: "waveform")
+      let presentation: AlarmPresentation.Alert
+      if #available(iOS 26.1, *) {
+        presentation = AlarmPresentation.Alert(
+          title: title, secondaryButton: brief, secondaryButtonBehavior: .custom)
+      } else {
+        presentation = AlarmPresentation.Alert(
+          title: title,
+          stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.fill"),
+          secondaryButton: brief, secondaryButtonBehavior: .custom)
+      }
+      let id = UUID()
+      let attributes = AlarmAttributes<JarvisAlarmMetadata>(
+        presentation: AlarmPresentation(alert: presentation),
+        metadata: JarvisAlarmMetadata(label: label),
+        tintColor: .orange)
+      let configuration = AlarmManager.AlarmConfiguration<JarvisAlarmMetadata>.alarm(
+        schedule: .fixed(date), attributes: attributes, secondaryIntent: OpenBriefIntent())
+      _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
+      let when = ISO8601DateFormatter().string(from: date)
+      remember(id, label: label, kind: "alarm", detail: when)
+      return ["id": id.uuidString, "when": when]
+    #else
+      throw JarvisNativeError.unavailable("Alarms need iOS 26.")
+    #endif
+  }
+
   static func startTimer(seconds: Double, label: String) async throws -> [String: Any] {
     #if canImport(AlarmKit)
       guard #available(iOS 26.0, *) else {

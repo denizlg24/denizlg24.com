@@ -1,16 +1,28 @@
 import { JarvisNative } from "@modules/jarvis-native";
-import { JARVIS_DEVICE_TOOLS, type JarvisDeviceToolName } from "@repo/schemas";
+import {
+  JARVIS_DEVICE_TOOLS,
+  type JarvisDeviceToolName,
+  type JarvisView,
+} from "@repo/schemas";
 import * as Clipboard from "expo-clipboard";
 import { randomUUID } from "expo-crypto";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import type { z } from "zod";
+import { pinJarvisView } from "@/api/jarvis-views";
+import {
+  cancelPlaceReminder,
+  getLocationNow,
+  listPlaceReminders,
+  remindAtPlace,
+} from "@/features/location/places";
 import {
   iosWeekday,
   localDayAt,
   parseClock,
   parseLocalDateTime,
 } from "./local-time";
+import { clearWakeup, getWakeup, setWakeup } from "./wakeup";
 
 /** Notifications Jarvis schedules; the Hours and dashboard planners own other prefixes. */
 export const JARVIS_NOTIFICATION_PREFIX = "jarvis.";
@@ -20,6 +32,12 @@ export interface DeviceToolContext {
   hangUp: () => void;
   /** Apple Weather data was used; the screen must show its attribution link. */
   weatherShown: (legalUrl: string) => void;
+  /** Puts a view on the screen, or takes it off with null. */
+  showView: (view: JarvisView | null) => void;
+  /** The view on screen now, if any. */
+  currentView: () => JarvisView | null;
+  /** Queues an image (a data URL) for the model to see before it continues. */
+  attachImage: (dataUrl: string) => void;
 }
 
 function native() {
@@ -249,6 +267,67 @@ const handlers: { [N in JarvisDeviceToolName]: Runner } = {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
   }),
+  show_view: define(
+    JARVIS_DEVICE_TOOLS.show_view.input,
+    async (input, context) => {
+      context.showView(input);
+      return { shown: input.title };
+    },
+  ),
+  dismiss_view: define(
+    JARVIS_DEVICE_TOOLS.dismiss_view.input,
+    async (_input, context) => {
+      context.showView(null);
+      return { dismissed: true };
+    },
+  ),
+  pin_view: define(
+    JARVIS_DEVICE_TOOLS.pin_view.input,
+    async (_input, context) => {
+      const view = context.currentView();
+      if (!view) throw new Error("Nothing is on screen to pin.");
+      const pinned = await pinJarvisView(view);
+      return { pinned: pinned.view.title, id: pinned.id };
+    },
+  ),
+  set_wakeup: define(JARVIS_DEVICE_TOOLS.set_wakeup.input, async (input) =>
+    setWakeup(input),
+  ),
+  get_wakeup: define(JARVIS_DEVICE_TOOLS.get_wakeup.input, async () =>
+    getWakeup(),
+  ),
+  cancel_wakeup: define(JARVIS_DEVICE_TOOLS.cancel_wakeup.input, async () => ({
+    cancelled: clearWakeup(),
+  })),
+  look: define(JARVIS_DEVICE_TOOLS.look.input, async (input, context) => {
+    const image =
+      input.source === "camera"
+        ? await native().lookCamera()
+        : await native().lookLibrary(input.source === "screenshot");
+    context.attachImage(`data:image/jpeg;base64,${image.base64}`);
+    return {
+      attached: input.source,
+      width: image.width,
+      height: image.height,
+      ...(image.takenAt ? { takenAt: image.takenAt } : {}),
+      note: "The image is attached to the conversation right after this result.",
+    };
+  }),
+  get_location: define(JARVIS_DEVICE_TOOLS.get_location.input, async () =>
+    getLocationNow(),
+  ),
+  remind_at_place: define(
+    JARVIS_DEVICE_TOOLS.remind_at_place.input,
+    async (input) => remindAtPlace(input),
+  ),
+  list_place_reminders: define(
+    JARVIS_DEVICE_TOOLS.list_place_reminders.input,
+    async () => listPlaceReminders(),
+  ),
+  cancel_place_reminder: define(
+    JARVIS_DEVICE_TOOLS.cancel_place_reminder.input,
+    async (input) => cancelPlaceReminder(input.id),
+  ),
   end_session: define(
     JARVIS_DEVICE_TOOLS.end_session.input,
     async (_input, context) => {

@@ -1,6 +1,9 @@
 import {
+  JARVIS_COMPOSE_VIEW_TOOL,
   JARVIS_DELEGATE_TOOL,
   JARVIS_DEVICE_TOOLS,
+  type JarvisToolResult,
+  jarvisComposeViewInputSchema,
   PRIMARY_CONNECTOR_SLUG,
 } from "@repo/schemas";
 import { asSchema, type JSONSchema7, type ToolSet } from "ai";
@@ -15,6 +18,8 @@ import { getUnattendedModel } from "@/lib/llm-model-settings";
 import { connectDB } from "@/lib/mongodb";
 import type { ToolExecutionContext } from "@/lib/tools/types";
 import { BackgroundAgentRun } from "@/models/BackgroundAgentRun";
+import { composeJarvisView } from "./compose";
+import { pinView } from "./pinned";
 
 /** A realtime `function` tool as the session declares it. */
 export interface RealtimeFunctionTool {
@@ -44,6 +49,14 @@ const DELEGATE_TOOL: RealtimeFunctionTool = {
   description:
     "Hand a job to the full in-app agent (every connector, the browser, web search, the sandbox, long multi-step work). wait=true holds up to ~100 s for the answer; otherwise it runs in the background, lands in his chat history and pushes a notification when done. Write the task as a complete brief: it does not hear this conversation.",
   parameters: z.toJSONSchema(delegateInput) as JSONSchema7,
+};
+
+const COMPOSE_VIEW_TOOL: RealtimeFunctionTool = {
+  type: "function",
+  name: JARVIS_COMPOSE_VIEW_TOOL,
+  description:
+    "Fetch his data and put a composed view on his screen: stats, charts, tables, lists, schedules. Use it for anything that needs reading data or has more than about ten rows. Takes up to ~30 s; keep talking briefly meanwhile. Returns a one or two sentence summary you can say aloud. pin=true also keeps it on his home screen.",
+  parameters: z.toJSONSchema(jarvisComposeViewInputSchema) as JSONSchema7,
 };
 
 function voiceContext(conversationId: string): ToolExecutionContext {
@@ -112,7 +125,7 @@ export async function jarvisToolCatalog(
         parameters: await parametersOf(tool),
       })),
     );
-    server.push(DELEGATE_TOOL);
+    server.push(DELEGATE_TOOL, COMPOSE_VIEW_TOOL);
     const device: RealtimeFunctionTool[] = Object.entries(
       JARVIS_DEVICE_TOOLS,
     ).map(([name, spec]) => ({
@@ -194,9 +207,25 @@ async function delegate(input: unknown): Promise<string> {
   return `Still running after ${Math.round(DELEGATE_WAIT_MS / 1000)} s as background run ${runId}; it will notify him when done.`;
 }
 
-export interface JarvisToolOutcome {
-  output: string;
-  ok: boolean;
+export type JarvisToolOutcome = JarvisToolResult;
+
+async function composeView(
+  conversationId: string,
+  input: unknown,
+  signal: AbortSignal | undefined,
+): Promise<JarvisToolOutcome> {
+  const parsed = jarvisComposeViewInputSchema.parse(input);
+  const { view, summary } = await composeJarvisView({
+    request: parsed.request,
+    conversationId,
+    ...(signal ? { signal } : {}),
+  });
+  if (parsed.pin) await pinView(view);
+  return {
+    ok: true,
+    output: parsed.pin ? `${summary} (Pinned to his home screen.)` : summary,
+    view,
+  };
 }
 
 /**
@@ -226,6 +255,9 @@ export async function executeJarvisTool({
   try {
     if (name === JARVIS_DELEGATE_TOOL) {
       return { ok: true, output: await delegate(input) };
+    }
+    if (name === JARVIS_COMPOSE_VIEW_TOOL) {
+      return await composeView(conversationId, input, signal);
     }
     const { tools, connectors } = await serverToolset(conversationId);
     try {
