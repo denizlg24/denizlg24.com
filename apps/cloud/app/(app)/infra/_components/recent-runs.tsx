@@ -26,7 +26,7 @@ export function RecentRuns({
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">recent runs</h2>
         <Link
-          href="/tasks"
+          href="/infra/tasks"
           className="text-xs text-muted-foreground hover:text-foreground"
         >
           all tasks →
