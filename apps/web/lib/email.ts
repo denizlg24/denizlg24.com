@@ -256,6 +256,14 @@ function extractAttachmentText(
   return extracted;
 }
 
+export function envelopeDate(
+  value: string | Date | undefined,
+): Date | undefined {
+  if (value === undefined) return undefined;
+  const date = typeof value === "string" ? new Date(value) : value;
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 function serializeAddresses(addresses: MessageAddressObject[] | undefined) {
   return (addresses ?? [])
     .filter(
@@ -296,7 +304,7 @@ async function serializeQueriedMessage(
       : serializeAddresses(message.envelope?.to),
     date:
       parsed?.date ??
-      message.envelope?.date ??
+      envelopeDate(message.envelope?.date) ??
       (typeof message.internalDate === "string"
         ? new Date(message.internalDate)
         : message.internalDate) ??
@@ -364,7 +372,7 @@ export async function queryEmailMailbox(
     if (Object.keys(search).length === 0) search.all = true;
 
     const matched = await client.search(search, { uid: true });
-    const uids = matched === false ? [] : matched;
+    const uids = matched || [];
     const candidateLimit = Math.max(0, Math.floor(options.candidateLimit));
     const candidateUids =
       candidateLimit === 0
@@ -563,7 +571,7 @@ export async function fetchEmailBodies(
             name: a.name || undefined,
             address: a.address ?? "",
           })),
-          date: parsed.date ?? msg.envelope?.date ?? new Date(),
+          date: parsed.date ?? envelopeDate(msg.envelope?.date) ?? new Date(),
           text: parsed.text ?? "",
           html: typeof parsed.html === "string" ? parsed.html : "",
           attachmentCount: parsed.attachments?.length ?? 0,
