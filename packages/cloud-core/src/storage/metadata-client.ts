@@ -8,7 +8,6 @@ import {
   type MetadataListingPayload,
   type MetadataRequest,
   type MetadataResponse,
-  type SmbSessionsPayload,
   type TierMovePayload,
   type TierPlacementPayload,
 } from "./metadata-protocol";
@@ -105,17 +104,6 @@ export class NamespaceMetadataClient {
     return payload.entry;
   }
 
-  async provisionSmb(input: {
-    accountId: string;
-    principal: string;
-    secret: string;
-  }): Promise<void> {
-    const payload = await this.raw({ ...input, op: "smb-provision" });
-    if (!payload.ok) {
-      throw new MetadataClientError(payload.message, payload.code);
-    }
-  }
-
   /**
    * Streams watch messages until the caller aborts or the host closes.
    *
@@ -163,22 +151,6 @@ export class NamespaceMetadataClient {
         }
       }
     }
-  }
-
-  /**
-   * Who has signed in over SMB. Answers the device list, which is read by a
-   * human waiting on it, so the budget is a short one of its own: a slow host
-   * should make the list a little stale, not make it hang.
-   */
-  async smbSessions(timeoutMs = 2_000): Promise<SmbSessionsPayload> {
-    const payload = await this.raw({ op: "smb-sessions" }, timeoutMs);
-    if (!payload.ok || !("smbSessions" in payload)) {
-      throw new MetadataClientError(
-        "Metadata service returned no SMB sessions",
-        "UNAVAILABLE",
-      );
-    }
-    return payload.smbSessions;
   }
 
   async branchMarkers(): Promise<Record<string, string>> {
@@ -244,13 +216,6 @@ export class NamespaceMetadataClient {
     return payload.tierMove;
   }
 
-  async revokeSmb(principal: string): Promise<void> {
-    const payload = await this.raw({ op: "smb-revoke", principal });
-    if (!payload.ok) {
-      throw new MetadataClientError(payload.message, payload.code);
-    }
-  }
-
   async list(relativePath: string): Promise<MetadataListingPayload> {
     const payload = await this.raw({ op: "list", relativePath });
     if (!payload.ok || !("listing" in payload)) {
@@ -274,13 +239,6 @@ export class NamespaceMetadataClient {
    * entry already had identity and `NO_IDENTITY` means no ancestor could
    * supply an owner. Both leave the entry exactly as it was.
    */
-  async auditWriter(
-    relativePath: string,
-  ): Promise<{ at: number; principal: string } | null> {
-    const payload = await this.raw({ op: "audit-writer", relativePath });
-    return payload.ok && "writer" in payload ? payload.writer : null;
-  }
-
   async adopt(
     relativePath: string,
     ownerId?: string,

@@ -6,15 +6,12 @@ import {
   type CompleteSignupResult,
   type CreateFolderInput,
   type CreateShareLinkInput,
-  type CreateSmbCredentialInput,
   completeSignupResultSchema,
   type DeletedFolder,
   type DownloadArchiveInput,
   deletedFolderSchema,
   type FolderContents,
   folderContentsSchema,
-  type IssuedSmbCredentialResponse,
-  issuedSmbCredentialSchema,
   type Pagination,
   paginationSchema,
   type RecentFile,
@@ -28,7 +25,6 @@ import {
   type SharedContents,
   type SharedMeta,
   type ShareLinkToken,
-  type SmbCredential,
   type StorageFileDetail,
   type StorageFolder,
   type StorageFolderDetail,
@@ -40,7 +36,6 @@ import {
   sharedContentsSchema,
   sharedMetaSchema,
   shareLinkTokenSchema,
-  smbCredentialSchema,
   storageFileDetailSchema,
   storageFolderDetailSchema,
   storagePersonSchema,
@@ -341,31 +336,6 @@ export const api = {
       requestData(z.object({ id: z.string() }), `/api/storage/shares/${id}`, {
         method: "DELETE",
       }),
-  },
-
-  smbCredentials: {
-    /** `owner: "all"` is superuser-only and lists every account's devices. */
-    list: (owner?: "all"): Promise<SmbCredential[]> =>
-      requestData(
-        z.array(smbCredentialSchema),
-        "/api/storage/smb-credentials",
-        {
-          query: { owner },
-        },
-      ),
-    issue: (
-      input: CreateSmbCredentialInput,
-    ): Promise<IssuedSmbCredentialResponse> =>
-      requestData(issuedSmbCredentialSchema, "/api/storage/smb-credentials", {
-        method: "POST",
-        body: input,
-      }),
-    revoke: (id: string): Promise<{ id: string }> =>
-      requestData(
-        z.object({ id: z.uuid() }),
-        `/api/storage/smb-credentials/${encodeURIComponent(id)}`,
-        { method: "DELETE" },
-      ),
   },
 
   /**

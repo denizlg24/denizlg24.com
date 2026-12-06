@@ -40,8 +40,21 @@ esac
         result, started, calls = self.run_case()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(started)
-        for component in ("namespace", "metadata", "firewall", "smb", "api-broker", "watchdog"):
+        for component in ("namespace", "metadata", "watchdog"):
             self.assertIn(f"is-active --quiet deniz-cloud-storage-{component}.service", calls)
+
+    def test_removed_samba_components_are_not_checked(self):
+        result, _, calls = self.run_case()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for component in ("smb", "api-broker", "firewall"):
+            self.assertNotIn(f"deniz-cloud-storage-{component}.service", calls)
+
+    def test_removed_samba_components_cannot_fail_the_reconcile(self):
+        for component in ("smb", "api-broker", "firewall"):
+            with self.subTest(component=component):
+                result, started, _ = self.run_case(BROKEN=f"deniz-cloud-storage-{component}.service")
+                self.assertTrue(started)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_or_disabled_boundary_is_untouched(self):
         for settings in ({"LOAD": "not-found"}, {"ENABLED": "no"}):
@@ -69,9 +82,12 @@ esac
                 self.assertEqual(started, allowed)
 
     def test_unhealthy_component_cannot_report_success(self):
-        result, started, _ = self.run_case(BROKEN="api-broker")
-        self.assertTrue(started)
-        self.assertNotEqual(result.returncode, 0)
+        for component in ("namespace", "metadata", "watchdog"):
+            with self.subTest(component=component):
+                result, started, _ = self.run_case(BROKEN=f"deniz-cloud-storage-{component}.service")
+                self.assertTrue(started)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotEqual((result.stdout + result.stderr).strip(), "")
 
 
 if __name__ == "__main__":

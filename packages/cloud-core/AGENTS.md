@@ -130,10 +130,7 @@
   consults the projection before minting: a row at the path inserted in the
   last 60 s lends its id (`adoptWithProjectionClaim`). Before this, the watcher
   re-minted every new folder and the id the client held answered 404 until a
-  refresh. `smb-sessions` on the host socket is the only writer of
-  `smb_credentials.last_authenticated_at`; the API asks for it on every device
-  list and persists anything newer, so the column fills only once the
-  hand-deployed host binary carries the op.
+  refresh.
 
 ## Forge environments and branch rules
 

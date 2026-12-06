@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { POSIX_GATE1_SUPPORTED } from "./posix-gate1-platform";
+import { POSIX_GATE1_SUPPORTED } from "./posix-platform";
 
 const script = resolve(
   import.meta.dir,
