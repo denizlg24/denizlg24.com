@@ -1,3 +1,4 @@
+import { parseResourceId } from "@repo/schemas/platform";
 import type { Server } from "bun";
 import { Hono } from "hono";
 
@@ -16,6 +17,20 @@ const honoFetch = app.fetch.bind(app);
 let runtimeApp: ReturnType<typeof createRuntimeApp> | undefined;
 let shuttingDown = false;
 const terminalUpgradeRateLimiter = new TerminalUpgradeRateLimiter();
+const consoleUpgradeRateLimiter = new TerminalUpgradeRateLimiter();
+const CONSOLE_SOCKET_PATH =
+  /^\/platform\/v1(\/resourceGroups\/[^/]+\/providers\/Deniz\.Web\/sites\/[^/]+)\/console$/;
+
+function ensureRuntime(): ReturnType<typeof createRuntimeApp> {
+  if (!runtimeApp) {
+    const pending = createRuntimeApp();
+    runtimeApp = pending;
+    pending.catch(() => {
+      if (runtimeApp === pending) runtimeApp = undefined;
+    });
+  }
+  return runtimeApp;
+}
 
 app.get("/", (c) => {
   return c.text("Deniz Cloud API");
@@ -124,6 +139,47 @@ async function serverFetch(
       });
     }
     return (await runtimeApp).terminalProxy.upgrade(request, server);
+  }
+  const consoleMatch = CONSOLE_SOCKET_PATH.exec(url.pathname);
+  if (
+    consoleMatch &&
+    request.headers.get("upgrade")?.toLowerCase() === "websocket"
+  ) {
+    const siteId = parseResourceId(consoleMatch[1] ?? "");
+    if (!server || typeof server.upgrade !== "function" || !siteId) {
+      return Response.json(
+        { error: { code: "NOT_FOUND", message: "No such console" } },
+        { status: 404 },
+      );
+    }
+    const rateLimit = consoleUpgradeRateLimiter.consume(request);
+    if (!rateLimit.allowed) {
+      return Response.json(
+        {
+          error: {
+            code: "RATE_LIMITED",
+            message: "Too many requests, try again later",
+          },
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+        },
+      );
+    }
+    const { consoleService } = await ensureRuntime();
+    if (!consoleService) {
+      return Response.json(
+        {
+          error: {
+            code: "DEPLOY_AGENT_NOT_CONFIGURED",
+            message: "This host has no deploy agent",
+          },
+        },
+        { status: 503 },
+      );
+    }
+    return consoleService.upgrade(request, server, siteId);
   }
   return honoFetch(request);
 }

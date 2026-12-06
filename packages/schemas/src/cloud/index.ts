@@ -3,6 +3,7 @@ export * from "./alert-rules";
 export * from "./alertmanager";
 export * from "./auth";
 export * from "./common";
+export * from "./container-exec";
 export * from "./deploy";
 export * from "./deploy-env";
 export * from "./deploy-github";

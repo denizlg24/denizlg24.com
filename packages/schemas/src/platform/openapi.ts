@@ -7,6 +7,12 @@ import {
   platformErrorResponseSchema,
 } from "./common";
 import {
+  consoleTicketRequestSchema,
+  consoleTicketSchema,
+  runtimeLogsQuerySchema,
+  siteDeploymentParamsSchema,
+} from "./console";
+import {
   deploymentFeedItemSchema,
   deploymentFeedQuerySchema,
 } from "./deployments";
@@ -79,7 +85,7 @@ import {
 } from "./writes";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
-export const PLATFORM_OPENAPI_VERSION = "1.1.0";
+export const PLATFORM_OPENAPI_VERSION = "1.2.0";
 
 type JsonSchema = z.core.JSONSchema.BaseSchema;
 
@@ -176,6 +182,8 @@ const components: [string, z.ZodType][] = [
   ["ActivityList", listResponseSchema(activityEntrySchema)],
   ["DeploymentFeedItem", deploymentFeedItemSchema],
   ["DeploymentFeed", listResponseSchema(deploymentFeedItemSchema)],
+  ["ConsoleTicketRequest", consoleTicketRequestSchema],
+  ["ConsoleTicket", consoleTicketSchema],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -397,6 +405,74 @@ const IF_MATCH_NOTE =
   "Honours If-Match (409 ETAG_MISMATCH when stale); refused with 409 RESOURCE_LOCKED under a lock";
 
 type PathItem = Partial<Record<HttpMethod, OpenApiOperation>>;
+
+const SITE_PATH = "/resourceGroups/{group}/providers/Deniz.Web/sites/{name}";
+const RUNTIME_TAG = "Site runtime";
+
+function eventStream(description: string) {
+  return {
+    description,
+    content: { "text/event-stream": { schema: { type: "string" } } },
+  };
+}
+
+/**
+ * Registered before the generic resource paths: `console/tickets` has the shape
+ * of a child resource and must never be read as one.
+ */
+function consolePaths(): PlatformOpenApiDocument["paths"] {
+  const siteParameters = parametersOf("path", resourceParamsSchema).filter(
+    (parameter) => !["provider", "type"].includes(parameter.name),
+  );
+  const unavailable = {
+    "409": jsonResponse("The site has no running container", "Error"),
+    "502": jsonResponse("The deploy agent could not be reached", "Error"),
+  };
+  return {
+    [`${SITE_PATH}/console/tickets`]: {
+      post: operation({
+        operationId: "createSiteConsoleTicket",
+        summary:
+          "Mint a 30-second, single-use ticket for a shell in the site's running container. Open the returned wsUrl with subprotocols [platform-console.v1, ticket.<ticket>]; binary frames are terminal bytes, text frames are JSON control frames {t: resize|ping|pong|ready|exit|error}",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        requestSchemaId: "ConsoleTicketRequest",
+        ok: jsonResponse("The ticket", "ConsoleTicket"),
+        extraResponses: {
+          "429": jsonResponse("Too many open console sessions", "Error"),
+          ...unavailable,
+        },
+      }),
+    },
+    [`${SITE_PATH}/runtimeLogs`]: {
+      get: operation({
+        operationId: "streamSiteRuntimeLogs",
+        summary:
+          "Live stdout and stderr of the site's running container as server-sent events",
+        tag: RUNTIME_TAG,
+        parameters: [
+          ...siteParameters,
+          ...parametersOf("query", runtimeLogsQuerySchema),
+        ],
+        ok: eventStream("log events, then an end event"),
+        extraResponses: unavailable,
+      }),
+    },
+    [`${SITE_PATH}/deployments/{deploymentId}/buildLogs`]: {
+      get: operation({
+        operationId: "streamSiteDeploymentBuildLogs",
+        summary:
+          "The build log of one deployment, replayed from its first line and tailed while it is open, as server-sent events",
+        tag: RUNTIME_TAG,
+        parameters: parametersOf("path", siteDeploymentParamsSchema).filter(
+          (parameter) => !["provider", "type"].includes(parameter.name),
+        ),
+        ok: eventStream("line events, then an end event"),
+        extraResponses: { "502": unavailable["502"] },
+      }),
+    },
+  };
+}
 
 function mergePaths(
   base: PlatformOpenApiDocument["paths"],
@@ -770,6 +846,7 @@ export function buildPlatformOpenApiDocument(
           }),
         },
         ...vaultPaths(),
+        ...consolePaths(),
       },
       writePaths(),
     ),
