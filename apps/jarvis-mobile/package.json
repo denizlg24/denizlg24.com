@@ -17,7 +17,7 @@
     "@repo/native-ui": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/utils": "workspace:*",
-    "@tanstack/react-query": "^5.107.1",
+    "@tanstack/react-query": "^5.108.4",
     "expo": "~58.1.1",
     "expo-build-properties": "~58.0.12",
     "expo-clipboard": "~58.0.4",
@@ -49,7 +49,7 @@
     "@repo/expo-ios-targets": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@resvg/resvg-js": "2.6.2",
-    "@types/bun": "^1.4.3",
+    "@types/bun": "^1.4.5",
     "@types/react": "19.2.18",
     "typescript": "5.9.3"
   }
