@@ -416,6 +416,31 @@ function eventStream(description: string) {
   };
 }
 
+/** The socket answers 101, never 200, so the shared response map does not fit. */
+function consoleSocketOperation(
+  parameters: OpenApiOperation["parameters"],
+): OpenApiOperation {
+  const base = operation({
+    operationId: "openSiteConsole",
+    summary:
+      "WebSocket shell in the site's running container. Authenticate with the subprotocols [platform-console.v1, ticket.<ticket>] from createSiteConsoleTicket and a trusted Origin; never a ticket in the URL",
+    tag: RUNTIME_TAG,
+    parameters,
+    ok: { description: "unused" },
+  });
+  const { "200": _ok, ...responses } = base.responses;
+  return {
+    ...base,
+    responses: {
+      "101": { description: "Switching to the console WebSocket" },
+      ...responses,
+      "401": jsonResponse("Missing, invalid, expired or used ticket", "Error"),
+      "403": jsonResponse("Untrusted or missing Origin", "Error"),
+      "429": jsonResponse("Too many open console sessions", "Error"),
+    },
+  };
+}
+
 /**
  * Registered before the generic resource paths: `console/tickets` has the shape
  * of a child resource and must never be read as one.
@@ -443,6 +468,9 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
           ...unavailable,
         },
       }),
+    },
+    [`${SITE_PATH}/console`]: {
+      get: consoleSocketOperation(siteParameters),
     },
     [`${SITE_PATH}/runtimeLogs`]: {
       get: operation({

@@ -89,6 +89,9 @@ export async function resolveSiteContainer(
   siteId: ParsedResourceId,
   deploymentId?: string,
 ): Promise<SiteRuntimeContainer> {
+  if (deploymentId !== undefined) {
+    await loadSiteDeployment(db, siteId, deploymentId);
+  }
   const targetId = await siteTargetId(db, siteId);
   const [row] = await db
     .select()
