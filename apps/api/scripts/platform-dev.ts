@@ -27,7 +27,9 @@
  * PLATFORM_DEV_AGENT_PORT (random),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
- * PLATFORM_DEV_SIGN_IN_PORT (3011), PLATFORM_DEV_CLOUD_PORT (3002, the console;
+ * PLATFORM_DEV_DOCKER_HOST (unset: the current docker context, never the
+ * root .env's DOCKER_HOST), PLATFORM_DEV_SIGN_IN_PORT (3011),
+ * PLATFORM_DEV_CLOUD_PORT (3002, the console;
  * must be one of the API's trusted localhost origins).
  */
 import { createHash, createHmac } from "node:crypto";
@@ -73,6 +75,14 @@ const MANIFEST_PATH = resolve(ROOT, "infra/platform/groups.yaml");
 const NAME = process.env.PLATFORM_DEV_NAME ?? "platform-dev";
 if (!/^[a-z][a-z0-9-]{0,30}$/.test(NAME)) {
   throw new Error("PLATFORM_DEV_NAME must match ^[a-z][a-z0-9-]{0,30}$");
+}
+// Bun loads the root .env, whose DOCKER_HOST points the web sandbox at a docker
+// socket proxy that refuses volume deletes and exec. This stack uses the
+// current docker context unless PLATFORM_DEV_DOCKER_HOST names another daemon.
+if (process.env.PLATFORM_DEV_DOCKER_HOST) {
+  process.env.DOCKER_HOST = process.env.PLATFORM_DEV_DOCKER_HOST;
+} else {
+  delete process.env.DOCKER_HOST;
 }
 const CONTAINER = `${NAME}-pg`;
 const VOLUME = `${NAME}-pgdata`;
@@ -216,6 +226,9 @@ async function startDatabase(reset: boolean): Promise<void> {
   if (reset) {
     await exec(["docker", "rm", "-f", CONTAINER]);
     await exec(["docker", "volume", "rm", VOLUME]);
+    if ((await exec(["docker", "volume", "inspect", VOLUME])).code === 0) {
+      fail(`could not remove volume ${VOLUME}`);
+    }
     log("dropped the previous volume");
   }
 
