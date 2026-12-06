@@ -1,13 +1,17 @@
 import type { NextConfig } from "next";
 
-const INFRA_PAGES = [
+// Host infrastructure lives in Forge. The old `/infra/*` pages stay on disk
+// until Forge's redesign absorbs them, but nothing routes to them.
+const FORGE_URL =
+  process.env.NEXT_PUBLIC_FORGE_URL ?? "https://forge.denizlg24.com";
+
+const LEGACY_INFRA_PAGES = [
   "engines",
   "disks",
   "storage",
   "tasks",
   "terminal",
   "users",
-  "activity",
   "settings",
 ];
 
@@ -30,18 +34,15 @@ const nextConfig: NextConfig = {
         destination: "/",
         permanent: false,
       },
-      // `/databases` narrowed to `/engines`: the per-database create, drop and
-      // credentials went to Forge with the resource model.
-      {
-        source: "/databases/:path*",
-        destination: "/infra/engines",
-        permanent: false,
-      },
-      // The host pages moved under /infra when / became the resource console.
-      // `/activity` itself is the console's activity log now.
-      ...INFRA_PAGES.map((page) => ({
-        source: page === "activity" ? `/${page}/:path+` : `/${page}/:path*`,
-        destination: `/infra/${page}/:path*`,
+      { source: "/infra", destination: FORGE_URL, permanent: false },
+      { source: "/infra/:path*", destination: FORGE_URL, permanent: false },
+      { source: "/databases/:path*", destination: FORGE_URL, permanent: false },
+      // `/activity` itself is the console's activity log; only its old
+      // sub-pages were host pages.
+      { source: "/activity/:path+", destination: FORGE_URL, permanent: false },
+      ...LEGACY_INFRA_PAGES.map((page) => ({
+        source: `/${page}/:path*`,
+        destination: FORGE_URL,
         permanent: false,
       })),
     ];

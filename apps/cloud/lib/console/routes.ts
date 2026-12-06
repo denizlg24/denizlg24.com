@@ -42,20 +42,9 @@ export const PLATFORM_TABS = [
   { href: "/activity", label: "Activity" },
 ] as const;
 
-export const INFRA_PAGES = [
-  { href: "/infra", label: "Host" },
-  { href: "/infra/engines", label: "Engines" },
-  { href: "/infra/disks", label: "Disks" },
-  { href: "/infra/storage", label: "Storage" },
-  { href: "/infra/tasks", label: "Tasks" },
-  { href: "/infra/terminal", label: "Terminal" },
-  { href: "/infra/users", label: "Users" },
-  { href: "/infra/activity", label: "Activity" },
-  { href: "/infra/settings", label: "Settings" },
-] as const;
-
 export type ConsoleScope =
   | { kind: "platform" }
+  /** `/infra/*`: redirected to Forge by next.config; never rendered. */
   | { kind: "infra" }
   | { kind: "group"; group: string }
   | { kind: "resource"; group: string; id: ParsedResourceId }
