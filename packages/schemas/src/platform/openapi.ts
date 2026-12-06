@@ -85,7 +85,7 @@ import {
 } from "./writes";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
-export const PLATFORM_OPENAPI_VERSION = "1.1.0";
+export const PLATFORM_OPENAPI_VERSION = "1.2.0";
 
 type JsonSchema = z.core.JSONSchema.BaseSchema;
 
