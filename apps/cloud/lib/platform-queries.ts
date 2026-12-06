@@ -1,10 +1,13 @@
-import type {
-  ActivityEntry,
-  Lock,
-  Operation,
-  Resource,
-  ResourceGroup,
-  ResourceReference,
+import {
+  type ActivityEntry,
+  isResourceType,
+  type Lock,
+  type Operation,
+  type Resource,
+  type ResourceGroup,
+  type ResourceReference,
+  type ResourceType,
+  type SecretVersion,
 } from "@repo/schemas/platform";
 import { platform, type Tagged } from "./platform";
 import { createQuery } from "./platform-store";
@@ -95,3 +98,42 @@ export const operationsQuery = createQuery<OperationsSnapshot>(async () => {
     ),
   };
 });
+
+/** Soft-deleted resources of a group, children included, newest first. */
+export const deletedResourcesQuery = createQuery<Resource[]>((group) =>
+  platform.groups.allResources(group, { deleted: "true", children: "true" }),
+);
+
+/** Activity on a resource and everything beneath it. */
+export const resourceActivityQuery = createQuery<ActivityEntry[]>(
+  async (id) => {
+    const group = id.split("/")[2] ?? "";
+    return (
+      await platform.groups.activity(group, {
+        resourceId: id,
+        limit: ACTIVITY_LIMIT,
+      })
+    ).value;
+  },
+);
+
+export const secretVersionsQuery = createQuery<SecretVersion[]>((id) =>
+  platform.vault.versions(id),
+);
+
+/** Key for `childrenQuery`: every resource of one child type in a group. */
+export function childrenKey(group: string, type: ResourceType): string {
+  return `${group}|${type}`;
+}
+
+export const childrenQuery = createQuery<Resource[]>((key) => {
+  const [group = "", type] = key.split("|");
+  return platform.groups.allResources(group, {
+    type: type === undefined ? undefined : resourceTypeOrThrow(type),
+  });
+});
+
+function resourceTypeOrThrow(value: string): ResourceType {
+  if (!isResourceType(value)) throw new Error(`Unknown type ${value}`);
+  return value;
+}

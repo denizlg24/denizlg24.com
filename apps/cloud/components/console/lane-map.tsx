@@ -12,6 +12,11 @@ import {
   LANES,
 } from "@/lib/console/kinds";
 import {
+  type RoutedHop,
+  routeHops,
+  type SlotPosition,
+} from "@/lib/console/lane-routing";
+import {
   type LaneLayout,
   type LaneSlot,
   neighbourhood,
@@ -25,6 +30,8 @@ const HEADER = 30;
 const BLOCK_GAP = 18;
 const CORNER = 6;
 const EXIT_PAD = 6;
+const PORT_STEP = 4;
+const GUTTER_PAD = 6;
 
 interface Placed {
   slot: LaneSlot;
@@ -163,35 +170,27 @@ export function LaneMap({
   const right = (column: number) => left(column) + widthOf(column);
   const { placed, height, gaps } = place(layout);
 
-  // One vertical track per (gutter, target), so edges into one node merge
-  // into a single bus and different targets never share a vertical line.
-  const tracks = new Map<string, number>();
-  const gutterTargets = new Map<number, { target: string; y: number }[]>();
-  for (const edge of layout.edges) {
-    if (edge.sameLane) continue;
-    for (let index = 0; index < edge.path.length - 1; index += 1) {
-      const a = placed.get(edge.path[index] ?? "");
-      const b = placed.get(edge.path[index + 1] ?? "");
-      if (!a || !b) continue;
-      const gutterIndex = Math.min(a.column, b.column);
-      const list = gutterTargets.get(gutterIndex) ?? [];
-      const target = edge.path[index + 1] ?? "";
-      if (!list.some((entry) => entry.target === target)) {
-        list.push({ target, y: b.y });
-      }
-      gutterTargets.set(gutterIndex, list);
-    }
-  }
-  for (const [gutterIndex, list] of gutterTargets) {
-    list.sort((a, b) => a.y - b.y || (a.target < b.target ? -1 : 1));
-    list.forEach((entry, index) => {
-      const start = right(gutterIndex);
-      tracks.set(
-        `${gutterIndex}:${entry.target}`,
-        start + (gutter * (index + 1)) / (list.length + 1),
-      );
+  const positions = new Map<string, SlotPosition>();
+  for (const [id, at] of placed) {
+    positions.set(id, {
+      y: at.y,
+      column: at.column,
+      pass: at.slot.kind === "pass",
     });
   }
+  const hops = new Map<string, RoutedHop[]>();
+  for (const hop of routeHops(
+    layout.edges.filter((edge) => !edge.sameLane),
+    positions,
+    { step: PORT_STEP, maxSpan: ROW - 12 },
+  )) {
+    hops.set(hop.edge, [...(hops.get(hop.edge) ?? []), hop]);
+  }
+  const trackX = (hop: RoutedHop) => {
+    const start = right(hop.gutter) + GUTTER_PAD;
+    const end = left(hop.gutter + 1) - GUTTER_PAD;
+    return start + (end - start) * hop.track;
+  };
 
   const exitX = (id: string, column: number, rightward: boolean): number => {
     const slot = placed.get(id)?.slot;
@@ -217,26 +216,20 @@ export function LaneMap({
     }
     const rightward =
       (placed.get(edge.to)?.column ?? first.column) > first.column;
-    let d = `M ${exitX(edge.from, first.column, rightward)} ${first.y}`;
-    let current = first;
-    for (let index = 1; index < edge.path.length; index += 1) {
-      const id = edge.path[index] ?? "";
-      const next = placed.get(id);
-      if (!next) return null;
-      const gutterIndex = Math.min(current.column, next.column);
-      const track =
-        tracks.get(`${gutterIndex}:${id}`) ?? right(gutterIndex) + gutter / 2;
+    const route = hops.get(edge.id) ?? [];
+    const [start] = route;
+    if (!start) return null;
+    let d = `M ${exitX(edge.from, first.column, rightward)} ${start.y1}`;
+    for (const hop of route) {
+      const from = placed.get(hop.from);
+      const next = placed.get(hop.to);
+      if (!from || !next) return null;
       const entry = rightward ? left(next.column) : right(next.column);
-      const startX = exitX(
-        edge.path[index - 1] ?? "",
-        current.column,
-        rightward,
-      );
-      d += ` ${elbow(startX, current.y, track, next.y, entry)}`;
+      const startX = exitX(hop.from, from.column, rightward);
+      d += ` ${elbow(startX, hop.y1, trackX(hop), hop.y2, entry)}`;
       if (next.slot.kind === "pass") {
-        d += ` H ${exitX(id, next.column, rightward)}`;
+        d += ` H ${exitX(hop.to, next.column, rightward)}`;
       }
-      current = next;
     }
     return d;
   };
@@ -304,6 +297,9 @@ export function LaneMap({
               if (!d) return null;
               const lit = focus?.edges.has(edge.id) ?? false;
               const end = placed.get(edge.to);
+              const endY = edge.sameLane
+                ? (end?.y ?? 0)
+                : (hops.get(edge.id)?.at(-1)?.y2 ?? end?.y ?? 0);
               const endX = end
                 ? edge.sameLane
                   ? right(end.column)
@@ -334,7 +330,7 @@ export function LaneMap({
                   {end ? (
                     <circle
                       cx={endX}
-                      cy={end.y}
+                      cy={endY}
                       r={2}
                       className={
                         lit ? "fill-accent-strong" : "fill-muted-foreground/50"

@@ -108,6 +108,19 @@ export class QueryFamily<T> {
     return entry.inflight;
   }
 
+  /** Replaces a key's data with a fresh answer a write already returned. */
+  prime(key: string, data: T): void {
+    const entry = this.entry(key);
+    entry.fetchedAt = Date.now();
+    this.set(key, {
+      data,
+      error: null,
+      status: null,
+      unreachable: false,
+      loading: false,
+    });
+  }
+
   /** Refetches every loaded key, or one; mounted readers update in place. */
   invalidate(key?: string): void {
     const keys = key === undefined ? [...this.entries.keys()] : [key];

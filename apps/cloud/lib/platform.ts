@@ -1,8 +1,10 @@
 import { type Query, sendRequest } from "@repo/cloud-ui/api-client";
 import {
+  type AcceptedWrite,
   type ActivityEntry,
   type ActivityQuery,
   type AllResourcesQuery,
+  acceptedWriteSchema,
   activityEntrySchema,
   type GroupActivityQuery,
   LIST_LIMIT_MAX,
@@ -12,15 +14,26 @@ import {
   type Operation,
   type OperationListQuery,
   operationSchema,
+  type PatchResourceRequest,
   PLATFORM_API_PREFIX,
   PLATFORM_CALLER_HEADER,
+  type PutVaultRequest,
   type Resource,
   type ResourceGroup,
   type ResourceListQuery,
   type ResourceReference,
+  type RevealedSecret,
   resourceGroupSchema,
   resourceReferenceSchema,
   resourceSchema,
+  revealedSecretSchema,
+  type SecretVersion,
+  type SetSecretRequest,
+  secretVersionSchema,
+  type UpdateSecretRequest,
+  type WhatIfResult,
+  type whatIfRequestSchema,
+  whatIfResultSchema,
 } from "@repo/schemas/platform";
 import { z } from "zod";
 
@@ -102,6 +115,72 @@ export async function collectAll<T>(
   return items;
 }
 
+/** What a write answered: finished inline, or accepted as an operation. */
+export type WriteResult =
+  | { kind: "done"; resource: Resource | null; etag: string | null }
+  | {
+      kind: "accepted";
+      operation: AcceptedWrite["operation"];
+      resource: Resource | null;
+    };
+
+export interface Preconditions {
+  ifMatch?: string;
+  ifNoneMatch?: string;
+}
+
+function preconditionHeaders(
+  conditions: Preconditions,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...CALLER_HEADERS };
+  if (conditions.ifMatch) headers["If-Match"] = conditions.ifMatch;
+  if (conditions.ifNoneMatch) headers["If-None-Match"] = conditions.ifNoneMatch;
+  return headers;
+}
+
+async function write(
+  method: "PUT" | "PATCH" | "POST" | "DELETE",
+  path: string,
+  body: unknown,
+  conditions: Preconditions = {},
+): Promise<WriteResult> {
+  const response = await sendRequest(`${PLATFORM_API_PREFIX}${path}`, {
+    method,
+    body,
+    headers: preconditionHeaders(conditions),
+  });
+  if (response.status === 204) {
+    return { kind: "done", resource: null, etag: null };
+  }
+  const payload: unknown = await response.json();
+  if (response.status === 202) {
+    const accepted = acceptedWriteSchema.parse(payload);
+    return {
+      kind: "accepted",
+      operation: accepted.operation,
+      resource: accepted.resource,
+    };
+  }
+  return {
+    kind: "done",
+    resource: resourceSchema.parse(payload),
+    etag: response.headers.get("ETag"),
+  };
+}
+
+async function postParsed<T extends z.ZodType>(
+  schema: T,
+  path: string,
+  body: unknown,
+): Promise<z.output<T>> {
+  const response = await sendRequest(`${PLATFORM_API_PREFIX}${path}`, {
+    method: "POST",
+    body,
+    headers: CALLER_HEADERS,
+  });
+  return schema.parse(await response.json());
+}
+
 const valueOf = <T extends z.ZodType>(item: T) =>
   z.object({ value: z.array(item) });
 
@@ -174,5 +253,56 @@ export const platform = {
       params: ListParams<ActivityQuery> = {},
     ): Promise<Page<ActivityEntry>> =>
       getPage(activityEntrySchema, "/activity", params),
+  },
+  writes: {
+    whatIf: (
+      group: string,
+      body: z.input<typeof whatIfRequestSchema>,
+    ): Promise<WhatIfResult> =>
+      postParsed(whatIfResultSchema, `/resourceGroups/${group}/whatIf`, body),
+    patch: (
+      id: string,
+      body: PatchResourceRequest,
+      conditions: Preconditions,
+    ): Promise<WriteResult> => write("PATCH", id, body, conditions),
+    put: (
+      id: string,
+      body: PatchResourceRequest,
+      conditions: Preconditions,
+    ): Promise<WriteResult> => write("PUT", id, body, conditions),
+    recover: (id: string): Promise<WriteResult> =>
+      write("POST", `${id}/recover`, undefined),
+  },
+  vault: {
+    put: (
+      id: string,
+      body: PutVaultRequest,
+      conditions: Preconditions,
+    ): Promise<WriteResult> => write("PUT", id, body, conditions),
+    versions: async (secretId: string): Promise<SecretVersion[]> =>
+      (await getParsed(valueOf(secretVersionSchema), `${secretId}/versions`))
+        .data.value,
+    reveal: (secretId: string, version?: number): Promise<RevealedSecret> =>
+      postParsed(revealedSecretSchema, `${secretId}/reveal`, { version }),
+    setSecret: (
+      secretId: string,
+      body: SetSecretRequest,
+      conditions: Preconditions,
+    ): Promise<WriteResult> => write("PUT", secretId, body, conditions),
+    updateSecret: (
+      secretId: string,
+      body: UpdateSecretRequest,
+      conditions: Preconditions,
+    ): Promise<WriteResult> => write("PATCH", secretId, body, conditions),
+    setVersionEnabled: async (
+      secretId: string,
+      version: number,
+      enabled: boolean,
+    ): Promise<void> => {
+      await sendRequest(
+        `${PLATFORM_API_PREFIX}${secretId}/versions/${version}`,
+        { method: "PATCH", body: { enabled }, headers: CALLER_HEADERS },
+      );
+    },
   },
 };
