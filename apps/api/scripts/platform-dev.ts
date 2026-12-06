@@ -18,7 +18,8 @@
  *
  * Overrides: PLATFORM_DEV_API_PORT (3001, where apps/cloud looks),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
- * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799).
+ * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
+ * PLATFORM_DEV_SIGN_IN_PORT (3011).
  */
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -68,6 +69,7 @@ const ENGINE_PORTS = {
 };
 const MEILI_KEY = "platform-dev-meili-master-key";
 const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
+const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_ORIGIN = "http://localhost:3002";
 
 // A throwaway local database, so every secret below is a fixed constant: the
@@ -447,8 +449,13 @@ function cookieHeader(response: Response): string {
     .join("; ");
 }
 
-/** The real sign-in: password, then the TOTP step; returns the session cookie. */
-async function signIn(apiUrl: string): Promise<string> {
+/**
+ * The real sign-in: password, then the TOTP step; returns the session cookie
+ * and the Set-Cookie headers the API answered with.
+ */
+async function signIn(
+  apiUrl: string,
+): Promise<{ cookie: string; setCookies: string[] }> {
   const headers = {
     "content-type": "application/json",
     origin: CLOUD_ORIGIN,
@@ -469,7 +476,31 @@ async function signIn(apiUrl: string): Promise<string> {
     body: JSON.stringify({ code: totp(OWNER.totpSecret) }),
   });
   if (!second.ok) fail(`totp ${second.status}: ${await second.text()}`);
-  return cookieHeader(second);
+  return {
+    cookie: cookieHeader(second),
+    setCookies: second.headers.getSetCookie(),
+  };
+}
+
+/**
+ * Cookies ignore ports, so a session cookie set by this localhost listener is
+ * sent to the API and the console too. Each visit signs in afresh, so an
+ * expired session never needs a restart.
+ */
+function serveSignIn(apiUrl: string): void {
+  if (portInUse(SIGN_IN_PORT)) {
+    fail(`port ${SIGN_IN_PORT} is taken; set PLATFORM_DEV_SIGN_IN_PORT`);
+  }
+  Bun.serve({
+    port: SIGN_IN_PORT,
+    hostname: "127.0.0.1",
+    async fetch() {
+      const { setCookies } = await signIn(apiUrl);
+      const headers = new Headers({ location: `${CLOUD_ORIGIN}/` });
+      for (const entry of setCookies) headers.append("set-cookie", entry);
+      return new Response(null, { status: 302, headers });
+    },
+  });
 }
 
 async function bootApi(): Promise<string> {
@@ -598,7 +629,8 @@ async function main(): Promise<void> {
   }
 
   const apiUrl = await bootApi();
-  const cookie = await signIn(apiUrl);
+  const { cookie } = await signIn(apiUrl);
+  serveSignIn(apiUrl);
 
   await seedRegistry({
     db,
@@ -622,11 +654,7 @@ sign in as the superuser
   password    ${OWNER.password}
   TOTP secret ${secretBase32}   (current code ${totp(OWNER.totpSecret)})
 
-browser on localhost: open ${CLOUD_ORIGIN}/healthz (the app itself redirects to sign-in before you can paste), paste this in its devtools console, then open ${CLOUD_ORIGIN}
-  ${cookie
-    .split("; ")
-    .map((pair) => `document.cookie=${JSON.stringify(`${pair}; path=/`)};`)
-    .join(" ")}
+browser: open http://localhost:${SIGN_IN_PORT} — it signs in and lands on ${CLOUD_ORIGIN}
 
 curl
   curl -s -H 'cookie: ${cookie}' ${apiUrl}/platform/v1/resourceGroups
