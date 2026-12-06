@@ -234,6 +234,10 @@ describe("parseAnsi other escapes", () => {
     ]);
   });
 
+  test("two-byte escapes are dropped", () => {
+    expect(parseAnsi(`a${ESC}7b${ESC}=c`)).toEqual([run("abc")]);
+  });
+
   test("a two-byte escape with a final byte in @-_ is dropped", () => {
     expect(parseAnsi(`a${ESC}Mb${ESC}Dc`)).toEqual([run("abc")]);
   });

@@ -27,9 +27,10 @@ export const PLAIN_STYLE: AnsiStyle = {
 
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
-// CSI (`ESC [ params final`), OSC (`ESC ] … BEL|ST`) and two-byte escapes.
+// CSI (`ESC [ params final`), OSC (`ESC ] … BEL|ST`) and two-byte escapes,
+// whose second byte is anything in 0x30–0x7E (Fp such as ESC 7, Fe, Fs).
 const ESCAPE = new RegExp(
-  `${ESC}(?:\\[([0-9;:?]*)([@-~])|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-_])`,
+  `${ESC}(?:\\[([0-9;:?]*)([@-~])|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[0-~])`,
   "g",
 );
 
