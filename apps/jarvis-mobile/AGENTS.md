@@ -87,7 +87,7 @@ Single-user copy rules apply.
 
 ## Stack
 
-Expo SDK 57, expo-router (`src/app`): one root Stack, no tabs. `index` is
+Expo SDK 58 (RN 0.88), expo-router (`src/app`): one root Stack, no tabs. `index` is
 the Jarvis screen and the whole app; `authenticator`, `settings` and
 `ai-connections` are pushed; `listen`, `brief` and `oauth/callback` stay.
 TanStack Query (cache survives a launch), `@repo/native-ui`, `@repo/schemas`
@@ -136,8 +136,9 @@ watchlist. `targets/share` saves notes from the share sheet.
   topic.
 - **Settings keys in the App Group:** `settings` (dashboard notifications,
   Jarvis voice/eagerness), `hoursSettings`, `pushRegistration`.
-- `withSceneLifecycle` is applied (the iOS 27 SDK refuses to launch without
-  it); Expo modules compile from source (`usePrecompiledModules: false`).
+- Scene life cycle comes from the SDK 58 prebuild template (`SceneDelegate`),
+  so `withSceneLifecycle` is not applied here; the SDK 57 apps still use it.
+  Expo modules compile from source (`usePrecompiledModules: false`).
 
 ## Sign-in
 
@@ -147,7 +148,8 @@ watchlist. `targets/share` saves notes from the share sheet.
 
 ## Releases
 
-`.github/workflows/jarvis-ios.yml`: PRs typecheck, test and archive unsigned;
+`.github/workflows/jarvis-ios.yml` builds with Xcode 27.2 (iOS 27 SDK) on
+the `xcode-27` runner, pinned: `macos-26` ships only Xcode 26.x. PRs typecheck, test and archive unsigned;
 every push to main touching the app archives with App Store profiles
 (`scripts/store-profile.ts`, three targets) and uploads to TestFlight
 (internal testing only), build number = run number. Secrets live in the

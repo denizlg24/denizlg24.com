@@ -101,7 +101,7 @@ jobs:
     name: Build (unsigned)
     needs: verify
     if: github.event_name == 'pull_request'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       JARVIS_IOS_APS_ENVIRONMENT: production
@@ -117,7 +117,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.2"
 
       # Xcode's "Bundle React Native code and images" phase runs the Expo CLI
       # under node, so the runner needs a node React Native 0.86 accepts.
@@ -192,7 +192,7 @@ jobs:
     name: Upload to TestFlight
     needs: verify
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     environment: jarvis-release
     # Profile names are reused, so releases must not recreate them concurrently.
@@ -243,7 +243,7 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.2"
 
       - name: Set up Node
         if: steps.signing.outputs.ready == 'true'

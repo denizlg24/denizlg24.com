@@ -5,7 +5,6 @@ const {
   withAppSources,
   withExtensionTarget,
   withoutScriptSandboxing,
-  withSceneLifecycle,
 } = require("@repo/expo-ios-targets");
 
 const SHARED = "modules/jarvis-native/ios/Shared";
@@ -67,6 +66,5 @@ module.exports = (config) => {
     group: "JarvisIntents",
     sources: [INTENTS, "targets/app"],
   });
-  config = withSceneLifecycle(config);
   return withoutScriptSandboxing(config);
 };

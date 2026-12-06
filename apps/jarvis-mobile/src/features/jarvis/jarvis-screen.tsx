@@ -17,7 +17,7 @@ import {
 import * as Linking from "expo-linking";
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useRef, useState } from "react";
 import {
   type ColorValue,
   Pressable,
@@ -278,8 +278,8 @@ export function JarvisScreen() {
   const pins = usePinned();
   const [pinning, setPinning] = useState(false);
   const now = useNow(view !== null, 60_000).getTime();
-  const scroll = useRef<ScrollView>(null);
-  const viewScroll = useRef<ScrollView>(null);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const viewScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const live = status === "live";
 
   const pinnedOnScreen = view

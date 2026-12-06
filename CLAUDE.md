@@ -108,7 +108,7 @@ Macros:
 
 Owner-only native apps:
 
-- `apps/jarvis-mobile/` — Expo SDK 57 iPhone app: the realtime voice agent
+- `apps/jarvis-mobile/` — Expo SDK 58 iPhone app: the realtime voice agent
   (gpt-realtime, semantic VAD, MCP + sandbox + device tools) with the old
   Dashboard and Hours apps folded in. TestFlight on every push to main
   (`jarvis-ios.yml`, environment `jarvis-release`).

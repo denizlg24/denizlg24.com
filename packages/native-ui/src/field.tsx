@@ -1,4 +1,4 @@
-import { forwardRef } from "react";
+import { type ComponentRef, forwardRef } from "react";
 import {
   StyleSheet,
   TextInput,
@@ -12,7 +12,7 @@ import { colors, figureStyle, spacing, typeScale } from "./theme";
 
 /** A labelled row with an inline input, separated by a hairline. */
 export const Field = forwardRef<
-  TextInput,
+  ComponentRef<typeof TextInput>,
   TextInputProps & {
     label: string;
     figure?: boolean;
