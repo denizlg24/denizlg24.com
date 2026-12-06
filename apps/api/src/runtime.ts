@@ -96,6 +96,7 @@ import {
   filesystemSyntheticProbe,
   searchSyntheticProbe,
 } from "./ops/synthetic";
+import { ConsoleService } from "./platform/console";
 import { resourceManagerRoutes } from "./platform/routes";
 import { projectRoutes } from "./projects/routes";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
@@ -861,6 +862,10 @@ export async function createRuntimeApp() {
       ticketSecret: requiredEnv("TERMINAL_TICKET_SECRET"),
     });
 
+    const consoleService = deployAgent
+      ? new ConsoleService({ db, agent: deployAgent, publicBaseUrl: baseURL })
+      : null;
+
     const provisionDeps = {
       registry: provisioners,
       encryptionSecret: databaseEncryptionSecret,
@@ -1000,6 +1005,7 @@ export async function createRuntimeApp() {
       resourceManager: resourceManagerRoutes({
         db,
         kms,
+        console: consoleService,
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
           createStorageProvider(provisionDeps),
@@ -1040,6 +1046,7 @@ export async function createRuntimeApp() {
     return Object.assign(app, {
       closeRuntime: cleanup,
       terminalProxy: new TerminalWebSocketProxy(terminal),
+      consoleService,
     });
   } catch (error) {
     try {

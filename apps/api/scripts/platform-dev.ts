@@ -12,11 +12,19 @@
  * own: the API gets a minimal environment of its own, never this shell's.
  * Redis, Mongo and Meilisearch are throwaway containers beside it, so a console
  * write to any data resource really provisions inside them (nothing outside
- * this machine). The deploy agent is a stub that answers and does nothing, so a
- * site write succeeds without deploying. Seeded Mongo/Redis/search resources
- * exist as registry rows only; the engines start empty on every run.
+ * this machine). The deploy agent is a stub: site writes succeed without
+ * deploying, a deployment's build log is a simulated build (open deployments
+ * stream for ~30s), and a few seeded sites are backed by real local containers
+ * whose logs and shell go through the real agent's own runtime-log and exec
+ * code. Seeded Mongo/Redis/search resources exist as registry rows only; the
+ * engines start empty on every run.
+ *
+ * PLATFORM_DEV_NAME (default platform-dev) prefixes every container, volume
+ * and network this creates, so a second instance can run beside the first when
+ * it also gets its own ports.
  *
  * Overrides: PLATFORM_DEV_API_PORT (3001, where apps/cloud looks),
+ * PLATFORM_DEV_AGENT_PORT (random),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
  * PLATFORM_DEV_SIGN_IN_PORT (3011).
@@ -42,6 +50,8 @@ import {
   CREDENTIAL_ACCOUNT_ISSUER,
   createDb,
   type Database,
+  deployments,
+  deployTargets,
   hashPassword,
   users,
 } from "@repo/cloud-core";
@@ -49,16 +59,22 @@ import { groupsManifestSchema } from "@repo/schemas/platform";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 
+import { startDevAgent } from "./lib/platform-dev-agent";
 import { seedEstate } from "./lib/platform-dev-estate";
 import { seedRegistry } from "./lib/platform-dev-registry";
+import { seedRuntime } from "./lib/platform-dev-runtime";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const API_DIR = resolve(ROOT, "apps/api");
 const MIGRATIONS_DIR = resolve(ROOT, "packages/cloud-core/drizzle");
 const MANIFEST_PATH = resolve(ROOT, "infra/platform/groups.yaml");
 
-const CONTAINER = "platform-dev-pg";
-const VOLUME = "platform-dev-pgdata";
+const NAME = process.env.PLATFORM_DEV_NAME ?? "platform-dev";
+if (!/^[a-z][a-z0-9-]{0,30}$/.test(NAME)) {
+  throw new Error("PLATFORM_DEV_NAME must match ^[a-z][a-z0-9-]{0,30}$");
+}
+const CONTAINER = `${NAME}-pg`;
+const VOLUME = `${NAME}-pgdata`;
 const IMAGE = "postgres:17";
 const DB_NAME = "denizcloud_platform_dev";
 const PG_PORT = Number(process.env.PLATFORM_DEV_PG_PORT ?? 54329);
@@ -68,6 +84,8 @@ const ENGINE_PORTS = {
   meili: Number(process.env.PLATFORM_DEV_MEILI_PORT ?? 7799),
 };
 const MEILI_KEY = "platform-dev-meili-master-key";
+const AGENT_PORT = Number(process.env.PLATFORM_DEV_AGENT_PORT ?? 0);
+const AGENT_TOKEN = "platform-dev-agent-token";
 const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_ORIGIN = "http://localhost:3002";
@@ -92,7 +110,7 @@ const work = mkdtempSync(join(tmpdir(), "platform-dev-"));
 const cleanups: Array<() => void | Promise<void>> = [];
 
 function log(message: string): void {
-  console.log(`[platform-dev] ${message}`);
+  console.log(`[${NAME}] ${message}`);
 }
 
 function fail(message: string): never {
@@ -263,7 +281,7 @@ async function startEngine(
   env: Record<string, string> = {},
   command: string[] = [],
 ): Promise<void> {
-  const container = `platform-dev-${name}`;
+  const container = `${NAME}-${name}`;
   await exec(["docker", "rm", "--force", container]);
   if (portInUse(hostPort)) {
     fail(
@@ -503,7 +521,25 @@ function serveSignIn(apiUrl: string): void {
   });
 }
 
-async function bootApi(): Promise<string> {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function dockerSocketPath(): Promise<string> {
+  const host = (
+    await must([
+      "docker",
+      "context",
+      "inspect",
+      "--format",
+      "{{.Endpoints.docker.Host}}",
+    ])
+  ).trim();
+  if (!host.startsWith("unix://")) {
+    fail(`the docker endpoint ${host} is not a unix socket`);
+  }
+  return host.slice("unix://".length);
+}
+
+async function bootApi(db: Database, dockerSocket: string): Promise<string> {
   if (portInUse(API_PORT)) {
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
   }
@@ -519,13 +555,32 @@ async function bootApi(): Promise<string> {
   );
   chmodSync(keyFile, 0o600);
 
-  // Site writes reach a deploy agent; this one answers and does nothing.
-  const agent = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch: () => Response.json({}),
+  const agent = startDevAgent({
+    port: AGENT_PORT,
+    token: AGENT_TOKEN,
+    dockerSocket,
+    log,
+    lookupDeployment: async (id) => {
+      if (!UUID.test(id)) return null;
+      const [row] = await db
+        .select({
+          id: deployments.id,
+          kind: deployments.kind,
+          status: deployments.status,
+          gitRef: deployments.gitRef,
+          gitSha: deployments.gitSha,
+          error: deployments.error,
+          site: deployTargets.name,
+        })
+        .from(deployments)
+        .innerJoin(deployTargets, eq(deployTargets.id, deployments.targetId))
+        .where(eq(deployments.id, id))
+        .limit(1);
+      return row ?? null;
+    },
   });
-  cleanups.push(() => agent.stop(true));
+  cleanups.push(() => agent.stop());
+  log(`stub deploy agent on 127.0.0.1:${agent.port}`);
 
   const dataDir = join(work, "data");
   mkdirSync(join(dataDir, "ssd"), { recursive: true });
@@ -555,7 +610,7 @@ async function bootApi(): Promise<string> {
       POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
       POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
       DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
-      DEPLOY_AGENT_TOKEN: "platform-dev-agent-token",
+      DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
       DOCKER_HOST: "tcp://127.0.0.1:1",
     }),
     stdout: Bun.file(logPath),
@@ -628,7 +683,8 @@ async function main(): Promise<void> {
     log("estate already seeded (--reset to start over)");
   }
 
-  const apiUrl = await bootApi();
+  const dockerSocket = await dockerSocketPath();
+  const apiUrl = await bootApi(db, dockerSocket);
   const { cookie } = await signIn(apiUrl);
   serveSignIn(apiUrl);
 
@@ -641,6 +697,22 @@ async function main(): Promise<void> {
     log,
   });
   await setState("registry", STATE_VERSION);
+
+  const runtime = await seedRuntime({
+    psql,
+    must,
+    exec,
+    prefix: NAME,
+    log,
+  });
+  cleanups.push(async () => {
+    for (const name of runtime.containerNames) {
+      await exec(["docker", "rm", "-f", name]);
+    }
+  });
+  log(
+    `runtime: ${runtime.containers.map((c) => c.site).join(", ")} have containers; open deployments ${runtime.open.map((o) => `${o.site}=${o.status}`).join(", ")}`,
+  );
 
   const secretBase32 = base32(Buffer.from(OWNER.totpSecret));
   console.log(`
@@ -659,7 +731,13 @@ browser: open http://localhost:${SIGN_IN_PORT} — it signs in and lands on ${CL
 curl
   curl -s -H 'cookie: ${cookie}' ${apiUrl}/platform/v1/resourceGroups
 
-Ctrl-C stops the API and the container; the volume keeps the data.`);
+runtime (sites with a running container: ${runtime.containers.map((c) => c.site).join(", ")})
+  open deployments ${runtime.open.map((o) => `${o.site}:${o.deploymentId}`).join("  ")}
+  build log   /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/deployments/<id>/buildLogs
+  runtime log /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/runtimeLogs
+  console     POST …/sites/<site>/console/tickets, then the returned wsUrl
+
+Ctrl-C stops the API and the containers; the volume keeps the data.`);
 
   await new Promise<never>(() => undefined);
 }

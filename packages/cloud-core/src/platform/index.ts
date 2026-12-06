@@ -17,6 +17,7 @@ export * from "./providers/storage";
 export * from "./providers/web";
 export * from "./registry";
 export * from "./settings";
+export * from "./site-runtime";
 export * from "./tfstate";
 export * from "./vault";
 export * from "./vault-import";
