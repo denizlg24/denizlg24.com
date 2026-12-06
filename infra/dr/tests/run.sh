@@ -14,6 +14,7 @@ for script in \
   "$dr_root"/cutover \
   "$dr_root"/external-export \
   "$dr_root"/heartbeat \
+  "$dr_root"/lib/kms-root-preflight \
   "$dr_root"/install-forge-registry \
   "$dr_root"/install-host \
   "$dr_root"/r2-sync \
@@ -72,6 +73,7 @@ python3 -m unittest discover -s "$dr_root/tests" -p 'test_database_mounts.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_restore_runtime.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_recover_coresident_flags.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_coresident_preflight.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_kms_root_preflight.py'
 python3 -m unittest discover -s "$root/infra/status" -p 'test_*.py'
 bun "$dr_root/tests/validate-schemas.ts"
 node --check "$dr_root/lib/mongo-semantic.js"
