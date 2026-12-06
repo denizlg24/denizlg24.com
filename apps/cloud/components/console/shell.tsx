@@ -48,6 +48,7 @@ function tabsFor(scope: ConsoleScope): { tabs: Tab[]; roots: string[] } {
         tabs: [
           { href: base, label: "Resources" },
           { href: `${base}/activity`, label: "Activity" },
+          { href: `${base}/settings`, label: "Settings" },
         ],
         roots: [base],
       };

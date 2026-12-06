@@ -6,9 +6,13 @@ import {
   type AllResourcesQuery,
   acceptedWriteSchema,
   activityEntrySchema,
+  type DeploymentFeedItem,
+  type DeploymentFeedQuery,
+  deploymentFeedItemSchema,
   type GroupActivityQuery,
   LIST_LIMIT_MAX,
   type Lock,
+  type LockLevel,
   listResponseSchema,
   lockSchema,
   type Operation,
@@ -17,6 +21,7 @@ import {
   type PatchResourceRequest,
   PLATFORM_API_PREFIX,
   PLATFORM_CALLER_HEADER,
+  type PutGroupRequest,
   type PutVaultRequest,
   type Resource,
   type ResourceGroup,
@@ -103,10 +108,11 @@ const MAX_PAGES = 20;
  */
 export async function collectAll<T>(
   fetchPage: (cursor: string | undefined) => Promise<Page<T>>,
+  maxPages = MAX_PAGES,
 ): Promise<T[]> {
   const items: T[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     const result = await fetchPage(cursor);
     items.push(...result.value);
     if (result.nextCursor === null) break;
@@ -143,10 +149,12 @@ async function write(
   path: string,
   body: unknown,
   conditions: Preconditions = {},
+  query?: Query,
 ): Promise<WriteResult> {
   const response = await sendRequest(`${PLATFORM_API_PREFIX}${path}`, {
     method,
     body,
+    query,
     headers: preconditionHeaders(conditions),
   });
   if (response.status === 204) {
@@ -184,6 +192,27 @@ async function postParsed<T extends z.ZodType>(
 const valueOf = <T extends z.ZodType>(item: T) =>
   z.object({ value: z.array(item) });
 
+async function sendGroup(
+  method: "PUT" | "PATCH",
+  group: string,
+  body: PutGroupRequest,
+  conditions: Preconditions,
+): Promise<Tagged<ResourceGroup>> {
+  const response = await sendRequest(
+    `${PLATFORM_API_PREFIX}/resourceGroups/${group}`,
+    { method, body, headers: preconditionHeaders(conditions) },
+  );
+  return {
+    data: resourceGroupSchema.parse(await response.json()),
+    etag: response.headers.get("ETag"),
+  };
+}
+
+/** A lock's scope is a group id or a resource id; both take `/locks/{level}`. */
+function lockPath(scope: string, level: LockLevel): string {
+  return `${PLATFORM_API_PREFIX}${scope}/locks/${level}`;
+}
+
 export const platform = {
   groups: {
     list: (params: ListParams<{ limit: number }> = {}) =>
@@ -220,6 +249,16 @@ export const platform = {
     locks: async (group: string): Promise<Lock[]> =>
       (await getParsed(valueOf(lockSchema), `/resourceGroups/${group}/locks`))
         .data.value,
+    put: (group: string, body: PutGroupRequest, conditions: Preconditions) =>
+      sendGroup("PUT", group, body, conditions),
+    patch: (group: string, body: PutGroupRequest, conditions: Preconditions) =>
+      sendGroup("PATCH", group, body, conditions),
+    delete: async (group: string, conditions: Preconditions): Promise<void> => {
+      await sendRequest(`${PLATFORM_API_PREFIX}/resourceGroups/${group}`, {
+        method: "DELETE",
+        headers: preconditionHeaders(conditions),
+      });
+    },
     activity: (
       group: string,
       params: ListParams<GroupActivityQuery> = {},
@@ -248,6 +287,28 @@ export const platform = {
     get: (id: string): Promise<Tagged<Operation>> =>
       getParsed(operationSchema, `/operations/${id}`),
   },
+  locks: {
+    put: async (scope: string, level: LockLevel): Promise<Lock> => {
+      const response = await sendRequest(lockPath(scope, level), {
+        method: "PUT",
+        body: {},
+        headers: CALLER_HEADERS,
+      });
+      return lockSchema.parse(await response.json());
+    },
+    delete: async (scope: string, level: LockLevel): Promise<void> => {
+      await sendRequest(lockPath(scope, level), {
+        method: "DELETE",
+        headers: CALLER_HEADERS,
+      });
+    },
+  },
+  deployments: {
+    list: (
+      params: ListParams<DeploymentFeedQuery> = {},
+    ): Promise<Page<DeploymentFeedItem>> =>
+      getPage(deploymentFeedItemSchema, "/deployments", params),
+  },
   activity: {
     list: (
       params: ListParams<ActivityQuery> = {},
@@ -272,6 +333,19 @@ export const platform = {
     ): Promise<WriteResult> => write("PUT", id, body, conditions),
     recover: (id: string): Promise<WriteResult> =>
       write("POST", `${id}/recover`, undefined),
+    /** `confirm` repeats the name when the what-if said it is required. */
+    delete: (
+      id: string,
+      conditions: Preconditions,
+      confirm?: string,
+    ): Promise<WriteResult> =>
+      write(
+        "DELETE",
+        id,
+        undefined,
+        conditions,
+        confirm === undefined ? undefined : { confirm },
+      ),
   },
   vault: {
     put: (

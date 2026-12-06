@@ -15,6 +15,7 @@ import { Switch } from "@repo/ui/switch";
 import { Textarea } from "@repo/ui/textarea";
 import { cn } from "@repo/ui/utils";
 import { Eye, EyeOff, Plus } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CallerIcon } from "@/components/console/glyphs";
 import { SuggestInput } from "@/components/console/suggest-input";
@@ -439,7 +440,9 @@ function VersionRow({
 export function SecretVersionsTab({ resource }: { resource: Resource }) {
   const { writer } = useResourceEdit();
   const versions = useQuery(secretVersionsQuery, resource.id);
-  const [composing, setComposing] = useState(false);
+  const params = useSearchParams();
+  // `?compose` opens the composer on arrival: Rotate on the overview links here.
+  const [composing, setComposing] = useState(() => params.has("compose"));
   const now = useNow();
   const list = [...(versions.data ?? [])].sort((a, b) => b.version - a.version);
   const highest = list[0]?.version ?? 0;

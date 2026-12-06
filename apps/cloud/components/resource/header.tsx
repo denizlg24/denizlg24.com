@@ -67,10 +67,13 @@ export function ResourceTitle({
   id,
   resource,
   meta,
+  actions,
   children,
 }: {
   id: ParsedResourceId;
   resource: Resource | null;
+  /** Right of the title: the overflow menu. */
+  actions?: ReactNode;
   /** Replaces the meta row (a deleted or missing resource). */
   meta?: ReactNode;
   /** Lines under the meta row: conflict, operation progress. */
@@ -89,6 +92,7 @@ export function ResourceTitle({
         <h1 className="min-w-0 flex-1 font-calistoga text-3xl leading-tight break-words text-accent-strong">
           {name}
         </h1>
+        {actions}
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-8 font-mono text-xs text-muted-foreground">
         {meta ??
