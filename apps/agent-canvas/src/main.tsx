@@ -435,7 +435,7 @@ function App() {
   const [measuredOnce, setMeasuredOnce] = useState(0);
   const onNodesChangeMeasured: typeof onNodesChange = (changes) => {
     onNodesChange(changes);
-    if (auto && changes.some((c) => c.type === "dimensions"))
+    if (auto && changes.getByType("dimensions").length > 0)
       setMeasuredOnce((n) => n + 1);
   };
   useEffect(() => {
