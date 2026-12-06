@@ -15,6 +15,7 @@ import {
 } from "./groups";
 import { referenceQuerySchema, resourceReferenceSchema } from "./references";
 import {
+  allResourcesQuerySchema,
   childResourceParamsSchema,
   groupParamsSchema,
   resourceListQuerySchema,
@@ -56,6 +57,7 @@ import {
 } from "./vault";
 import {
   acceptedWriteSchema,
+  activityQuerySchema,
   childResourceLockParamsSchema,
   confirmQuerySchema,
   groupActivityQuerySchema,
@@ -582,6 +584,15 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
         ok: jsonResponse("Activity", "ActivityList"),
       }),
     },
+    "/activity": {
+      get: operation({
+        operationId: "listActivity",
+        summary: "Every write across all groups, newest first",
+        tag: ACTIVITY_TAG,
+        parameters: parametersOf("query", activityQuerySchema),
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
     "/operations": {
       get: operation({
         operationId: "listOperations",
@@ -685,6 +696,24 @@ export function buildPlatformOpenApiDocument(
             summary: "Get a resource group",
             parameters: parametersOf("path", groupParamsSchema),
             ok: jsonResponse("The group", "ResourceGroup"),
+          }),
+        },
+        "/resources": {
+          get: operation({
+            operationId: "listAllResources",
+            summary:
+              "Resources across every group, most recently modified first",
+            parameters: parametersOf("query", allResourcesQuerySchema),
+            ok: jsonResponse("Resources", "ResourceList"),
+          }),
+        },
+        "/resourceGroups/{group}/references": {
+          get: operation({
+            operationId: "listGroupReferences",
+            summary:
+              "Every reference edge with an end in the group, cross-group edges included",
+            parameters: parametersOf("path", groupParamsSchema),
+            ok: jsonResponse("References", "ResourceReferenceList"),
           }),
         },
         "/resourceGroups/{group}/resources": {

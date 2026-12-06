@@ -1,4 +1,5 @@
 import {
+  type AllResourcesQuery,
   formatEtag,
   formatGroupId,
   formatResourceId,
@@ -19,18 +20,23 @@ import {
 import {
   and,
   asc,
+  desc,
   eq,
   gt,
+  ilike,
   inArray,
   isNotNull,
   isNull,
+  lt,
   or,
   type SQL,
+  sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "../db";
 import {
+  type RmReferenceRow,
   type RmResourceGroupRow,
   type RmResourceRow,
   rmReferences,
@@ -38,7 +44,9 @@ import {
   rmResources,
 } from "../db/platform-schema";
 import { NotFoundError, ValidationError } from "../errors";
+import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
+import { escapeLike } from "./like";
 
 const parentResources = alias(rmResources, "parent_resource");
 
@@ -255,6 +263,68 @@ export async function listResources(
   };
 }
 
+const resourceMillis = sql`date_trunc('milliseconds', ${rmResources.lastModifiedAt})`;
+
+/**
+ * Live resources of every group, most recently modified first. Top-level only
+ * unless `type` names a child type, as in the per-group list.
+ */
+export async function listAllResources(
+  db: Database,
+  query: AllResourcesQuery,
+): Promise<Page<Resource>> {
+  const conditions: (SQL | undefined)[] = [
+    isNull(rmResources.deletedAt),
+    isNull(rmResourceGroups.deletedAt),
+  ];
+  if (query.type !== undefined) {
+    conditions.push(eq(rmResources.type, query.type));
+  } else {
+    conditions.push(isNull(rmResources.parentId));
+  }
+  if (query.provisioningState !== undefined) {
+    conditions.push(eq(rmResources.provisioningState, query.provisioningState));
+  }
+  if (query.q !== undefined) {
+    conditions.push(ilike(rmResources.name, `%${escapeLike(query.q)}%`));
+  }
+  if (query.tag !== undefined) {
+    const separator = query.tag.indexOf("=");
+    if (separator === -1) {
+      conditions.push(sql`${rmResources.tags} ->> ${query.tag} IS NOT NULL`);
+    } else {
+      conditions.push(
+        sql`${rmResources.tags} ->> ${query.tag.slice(0, separator)} = ${query.tag.slice(separator + 1)}`,
+      );
+    }
+  }
+  if (query.cursor !== undefined) {
+    const { ts, id } = decodeTimeCursor(query.cursor);
+    const cursorTs = sql`${ts.toISOString()}::timestamptz`;
+    conditions.push(
+      or(
+        sql`${resourceMillis} < ${cursorTs}`,
+        and(sql`${resourceMillis} = ${cursorTs}`, lt(rmResources.id, id)),
+      ),
+    );
+  }
+
+  const records = await recordSource(db)
+    .where(and(...conditions))
+    .orderBy(desc(resourceMillis), desc(rmResources.id))
+    .limit(query.limit + 1);
+
+  const page = records.slice(0, query.limit);
+  const last = page.at(-1);
+  return {
+    value: page.map(toResource),
+    nextCursor:
+      records.length > query.limit && last
+        ? encodeTimeCursor(last.row.lastModifiedAt, last.row.id)
+        : null,
+  };
+}
+
 export async function findResourceRecord(
   db: Executor,
   parsed: ParsedResourceId,
@@ -343,6 +413,46 @@ export async function listReferences(
     .from(rmReferences)
     .where(direction)
     .orderBy(asc(rmReferences.createdAt), asc(rmReferences.id));
+  return toReferences(db, edges, bothEndsLive);
+}
+
+/**
+ * Every edge with an end in the group, so a dependency map needs one call.
+ * An edge to a soft-deleted resource is dropped.
+ */
+export async function listGroupReferences(
+  db: Database,
+  group: string,
+): Promise<ResourceReference[]> {
+  const groupRow = await findGroupRow(db, group);
+  const members = db
+    .select({ id: rmResources.id })
+    .from(rmResources)
+    .where(
+      and(eq(rmResources.groupId, groupRow.id), isNull(rmResources.deletedAt)),
+    );
+  const edges = await db
+    .select()
+    .from(rmReferences)
+    .where(
+      or(
+        inArray(rmReferences.fromResourceId, members),
+        inArray(rmReferences.toResourceId, members),
+      ),
+    )
+    .orderBy(asc(rmReferences.createdAt), asc(rmReferences.id));
+  return toReferences(db, edges, bothEndsLive);
+}
+
+function bothEndsLive(from: ResourceRecord, to: ResourceRecord): boolean {
+  return from.row.deletedAt === null && to.row.deletedAt === null;
+}
+
+async function toReferences(
+  db: Database,
+  edges: RmReferenceRow[],
+  keep: (from: ResourceRecord, to: ResourceRecord) => boolean,
+): Promise<ResourceReference[]> {
   if (edges.length === 0) return [];
 
   const ids = [
@@ -356,7 +466,7 @@ export async function listReferences(
   return edges.flatMap((edge) => {
     const from = byId.get(edge.fromResourceId);
     const to = byId.get(edge.toResourceId);
-    if (!from || !to) return [];
+    if (!from || !to || !keep(from, to)) return [];
     return [
       resourceReferenceSchema.parse({
         id: edge.id,

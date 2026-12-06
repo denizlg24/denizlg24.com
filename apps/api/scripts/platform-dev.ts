@@ -1,0 +1,663 @@
+/**
+ * A local Resource Manager for building the cloud console against the real API:
+ * a throwaway Postgres in docker (named volume, so restarts are fast), every
+ * cloud-core migration, a legacy estate shaped by infra/platform/groups.yaml,
+ * the real backfill, vaults, settings, locks and a few failed or running
+ * operations, then apps/api itself on localhost until Ctrl-C.
+ *
+ *   just platform-dev            start (seeds on the first run only)
+ *   just platform-dev --reset    drop the volume and seed again
+ *
+ * Needs docker and bun. Nothing here reads or writes any environment but its
+ * own: the API gets a minimal environment of its own, never this shell's.
+ * Redis, Mongo and Meilisearch are throwaway containers beside it, so a console
+ * write to any data resource really provisions inside them (nothing outside
+ * this machine). The deploy agent is a stub that answers and does nothing, so a
+ * site write succeeds without deploying. Seeded Mongo/Redis/search resources
+ * exist as registry rows only; the engines start empty on every run.
+ *
+ * Overrides: PLATFORM_DEV_API_PORT (3001, where apps/cloud looks),
+ * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
+ * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799).
+ */
+import { createHash, createHmac } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+import {
+  authAccount,
+  authTwoFactor,
+  authUser,
+  CREDENTIAL_ACCOUNT_ISSUER,
+  createDb,
+  type Database,
+  hashPassword,
+  users,
+} from "@repo/cloud-core";
+import { groupsManifestSchema } from "@repo/schemas/platform";
+import { symmetricEncrypt } from "better-auth/crypto";
+import { eq } from "drizzle-orm";
+
+import { seedEstate } from "./lib/platform-dev-estate";
+import { seedRegistry } from "./lib/platform-dev-registry";
+
+const ROOT = resolve(import.meta.dir, "../../..");
+const API_DIR = resolve(ROOT, "apps/api");
+const MIGRATIONS_DIR = resolve(ROOT, "packages/cloud-core/drizzle");
+const MANIFEST_PATH = resolve(ROOT, "infra/platform/groups.yaml");
+
+const CONTAINER = "platform-dev-pg";
+const VOLUME = "platform-dev-pgdata";
+const IMAGE = "postgres:17";
+const DB_NAME = "denizcloud_platform_dev";
+const PG_PORT = Number(process.env.PLATFORM_DEV_PG_PORT ?? 54329);
+const ENGINE_PORTS = {
+  redis: Number(process.env.PLATFORM_DEV_REDIS_PORT ?? 63799),
+  mongo: Number(process.env.PLATFORM_DEV_MONGO_PORT ?? 27099),
+  meili: Number(process.env.PLATFORM_DEV_MEILI_PORT ?? 7799),
+};
+const MEILI_KEY = "platform-dev-meili-master-key";
+const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
+const CLOUD_ORIGIN = "http://localhost:3002";
+
+// A throwaway local database, so every secret below is a fixed constant: the
+// volume survives restarts and its sealed values must stay readable.
+const DEV_SECRET = "platform-dev-secret-0000000000000000";
+const DEV_DATABASE_KEY = "platform-dev-database-key-000000000";
+const DEV_DEPLOY_ENV_KEY = "platform-dev-deploy-env-key-0000000";
+const DEV_S3_KEY = "platform-dev-s3-key-000000000000000";
+const DEV_JWT_KEY = "platform-dev-jwt-key-00000000000000";
+
+const OWNER = {
+  username: "dev-owner",
+  password: "platform-dev-password",
+  totpSecret: "platform-dev-totp-secret",
+};
+
+const STATE_VERSION = "1";
+
+const work = mkdtempSync(join(tmpdir(), "platform-dev-"));
+const cleanups: Array<() => void | Promise<void>> = [];
+
+function log(message: string): void {
+  console.log(`[platform-dev] ${message}`);
+}
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+interface Exec {
+  code: number;
+  out: string;
+}
+
+async function exec(
+  cmd: string[],
+  options: { cwd?: string; env?: Record<string, string>; stdin?: string } = {},
+): Promise<Exec> {
+  const proc = Bun.spawn(cmd, {
+    cwd: options.cwd,
+    env: options.env ?? process.env,
+    stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, out: stdout + stderr };
+}
+
+async function must(
+  cmd: string[],
+  options: Parameters<typeof exec>[1] = {},
+): Promise<string> {
+  const result = await exec(cmd, options);
+  if (result.code !== 0) {
+    fail(`${cmd.join(" ")} exited ${result.code}\n${result.out}`);
+  }
+  return result.out;
+}
+
+async function until(
+  what: string,
+  check: () => Promise<boolean>,
+  timeoutMs = 60_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await check().catch(() => false)) return;
+    if (Date.now() > deadline) fail(`timed out waiting for ${what}`);
+    await Bun.sleep(500);
+  }
+}
+
+function portInUse(port: number): boolean {
+  try {
+    // All interfaces: a listener on [::] does not conflict with 127.0.0.1 alone.
+    const probe = Bun.serve({ port, fetch: () => new Response("") });
+    probe.stop(true);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** A minimal environment: this shell's credentials never reach the API. */
+function isolatedEnv(extra: Record<string, string>): Record<string, string> {
+  const base: Record<string, string> = {};
+  for (const key of ["PATH", "HOME", "TMPDIR", "LANG"]) {
+    const value = process.env[key];
+    if (value !== undefined) base[key] = value;
+  }
+  return { ...base, ...extra };
+}
+
+async function psql(sql: string, tuples = false): Promise<string> {
+  return must(
+    [
+      "docker",
+      "exec",
+      "-i",
+      CONTAINER,
+      "psql",
+      "-q",
+      ...(tuples ? ["-tA"] : []),
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      "postgres",
+      "-d",
+      DB_NAME,
+    ],
+    { stdin: sql },
+  );
+}
+
+async function startDatabase(reset: boolean): Promise<void> {
+  const info = await exec(["docker", "info", "--format", "{{.ServerVersion}}"]);
+  if (info.code !== 0) fail("docker is not running (start Docker or OrbStack)");
+
+  if (reset) {
+    await exec(["docker", "rm", "-f", CONTAINER]);
+    await exec(["docker", "volume", "rm", VOLUME]);
+    log("dropped the previous volume");
+  }
+
+  const inspect = await exec([
+    "docker",
+    "inspect",
+    "--format",
+    "{{.State.Running}}",
+    CONTAINER,
+  ]);
+  if (inspect.code === 0) {
+    if (inspect.out.trim() !== "true")
+      await must(["docker", "start", CONTAINER]);
+  } else {
+    if (portInUse(PG_PORT)) {
+      fail(`port ${PG_PORT} is taken; set PLATFORM_DEV_PG_PORT`);
+    }
+    await must([
+      "docker",
+      "run",
+      "-d",
+      "--name",
+      CONTAINER,
+      "-e",
+      "POSTGRES_PASSWORD=pw",
+      "-e",
+      `POSTGRES_DB=${DB_NAME}`,
+      "-v",
+      `${VOLUME}:/var/lib/postgresql/data`,
+      "-p",
+      `127.0.0.1:${PG_PORT}:5432`,
+      IMAGE,
+    ]);
+  }
+  cleanups.push(async () => {
+    await exec(["docker", "stop", CONTAINER]);
+  });
+  await until("postgres", async () => {
+    const probe = await exec([
+      "docker",
+      "exec",
+      CONTAINER,
+      "psql",
+      "-U",
+      "postgres",
+      "-d",
+      DB_NAME,
+      "-tAc",
+      "select 1",
+    ]);
+    return probe.code === 0;
+  });
+}
+
+/**
+ * The API's runtime start-up reconciles Redis ACLs and waits on Mongo and
+ * Meilisearch, so each gets a throwaway container. They hold no seeded data:
+ * the registry describes resources that exist only as rows.
+ */
+async function startEngine(
+  name: string,
+  image: string,
+  hostPort: number,
+  containerPort: number,
+  env: Record<string, string> = {},
+  command: string[] = [],
+): Promise<void> {
+  const container = `platform-dev-${name}`;
+  await exec(["docker", "rm", "--force", container]);
+  if (portInUse(hostPort)) {
+    fail(
+      `port ${hostPort} is taken; set PLATFORM_DEV_${name.toUpperCase()}_PORT`,
+    );
+  }
+  const args = ["docker", "run", "-d", "--rm", "--name", container];
+  for (const [key, value] of Object.entries(env)) {
+    args.push("-e", `${key}=${value}`);
+  }
+  args.push("-p", `127.0.0.1:${hostPort}:${containerPort}`, image, ...command);
+  await must(args);
+  cleanups.push(async () => {
+    await exec(["docker", "stop", container]);
+  });
+}
+
+async function startEngines(): Promise<void> {
+  await Promise.all([
+    // The Redis provisioner issues ACL SETUSER and saves, which needs an ACL file.
+    startEngine("redis", "redis:7-alpine", ENGINE_PORTS.redis, 6379, {}, [
+      "sh",
+      "-c",
+      "touch /data/users.acl && exec redis-server --aclfile /data/users.acl",
+    ]),
+    startEngine("mongo", "mongo:8.2", ENGINE_PORTS.mongo, 27017),
+    startEngine(
+      "meili",
+      "getmeili/meilisearch:v1.38",
+      ENGINE_PORTS.meili,
+      7700,
+      { MEILI_MASTER_KEY: MEILI_KEY, MEILI_ENV: "development" },
+    ),
+  ]);
+  await until("meilisearch", async () => {
+    const health = await fetch(`http://127.0.0.1:${ENGINE_PORTS.meili}/health`);
+    return health.ok;
+  });
+}
+
+async function applyMigrations(): Promise<void> {
+  await psql(
+    "create table if not exists platform_dev_migrations (file text primary key); create table if not exists platform_dev_state (key text primary key, value text not null);",
+  );
+  const applied = new Set(
+    (await psql("select file from platform_dev_migrations", true))
+      .split("\n")
+      .filter(Boolean),
+  );
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  let fresh = 0;
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8").replaceAll(
+      "--> statement-breakpoint",
+      "",
+    );
+    try {
+      await psql(sql);
+    } catch (error) {
+      fail(`migration ${file} failed\n${String(error)}`);
+    }
+    await psql(`insert into platform_dev_migrations (file) values ('${file}')`);
+    fresh += 1;
+  }
+  log(`${fresh} migration(s) applied, ${files.length - fresh} already there`);
+}
+
+async function stateValue(key: string): Promise<string | null> {
+  const out = await psql(
+    `select value from platform_dev_state where key = '${key}'`,
+    true,
+  );
+  return out.trim() === "" ? null : out.trim();
+}
+
+async function setState(key: string, value: string): Promise<void> {
+  await psql(
+    `insert into platform_dev_state (key, value) values ('${key}', '${value}') on conflict (key) do update set value = excluded.value`,
+  );
+}
+
+async function ensureOwner(db: Database): Promise<string> {
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.username, OWNER.username))
+    .limit(1);
+  if (existing) return existing.id;
+
+  const id = crypto.randomUUID();
+  const now = new Date();
+  const email = `${OWNER.username}@example.com`;
+  const passwordHash = await hashPassword(OWNER.password);
+  await db.insert(authUser).values({
+    id,
+    createdAt: now,
+    displayUsername: OWNER.username,
+    email,
+    emailVerified: true,
+    name: OWNER.username,
+    realm: "cloud",
+    role: "admin",
+    status: "active",
+    twoFactorEnabled: true,
+    updatedAt: now,
+    username: OWNER.username,
+  });
+  await db.insert(authAccount).values({
+    id: `credential:${id}`,
+    accountId: id,
+    issuer: CREDENTIAL_ACCOUNT_ISSUER,
+    password: passwordHash,
+    providerId: "credential",
+    userId: id,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.insert(users).values({
+    id,
+    createdAt: now,
+    email,
+    passwordHash,
+    role: "superuser",
+    status: "active",
+    totpEnabled: true,
+    updatedAt: now,
+    username: OWNER.username,
+  });
+  await db.insert(authTwoFactor).values({
+    id: crypto.randomUUID(),
+    secret: await symmetricEncrypt({
+      key: DEV_SECRET,
+      data: OWNER.totpSecret,
+    }),
+    backupCodes: await symmetricEncrypt({ key: DEV_SECRET, data: "[]" }),
+    userId: id,
+    verified: true,
+  });
+  return id;
+}
+
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32(bytes: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function totp(secret: string, at = Date.now()): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const digest = createHmac("sha1", Buffer.from(secret))
+    .update(counter)
+    .digest();
+  const offset = (digest[digest.length - 1] ?? 0) & 0x0f;
+  const code =
+    (((digest[offset] ?? 0) & 0x7f) << 24) |
+    ((digest[offset + 1] ?? 0) << 16) |
+    ((digest[offset + 2] ?? 0) << 8) |
+    (digest[offset + 3] ?? 0);
+  return String(code % 1_000_000).padStart(6, "0");
+}
+
+function cookieHeader(response: Response): string {
+  return response.headers
+    .getSetCookie()
+    .map((entry) => entry.split(";", 1)[0] ?? "")
+    .filter((pair) => !pair.endsWith("="))
+    .join("; ");
+}
+
+/** The real sign-in: password, then the TOTP step; returns the session cookie. */
+async function signIn(apiUrl: string): Promise<string> {
+  const headers = {
+    "content-type": "application/json",
+    origin: CLOUD_ORIGIN,
+  };
+  const first = await fetch(`${apiUrl}/api/auth/sign-in/username`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      username: OWNER.username,
+      password: OWNER.password,
+    }),
+  });
+  if (!first.ok) fail(`sign-in ${first.status}: ${await first.text()}`);
+  const challenge = cookieHeader(first);
+  const second = await fetch(`${apiUrl}/api/auth/two-factor/verify-totp`, {
+    method: "POST",
+    headers: { ...headers, cookie: challenge },
+    body: JSON.stringify({ code: totp(OWNER.totpSecret) }),
+  });
+  if (!second.ok) fail(`totp ${second.status}: ${await second.text()}`);
+  return cookieHeader(second);
+}
+
+async function bootApi(): Promise<string> {
+  if (portInUse(API_PORT)) {
+    fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
+  }
+  const apiUrl = `http://localhost:${API_PORT}`;
+  const kmsDir = join(work, "kms");
+  mkdirSync(kmsDir, { mode: 0o700 });
+  const keyFile = join(kmsDir, "root-1.key");
+  // Derived, so vault secrets sealed in an earlier run still open.
+  writeFileSync(
+    keyFile,
+    createHash("sha256").update("platform-dev-kms-root-1").digest(),
+    { mode: 0o600 },
+  );
+  chmodSync(keyFile, 0o600);
+
+  // Site writes reach a deploy agent; this one answers and does nothing.
+  const agent = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({}),
+  });
+  cleanups.push(() => agent.stop(true));
+
+  const dataDir = join(work, "data");
+  mkdirSync(join(dataDir, "ssd"), { recursive: true });
+  mkdirSync(join(dataDir, "hdd"), { recursive: true });
+  const logPath = join(work, "api.log");
+  const proc = Bun.spawn(["bun", "src/index.ts"], {
+    cwd: API_DIR,
+    env: isolatedEnv({
+      PORT: String(API_PORT),
+      DATABASE_URL: databaseUrl(),
+      REDIS_ADMIN_URL: `redis://127.0.0.1:${ENGINE_PORTS.redis}`,
+      MONGODB_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/platform-dev`,
+      MONGODB_ADMIN_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/admin`,
+      MEILISEARCH_URL: `http://127.0.0.1:${ENGINE_PORTS.meili}`,
+      MEILI_MASTER_KEY: MEILI_KEY,
+      BETTER_AUTH_SECRET: DEV_SECRET,
+      BETTER_AUTH_URL: apiUrl,
+      OAUTH_RESOURCE_API: apiUrl,
+      S3_CREDENTIAL_ENCRYPTION_KEY: DEV_S3_KEY,
+      DATABASE_CREDENTIAL_ENCRYPTION_KEY: DEV_DATABASE_KEY,
+      DEPLOY_ENV_ENCRYPTION_KEY: DEV_DEPLOY_ENV_KEY,
+      JWT_SECRET: DEV_JWT_KEY,
+      TERMINAL_TICKET_SECRET: DEV_JWT_KEY,
+      SSD_STORAGE_PATH: join(dataDir, "ssd"),
+      HDD_STORAGE_PATH: join(dataDir, "hdd"),
+      PLATFORM_KMS_DIR: kmsDir,
+      POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
+      POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
+      DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
+      DEPLOY_AGENT_TOKEN: "platform-dev-agent-token",
+      DOCKER_HOST: "tcp://127.0.0.1:1",
+    }),
+    stdout: Bun.file(logPath),
+    stderr: Bun.file(logPath),
+  });
+  cleanups.push(() => proc.kill(9));
+  log(`API log: ${logPath}`);
+  await until(
+    "api /healthz",
+    async () => (await fetch(`${apiUrl}/healthz`)).ok,
+  );
+  // The runtime is built on the first /api/* request.
+  await until(
+    "api runtime",
+    async () => (await fetch(`${apiUrl}/api/me`)).status === 401,
+    90_000,
+  );
+  return apiUrl;
+}
+
+function databaseUrl(): string {
+  return `postgresql://postgres:pw@127.0.0.1:${PG_PORT}/${DB_NAME}`;
+}
+
+async function main(): Promise<void> {
+  const reset = process.argv.includes("--reset");
+  const manifest = groupsManifestSchema.parse(
+    Bun.YAML.parse(readFileSync(MANIFEST_PATH, "utf8")),
+  );
+
+  await startDatabase(reset);
+  await startEngines();
+  await applyMigrations();
+
+  const db = createDb(databaseUrl(), { max: 4 });
+  cleanups.push(() => db.$client.end({ timeout: 5 }));
+  const ownerId = await ensureOwner(db);
+
+  if ((await stateValue("estate")) !== STATE_VERSION) {
+    const estate = await seedEstate(
+      db,
+      manifest,
+      ownerId,
+      {
+        databaseEncryptionKey: DEV_DATABASE_KEY,
+        deployEnvEncryptionKey: DEV_DEPLOY_ENV_KEY,
+      },
+      new Date(),
+    );
+    log(`legacy estate: ${JSON.stringify(estate.counts)}`);
+    const backfill = await must(
+      [
+        "bun",
+        "scripts/platform-backfill.ts",
+        "--manifest",
+        MANIFEST_PATH,
+        "--execute",
+      ],
+      {
+        cwd: API_DIR,
+        env: isolatedEnv({
+          DATABASE_URL: databaseUrl(),
+          DEPLOY_ENV_ENCRYPTION_KEY: DEV_DEPLOY_ENV_KEY,
+        }),
+      },
+    );
+    log(`backfill: ${backfill.trim().split("\n").at(-1) ?? ""}`);
+    await setState("estate", STATE_VERSION);
+  } else {
+    log("estate already seeded (--reset to start over)");
+  }
+
+  const apiUrl = await bootApi();
+  const cookie = await signIn(apiUrl);
+
+  await seedRegistry({
+    db,
+    apiUrl,
+    cookie,
+    origin: CLOUD_ORIGIN,
+    firstRun: (await stateValue("registry")) !== STATE_VERSION,
+    log,
+  });
+  await setState("registry", STATE_VERSION);
+
+  const secretBase32 = base32(Buffer.from(OWNER.totpSecret));
+  console.log(`
+platform-dev is up
+  API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
+  Postgres    ${databaseUrl()}
+  console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev   (:3002)
+
+sign in as the superuser
+  username    ${OWNER.username}
+  password    ${OWNER.password}
+  TOTP secret ${secretBase32}   (current code ${totp(OWNER.totpSecret)})
+
+browser on localhost: paste in the devtools console of ${CLOUD_ORIGIN}, then reload
+  ${cookie
+    .split("; ")
+    .map((pair) => `document.cookie=${JSON.stringify(`${pair}; path=/`)};`)
+    .join(" ")}
+
+curl
+  curl -s -H 'cookie: ${cookie}' ${apiUrl}/platform/v1/resourceGroups
+
+Ctrl-C stops the API and the container; the volume keeps the data.`);
+
+  await new Promise<never>(() => undefined);
+}
+
+let exiting = false;
+async function shutdown(code: number): Promise<never> {
+  if (!exiting) {
+    exiting = true;
+    for (const cleanup of cleanups.reverse()) {
+      await Promise.resolve(cleanup()).catch(() => undefined);
+    }
+    if (existsSync(work) && process.env.PLATFORM_DEV_KEEP !== "1") {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+  process.exit(code);
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => void shutdown(0));
+}
+
+main().then(
+  () => shutdown(0),
+  (error) => {
+    console.error(error instanceof Error ? error.message : error);
+    return shutdown(1);
+  },
+);

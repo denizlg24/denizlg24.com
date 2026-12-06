@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { groupNameSchema, listQuerySchema, resourceNameSchema } from "./common";
+import {
+  groupNameSchema,
+  listQuerySchema,
+  provisioningStateSchema,
+  resourceNameSchema,
+} from "./common";
 import { RESOURCE_PROVIDERS, resourceTypeSchema } from "./resource-id";
 
 export const groupParamsSchema = z.object({ group: groupNameSchema });
@@ -27,3 +32,17 @@ export const resourceListQuerySchema = listQuerySchema.extend({
   deleted: z.enum(["true", "false"]).default("false"),
 });
 export type ResourceListQuery = z.infer<typeof resourceListQuerySchema>;
+
+/**
+ * Resources across every group, newest write first. Top-level only unless
+ * `type` names a child type, like the per-group list.
+ */
+export const allResourcesQuerySchema = listQuerySchema.extend({
+  type: resourceTypeSchema.optional(),
+  provisioningState: provisioningStateSchema.optional(),
+  /** `key` matches any value; `key=value` matches exactly. */
+  tag: z.string().min(1).max(320).optional(),
+  /** Case-insensitive substring of the resource name. */
+  q: z.string().min(1).max(253).optional(),
+});
+export type AllResourcesQuery = z.infer<typeof allResourcesQuerySchema>;
