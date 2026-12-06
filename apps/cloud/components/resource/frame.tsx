@@ -13,6 +13,8 @@ import { useMemo, useState } from "react";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
+import { SiteConsoleTab } from "@/components/site/console-tab";
+import { SiteLogsTab } from "@/components/site/logs-tab";
 import { shortAge } from "@/lib/console/format";
 import type { ResourceTab } from "@/lib/console/routes";
 import { platform } from "@/lib/platform";
@@ -167,6 +169,10 @@ function TabBody({ id, tab }: { id: ParsedResourceId; tab: ResourceTab }) {
       return <OverviewTab />;
     case "deployments":
       return <SiteDeploymentsTab resource={resource} />;
+    case "logs":
+      return <SiteLogsTab resource={resource} />;
+    case "console":
+      return <SiteConsoleTab resource={resource} />;
     case "settings":
       return <SiteSettingsTab siteId={id} />;
     case "domains":

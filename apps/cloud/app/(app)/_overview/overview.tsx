@@ -25,9 +25,9 @@ import {
   useTrackedOperation,
 } from "@/components/resource/edit-context";
 import {
-  type AttentionItem,
-  type AttentionKind,
   buildAttention,
+  type ConsoleAttentionItem,
+  withDeploymentAttention,
 } from "@/lib/console/attention";
 import {
   buildMatrix,
@@ -35,12 +35,17 @@ import {
   summarizeGroups,
 } from "@/lib/console/estate";
 import { shortAge } from "@/lib/console/format";
-import { resourceHref, resourceTabHref } from "@/lib/console/routes";
+import {
+  deploymentHref,
+  resourceHref,
+  resourceTabHref,
+} from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
 import { platform } from "@/lib/platform";
 import {
   ALL,
   activityQuery,
+  deploymentsFeedQuery,
   estateQuery,
   groupsQuery,
   operationsQuery,
@@ -87,8 +92,9 @@ function FiguresSkeleton() {
   );
 }
 
-const KIND_LABEL: Record<AttentionKind, string> = {
+const KIND_LABEL: Record<ConsoleAttentionItem["kind"], string> = {
   failed: "Failed resource",
+  deployment: "Failed deployment",
   operation: "Failed operation",
   secret: "Expiring secret",
 };
@@ -102,7 +108,7 @@ function AttentionAction({
   item,
   resource,
 }: {
-  item: AttentionItem;
+  item: ConsoleAttentionItem;
   resource: Resource | null;
 }) {
   const tracked = useTrackedOperation();
@@ -176,11 +182,14 @@ function AttentionRow({
   resource,
   now,
 }: {
-  item: AttentionItem;
+  item: ConsoleAttentionItem;
   resource: Resource | null;
   now: number;
 }) {
-  const href = resourceHref(item.resourceId);
+  const href =
+    item.kind === "deployment"
+      ? deploymentHref(item.resourceId, item.deploymentId)
+      : resourceHref(item.resourceId);
   const reason = (
     <>
       <span className="sr-only">{KIND_LABEL[item.kind]}: </span>
@@ -242,7 +251,7 @@ function Attention({
   resources,
   now,
 }: {
-  items: AttentionItem[];
+  items: ConsoleAttentionItem[];
   resources: readonly Resource[];
   now: number;
 }) {
@@ -250,9 +259,9 @@ function Attention({
   const query = url.get("aq");
   const kinds = url.getAll("akind");
   if (items.length === 0) return null;
-  const present = (["failed", "operation", "secret"] as const).filter((kind) =>
-    items.some((item) => item.kind === kind),
-  );
+  const present = (
+    ["failed", "deployment", "operation", "secret"] as const
+  ).filter((kind) => items.some((item) => item.kind === kind));
   const shown = items.filter(
     (item) =>
       (kinds.length === 0 || kinds.includes(item.kind)) &&
@@ -349,6 +358,9 @@ export function Overview() {
   const estate = useQuery(estateQuery, ALL, { intervalMs: 30_000 });
   const secrets = useQuery(secretsQuery, ALL, { intervalMs: 60_000 });
   const operations = useQuery(operationsQuery, ALL);
+  const deployments = useQuery(deploymentsFeedQuery, ALL, {
+    intervalMs: 60_000,
+  });
 
   const ready = groups.data && estate.data;
   if (!ready && (groups.error || estate.error)) {
@@ -376,12 +388,16 @@ export function Overview() {
   ).length;
   const expiring = expiringSecrets(secrets.data ?? [], now).length;
   const running = operations.data?.running.length ?? 0;
-  const attention = buildAttention({
-    resources,
-    secrets: secrets.data ?? [],
-    operations: operations.data?.recent ?? [],
+  const attention = withDeploymentAttention(
+    buildAttention({
+      resources,
+      secrets: secrets.data ?? [],
+      operations: operations.data?.recent ?? [],
+      now,
+    }),
+    deployments.data ?? [],
     now,
-  });
+  );
   const matrix = buildMatrix(summaries, "recent");
   const excerpt = {
     ...matrix,

@@ -12,6 +12,7 @@ import {
   type ConsoleScope,
   groupHref,
   resourceHref,
+  resourceTabHref,
 } from "@/lib/console/routes";
 
 interface Crumb {
@@ -40,12 +41,23 @@ function crumbsFor(scope: ConsoleScope): Crumb[] {
   switch (scope.kind) {
     case "group":
       return [{ href: "/groups", label: "Groups" }];
-    case "resource":
-      return [
+    case "resource": {
+      const base = [
         { href: "/groups", label: "Groups" },
         { href: groupHref(scope.group), label: scope.group, mono: true },
         ...ancestorsOf(scope.id),
       ];
+      if (scope.deploymentId === undefined) return base;
+      const site = resourceHref(formatResourceId(scope.id));
+      const deployments = resourceTabHref(scope.id, "deployments");
+      return [
+        ...base,
+        ...(site
+          ? [{ href: site, label: scope.id.names.at(-1) ?? "", mono: true }]
+          : []),
+        ...(deployments ? [{ href: deployments, label: "Deployments" }] : []),
+      ];
+    }
     default:
       return [];
   }
