@@ -23,7 +23,7 @@
     "start": "next start",
     "typecheck": "bun ../../scripts/clean-next-dev-types.mjs && next typegen && NODE_OPTIONS=--max-old-space-size=6144 tsc --noEmit",
     "test": "bun test",
-    "test:mongo": "WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/workspace.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/views.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/workflows.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/appearance.mongo.test.ts && SPRINT_MONGO_TESTS=1 bun test ./lib/sprints"
+    "test:mongo": "WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/workspace.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/views.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/workflows.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/appearance.mongo.test.ts && WORKSPACE_MONGO_TESTS=1 bun test ./lib/workspace/surfaces.mongo.test.ts && SPRINT_MONGO_TESTS=1 bun test ./lib/sprints"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.102",
@@ -128,6 +128,7 @@
     "sonner": "^2.0.8",
     "swr": "^2.5.0",
     "tailwind-merge": "^3.7.0",
+    "three": "^0.187.0",
     "umap-js": "^1.4.0",
     "unpdf": "^1.9.1",
     "vaul": "^1.1.2",
@@ -144,6 +145,7 @@
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "^0.187.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "mongodb-memory-server": "^11.3.0",
     "tailwindcss": "^4.3.0",

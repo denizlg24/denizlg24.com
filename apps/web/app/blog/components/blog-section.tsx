@@ -20,6 +20,8 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { useLook } from "@/components/look/use-look";
+import { RecordWall } from "@/components/looks/blog/record-wall";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -39,6 +41,7 @@ export const BlogSection = ({
   const selectedTopics = searchParams.getAll("topics") || [];
   const sort = searchParams.get("sort") || "newest";
   const router = useRouter();
+  const look = useLook();
 
   const [viewsMap, setViewsMap] = useState<Record<string, number>>({});
   const [viewsLoaded, setViewsLoaded] = useState(false);
@@ -210,60 +213,77 @@ export const BlogSection = ({
           </EmptyContent>
         </Empty>
       ) : (
-        <div className="flex flex-col divide-y divide-border/40">
-          {blogs.map((blog) => (
-            <Link
-              key={blog._id}
-              href={`/blog/${blog.slug}`}
-              className="group py-4 flex flex-col gap-2 text-left transition-colors hover:bg-muted/30 -mx-3 px-3 rounded-md"
-            >
-              <div className="flex flex-col gap-1">
-                <h3 className="font-semibold text-base sm:text-lg transition-colors line-clamp-1">
-                  {blog.title}
-                </h3>
-                <p className="text-sm text-muted-foreground line-clamp-2">
-                  {blog.excerpt}
-                </p>
-              </div>
+        <>
+          {look !== "simple" ? (
+            <RecordWall
+              className="my-8 text-left look-simple:hidden"
+              views={viewsLoaded ? viewsMap : undefined}
+              posts={blogs.map((blog) => ({
+                id: blog._id,
+                slug: blog.slug,
+                title: blog.title,
+                excerpt: blog.excerpt,
+                date: new Date(blog.createdAt).toISOString(),
+                timeToRead: blog.timeToRead,
+                tags: blog.tags ?? [],
+              }))}
+            />
+          ) : null}
+          <div className="flex flex-col divide-y divide-border/40">
+            {blogs.map((blog) => (
+              <Link
+                key={blog._id}
+                href={`/blog/${blog.slug}`}
+                className="group py-4 flex flex-col gap-2 text-left transition-colors hover:bg-muted/30 -mx-3 px-3 rounded-md"
+              >
+                <div className="flex flex-col gap-1">
+                  <h3 className="font-semibold text-base sm:text-lg transition-colors line-clamp-1">
+                    {blog.title}
+                  </h3>
+                  <p className="text-sm text-muted-foreground line-clamp-2">
+                    {blog.excerpt}
+                  </p>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" />
-                  {formatDate(blog.createdAt)}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  {blog.timeToRead} min read
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Eye className="w-3.5 h-3.5" />
-                  {viewsLoaded
-                    ? (viewsMap[blog._id] || 0).toLocaleString()
-                    : "—"}{" "}
-                  views
-                </span>
-                {blog.tags && blog.tags.length > 0 && (
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {blog.tags.slice(0, 3).map((tag) => (
-                      <Badge
-                        key={tag}
-                        variant="secondary"
-                        className="text-xs px-1.5 py-0"
-                      >
-                        {tag}
-                      </Badge>
-                    ))}
-                    {blog.tags.length > 3 && (
-                      <span className="text-muted-foreground">
-                        +{blog.tags.length - 3}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Link>
-          ))}
-        </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5" />
+                    {formatDate(blog.createdAt)}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    {blog.timeToRead} min read
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Eye className="w-3.5 h-3.5" />
+                    {viewsLoaded
+                      ? (viewsMap[blog._id] || 0).toLocaleString()
+                      : "—"}{" "}
+                    views
+                  </span>
+                  {blog.tags && blog.tags.length > 0 && (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {blog.tags.slice(0, 3).map((tag) => (
+                        <Badge
+                          key={tag}
+                          variant="secondary"
+                          className="text-xs px-1.5 py-0"
+                        >
+                          {tag}
+                        </Badge>
+                      ))}
+                      {blog.tags.length > 3 && (
+                        <span className="text-muted-foreground">
+                          +{blog.tags.length - 3}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </Link>
+            ))}
+          </div>
+        </>
       )}
     </>
   );

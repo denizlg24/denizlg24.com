@@ -3,13 +3,13 @@ import { formatDistanceToNow } from "date-fns";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { SimpleRedirect } from "@/components/simple/simple-redirect";
 import { getNowPageContent } from "@/lib/now-page";
 import {
   GitHubContributions,
   GitHubContributionsSkeleton,
 } from "./github-contributions";
 import { GitHubRecentCommits } from "./github-recent-commits";
-import { ResourceStatus } from "./resource-status";
 
 export const revalidate = 86400;
 
@@ -71,7 +71,8 @@ function NowPageContentSkeleton() {
 
 export default function Page() {
   return (
-    <main className="flex flex-col items-center min-h-screen">
+    <main className="flex flex-col items-center min-h-screen look-simple:invisible">
+      <SimpleRedirect to="/#contact" />
       <section className="w-full max-w-5xl mx-auto px-4 text-center items-center">
         <h1 className="sm:text-5xl text-4xl text-balance font-calistoga text-center">
           now.
@@ -92,7 +93,6 @@ export default function Page() {
           </h2>
           <GitHubRecentCommits />
         </div>
-        <ResourceStatus />
       </section>
     </main>
   );

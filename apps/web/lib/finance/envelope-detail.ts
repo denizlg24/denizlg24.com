@@ -3,6 +3,7 @@ import { listFinanceBudgetAlerts } from "./budget-alerts";
 import {
   computeEnvelopeStatus,
   envelopeClaimsRow,
+  envelopeGrid,
   isCommittedRow,
   isCountableSpendRow,
   periodBounds,
@@ -39,12 +40,11 @@ export async function getFinanceEnvelopeDetail(
     ledger: ledger.rows,
     asOfDate,
     recurringRowIds: ledger.recurringRowIds,
+    paydays: ledger.paydays,
   });
   const bounds = periodBounds({
-    period: envelope.period,
+    ...envelopeGrid(envelope, ledger.paydays),
     date: asOfDate,
-    startDay: envelope.periodStartDay,
-    anchorDate: envelope.startDate,
   });
 
   // Both the rows that have already been charged and the ones committed for
@@ -74,7 +74,12 @@ export async function getFinanceEnvelopeDetail(
     currency: ledger.currency,
     asOfDate,
     entries,
-    rollover: rolloverWalkBack({ envelope, ledger: ledger.rows, bounds }),
+    rollover: rolloverWalkBack({
+      envelope,
+      ledger: ledger.rows,
+      bounds,
+      paydays: ledger.paydays,
+    }),
     alerts,
   };
 }

@@ -1,11 +1,11 @@
 export const revalidate = 2592000; // Revalidate every 30 days
 
-import { Badge } from "@repo/ui/badge";
-import { Separator } from "@repo/ui/separator";
-import { ArrowLeft, Calendar, Clock, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { QuestBeacon } from "@/components/looks/game/game-layer";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
+import { DocLinks, DocPage } from "@/components/simple/doc";
 import { getActiveBlogs, getBlogBySlug } from "@/lib/blog";
 import { BlogViewCounter } from "./components/blog-view-counter";
 import { CommentsSection } from "./components/comments-section";
@@ -71,91 +71,119 @@ export default async function BlogPostPage({
     });
   };
 
+  const references = blog.references ?? [];
+
   return (
-    <main className="flex flex-col items-center justify-center">
-      <article className="w-full max-w-3xl mx-auto px-4 items-center mt-6">
-        <Link
-          href="/blog"
-          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors mb-6"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to blog
-        </Link>
+    <>
+      <QuestBeacon path={`/blog/${slug}`} />
+      <main className="look-simple:hidden">
+        <article className="mx-auto w-full max-w-6xl px-4 pt-4 pb-16">
+          <header className="border-b border-border pb-10">
+            <Link
+              href="/blog"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground hover:text-accent-strong"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden />
+              writing
+            </Link>
+            <p className="mt-8 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+              <time dateTime={new Date(blog.createdAt).toISOString()}>
+                {formatDate(blog.createdAt)}
+              </time>
+              <span aria-hidden>·</span>
+              <span>{blog.timeToRead} min read</span>
+              <span aria-hidden>·</span>
+              <BlogViewCounter blogId={blog._id} />
+            </p>
+            <h1 className="mt-4 max-w-4xl font-calistoga text-4xl text-balance text-accent-strong sm:text-6xl">
+              {blog.title}
+            </h1>
+            <p className="mt-6 max-w-3xl text-lg leading-relaxed text-muted-foreground">
+              {blog.excerpt}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              {(blog.tags ?? []).map((tag) => (
+                <span key={tag} className="text-accent-strong">
+                  #{tag}
+                </span>
+              ))}
+              <span className="ml-auto">
+                <ShareButton
+                  url={`https://denizlg24.com/blog/${blog.slug}`}
+                  title={`I've just read "${blog.title}" on Deniz Lopes Güneş's blog and I think you should check it out too!\n\nCheck it out here: `}
+                />
+              </span>
+            </div>
+          </header>
 
-        <header className="mb-8">
-          <h1 className="sm:text-4xl xs:text-3xl text-2xl font-calistoga text-balance">
-            {blog.title}
-          </h1>
-
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground mt-4">
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar className="w-4 h-4" />
-              {formatDate(blog.createdAt)}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Clock className="w-4 h-4" />
-              {blog.timeToRead} min read
-            </span>
-            <BlogViewCounter blogId={blog._id} />
-            <ShareButton
-              url={`https://denizlg24.com/blog/${blog.slug}`}
-              title={`I've just read "${blog.title}" on Deniz Lopes Güneş's blog and I think you should check it out too!\n\nCheck it out here: `}
-            />
+          <div className="mt-12 grid gap-10 md:grid-cols-[minmax(0,1fr)_14rem]">
+            <div className="prose-container min-w-0 max-w-[72ch]">
+              <MarkdownRenderer content={blog.content} />
+            </div>
+            {references.length > 0 ? (
+              <aside className="md:sticky md:top-28 md:self-start">
+                <h2 className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+                  References
+                  <span className="h-px flex-1 bg-border" />
+                </h2>
+                <ul className="mt-3 flex flex-col gap-2 text-sm">
+                  {references.map((reference) => (
+                    <li key={reference.url}>
+                      <a
+                        href={reference.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-start gap-1.5 text-accent-strong underline decoration-border underline-offset-4 hover:decoration-accent-strong"
+                      >
+                        {reference.label}
+                        <ExternalLink
+                          className="mt-1 size-3 shrink-0"
+                          aria-hidden
+                        />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </aside>
+            ) : null}
           </div>
 
-          {blog.tags && blog.tags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 mt-4">
-              {blog.tags.map((tag) => (
-                <Badge key={tag} variant="secondary">
-                  {tag}
-                </Badge>
-              ))}
-            </div>
-          )}
+          <section className="mt-16 max-w-[72ch] border-t border-border pt-10">
+            <CommentsSection blogId={blog._id} />
+          </section>
+        </article>
+      </main>
 
-          <p className="text-muted-foreground mt-4 text-lg leading-relaxed">
-            {blog.excerpt}
+      <div className="hidden look-simple:block">
+        <DocPage>
+          <p className="text-sm">
+            <Link href="/#writing">← Writing</Link>
           </p>
-        </header>
-
-        <Separator className="my-6" />
-
-        <div className="prose-container">
-          <MarkdownRenderer content={blog.content} />
-        </div>
-
-        {blog.references && blog.references.length > 0 && (
-          <>
-            <Separator className="my-8" />
-            <section>
-              <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
+          <h1 className="mt-6 font-calistoga text-4xl text-accent-strong">
+            {blog.title}
+          </h1>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {formatDate(blog.createdAt)} · {blog.timeToRead} min read
+          </p>
+          <p className="mt-4">{blog.excerpt}</p>
+          <div className="mt-8 border-t border-border pt-6">
+            <MarkdownRenderer content={blog.content} />
+          </div>
+          {references.length > 0 ? (
+            <div className="mt-8 border-t border-border pt-6">
+              <h2 className="font-calistoga text-xl text-accent-strong">
                 References
               </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                {blog.references.map((reference) => (
-                  <Badge key={reference.url} variant="outline" asChild>
-                    <a
-                      href={reference.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5"
-                    >
-                      {reference.label}
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </Badge>
-                ))}
-              </div>
-            </section>
-          </>
-        )}
-
-        <Separator className="my-8" />
-
-        <section className="mb-12">
-          <CommentsSection blogId={blog._id} />
-        </section>
-      </article>
-    </main>
+              <DocLinks
+                links={references.map((reference) => ({
+                  label: reference.label,
+                  url: reference.url,
+                }))}
+              />
+            </div>
+          ) : null}
+        </DocPage>
+      </div>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { clearViewQueryCache } from "@repo/admin/workspace/views/query-cache";
 import { usePathname, useRouter } from "next/navigation";
 import {
   createContext,
@@ -29,6 +30,7 @@ const KNOWN_ROUTES = new Set([
   "/",
   "/dashboard",
   "/dashboard/page",
+  "/dashboard/surface",
   "/dashboard/agent-memory",
   "/dashboard/agent-tasks",
   "/dashboard/sprints",
@@ -72,6 +74,7 @@ const KNOWN_ROUTES = new Set([
   "/dashboard/settings/general",
   "/dashboard/settings/appearance",
   "/dashboard/settings/components",
+  "/dashboard/settings/surfaces",
   "/dashboard/settings/models",
   "/dashboard/settings/triage",
   "/dashboard/settings/agent-memory",
@@ -149,6 +152,10 @@ export function UserSettingsProvider({
     void hydrateAuth();
     loadSettings().then(setSettingsState);
   }, []);
+
+  useEffect(() => {
+    if (status === "signed-out") clearViewQueryCache();
+  }, [status]);
 
   const gate = gateFor(pathname, settings, status);
 

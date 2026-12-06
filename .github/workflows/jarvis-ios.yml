@@ -1,0 +1,450 @@
+name: Jarvis iOS
+
+# Pull requests build Jarvis unsigned with no secret in reach. Every push to
+# main that reaches the app (or a manual run) signs it with App Store
+# profiles and uploads it to TestFlight; the build number is the run number.
+# Signing secrets live in the `jarvis-release` environment, which only main
+# can deploy to.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "apps/jarvis-mobile/**"
+      - "packages/expo-ios-targets/**"
+      - "packages/native-auth/**"
+      - "packages/native-ui/**"
+      - "packages/schemas/src/jarvis.ts"
+      - "packages/schemas/src/mobile.ts"
+      - "packages/schemas/src/work-hours.ts"
+      - "packages/schemas/src/dashboard*.ts"
+      - "packages/utils/src/**"
+      - "bun.lock"
+      - ".github/workflows/jarvis-ios.yml"
+      - "!**/*.md"
+  pull_request:
+    paths:
+      - "apps/jarvis-mobile/**"
+      - "packages/expo-ios-targets/**"
+      - "packages/native-auth/**"
+      - "packages/native-ui/**"
+      - "packages/schemas/src/**"
+      - "packages/utils/src/**"
+      - "bun.lock"
+      - ".github/workflows/jarvis-ios.yml"
+      - "!**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-ios-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    name: Select affected code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      any: ${{ steps.gate.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Select affected code
+        id: gate
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            bun scripts/ci/gate.ts jarvis-mobile "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+  verify:
+    name: Typecheck and test
+    needs: gate
+    if: needs.gate.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/jarvis-mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Cache Bun downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Test
+        run: bun test
+      - name: Typecheck release tooling
+        run: bunx tsc --noEmit -p scripts
+
+  build:
+    name: Build (unsigned)
+    needs: verify
+    if: github.event_name == 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      JARVIS_IOS_APS_ENVIRONMENT: production
+    defaults:
+      run:
+        working-directory: apps/jarvis-mobile
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      # Xcode's "Bundle React Native code and images" phase runs the Expo CLI
+      # under node, so the runner needs a node React Native 0.86 accepts.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Cache Bun and CocoaPods downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/Library/Caches/CocoaPods
+          key: ios-downloads-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: ios-downloads-${{ runner.os }}-
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      - name: Generate the native project
+        run: bunx expo prebuild --platform ios --clean
+
+      - name: Check generated entitlements
+        run: |
+          bun scripts/ios-entitlements.ts --unsigned ios/Jarvis/Jarvis.entitlements
+          bun scripts/ios-entitlements.ts --target JarvisWidgetExtension \
+            --unsigned ios/JarvisWidgetExtension/JarvisWidgetExtension.entitlements
+          bun scripts/ios-entitlements.ts --target JarvisShareExtension \
+            --unsigned ios/JarvisShareExtension/JarvisShareExtension.entitlements
+
+      - name: Archive
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace ios/Jarvis.xcworkspace \
+            -scheme Jarvis \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Jarvis.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+
+      - name: Check the archive
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/Jarvis.xcarchive/Products/Applications/Jarvis.app"
+          test -d "$app/PlugIns/JarvisWidgetExtension.appex"
+          test -d "$app/PlugIns/JarvisShareExtension.appex"
+          test -d "$app/Metadata.appintents"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$app/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c "Print :NSAlarmKitUsageDescription" "$app/Info.plist" >/dev/null
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jarvis-ios-xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  testflight:
+    name: Upload to TestFlight
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: jarvis-release
+    # Profile names are reused, so releases must not recreate them concurrently.
+    concurrency:
+      group: jarvis-ios-testflight
+      cancel-in-progress: false
+    env:
+      JARVIS_IOS_BUILD_NUMBER: ${{ github.run_number }}
+      JARVIS_IOS_APS_ENVIRONMENT: production
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    defaults:
+      run:
+        working-directory: apps/jarvis-mobile
+    steps:
+      - name: Check signing setup
+        id: signing
+        shell: bash
+        working-directory: .
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_PRIVATE_KEY: ${{ secrets.APPLE_ASC_PRIVATE_KEY }}
+          JARVIS_IOS_DIST_CERT_P12: ${{ secrets.JARVIS_IOS_DIST_CERT_P12 }}
+          JARVIS_IOS_DIST_CERT_PASSWORD: ${{ secrets.JARVIS_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          missing=()
+          for name in APPLE_TEAM_ID APPLE_ASC_KEY_ID APPLE_ASC_ISSUER_ID \
+            APPLE_ASC_PRIVATE_KEY JARVIS_IOS_DIST_CERT_P12 \
+            JARVIS_IOS_DIST_CERT_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::notice::TestFlight upload is not set up (missing: ${missing[*]}). Nothing to do."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out code
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        if: steps.signing.outputs.ready == 'true'
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Set up Node
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - if: steps.signing.outputs.ready == 'true'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache Bun and CocoaPods downloads
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/Library/Caches/CocoaPods
+          key: ios-downloads-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: ios-downloads-${{ runner.os }}-
+
+      - name: Install dependencies
+        if: steps.signing.outputs.ready == 'true'
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      - name: Import the distribution certificate
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        env:
+          P12_BASE64: ${{ secrets.JARVIS_IOS_DIST_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.JARVIS_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          p12="$RUNNER_TEMP/distribution.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/jarvis-signing.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "$P12_BASE64" | base64 --decode > "$p12"
+          keychain_password="$(openssl rand -hex 24)"
+
+          security create-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
+          security import "$p12" -P "$P12_PASSWORD" -A -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$KEYCHAIN_PATH" >/dev/null
+          read -r -a existing_keychains <<< "$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+
+          # The profile has to name this exact certificate. Keychain Access
+          # exports with legacy encryption, which OpenSSL 3 reads only with
+          # -legacy; LibreSSL refuses that flag.
+          /usr/bin/openssl pkcs12 -in "$p12" -clcerts -nokeys -passin env:P12_PASSWORD -out "$RUNNER_TEMP/distribution.pem" 2>/dev/null ||
+            openssl pkcs12 -legacy -in "$p12" -clcerts -nokeys -passin env:P12_PASSWORD -out "$RUNNER_TEMP/distribution.pem"
+          rm -f "$p12"
+
+      - name: Create App Store profiles
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_PRIVATE_KEY: ${{ secrets.APPLE_ASC_PRIVATE_KEY }}
+        run: >
+          bun scripts/store-profile.ts
+          --certificate "$RUNNER_TEMP/distribution.pem"
+          --out-dir build/profiles
+          --summary build/profile.json
+
+      - name: Install the profiles
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          jq -r '.profiles[] | "\(.uuid) \(.file)"' build/profile.json |
+            while read -r uuid file; do
+              for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+                "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+                mkdir -p "$dir"
+                cp "$file" "$dir/$uuid.mobileprovision"
+              done
+            done
+
+      - name: Generate the native project
+        if: steps.signing.outputs.ready == 'true'
+        run: bunx expo prebuild --platform ios --clean
+
+      # Only the app and extension targets take their profiles; passing one on
+      # the xcodebuild command line would apply it to every Pods target too.
+      - name: Sign the app and extension targets manually
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          ruby -e 'require "xcodeproj"' 2>/dev/null || gem install xcodeproj --no-document
+          ruby -r xcodeproj -r json -e '
+            project = Xcodeproj::Project.open("ios/Jarvis.xcodeproj")
+            JSON.parse(File.read("build/profile.json"))["profiles"].each do |profile|
+              target = project.targets.find { |t| t.name == profile["target"] } or abort "No #{profile["target"]} target"
+              target.build_configurations.each do |config|
+                settings = config.build_settings
+                settings["CODE_SIGN_STYLE"] = "Manual"
+                settings["DEVELOPMENT_TEAM"] = ENV.fetch("APPLE_TEAM_ID")
+                settings["PROVISIONING_PROFILE_SPECIFIER"] = profile["name"]
+                settings["CODE_SIGN_IDENTITY"] = "Apple Distribution"
+                settings["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = "Apple Distribution"
+              end
+            end
+            project.save
+          '
+
+      - name: Archive
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace ios/Jarvis.xcworkspace \
+            -scheme Jarvis \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Jarvis.xcarchive" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN_PATH" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+
+      - name: Check signed entitlements before upload
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/Jarvis.xcarchive/Products/Applications/Jarvis.app"
+          bun scripts/ios-entitlements.ts "$app"
+          bun scripts/ios-entitlements.ts --target JarvisWidgetExtension \
+            "$app/PlugIns/JarvisWidgetExtension.appex"
+          bun scripts/ios-entitlements.ts --target JarvisShareExtension \
+            "$app/PlugIns/JarvisShareExtension.appex"
+
+      - name: Upload archive to App Store Connect
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_PRIVATE_KEY: ${{ secrets.APPLE_ASC_PRIVATE_KEY }}
+        run: |
+          set -o pipefail
+          auth_key="$RUNNER_TEMP/AuthKey_$APPLE_ASC_KEY_ID.p8"
+          printf '%s\n' "$APPLE_ASC_PRIVATE_KEY" > "$auth_key"
+          chmod 600 "$auth_key"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+            <key>testFlightInternalTestingOnly</key><true/>
+            <key>provisioningProfiles</key>
+            <dict>
+          $(jq -r '.profiles[] | "    <key>\(.bundleIdentifier)</key>\n    <string>\(.name)</string>"' build/profile.json)
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Jarvis.xcarchive" \
+            -exportPath build/export \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -authenticationKeyPath "$auth_key" \
+            -authenticationKeyID "$APPLE_ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID" \
+            | tee -a "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+          rm -f "$auth_key"
+
+      - name: Save debug symbols
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: jarvis-ios-dsyms-${{ github.run_number }}
+          path: ${{ runner.temp }}/Jarvis.xcarchive/dSYMs/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jarvis-ios-testflight-xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        working-directory: .
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/distribution.pem"
+          rm -rf apps/jarvis-mobile/build/profiles
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision
+          rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision

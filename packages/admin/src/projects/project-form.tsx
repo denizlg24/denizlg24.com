@@ -3,10 +3,11 @@
 import { DEFAULT_PROJECT_TOPIC_GROUPS, type IProject } from "@repo/schemas";
 import { Button } from "@repo/ui/button";
 import { ConfirmButton } from "@repo/ui/confirm-button";
+import { Input } from "@repo/ui/input";
 import { Properties, Property } from "@repo/ui/properties";
 import { Spinner } from "@repo/ui/spinner";
 import { Switch } from "@repo/ui/switch";
-import { Eye, Layers, Star, Tag, Trash2 } from "lucide-react";
+import { Box, Eye, Layers, Star, Tag, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { FaGithub } from "react-icons/fa6";
 import { toast } from "sonner";
@@ -49,6 +50,7 @@ export function ProjectForm({
   const [markdown, setMarkdown] = useState(project?.markdown ?? "");
   const [images, setImages] = useState<string[]>(project?.images ?? []);
   const [media, setMedia] = useState<string[]>(project?.media ?? []);
+  const [modelUrl, setModelUrl] = useState(project?.modelUrl ?? "");
   const [tags, setTags] = useState<string[]>(project?.tags ?? []);
   const [topicGroups, setTopicGroups] = useState<string[]>(
     project?.topicGroups ?? [],
@@ -117,6 +119,7 @@ export function ProjectForm({
       markdown: markdown.trim(),
       images,
       media,
+      modelUrl: modelUrl.trim(),
       tags,
       topicGroups,
       links,
@@ -221,6 +224,15 @@ export function ProjectForm({
             checked={isFeatured}
             onCheckedChange={setIsFeatured}
             aria-label="Featured"
+          />
+        </Property>
+        <Property icon={<Box />} label="Model">
+          <Input
+            value={modelUrl}
+            onChange={(event) => setModelUrl(event.target.value)}
+            placeholder="https://…/model.glb"
+            aria-label="3D model URL"
+            className="h-7 font-mono text-xs"
           />
         </Property>
         <Property icon={<Tag />} label="Tags">
