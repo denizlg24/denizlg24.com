@@ -65,7 +65,7 @@ collision or a changed secret rather than overwriting one.
 ## Development
 
 ```sh
-bun run cloud:dev:infra                        # shared dev services
+just infra up                                 # shared dev services
 bun --env-file=.env run --cwd apps/api dev     # the API
 ```
 
