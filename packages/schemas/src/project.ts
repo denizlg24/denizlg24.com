@@ -32,6 +32,8 @@ export const projectSchema = z.object({
   subtitle: z.string(),
   images: z.array(z.string()),
   media: z.array(z.string()).optional(),
+  /** glTF/GLB the projects index forms its particles from. */
+  modelUrl: z.string().optional(),
   links: z.array(projectLinkSchema),
   sourceRepository: sourceRepositorySchema.optional(),
   markdown: z.string(),

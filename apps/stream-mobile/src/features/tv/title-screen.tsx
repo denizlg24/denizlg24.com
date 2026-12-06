@@ -235,12 +235,15 @@ function Hero({
           onPress={() => playOnTv(detail.id, progress?.episodeId ?? null)}
         />
         <TvButton
-          label="My List"
+          label={inWatchlist ? "Remove from My List" : "Add to My List"}
           icon={inWatchlist ? Check : Plus}
           preferred={!detail.available}
           focusKey="title:list"
           onFocus={onFocus}
-          onPress={() => toggle.mutate({ title: detail, add: !inWatchlist })}
+          onPress={() => {
+            if (!toggle.isPending)
+              toggle.mutate({ title: detail, add: !inWatchlist });
+          }}
         />
         {detail.trailerKey ? (
           <TvButton
@@ -408,6 +411,7 @@ const EpisodeStrip = memo(function EpisodeStrip({
             <View style={styles.still}>
               {still ? (
                 <Image
+                  cachePolicy="memory-disk"
                   source={{ uri: still }}
                   style={StyleSheet.absoluteFill}
                   contentFit="cover"
@@ -490,10 +494,7 @@ function Similar({ id, onFocus }: { id: string; onFocus: () => void }) {
     };
   }, [similar.data]);
   const [events] = useState<RowEvents>(() => ({
-    onTileFocus: () => {
-      onFocusRef.current();
-      return true;
-    },
+    onTileFocus: () => onFocusRef.current(),
     onTilePress: (tile) => openTvTitle(tile.title.id),
   }));
   if (!model) return null;
@@ -532,6 +533,7 @@ function Cast({ cast, onFocus }: { cast: CastMember[]; onFocus: () => void }) {
           <View style={styles.photo}>
             {photo ? (
               <Image
+                cachePolicy="memory-disk"
                 source={{ uri: photo }}
                 style={StyleSheet.absoluteFill}
                 contentFit="cover"

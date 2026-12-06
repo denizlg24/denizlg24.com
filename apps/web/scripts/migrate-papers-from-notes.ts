@@ -47,8 +47,8 @@ export function parsePaperMigrationOptions(args: string[]): MigrationOptions {
       console.log(`Paper-note migration
 
 Usage:
-  bun run papers:migrate
-  bun run papers:migrate --apply [--limit=N] [--skip-metadata]
+  just migrate papers
+  just migrate papers --apply [--limit=N] [--skip-metadata]
 
 Options:
   --apply          Perform writes (default is dry-run)

@@ -1,0 +1,32 @@
+import { AltUnavailable } from "@/lib/alt/types";
+import { currentUser, json } from "@/lib/auth";
+import { relayDatasetResponse } from "@/lib/relay-datasets";
+
+const datasetPattern = /^[a-z0-9]+(\.[a-z0-9]+)+$/;
+
+export async function GET(request: Request) {
+  if (!(await currentUser()))
+    return json({ error: "Sign in to view this data." }, 401);
+  const params = new URL(request.url).searchParams;
+  const dataset = params.get("dataset") ?? "";
+  if (!datasetPattern.test(dataset))
+    return json({ error: "Unknown dataset." }, 404);
+  params.delete("dataset");
+  try {
+    const response = await relayDatasetResponse(dataset, params);
+    const body: unknown = await response.json().catch(() => null);
+    if (response.ok) return json(body);
+    const detail =
+      body && typeof body === "object" && "detail" in body
+        ? String(body.detail)
+        : "This data is unavailable right now.";
+    return json(
+      { error: detail },
+      response.status === 401 ? 502 : response.status,
+    );
+  } catch (error) {
+    if (error instanceof AltUnavailable)
+      return json({ error: error.message }, error.status);
+    return json({ error: "The markets relay did not respond." }, 502);
+  }
+}

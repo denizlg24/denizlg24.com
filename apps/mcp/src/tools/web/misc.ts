@@ -53,11 +53,12 @@ export function registerWebMisc(server: McpServer, api: Api) {
       }),
       update: action({
         description:
-          "Sets timeZone (IANA or null), semanticModel or unattendedModel (id or null)",
+          "Sets timeZone (IANA or null), semanticModel, unattendedModel or jarvisViewModel (id or null)",
         input: z.object({
           timeZone: z.string().nullable().optional(),
           semanticModel: modelSettingSchema.optional(),
           unattendedModel: modelSettingSchema.optional(),
+          jarvisViewModel: modelSettingSchema.optional(),
         }),
         idempotent: true,
         run: (body) => api.web.patch("/api/admin/settings", body),

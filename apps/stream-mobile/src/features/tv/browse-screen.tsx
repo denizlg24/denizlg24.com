@@ -10,6 +10,7 @@ import {
   memo,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -34,7 +35,6 @@ import { CONTENT_X, SCREEN, TV_SAFE } from "./layout";
 import { TvMeta } from "./meta";
 import { openTvTitle, playOnTv } from "./open";
 import { useTitleDetail } from "./queries";
-import { type RemoteKey, useRemote } from "./remote";
 import {
   ROW_GAP,
   type RowEvents,
@@ -54,6 +54,12 @@ const ROWS_TOP = 250;
 /** In the billboard's own state the rows sit this much lower, peeking in. */
 const HERO_EXTRA = 74;
 const INFO_WIDTH = 440;
+/**
+ * Rows mounted ahead of the deepest one focused so far. Android can only move
+ * focus to a row that exists, so a held Down needs some ready below before
+ * React catches up; rows already reached stay mounted, so Up never waits.
+ */
+const MOUNT_AHEAD = 4;
 
 const SECTION: Record<BrowseTab, TvSection> = {
   home: "home",
@@ -68,8 +74,8 @@ interface Spot {
   progress?: Progress | null;
 }
 
-export function browseRows(browse: Browse): TvRowModel[] {
-  return browse.rows
+export function browseRows(rows: Browse["rows"]): TvRowModel[] {
+  return rows
     .filter((row) => row.items.length > 0)
     .map((row): TvRowModel => {
       switch (row.kind) {
@@ -138,9 +144,10 @@ function BrowseContent({
   const spotlight = useSpotlight<Spot>();
   const vertical = useRef<ScrollView>(null);
   const billboard = browse.data?.billboard ?? null;
+  const browseData = browse.data?.rows;
   const rows = useMemo(
-    () => (browse.data ? browseRows(browse.data) : []),
-    [browse.data],
+    () => (browseData ? browseRows(browseData) : []),
+    [browseData],
   );
   const [controller] = useState(() =>
     createController(vertical, spotlight, memory),
@@ -149,10 +156,11 @@ function BrowseContent({
     const items = browse.data ? launcherItems(browse.data) : null;
     if (items) publishWatching(items);
   }, [browse.data]);
-  controller.setRows(rows);
-  controller.setBillboard(billboard);
-  back.current = controller.back;
-  useRemote(controller.move);
+  useLayoutEffect(() => {
+    controller.setRows(rows);
+    controller.setBillboard(billboard);
+    back.current = controller.back;
+  }, [back, billboard, controller, rows]);
 
   if (browse.isPending) return <Loading />;
   if (browse.isError && !browse.data) {
@@ -197,12 +205,15 @@ function BrowseContent({
         style={styles.rows}
         contentContainerStyle={styles.rowsContent}
         scrollEnabled={false}
+        removeClippedSubviews={false}
         scrollsChildToFocus={false}
         showsVerticalScrollIndicator={false}
       >
         <Rows
           rows={rows}
           events={controller.events}
+          reachStore={controller.reachStore}
+          columnOf={controller.columnOf}
           preferFirst={billboard === null}
         />
       </ScrollView>
@@ -213,29 +224,39 @@ function BrowseContent({
 const Rows = memo(function Rows({
   rows,
   events,
+  reachStore,
+  columnOf,
   preferFirst,
 }: {
   rows: TvRowModel[];
   events: RowEvents;
+  reachStore: Store<number>;
+  columnOf: (row: TvRowModel) => number;
   preferFirst: boolean;
 }) {
-  return rows.map((row, index) => (
-    <TvRow
-      key={row.id}
-      model={row}
-      index={index}
-      events={events}
-      holdVertical
-      preferFirst={preferFirst && index === 0}
-    />
-  ));
+  const reach = useStore(reachStore);
+  return rows.map((row, index) =>
+    index > reach ? (
+      <View key={row.id} style={{ height: rowHeight(row.kind) }} />
+    ) : (
+      <TvRow
+        key={row.id}
+        model={row}
+        initialColumn={columnOf(row)}
+        index={index}
+        events={events}
+        preferFirst={preferFirst && index === 0}
+      />
+    ),
+  );
 });
 
 interface Controller {
   rowStore: Store<number>;
-  /** Up or down from a tile: the next row's remembered column, or the billboard. */
-  move: (key: RemoteKey) => void;
+  /** The last row mounted: the deepest focused so far plus `MOUNT_AHEAD`. */
+  reachStore: Store<number>;
   events: RowEvents;
+  columnOf: (row: TvRowModel) => number;
   enterBillboard: () => void;
   back: () => boolean;
   setRows: (rows: TvRowModel[]) => void;
@@ -244,8 +265,10 @@ interface Controller {
 
 /**
  * The browse screen's focus logic, outside React: which row has focus
- * (`rowStore`, read only by the billboard buttons), the column each row was
- * left on, and the vertical snap. Rows get `events` once and never again.
+ * (`rowStore`, read by the billboard buttons), how far rows are mounted, the column each
+ * row was left on, and the vertical snap. Android moves focus between rows
+ * itself (each row is a native `FocusRow`); this only follows it. Rows get
+ * `events` once and never again.
  */
 function createController(
   vertical: { current: ScrollView | null },
@@ -253,27 +276,23 @@ function createController(
   memory: FocusMemory | null,
 ): Controller {
   const rowStore = createStore(-1);
+  const reachStore = createStore(MOUNT_AHEAD - 1);
   const columns = new Map<string, number>();
   let rows: TvRowModel[] = [];
   let tops: number[] = [];
   let billboard: Billboard | null = null;
-  let onTile = false;
 
-  const focusRow = (index: number) => {
-    const target = rows[index];
-    if (!target) return;
-    const column = Math.min(
-      columns.get(target.id) ?? 0,
-      target.tiles.length - 1,
-    );
-    memory?.restore(`${target.id}:${Math.max(0, column)}`);
-  };
+  const columnOf = (row: TvRowModel) =>
+    Math.min(columns.get(row.id) ?? 0, row.tiles.length - 1);
 
   const toRow = (index: number) => {
     if (rowStore.get() === index) return;
     rowStore.set(index);
+    if (index + MOUNT_AHEAD > reachStore.get()) {
+      reachStore.set(index + MOUNT_AHEAD);
+    }
     const y = index < 0 ? 0 : HERO_EXTRA + (tops[index] ?? 0);
-    vertical.current?.scrollTo({ y, animated: true });
+    vertical.current?.scrollTo({ y, animated: false });
   };
 
   const enterBillboard = () => {
@@ -289,25 +308,9 @@ function createController(
 
   return {
     rowStore,
+    reachStore,
+    columnOf,
     enterBillboard,
-    move: (key) => {
-      if (!onTile || (key !== "up" && key !== "down")) return;
-      const row = rowStore.get();
-      if (key === "down") {
-        focusRow(row + 1);
-        return;
-      }
-      if (row > 0) {
-        focusRow(row - 1);
-        return;
-      }
-      if (row === 0 && billboard) {
-        enterBillboard();
-        memory?.restore(
-          billboard.title.available ? "billboard:play" : "billboard:info",
-        );
-      }
-    },
     setRows: (next) => {
       if (next === rows) return;
       rows = next;
@@ -333,27 +336,13 @@ function createController(
       }
       const first = rows[0];
       if (row === 0 || !first) return false;
-      memory?.restore(`${first.id}:${columns.get(first.id) ?? 0}`);
+      toRow(0);
+      memory?.restore(`${first.id}:${columnOf(first)}`);
       return true;
     },
     events: {
-      onTileBlur: () => {
-        onTile = false;
-      },
       onTileFocus: (index, model, column) => {
-        onTile = true;
-        const entering = rowStore.get() !== index;
-        const remembered = columns.get(model.id);
         toRow(index);
-        if (
-          entering &&
-          remembered !== undefined &&
-          remembered !== column &&
-          remembered < model.tiles.length
-        ) {
-          memory?.restore(`${model.id}:${remembered}`);
-          return false;
-        }
         columns.set(model.id, column);
         const tile = model.tiles[column];
         if (tile) {
@@ -363,7 +352,6 @@ function createController(
             progress: tile.progress,
           });
         }
-        return true;
       },
       onTilePress: (tile: TvTile) => {
         if (tile.progress) playOnTv(tile.title.id, tile.progress.episodeId);

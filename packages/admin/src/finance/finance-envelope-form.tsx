@@ -373,7 +373,7 @@ export function EnvelopeForm({
             </SelectContent>
           </Select>
         </FormField>
-        {draft.period !== "weekly" ? (
+        {draft.period === "quarterly" || draft.period === "yearly" ? (
           <FormField label="Starts day" htmlFor="envelope-start-day">
             <Input
               id="envelope-start-day"

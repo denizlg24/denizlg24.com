@@ -25,6 +25,7 @@ type Settings = AppSettingsResponse["settings"];
 type ModelKey =
   | "semanticModel"
   | "unattendedModel"
+  | "jarvisViewModel"
   | "ttsModel"
   | "ttsVoice"
   | "ttsInstructions";
@@ -96,7 +97,7 @@ export function ModelsSection() {
         : "";
 
   const modelPicker = (
-    key: "semanticModel" | "unattendedModel",
+    key: "semanticModel" | "unattendedModel" | "jarvisViewModel",
     effective: string,
   ) =>
     settings ? (
@@ -143,6 +144,12 @@ export function ModelsSection() {
           {modelPicker(
             "unattendedModel",
             settings?.effectiveUnattendedModel ?? "",
+          )}
+        </SettingsRow>
+        <SettingsRow label="Jarvis views">
+          {modelPicker(
+            "jarvisViewModel",
+            settings?.effectiveJarvisViewModel ?? "",
           )}
         </SettingsRow>
       </SettingsGroup>

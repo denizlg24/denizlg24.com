@@ -1,9 +1,15 @@
 import {
+  AGENT_QUESTION_TOOL,
+  type AgentPageTool,
   type AgentUIMessage,
   type AgentUIMessagePart,
   type AgentUsage,
   getToolLabel,
+  isAgentClientTool,
   isAgentPageTool,
+  MCP_CATALOG_CALL_TOOLS,
+  type McpCatalogCall,
+  mcpCatalogCallSchema,
   PRIMARY_CONNECTOR_SLUG,
 } from "@repo/schemas";
 import {
@@ -37,6 +43,15 @@ export function isPageToolPart(part: AgentUIMessagePart): boolean {
   return isAgentToolPart(part) && isAgentPageTool(toolPartName(part));
 }
 
+export function isQuestionToolPart(part: AgentUIMessagePart): boolean {
+  return isAgentToolPart(part) && toolPartName(part) === AGENT_QUESTION_TOOL;
+}
+
+/** A page tool or `ask_user`: only this client can supply the result. */
+export function isClientToolPart(part: AgentUIMessagePart): boolean {
+  return isAgentToolPart(part) && isAgentClientTool(toolPartName(part));
+}
+
 export function isWebToolPart(part: AgentToolPart): boolean {
   return part.providerExecuted === true && WEB_TOOLS.has(toolPartName(part));
 }
@@ -67,7 +82,24 @@ function humanize(name: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Tool";
 }
 
-/** "Notes · list" for an action tool, a sentence-cased name otherwise. */
+const CATALOG_CALL_TOOLS = new Set(Object.values(MCP_CATALOG_CALL_TOOLS));
+
+/** A primary-connector catalog call, titled by the resource it reaches. */
+function catalogCall(
+  part: AgentToolPart,
+  connector: string | undefined,
+  raw: string,
+): McpCatalogCall | null {
+  if (connector !== PRIMARY_CONNECTOR_SLUG || !CATALOG_CALL_TOOLS.has(raw)) {
+    return null;
+  }
+  return mcpCatalogCallSchema.safeParse(part.input).data ?? null;
+}
+
+/**
+ * "Notes · list" for an action tool — reached by name or through the
+ * catalog — and a sentence-cased name otherwise.
+ */
 export function toolTitle(part: AgentToolPart): string {
   const action = inputAction(part);
   let base: string;
@@ -77,6 +109,15 @@ export function toolTitle(part: AgentToolPart): string {
       metadataString(part, "toolName") ??
       part.toolName.split("__").at(-1) ??
       part.toolName;
+    const routed = catalogCall(part, connector, raw);
+    if (routed) {
+      return [
+        humanize(routed.resource.replace(PRIMARY_DOMAIN_PREFIX, "")),
+        routed.operation,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
     base =
       metadataString(part, "title") ??
       humanize(
@@ -166,7 +207,7 @@ function lastStepParts(message: AgentUIMessage): AgentUIMessagePart[] {
 
 /**
  * Resubmit once the client has answered everything the stored turn waits on.
- * Only the last step counts: an answered page tool stays `output-available`
+ * Only the last step counts: an answered client tool stays `output-available`
  * forever, and reading the whole message would resubmit after every turn.
  */
 export function shouldContinueAgentTurn({
@@ -181,7 +222,7 @@ export function shouldContinueAgentTurn({
   if (
     tools.some(
       (part) =>
-        isPageToolPart(part) &&
+        isClientToolPart(part) &&
         (part.state === "input-streaming" || part.state === "input-available"),
     )
   ) {
@@ -190,9 +231,42 @@ export function shouldContinueAgentTurn({
   return tools.some(
     (part) =>
       (part.state === "approval-responded" && !part.approval.isAutomatic) ||
-      (isPageToolPart(part) &&
+      (isClientToolPart(part) &&
         (part.state === "output-available" || part.state === "output-error")),
   );
+}
+
+/** Page tool calls in the last step still waiting for this client to run them. */
+export function pendingPageToolCalls(
+  messages: AgentUIMessage[],
+): { toolCallId: string; tool: AgentPageTool; input: unknown }[] {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") return [];
+  return lastStepParts(last).flatMap((part) => {
+    if (!isAgentToolPart(part) || part.state !== "input-available") return [];
+    const tool = toolPartName(part);
+    return isAgentPageTool(tool)
+      ? [{ toolCallId: part.toolCallId, tool, input: part.input }]
+      : [];
+  });
+}
+
+/** The `ask_user` call the thread is waiting on, if any. */
+export function pendingQuestion(
+  messages: AgentUIMessage[],
+): AgentToolPart | null {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") return null;
+  for (const part of lastStepParts(last)) {
+    if (
+      isAgentToolPart(part) &&
+      isQuestionToolPart(part) &&
+      part.state === "input-available"
+    ) {
+      return part;
+    }
+  }
+  return null;
 }
 
 /** True while the last assistant message still has something only the client can answer. */
@@ -204,7 +278,7 @@ export function awaitsClient(messages: AgentUIMessage[]): boolean {
     .some(
       (part) =>
         (part.state === "approval-requested" && !part.approval.isAutomatic) ||
-        (isPageToolPart(part) && part.state === "input-available"),
+        (isClientToolPart(part) && part.state === "input-available"),
     );
 }
 

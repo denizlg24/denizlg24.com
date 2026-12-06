@@ -1,5 +1,7 @@
 # Voice for iPhone
 
+> Superseded by Jarvis (`apps/jarvis-mobile`), which carries a realtime replacement for this voice loop. Kept building until Jarvis is on the phone; new work goes there.
+
 The `/admin/voice` PWA — tap the orb, speak, hear the agent answer — as a
 native app (`com.denizlg24.voice`). Single user, no explanatory copy. Same
 install story and CI as Hours (`apps/hours-mobile/AGENTS.md`).
@@ -32,3 +34,6 @@ this session's turns, New conversation and Sign out.
 - A reply that lands while the app is in the background is also posted as a
   passive notification; the last exchange feeds the widgets via the App Group.
 - Session in SecureStore — nothing outside the app calls the API.
+
+Sign-in, the shared native client and the iOS 27 scene life cycle are covered
+in `apps/hours-mobile/AGENTS.md` ("Sign-in, widgets and pushes").

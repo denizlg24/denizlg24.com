@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { Suspense } from "react";
 import { FaGithub, FaInstagram, FaLinkedin } from "react-icons/fa6";
 import CurrentYear from "./current-year";
+import { SimplifiedToggle } from "./look/look-controls";
+import { ChristmasLights } from "./looks/pixel/christmas-lights";
 
 export const Footer = () => {
   const pathname = usePathname();
@@ -12,9 +14,14 @@ export const Footer = () => {
     return null;
   }
   return (
-    <footer className="w-full border-t py-8 mt-12">
+    <footer className="relative mt-12 w-full py-8">
+      <ChristmasLights
+        className="absolute inset-x-0 -top-px look-simple:hidden"
+        count={40}
+        sag={6}
+      />
       <div className="w-full mx-auto max-w-5xl flex xs:flex-row flex-col items-center justify-between gap-2 px-4 text-foreground fo">
-        <div className="inline-flex items-center gap-1">
+        <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
           <p className="text-sm">
             &copy;{" "}
             <Suspense fallback={<>....</>}>
@@ -29,6 +36,8 @@ export const Footer = () => {
           >
             privacy?
           </Link>
+          <div className="w-px h-4 bg-foreground" />
+          <SimplifiedToggle />
         </div>
         <div className="w-full max-w-[150px] gap-2 flex flex-row justify-evenly items-center">
           <a

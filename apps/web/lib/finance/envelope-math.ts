@@ -68,21 +68,132 @@ function monthsPerPeriod(period: FinanceEnvelopePeriod) {
   return 0;
 }
 
+/** Two salary rows closer than this are one payday (a correction, a bonus). */
+const PAYDAY_MIN_GAP_DAYS = 10;
+
+function shiftMonths(date: string, months: number) {
+  const { year, month, day } = ymd(date);
+  const ordinal = year * 12 + (month - 1) + months;
+  const target = { year: Math.floor(ordinal / 12), month: (ordinal % 12) + 1 };
+  const lastDay = new Date(Date.UTC(target.year, target.month, 0)).getUTCDate();
+  return makeDate(target.year, target.month, Math.min(day, lastDay));
+}
+
+/**
+ * The days the salary landed, then the days it is expected to.
+ *
+ * A payday is a bank row the salary rule matched or that carries its
+ * fingerprint, so a salary the reconciler refused (early, or further off the
+ * estimate than the tolerance) still starts a cycle. After the last real one
+ * come the rule's own expected occurrences. Sorted, one date per payday.
+ */
+export function salaryPaydays(input: {
+  rows: FinanceLedgerEntry[];
+  ruleIds: ReadonlySet<string>;
+  fingerprints: ReadonlySet<string>;
+}): string[] {
+  const projections = input.rows.filter(
+    (row) =>
+      row.origin === "projected" &&
+      row.recurringRuleId !== undefined &&
+      input.ruleIds.has(row.recurringRuleId),
+  );
+  const linked = new Set(
+    projections.flatMap((row) =>
+      row.linkedLedgerId ? [row.linkedLedgerId] : [],
+    ),
+  );
+  const actual = input.rows
+    .filter(
+      (row) =>
+        row.origin === "bank" &&
+        row.state !== "void" &&
+        row.amountMinor > 0 &&
+        (linked.has(row.id) ||
+          (row.merchantFingerprint !== undefined &&
+            input.fingerprints.has(row.merchantFingerprint))),
+    )
+    .map((row) => row.effectiveDate);
+  const lastActual = actual.reduce(
+    (latest, date) => (date > latest ? date : latest),
+    "",
+  );
+  const expected = projections
+    .filter(
+      (row) =>
+        row.state === "expected" &&
+        (!lastActual ||
+          daysBetween(lastActual, row.effectiveDate) >= PAYDAY_MIN_GAP_DAYS),
+    )
+    .map((row) => row.effectiveDate);
+
+  const paydays: string[] = [];
+  for (const date of [...actual, ...expected].sort()) {
+    const previous = paydays.at(-1);
+    if (previous && daysBetween(previous, date) < PAYDAY_MIN_GAP_DAYS) continue;
+    paydays.push(date);
+  }
+  return paydays;
+}
+
+/**
+ * The pay cycle containing `date`: from a payday to the day before the next.
+ * Outside the known paydays the cycle repeats monthly from the nearest one.
+ */
+export function payCycleBounds(
+  paydays: readonly string[],
+  date: string,
+): PeriodBounds {
+  const first = paydays[0];
+  const last = paydays.at(-1);
+  if (!first || !last) throw new Error("payCycleBounds needs a payday");
+  const known = paydays.findLast((payday) => payday <= date);
+  if (!known) {
+    let months = -1;
+    while (shiftMonths(first, months) > date) months -= 1;
+    return {
+      start: shiftMonths(first, months),
+      end: shiftDays(shiftMonths(first, months + 1), -1),
+    };
+  }
+  let start = known;
+  let next = paydays.find((payday) => payday > start);
+  if (!next) {
+    let months = 1;
+    next = shiftMonths(last, months);
+    while (next <= start) next = shiftMonths(last, ++months);
+    while (next <= date) {
+      start = next;
+      next = shiftMonths(last, ++months);
+    }
+  }
+  return { start, end: shiftDays(next, -1) };
+}
+
+export interface PeriodGrid {
+  period: FinanceEnvelopePeriod;
+  startDay: number;
+  anchorDate: string;
+  /** Salary paydays; when present a monthly period is the pay cycle. */
+  paydays?: readonly string[];
+}
+
 /**
  * The period containing `date`.
  *
- * A weekly grid runs Monday to Sunday. The month-based grids start on
- * `startDay`, which is what makes a budget line up with payday rather than the
- * calendar; it is capped at 28 upstream so every month actually has that day.
- * A quarterly or yearly grid is anchored to `anchorDate` so "every 3 months
- * from March" does not silently become the calendar quarter.
+ * A weekly grid runs Monday to Sunday. A monthly grid is the pay cycle — it
+ * resets the day the salary lands, whatever day that is — whenever paydays are
+ * known. Without them, and for quarterly and yearly grids, months start on
+ * `startDay` (capped at 28 upstream so every month has it). A quarterly or
+ * yearly grid is anchored to `anchorDate` so "every 3 months from March" does
+ * not silently become the calendar quarter.
  */
-export function periodBounds(input: {
-  period: FinanceEnvelopePeriod;
-  date: string;
-  startDay: number;
-  anchorDate: string;
-}): PeriodBounds {
+export function periodBounds(
+  input: PeriodGrid & { date: string },
+): PeriodBounds {
+  if (input.period === "monthly" && input.paydays?.length) {
+    return payCycleBounds(input.paydays, input.date);
+  }
   if (input.period === "weekly") {
     const weekday = new Date(`${input.date}T00:00:00Z`).getUTCDay();
     // getUTCDay is Sunday-0; shift so Monday is the first day.
@@ -117,35 +228,34 @@ export function periodBounds(input: {
 
 export function previousPeriod(
   bounds: PeriodBounds,
-  input: {
-    period: FinanceEnvelopePeriod;
-    startDay: number;
-    anchorDate: string;
-  },
+  grid: PeriodGrid,
 ): PeriodBounds {
-  return periodBounds({ ...input, date: shiftDays(bounds.start, -1) });
+  return periodBounds({ ...grid, date: shiftDays(bounds.start, -1) });
 }
 
 export function nextPeriod(
   bounds: PeriodBounds,
-  input: {
-    period: FinanceEnvelopePeriod;
-    startDay: number;
-    anchorDate: string;
-  },
+  grid: PeriodGrid,
 ): PeriodBounds {
-  return periodBounds({ ...input, date: shiftDays(bounds.end, 1) });
+  return periodBounds({ ...grid, date: shiftDays(bounds.end, 1) });
 }
 
 /** How many whole periods separate two dates, floored at zero. */
-export function periodsBetween(input: {
-  period: FinanceEnvelopePeriod;
-  from: string;
-  to: string;
-  startDay: number;
-  anchorDate: string;
-}) {
+export function periodsBetween(
+  input: PeriodGrid & { from: string; to: string },
+) {
   if (input.to <= input.from) return 0;
+  if (input.period === "monthly" && input.paydays?.length) {
+    // Cycles that begin after `from` and by `to`: each is one more payday,
+    // which is what a "per period" contribution is funded from.
+    let count = 0;
+    let cycle = payCycleBounds(input.paydays, input.from);
+    for (;;) {
+      cycle = payCycleBounds(input.paydays, shiftDays(cycle.end, 1));
+      if (cycle.start > input.to) return count;
+      count += 1;
+    }
+  }
   if (input.period === "weekly") {
     return Math.max(0, Math.floor(daysBetween(input.from, input.to) / 7));
   }
@@ -500,19 +610,28 @@ export interface RolloverPeriod {
  * itself so a page can show where the balance came from; `carryInMinor` is the
  * last `carryOutMinor` of the same list, so the two cannot disagree.
  */
+export function envelopeGrid(
+  envelope: Pick<FinanceEnvelope, "period" | "periodStartDay" | "startDate">,
+  paydays?: readonly string[],
+): PeriodGrid {
+  return {
+    period: envelope.period,
+    startDay: envelope.periodStartDay,
+    anchorDate: envelope.startDate,
+    paydays,
+  };
+}
+
 export function rolloverWalkBack(input: {
   envelope: RolloverEnvelope;
   ledger: FinanceLedgerEntry[];
   bounds: PeriodBounds;
+  paydays?: readonly string[];
 }): RolloverPeriod[] {
   const { envelope } = input;
   if (envelope.rollover === "none") return [];
 
-  const grid = {
-    period: envelope.period,
-    startDay: envelope.periodStartDay,
-    anchorDate: envelope.startDate,
-  };
+  const grid = envelopeGrid(envelope, input.paydays);
   const history: PeriodBounds[] = [];
   let cursor = previousPeriod(input.bounds, grid);
   while (
@@ -553,6 +672,7 @@ export function carryInMinor(input: {
   envelope: RolloverEnvelope;
   ledger: FinanceLedgerEntry[];
   bounds: PeriodBounds;
+  paydays?: readonly string[];
 }) {
   const walk = rolloverWalkBack(input);
   return walk.length ? walk[walk.length - 1].carryOutMinor : 0;
@@ -579,13 +699,10 @@ export function computeEnvelopeStatus(input: {
   asOfDate: string;
   /** Rows that paid a recurring rule, from `annotateRecurringLedger`. */
   recurringRowIds?: ReadonlySet<string>;
+  paydays?: readonly string[];
 }): FinanceEnvelopeStatus {
   const { envelope, ledger, asOfDate } = input;
-  const grid = {
-    period: envelope.period,
-    startDay: envelope.periodStartDay,
-    anchorDate: envelope.startDate,
-  };
+  const grid = envelopeGrid(envelope, input.paydays);
   const bounds = periodBounds({ ...grid, date: asOfDate });
   const { spentMinor, refundedMinor, entryCount } = spendInWindow(
     envelope,
@@ -662,11 +779,9 @@ export function computeEnvelopeStatus(input: {
     const outstanding = Math.max(0, envelope.limitMinor - savedMinor);
     const periodsRemaining = envelope.targetDate
       ? periodsBetween({
-          period: envelope.period,
+          ...grid,
           from: asOfDate,
           to: envelope.targetDate,
-          startDay: envelope.periodStartDay,
-          anchorDate: envelope.startDate,
         })
       : 0;
     // With no periods left the whole shortfall is due now, not divided by zero.
@@ -710,7 +825,12 @@ export function computeEnvelopeStatus(input: {
     };
   }
 
-  const carry = carryInMinor({ envelope, ledger, bounds });
+  const carry = carryInMinor({
+    envelope,
+    ledger,
+    bounds,
+    paydays: input.paydays,
+  });
   return {
     envelopeId: envelope.id,
     name: envelope.name,

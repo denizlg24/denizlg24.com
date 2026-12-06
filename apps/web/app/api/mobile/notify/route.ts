@@ -41,6 +41,7 @@ export async function POST(request: NextRequest) {
     ...(parsed.data.body ? { body: parsed.data.body } : {}),
     subject: parsed.data.dedupeKey,
     ...(parsed.data.url ? { url: parsed.data.url } : {}),
+    ...(parsed.data.body ? { context: parsed.data.body } : {}),
   });
   return NextResponse.json({ sent });
 }

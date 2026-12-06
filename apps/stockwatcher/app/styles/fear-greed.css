@@ -1,0 +1,414 @@
+/* CNN Fear & Greed: band colours derive from the gain/loss tokens so they follow every theme. */
+
+:root {
+  --fg-extremeFear: var(--loss);
+  --fg-fear: color-mix(in srgb, var(--loss) 55%, var(--muted-foreground));
+  --fg-neutral: var(--muted-foreground);
+  --fg-greed: color-mix(in srgb, var(--gain) 55%, var(--muted-foreground));
+  --fg-extremeGreed: var(--gain);
+}
+
+[data-band="extremeFear"] {
+  --fg: var(--fg-extremeFear);
+}
+[data-band="fear"] {
+  --fg: var(--fg-fear);
+}
+[data-band="neutral"] {
+  --fg: var(--fg-neutral);
+}
+[data-band="greed"] {
+  --fg: var(--fg-greed);
+}
+[data-band="extremeGreed"] {
+  --fg: var(--fg-extremeGreed);
+}
+
+.fg-band {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.fg-band i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg);
+}
+
+.fg-gauge {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  overflow: visible;
+}
+.fg-arc {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 12;
+  stroke-opacity: 0.85;
+}
+.fg-needle {
+  stroke: var(--foreground);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.fg-hub {
+  fill: var(--foreground);
+}
+
+.fg-score {
+  font-size: var(--fs-figure);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.fg-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  gap: var(--stack) var(--gutter);
+  align-items: start;
+}
+.fg-hero {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.fg-hero .fg-score {
+  margin-top: calc(var(--sp-2) * -1);
+}
+.fg-scale {
+  display: grid;
+  gap: 2px;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-2xs);
+  color: var(--muted-foreground);
+}
+.fg-scale li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fg-scale i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg);
+}
+.fg-history {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--sp-2);
+}
+.fg-chart,
+.fg-chart-placeholder {
+  height: 180px;
+  min-width: 0;
+}
+.fg-layout > .fg-table:last-child {
+  grid-column: 1 / -1;
+}
+.fg-meter-cell {
+  width: 30%;
+}
+.fg-meter {
+  display: block;
+  height: 4px;
+  background: var(--muted);
+}
+.fg-meter i {
+  display: block;
+  height: 100%;
+  background: var(--fg);
+}
+
+.chart-tip.fg-tip,
+.fg-chart .chart-tip {
+  display: grid;
+  gap: 2px;
+}
+
+@media (max-width: 760px) {
+  .fg-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Widget */
+.fg-compact {
+  display: grid;
+  grid-template-columns: minmax(110px, 150px) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: center;
+}
+.fg-compact-gauge {
+  display: grid;
+  gap: var(--sp-1);
+  justify-items: start;
+}
+.fg-compact-gauge .fg-gauge {
+  max-width: 150px;
+}
+.fg-compact-side {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.fg-delta small {
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.fg-spark {
+  width: 100%;
+  height: 48px;
+  overflow: visible;
+}
+.fg-spark line {
+  stroke: var(--rule);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.fg-spark path {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-width: 1.5;
+}
+
+/* FEAR monitor */
+.fgm {
+  gap: var(--sp-5);
+}
+.fgm-hero {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: var(--sp-3) var(--gutter);
+  align-items: start;
+}
+.fgm-gauge {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.fgm-score {
+  margin-top: calc(var(--sp-2) * -1);
+  font-size: 40px;
+}
+.fgm-summary {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.fgm-changes .figure-value {
+  font-size: var(--fs-lg);
+}
+.fgm-alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+.fgm-alert-bar .term-source {
+  margin: 0;
+}
+.fgm-alert {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+.fgm-alert-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-2) var(--sp-3);
+}
+.fgm-alert-fields .field > span {
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+.fgm-level {
+  width: 72px;
+  height: 28px;
+}
+.fgm-alert-actions {
+  display: flex;
+  gap: var(--sp-1);
+}
+.fgm-note,
+.fgm-done {
+  margin: 0;
+  max-width: 72ch;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+.fgm-done {
+  color: var(--foreground);
+  font-size: var(--fs-xs);
+}
+.fgm-signals {
+  font-size: var(--fs-xs);
+}
+.fgm-signals li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.fgm-toolbar h3 {
+  flex: 1;
+}
+.fgm-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.fgm-swatch {
+  width: 10px;
+  height: 2px;
+  background: var(--chart-2);
+}
+.chip[aria-pressed="true"] .fgm-swatch {
+  background: currentColor;
+}
+.fgm-chart {
+  height: 300px;
+  min-width: 0;
+  margin-top: var(--sp-2);
+}
+.fgm-tip strong[data-band] {
+  color: var(--fg);
+}
+
+.fgm-regime {
+  display: grid;
+  gap: var(--sp-3);
+}
+.fgm-distribution {
+  display: flex;
+  gap: 1px;
+  height: 8px;
+}
+.fgm-distribution i {
+  flex-basis: 0;
+  min-width: 2px;
+  background: var(--fg);
+}
+.fgm-bands td:first-child {
+  width: 50%;
+}
+
+.fgm-forward .fgm-group {
+  border-bottom: 1px solid var(--rule);
+  text-align: right;
+}
+.fgm-forward thead tr:first-child th:first-child {
+  vertical-align: bottom;
+}
+
+.fgm-indicators td {
+  vertical-align: middle;
+}
+.fgm-indicator-name {
+  display: block;
+  font-weight: 560;
+}
+.fgm-indicator-input {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.fgm-indicators tbody tr {
+  height: 42px;
+}
+.fgm-spark-cell {
+  width: 18%;
+  min-width: 90px;
+}
+.fgm-spark {
+  display: block;
+  width: 100%;
+  height: 24px;
+  overflow: visible;
+}
+.fgm-spark path {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-width: 1.2;
+}
+.fgm-raw {
+  white-space: nowrap;
+}
+.fgm-raw small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.fgm-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+@media (max-width: 760px) {
+  .fgm-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fgm-gauge .fg-gauge {
+    max-width: 200px;
+  }
+  .fgm-chart {
+    height: 240px;
+  }
+  .fgm-spark-cell,
+  .fgm-meter-head {
+    display: none;
+  }
+}
+.fgm-signals {
+  margin-top: var(--sp-1);
+}
+
+/* Widget variants */
+.fg-widget-chart .fg-chart {
+  height: 150px;
+}
+.fg-bars {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-xs);
+}
+.fg-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38% 32px;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.fg-bars li > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fg-bars .num {
+  font-weight: 600;
+}
+.fg-variant-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-bottom: var(--sp-3);
+  margin-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--rule);
+}

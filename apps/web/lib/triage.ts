@@ -2142,6 +2142,7 @@ export async function runTriage(
     urgentTask: boolean;
     pending: number;
     courseName: string | undefined;
+    summary?: string;
   }) {
     const subject = row.email.subject || "(no subject)";
     const sender = row.email.from[0]?.name || row.email.from[0]?.address || "";
@@ -2163,6 +2164,14 @@ export async function runTriage(
         body: sender,
         subject: row.id,
         url,
+        context: [
+          `From: ${sender || "unknown"}`,
+          `Subject: ${subject}`,
+          row.summary ? `Summary: ${row.summary}` : "",
+          `Triage id: ${row.id}`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
       });
       return;
     }
@@ -2395,6 +2404,7 @@ export async function runTriage(
         courseName: fullResult.matchedCourseId
           ? fullResult.matchedCourseName
           : undefined,
+        summary: fullResult.summary,
       });
     } catch (err) {
       console.error("full triage failed for", email._id, err);

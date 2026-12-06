@@ -131,6 +131,9 @@ jobs:
             args: "--target x86_64-apple-darwin"
             rust_targets: "x86_64-apple-darwin"
     runs-on: ${{ matrix.platform }}
+    # A clean build is ~15 minutes; notarization can add a slow queue. Without
+    # a cap a hung step holds the runner for GitHub's 6-hour default.
+    timeout-minutes: 150
     # Holds the Developer ID certificate and the App Store Connect key that
     # notarizes with. No reviewers: the release is already gated on a version
     # bump on main, the environment only keeps the secrets off other workflows.
@@ -203,7 +206,21 @@ jobs:
         with:
           workspaces: "apps/desktop/src-tauri -> target"
 
+      # Run 46582133324 hung here on macos-26-intel until the runner was lost.
+      # The cap and the single retry turn a stuck install into a fast failure
+      # or a second attempt; a runner that loses communication is gone either
+      # way, and the recovery for that is re-running the failed job.
       - name: Install frontend dependencies
+        id: install
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bun install --frozen-lockfile
+
+      # continue-on-error leaves the job green, so failure() is false here:
+      # the retry keys on the first attempt's outcome instead.
+      - name: Install frontend dependencies (retry)
+        if: steps.install.outcome == 'failure'
+        timeout-minutes: 15
         run: bun install --frozen-lockfile
 
       - name: Build and upload release assets

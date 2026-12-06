@@ -7,6 +7,7 @@ export const mobileAppSchema = z.enum([
   "voice",
   "location",
   "dashboard",
+  "jarvis",
 ]);
 export type MobileApp = z.infer<typeof mobileAppSchema>;
 

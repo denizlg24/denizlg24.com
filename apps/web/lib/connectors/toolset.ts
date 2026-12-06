@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp";
-import type { ConnectorApproval, McpActionsMeta } from "@repo/schemas";
+import {
+  type ConnectorApproval,
+  MCP_CATALOG_CALL_TOOLS,
+  type McpActionsMeta,
+  type McpToolProfile,
+} from "@repo/schemas";
 import { dynamicTool, type JSONSchema7, jsonSchema, type ToolSet } from "ai";
 import { uploadFileToStorage } from "@/lib/storage-api";
 import type { IConnector } from "@/models/Connector";
@@ -10,8 +15,12 @@ import {
   listConnectors,
   type McpToolDefinition,
   openConnectorClient,
+  primaryToolSurface,
   refreshConnectorTools,
+  selectToolSurface,
 } from "./service";
+
+export { primaryToolSurface, selectToolSurface };
 
 /** A connector's cached `tools/list` is trusted for this long before a turn re-lists it. */
 const TOOL_CACHE_TTL_MS = 30 * 60_000;
@@ -44,6 +53,12 @@ export interface ConnectorToolBinding {
   readOnly: boolean;
   destructive: boolean;
   actions?: McpActionsMeta;
+  /**
+   * Set on the primary connector's catalog call tools: the resources they may
+   * route to, by name. A resource missing here (disabled, or unknown to the
+   * cached listing) is one the call must not reach.
+   */
+  catalogTargets?: ReadonlyMap<string, ConnectorToolBinding>;
 }
 
 export interface UnavailableConnector {
@@ -312,6 +327,8 @@ function bindingFor(
   };
 }
 
+const CATALOG_CALL_TOOLS = new Set(Object.values(MCP_CATALOG_CALL_TOOLS));
+
 /**
  * A tool whose schema marks a property `x-mcp-header` expects that argument
  * mirrored as an `Mcp-Param-<name>` request header (GitHub's servers do this
@@ -348,8 +365,11 @@ export async function openConnectorToolset(options: {
   actor?: string;
   /** Test seam; production stores returned images in the image bucket. */
   storeImage?: ConnectorImageStore;
+  /** The primary connector's surface; defaults to `primaryToolSurface()`. */
+  surface?: McpToolProfile;
 }): Promise<ConnectorToolset> {
   const storeImage = options.storeImage ?? storeConnectorImage;
+  const surface = options.surface ?? primaryToolSurface();
   const connectors = (await listConnectors()).filter(
     (connector) =>
       connector.enabled &&
@@ -407,10 +427,28 @@ export async function openConnectorToolset(options: {
     }
     const disabled = new Set(connector.disabledTools);
     const definitions = cachedToolDefinitions(connector);
-    for (const definition of definitions) {
+    const { exposed, catalog } = connector.builtIn
+      ? selectToolSurface(definitions, surface)
+      : { exposed: definitions, catalog: null };
+    const catalogTargets = catalog
+      ? new Map(
+          catalog
+            .filter((definition) => !disabled.has(definition.name))
+            .map((definition) => [
+              definition.name,
+              bindingFor(connector, definition),
+            ]),
+        )
+      : null;
+    for (const definition of exposed) {
       if (disabled.has(definition.name)) continue;
       const name = exposedToolName(connector.slug, definition.name);
-      const binding = bindingFor(connector, definition);
+      const binding: ConnectorToolBinding = {
+        ...bindingFor(connector, definition),
+        ...(catalogTargets && CATALOG_CALL_TOOLS.has(definition.name)
+          ? { catalogTargets }
+          : {}),
+      };
       bindings.set(name, binding);
       tools[name] = dynamicTool({
         description: definition.description ?? definition.title ?? "",
