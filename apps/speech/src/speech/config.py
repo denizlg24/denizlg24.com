@@ -34,6 +34,7 @@ class Settings:
     streaming_threads: int = field(default_factory=lambda: _int("SPEECH_STREAMING_THREADS", 2))
     offline_threads: int = field(default_factory=lambda: _int("SPEECH_OFFLINE_THREADS", 4))
     tts_threads: int = field(default_factory=lambda: _int("SPEECH_TTS_THREADS", 6))
+    max_audio_seconds: int = field(default_factory=lambda: _int("SPEECH_MAX_AUDIO_SECONDS", 3_600))
     max_upload_bytes: int = field(
         default_factory=lambda: _int("SPEECH_MAX_UPLOAD_BYTES", 100 * 1024 * 1024)
     )

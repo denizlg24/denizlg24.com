@@ -12,6 +12,7 @@ endpoint that streams a fixed reply, or a tool call for the second turn.
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import sys
@@ -69,7 +70,12 @@ async def turn(request: Request) -> StreamingResponse:
             )
             yield json.dumps({"type": "done"}) + "\n"
             return
-        if last.get("type") == "function_call_output":
+        if any(item.get("type") == "function_call_output" for item in items) and not any(
+            item.get("type") == "message"
+            and item.get("role") == "assistant"
+            and "minutes" in item.get("text", "")
+            for item in items
+        ):
             reply = "Ten minutes, sir. Starting now."
         else:
             reply = (
@@ -161,9 +167,16 @@ async def main() -> None:
         assert first["type"] == "session.created", first
 
         silence = np.zeros(int(0.05 * 24_000), dtype=np.float32)
-        background: set[asyncio.Task] = set()
+
+        tails: list[asyncio.Task] = []
 
         async def speak(clip: np.ndarray, trailing_seconds: float) -> float:
+            # One sender at a time, as on the phone: stop the previous silence tail first.
+            for previous in tails:
+                previous.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await previous
+            tails.clear()
             step = int(0.05 * 24_000)
             for start in range(0, len(clip), step):
                 chunk = to_pcm16(clip[start : start + step])
@@ -190,7 +203,7 @@ async def main() -> None:
                     )
                     await asyncio.sleep(0.05)
 
-            background.add(asyncio.create_task(tail()))
+            tails.append(asyncio.create_task(tail()))
             return ended
 
         async def collect(ended: float, until: str = "response.done", limit: float = 20.0):
@@ -300,6 +313,8 @@ async def main() -> None:
             print(f"  after tool output: {text!r}, first audio {first_audio:+.3f}s")
             if not text:
                 failures.append("no reply after the tool output")
+            elif "ten minutes" not in text.lower():
+                failures.append("the reply after the tool output lacked the timer confirmation")
             last_payload = seen_payloads[-1]["items"]
             kinds = [i["type"] for i in last_payload]
             print(f"  history sent to the LLM: {kinds}")
@@ -317,6 +332,8 @@ async def main() -> None:
         marks, _, seen = await collect(time.monotonic(), limit=15)
         statuses = [e["response"]["status"] for e in seen if e["type"] == "response.done"]
         print(f"\nbarge-in response statuses: {statuses}")
+        if "cancelled" not in statuses:
+            failures.append("speaking over a reply did not cancel it")
 
         reading.cancel()
 

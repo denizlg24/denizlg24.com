@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import contextlib
 import io
+import tempfile
 import wave
 
 import numpy as np
@@ -15,66 +17,96 @@ class AudioDecodeError(Exception):
     pass
 
 
-async def decode_file(data: bytes, timeout: float = 120.0) -> np.ndarray:
-    """Any container ffmpeg reads, as 16 kHz mono float32."""
+class AudioTooLongError(AudioDecodeError):
+    pass
+
+
+async def _run_ffmpeg(args: list[str], stdin: bytes | None, timeout: float) -> tuple[bytes, bytes]:
+    """ffmpeg with a deadline; the child is killed and reaped on timeout or cancellation."""
     process = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",
-        "-i",
-        "pipe:0",
-        "-ac",
-        "1",
-        "-ar",
-        str(ASR_RATE),
-        "-f",
-        "f32le",
-        "pipe:1",
-        stdin=asyncio.subprocess.PIPE,
+        *args,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(data), timeout)
-    except TimeoutError as error:
-        process.kill()
-        raise AudioDecodeError("decoding timed out") from error
+        stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
+    except BaseException as error:
+        if process.returncode is None:
+            process.kill()
+            with contextlib.suppress(Exception):
+                await process.wait()
+        if isinstance(error, TimeoutError):
+            raise AudioDecodeError("ffmpeg timed out") from error
+        raise
     if process.returncode != 0:
-        raise AudioDecodeError(stderr.decode(errors="replace").strip()[:300] or "decode failed")
-    return np.frombuffer(stdout, dtype=np.float32).copy()
+        raise AudioDecodeError(stderr.decode(errors="replace").strip()[:300] or "ffmpeg failed")
+    return stdout, stderr
+
+
+async def decode_file(
+    data: bytes, timeout: float = 120.0, max_seconds: float = 3_600.0
+) -> np.ndarray:
+    """Any container ffmpeg reads, as 16 kHz mono float32.
+
+    Read from a file, not a pipe: an MP4 piece whose index sits at the end
+    (web cuts voice notes with `-c copy`, no faststart) cannot be decoded
+    without seeking. Output stops one second past `max_seconds`, so a long
+    recording cannot expand into gigabytes of float32 before it is refused.
+    """
+    with tempfile.NamedTemporaryFile(prefix="speech-", suffix=".audio") as handle:
+        handle.write(data)
+        handle.flush()
+        stdout, _ = await _run_ffmpeg(
+            [
+                "-i",
+                handle.name,
+                "-t",
+                str(max_seconds + 1),
+                "-ac",
+                "1",
+                "-ar",
+                str(ASR_RATE),
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            None,
+            timeout,
+        )
+    samples = np.frombuffer(stdout, dtype=np.float32)
+    if len(samples) > max_seconds * ASR_RATE:
+        raise AudioTooLongError(f"audio is longer than {int(max_seconds)} seconds")
+    return samples.copy()
 
 
 async def encode_mp3(samples: np.ndarray, rate: int, timeout: float = 60.0) -> bytes:
-    process = await asyncio.create_subprocess_exec(
-        "ffmpeg",
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "s16le",
-        "-ar",
-        str(rate),
-        "-ac",
-        "1",
-        "-i",
-        "pipe:0",
-        "-codec:a",
-        "libmp3lame",
-        "-b:a",
-        "64k",
-        "-f",
-        "mp3",
-        "pipe:1",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+    stdout, _ = await _run_ffmpeg(
+        [
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            "64k",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ],
+        to_pcm16(samples),
+        timeout,
     )
-    stdout, stderr = await asyncio.wait_for(process.communicate(to_pcm16(samples)), timeout)
-    if process.returncode != 0:
-        raise AudioDecodeError(stderr.decode(errors="replace").strip()[:300] or "encode failed")
     return stdout
 
 

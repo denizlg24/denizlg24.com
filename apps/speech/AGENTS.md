@@ -20,7 +20,8 @@ single-use `ss_…` key in `Authorization: Bearer`. Wire types live in
 `@repo/schemas` `speech`.
 
 Local: `scripts/fetch-models.sh <dir>` (≈1.4 GB), then
-`SPEECH_MODELS_DIR=<dir> uv run uvicorn speech.app:app --app-dir src --port 3013`.
+`SPEECH_MODELS_DIR=<dir> SPEECH_PUBLIC_URL=http://localhost:3013 uv run uvicorn speech.app:app --app-dir src --port 3013`
+(without `SPEECH_PUBLIC_URL` a minted socket key points at production, which does not hold it).
 `uv run python scripts/realtime-e2e.py --models <dir>` drives a realtime session
 end to end with the real models and a scripted LLM and prints event timings.
 

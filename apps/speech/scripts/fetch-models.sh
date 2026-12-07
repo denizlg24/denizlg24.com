@@ -32,8 +32,16 @@ archive() {
   local url="$1" dir="$2" digest="$3"
   [[ -d "$dir" ]] && return
   fetch "$url" "$dir.tar.bz2" "$digest"
-  tar xjf "$dir.tar.bz2"
-  rm -f "$dir.tar.bz2"
+  # Extract beside the target and move it in whole: an interrupted extraction
+  # must not leave a directory the next run mistakes for a finished model.
+  rm -rf "$dir.partial"
+  mkdir "$dir.partial"
+  if ! tar xjf "$dir.tar.bz2" -C "$dir.partial"; then
+    rm -rf "$dir.partial"
+    exit 1
+  fi
+  mv "$dir.partial/$dir" "$dir"
+  rm -rf "$dir.partial" "$dir.tar.bz2"
 }
 
 streaming="sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"

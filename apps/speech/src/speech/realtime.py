@@ -133,6 +133,7 @@ class SpokenChunk:
 @dataclass
 class AssistantMessage:
     id: str
+    output_index: int = 0
     chunks: list[SpokenChunk] = field(default_factory=list)
     truncated_text: str | None = None
 
@@ -227,6 +228,9 @@ class RealtimeSession:
         # that turned out to be noise, or a turn whose commit was overtaken by a newer one.
         self._owed = False
         self._closing = False
+        # Turns commit in capture order: each commit waits for the one before it.
+        self._commit_tail: asyncio.Task | None = None
+        self._commits_in_flight = 0
         self._audible_until = 0.0
 
     # ── lifecycle ────────────────────────────────────────────────────────
@@ -248,7 +252,8 @@ class RealtimeSession:
         )
         reader = asyncio.create_task(self._read(receive))
         try:
-            await asyncio.wait({reader, expiry}, return_when=asyncio.FIRST_COMPLETED)
+            # The sender too: a send refused after a dropped socket must end the session.
+            await asyncio.wait({reader, expiry, sender}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             self._closing = True
             for task in (reader, expiry, *self._tasks):
@@ -416,8 +421,12 @@ class RealtimeSession:
         if message is None or not isinstance(audio_end_ms, int | float):
             return
         rate = self._engines.tts.sample_rate
-        message.truncate(int(audio_end_ms * rate / 1000))
-        self._audible_until = 0.0
+        spoken = message.text
+        heard = message.truncate(int(audio_end_ms * rate / 1000))
+        current = self._response.message if self._response is not None else None
+        # A late truncate of an older reply must not lift the guard on the one now playing.
+        if current is None or current is message:
+            self._audible_until = 0.0
         self._send(
             {
                 "type": "conversation.item.truncated",
@@ -426,6 +435,17 @@ class RealtimeSession:
                 "audio_end_ms": int(audio_end_ms),
             }
         )
+        if heard != spoken:
+            # The phone keeps its transcript from this event, not from `truncated`.
+            self._send(
+                {
+                    "type": "response.output_audio_transcript.done",
+                    "item_id": message.id,
+                    "output_index": message.output_index,
+                    "content_index": 0,
+                    "transcript": heard,
+                }
+            )
 
     # ── audio in, turn detection ────────────────────────────────────────
 
@@ -602,9 +622,18 @@ class RealtimeSession:
         if item_id is None or stt_task is None or queue is None:
             return
         queue.put_nowait(None)
-        self._spawn(self._commit_turn(item_id, stt_task, end_ms))
+        self._commits_in_flight += 1
+        self._commit_tail = self._spawn(
+            self._commit_turn(item_id, stt_task, end_ms, self._commit_tail)
+        )
 
-    async def _commit_turn(self, item_id: str, stt_task: asyncio.Task, end_ms: int) -> None:
+    async def _commit_turn(
+        self,
+        item_id: str,
+        stt_task: asyncio.Task,
+        end_ms: int,
+        previous: asyncio.Task | None,
+    ) -> None:
         self._send(
             {
                 "type": "input_audio_buffer.speech_stopped",
@@ -613,12 +642,24 @@ class RealtimeSession:
             }
         )
         try:
+            await self._settle_commit(item_id, stt_task, previous)
+        finally:
+            self._commits_in_flight -= 1
+
+    async def _settle_commit(
+        self, item_id: str, stt_task: asyncio.Task, previous: asyncio.Task | None
+    ) -> None:
+        try:
             transcript = await stt_task
         except asyncio.CancelledError:
             return
         except Exception:
             log.exception("transcription failed")
             transcript = ""
+        if previous is not None:
+            # An earlier turn still transcribing goes into history first.
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(previous)
         self._send(
             {
                 "type": "input_audio_buffer.committed",
@@ -639,8 +680,8 @@ class RealtimeSession:
         )
         if not self._config.turn_detection.create_response:
             return
-        if self._state != TurnState.IDLE:
-            # He is already speaking again; that turn's commit answers both.
+        if self._state != TurnState.IDLE or self._commits_in_flight > 1:
+            # He is speaking again, or a later turn is still committing: that turn answers both.
             if transcript:
                 self._owed = True
             return
@@ -677,6 +718,7 @@ class RealtimeSession:
         elif interrupt:
             self._cancel_response()
             self._start_response()
+        # Cancellation never starts a successor, so exactly one reply starts here.
         else:
             self._response_pending = True
 
@@ -751,7 +793,7 @@ class RealtimeSession:
                     "type": "response.output_audio.done",
                     "response_id": response.id,
                     "item_id": message.id,
-                    "output_index": 0,
+                    "output_index": message.output_index,
                     "content_index": 0,
                 }
             )
@@ -760,7 +802,7 @@ class RealtimeSession:
                     "type": "response.output_audio_transcript.done",
                     "response_id": response.id,
                     "item_id": message.id,
-                    "output_index": 0,
+                    "output_index": message.output_index,
                     "content_index": 0,
                     "transcript": transcript,
                 }
@@ -774,7 +816,12 @@ class RealtimeSession:
             return
         self._response = None
         self._response_task = None
-        if self._response_pending or (self._owed and self._state == TurnState.IDLE):
+        # Only a reply that ran its course hands over to queued work. A cancelled one was
+        # cut off by speech: the turn that did it decides what is answered, once it settles.
+        if status == "cancelled":
+            return
+        settled = self._state == TurnState.IDLE and self._commits_in_flight == 0
+        if self._response_pending or (self._owed and settled):
             self._start_response()
 
     def _emit_function_call(self, response: Response, event: dict[str, Any]) -> None:
@@ -835,14 +882,15 @@ class RealtimeSession:
             "status": "in_progress",
             "content": [],
         }
-        response.outputs.insert(0, output)
+        message.output_index = len(response.outputs)
+        response.outputs.append(output)
         self._items.append({"id": message.id, "type": "assistant", "message": message})
         self._last_item = message.id
         self._send(
             {
                 "type": "response.output_item.added",
                 "response_id": response.id,
-                "output_index": 0,
+                "output_index": message.output_index,
                 "item": output,
             }
         )
@@ -851,7 +899,7 @@ class RealtimeSession:
                 "type": "response.content_part.added",
                 "response_id": response.id,
                 "item_id": message.id,
-                "output_index": 0,
+                "output_index": message.output_index,
                 "content_index": 0,
                 "part": {"type": "output_audio", "transcript": ""},
             }
@@ -880,7 +928,7 @@ class RealtimeSession:
                     "type": "response.output_audio_transcript.delta",
                     "response_id": response.id,
                     "item_id": message.id,
-                    "output_index": 0,
+                    "output_index": message.output_index,
                     "content_index": 0,
                     "delta": (" " if len(message.chunks) > 1 else "") + text,
                 }
@@ -892,7 +940,7 @@ class RealtimeSession:
                         "type": "response.output_audio.delta",
                         "response_id": response.id,
                         "item_id": message.id,
-                        "output_index": 0,
+                        "output_index": message.output_index,
                         "content_index": 0,
                         "delta": b64_pcm16(piece),
                     }

@@ -10,7 +10,14 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
 
-from .audio import AudioDecodeError, decode_file, encode_mp3, to_pcm16, to_wav
+from .audio import (
+    AudioDecodeError,
+    AudioTooLongError,
+    decode_file,
+    encode_mp3,
+    to_pcm16,
+    to_wav,
+)
 from .auth import IssuerUnavailableError, TokenVerifier, bearer_token
 from .config import Settings
 from .engines import (
@@ -106,7 +113,9 @@ async def transcribe(request: Request, file: UploadFile) -> JSONResponse:
     if not data or len(data) > limit:
         raise HTTPException(status_code=413, detail="Audio is empty or too large")
     try:
-        samples = await decode_file(data)
+        samples = await decode_file(data, max_seconds=state.settings.max_audio_seconds)
+    except AudioTooLongError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
     except AudioDecodeError as error:
         raise HTTPException(status_code=415, detail=f"Unreadable audio: {error}") from error
     result = await asyncio.to_thread(loaded.files.transcribe, samples)
@@ -175,11 +184,7 @@ async def realtime(websocket: WebSocket) -> None:
         return
     # Counted before the first await, so concurrent handshakes cannot overshoot the cap.
     state.sessions += 1
-    try:
-        await websocket.accept()
-    except Exception:
-        state.sessions -= 1
-        raise
+    engines, http = state.engines, state.http
 
     async def receive() -> str | None:
         try:
@@ -187,14 +192,16 @@ async def realtime(websocket: WebSocket) -> None:
         except WebSocketDisconnect:
             return None
 
-    session = RealtimeSession(state.engines, pending, state.http, websocket.send_text)
     try:
+        await websocket.accept()
+        session = RealtimeSession(engines, pending, http, websocket.send_text)
         await session.run(receive)
     except WebSocketDisconnect:
         pass
     except Exception:
         log.exception("realtime session failed")
     finally:
+        # Every exit after the reservation releases it, cancellation included.
         state.sessions -= 1
         with suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close()
