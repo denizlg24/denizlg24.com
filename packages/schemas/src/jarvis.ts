@@ -8,7 +8,8 @@ import { jarvisViewSchema } from "./jarvis-view";
  * speaks to the model directly over the realtime socket.
  */
 
-export const JARVIS_VOICES = [
+/** gpt-realtime's voices, used when Jarvis runs on OpenAI. */
+export const JARVIS_OPENAI_VOICES = [
   "marin",
   "cedar",
   "alloy",
@@ -19,6 +20,21 @@ export const JARVIS_VOICES = [
   "sage",
   "shimmer",
   "verse",
+] as const;
+/** Kokoro voices on the self-hosted speech service; British ones first. */
+export const JARVIS_LOCAL_VOICES = [
+  "bm_george",
+  "bm_lewis",
+  "bm_daniel",
+  "bm_fable",
+  "bf_emma",
+  "bf_isabella",
+  "am_michael",
+  "af_heart",
+] as const;
+export const JARVIS_VOICES = [
+  ...JARVIS_LOCAL_VOICES,
+  ...JARVIS_OPENAI_VOICES,
 ] as const;
 export const jarvisVoiceSchema = z.enum(JARVIS_VOICES);
 export type JarvisVoice = z.infer<typeof jarvisVoiceSchema>;

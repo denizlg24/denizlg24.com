@@ -1,13 +1,38 @@
-export const DEFAULT_TTS_MODEL = "google/gemini-3.8-flash-lite-tts";
-export const DEFAULT_TTS_VOICE = "Kore";
+/** Kokoro on the self-hosted speech service (`apps/speech`). */
+export const LOCAL_TTS_MODEL = "deniz/kokoro";
+export const DEFAULT_TTS_MODEL = LOCAL_TTS_MODEL;
+/** The Gateway default, used while the self-hosted service is not switched on. */
+export const PROVIDER_TTS_MODEL = "google/gemini-3.8-flash-lite-tts";
+export const DEFAULT_TTS_VOICE = "bm_george";
 
 export const TTS_MODELS = [
+  LOCAL_TTS_MODEL,
   "google/gemini-3.8-flash-lite-tts",
   "google/gemini-3.8-flash-tts",
   "openai/tts-1",
   "openai/tts-1-hd",
 ] as const;
 
+export const KOKORO_VOICES = [
+  "bm_george",
+  "bm_lewis",
+  "bm_daniel",
+  "bm_fable",
+  "bf_emma",
+  "bf_isabella",
+  "bf_alice",
+  "bf_lily",
+  "am_michael",
+  "am_adam",
+  "am_eric",
+  "am_liam",
+  "am_onyx",
+  "af_heart",
+  "af_bella",
+  "af_nicole",
+  "af_sarah",
+  "af_sky",
+] as const;
 export const GOOGLE_VOICES = ["Kore", "Puck", "Zephyr", "Charon"] as const;
 export const OPENAI_VOICES = [
   "alloy",
@@ -18,12 +43,18 @@ export const OPENAI_VOICES = [
   "shimmer",
 ] as const;
 
+export function isLocalTtsModel(model: string): boolean {
+  return model.startsWith("deniz/");
+}
+
 export function voicesForModel(model: string): readonly string[] {
+  if (isLocalTtsModel(model)) return KOKORO_VOICES;
   return model.startsWith("openai/") ? OPENAI_VOICES : GOOGLE_VOICES;
 }
 
 export function defaultVoiceForModel(model: string): string {
-  return model.startsWith("openai/") ? "alloy" : DEFAULT_TTS_VOICE;
+  if (isLocalTtsModel(model)) return DEFAULT_TTS_VOICE;
+  return model.startsWith("openai/") ? "alloy" : "Kore";
 }
 
 export const MAX_SPEECH_CHUNK = 2_000;

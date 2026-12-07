@@ -7,7 +7,7 @@ class SelectChecksTest(unittest.TestCase):
     def test_python_only(self):
         self.assertEqual(
             select(["apps/macros-vision/service.py"]),
-            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "workflow_lint": False, "docker_prune": False},
+            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "workflow_lint": False, "docker_prune": False, "speech": False},
         )
 
     def test_database_and_javascript(self):
@@ -72,6 +72,33 @@ class SelectChecksTest(unittest.TestCase):
         self.assertFalse(any(select(["docs/guide.md"]).values()))
         self.assertFalse(any(select(["apps/ssh-server/README.md"]).values()))
         self.assertFalse(any(select(["apps/macros-mobile/AGENTS.md"]).values()))
+
+
+    def test_speech_service_runs_its_own_check(self):
+        for path in (
+            "apps/speech/src/speech/app.py",
+            "apps/speech/tests/test_text.py",
+            "apps/speech/pyproject.toml",
+            "apps/speech/uv.lock",
+        ):
+            with self.subTest(path=path):
+                checks = select([path])
+                self.assertTrue(checks["speech"])
+                self.assertFalse(checks["build"])
+
+    def test_speech_is_off_by_default(self):
+        for path in ("apps/web/app/page.tsx", "apps/macros-vision/service.py", "bun.lock"):
+            with self.subTest(path=path):
+                self.assertIs(select([path])["speech"], False)
+
+    def test_speech_markdown_runs_none(self):
+        self.assertFalse(any(select(["apps/speech/AGENTS.md"]).values()))
+        self.assertFalse(any(select(["apps/speech/README.md"]).values()))
+
+    def test_ci_workflow_change_runs_speech(self):
+        checks = select([".github/workflows/ci.yml"])
+        self.assertTrue(checks["speech"])
+        self.assertTrue(checks["build"])
 
 
 if __name__ == "__main__":

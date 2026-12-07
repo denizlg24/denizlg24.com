@@ -26,6 +26,7 @@ type ModelKey =
   | "semanticModel"
   | "unattendedModel"
   | "jarvisViewModel"
+  | "jarvisVoiceModel"
   | "ttsModel"
   | "ttsVoice"
   | "ttsInstructions";
@@ -97,7 +98,11 @@ export function ModelsSection() {
         : "";
 
   const modelPicker = (
-    key: "semanticModel" | "unattendedModel" | "jarvisViewModel",
+    key:
+      | "semanticModel"
+      | "unattendedModel"
+      | "jarvisViewModel"
+      | "jarvisVoiceModel",
     effective: string,
   ) =>
     settings ? (
@@ -150,6 +155,12 @@ export function ModelsSection() {
           {modelPicker(
             "jarvisViewModel",
             settings?.effectiveJarvisViewModel ?? "",
+          )}
+        </SettingsRow>
+        <SettingsRow label="Jarvis voice">
+          {modelPicker(
+            "jarvisVoiceModel",
+            settings?.effectiveJarvisVoiceModel ?? "",
           )}
         </SettingsRow>
       </SettingsGroup>

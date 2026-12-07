@@ -1,22 +1,32 @@
-import type {
-  AgentUIMessage,
-  JarvisAlert,
-  JarvisDeviceContext,
-  JarvisSessionMode,
-  JarvisSessionRequest,
-  JarvisSessionResponse,
-  JarvisTranscript,
+import {
+  type AgentUIMessage,
+  JARVIS_LOCAL_VOICES,
+  JARVIS_OPENAI_VOICES,
+  type JarvisAlert,
+  type JarvisDeviceContext,
+  type JarvisSessionMode,
+  type JarvisSessionRequest,
+  type JarvisSessionResponse,
+  type JarvisTranscript,
+  type JarvisVoice,
 } from "@repo/schemas";
 import { messageText } from "@/lib/agent/messages";
+import { siteResourceConfig } from "@/lib/cloud-oauth";
 import {
   createConversation,
   getConversation,
   saveConversationMessages,
 } from "@/lib/conversations";
-import { mintRealtimeSession } from "@/lib/llm-service";
+import { getJarvisVoiceModel } from "@/lib/llm-model-settings";
+import {
+  localSpeechAvailable,
+  mintLocalVoiceSession,
+  mintRealtimeSession,
+} from "@/lib/llm-service";
 import { getJarvisAlert, markJarvisAlertHandled } from "./alerts";
 import { formatBrief, gatherBrief } from "./brief";
 import { jarvisToolCatalog } from "./tools";
+import { mintVoiceTurnToken } from "./voice-token";
 
 /** The calmest of the male voices; the prompt asks for the British accent. */
 /** Until he has spoken in a session that opened by itself, nothing may act on his behalf. */
@@ -24,6 +34,8 @@ const SPEAK_FIRST_TOOL_RULE =
   "This session started without him speaking, so until he has said something you may use read-only tools only: no catalog_write, no catalog_destructive, no sending mail or messages, no delegate_to_agent and no device tool that changes anything (alarms, timers, reminders, notifications, music, URLs, Shortcuts, clipboard). He must speak first to authorize any action; then ordinary rules apply.";
 
 export const JARVIS_DEFAULT_VOICE = "cedar";
+/** The local engine's Jarvis: Kokoro's British male voice. */
+export const JARVIS_DEFAULT_LOCAL_VOICE = "bm_george";
 export const JARVIS_DEFAULT_MODEL = "gpt-realtime-2.1";
 /** A secret only has to outlive the socket handshake; the session then runs its full hour. */
 const SECRET_TTL_SECONDS = 300;
@@ -32,6 +44,41 @@ const RECAP_CHARS = 6_000;
 
 export function jarvisModel(): string {
   return process.env.JARVIS_REALTIME_MODEL?.trim() || JARVIS_DEFAULT_MODEL;
+}
+
+export type JarvisVoiceEngine = "local" | "openai";
+
+/**
+ * `local` is the self-hosted cascade (apps/speech + a Gateway model);
+ * `openai` is gpt-realtime. Local whenever web can reach the speech service,
+ * unless `JARVIS_VOICE_ENGINE` says otherwise.
+ */
+export function jarvisVoiceEngine(): JarvisVoiceEngine {
+  const forced = process.env.JARVIS_VOICE_ENGINE?.trim();
+  if (forced === "openai" || forced === "local") return forced;
+  return localSpeechAvailable() ? "local" : "openai";
+}
+
+/** A voice the engine has; one picked for the other engine falls back to the default. */
+export function jarvisVoiceFor(
+  engine: JarvisVoiceEngine,
+  voice: JarvisVoice | undefined,
+): string {
+  if (engine === "local") {
+    return JARVIS_LOCAL_VOICES.some((v) => v === voice) && voice
+      ? voice
+      : JARVIS_DEFAULT_LOCAL_VOICE;
+  }
+  return JARVIS_OPENAI_VOICES.some((v) => v === voice) && voice
+    ? voice
+    : JARVIS_DEFAULT_VOICE;
+}
+
+function voiceTurnUrl(): string {
+  const site = (
+    process.env.WEB_PUBLIC_URL ?? siteResourceConfig().resource
+  ).replace(/\/$/, "");
+  return `${site}/api/jarvis/voice/turn`;
 }
 
 function localNow(timeZone: string, locale: string | undefined): string {
@@ -168,7 +215,9 @@ Now: ${options.now} (${options.timeZone}). Times he says are in that zone.`,
 export async function startJarvisSession(
   request: JarvisSessionRequest,
 ): Promise<JarvisSessionResponse> {
-  const model = jarvisModel();
+  const engine = jarvisVoiceEngine();
+  const model =
+    engine === "local" ? await getJarvisVoiceModel() : jarvisModel();
   const existing = request.conversationId
     ? await getConversation(request.conversationId)
     : null;
@@ -177,7 +226,7 @@ export async function startJarvisSession(
     (
       await createConversation({
         title: `Jarvis · ${localNow(request.timeZone, request.locale)}`,
-        llmModel: `openai/${model}`,
+        llmModel: engine === "local" ? model : `openai/${model}`,
       })
     )._id;
 
@@ -202,6 +251,32 @@ export async function startJarvisSession(
     recap: existing ? recap(existing.messages) : null,
   });
 
+  if (engine === "local") {
+    const session = await mintLocalVoiceSession({
+      session: {
+        instructions,
+        tools: catalog.tools.map((tool) => ({
+          type: tool.type,
+          name: tool.name,
+          description: tool.description,
+          parameters: { ...tool.parameters },
+        })),
+        voice: jarvisVoiceFor("local", request.voice),
+        turnDetection: { eagerness: request.eagerness ?? "auto" },
+      },
+      llm: { url: voiceTurnUrl(), token: mintVoiceTurnToken(conversationId) },
+      ttlSeconds: SECRET_TTL_SECONDS,
+    });
+    return {
+      clientSecret: session.value,
+      expiresAt: session.expiresAt,
+      url: session.url,
+      model,
+      conversationId,
+      serverTools: catalog.serverTools,
+    };
+  }
+
   const secret = await mintRealtimeSession({
     ttlSeconds: SECRET_TTL_SECONDS,
     session: {
@@ -223,7 +298,7 @@ export async function startJarvisSession(
         },
         output: {
           format: { type: "audio/pcm", rate: 24_000 },
-          voice: request.voice ?? JARVIS_DEFAULT_VOICE,
+          voice: jarvisVoiceFor("openai", request.voice),
         },
       },
       tools: catalog.tools,

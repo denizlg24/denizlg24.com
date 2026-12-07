@@ -16,6 +16,7 @@ export const OAUTH_RESOURCES = {
   mcp: "https://mcp.denizlg24.com/mcp",
   status: "https://status.denizlg24.com",
   macros: "https://macros.denizlg24.com",
+  speech: "https://speech.denizlg24.com",
 } as const;
 export type OAuthResourceKey = keyof typeof OAUTH_RESOURCES;
 
@@ -28,6 +29,7 @@ export const DEV_OAUTH_RESOURCES: Record<OAuthResourceKey, string> = {
   mcp: "http://localhost:3009/mcp",
   status: "http://localhost:3007",
   macros: "http://localhost:3000",
+  speech: "http://localhost:3013",
 };
 
 /**
