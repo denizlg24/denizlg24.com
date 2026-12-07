@@ -897,8 +897,9 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
     drops Cohere's `inputs`/`images`, so multimodal embedding is unreachable
     through it — every Gateway embedding model reports text-only input. See
     `docs/internal/plans/attachment-memory.md`.
-  - `transcribeAudio()` → OpenAI via `openai-transcription.ts`
-    (`OPENAI_API_KEY`). The Gateway exposes no speech-to-text route at all and
+  - `transcribeAudio()` → the self-hosted speech service for `deniz/*` models
+    (`speech-service.ts`, the default once `SPEECH_URL` is set), else OpenAI
+    via `openai-transcription.ts` (`OPENAI_API_KEY`). The Gateway exposes no speech-to-text route at all and
     its catalog lists only language and embedding models. Model set by
     `VOICE_TRANSCRIPTION_MODEL`. OpenAI bills transcription two ways — newer
     models per token with audio and text metered separately, `whisper-1` per
@@ -908,6 +909,20 @@ connector tools (MCP servers, `lib/connectors/`) plus a handful of built-ins
   the Gateway genuinely cannot carry, not one that is merely inconvenient.
 
 ### Jarvis (realtime voice on the phone)
+
+**Two engines; `SPEECH_URL` picks.** With `SPEECH_URL` set and a client for
+the speech resource (`WEB_SPEECH_OAUTH_CLIENT_*`, else `WEB_MCP_OAUTH_CLIENT_*`
+with the resource bound to it), sessions run on the self-hosted service
+(`apps/speech`): web asks it for a single-use socket key, passing the
+instructions, tools, a Kokoro voice and `/api/jarvis/voice/turn` with an HMAC
+token (`lib/jarvis/voice-token.ts`, derived from `WEB_OAUTH_CLIENT_SECRET`,
+75 minutes, one conversation). That route runs one Gateway turn on the
+`jarvisVoiceModel` setting (`streamVoiceTurn`: declared-only tools, reasoning
+at its floor, 1 024 output tokens) and answers NDJSON; usage is logged there,
+not by the phone. Without `SPEECH_URL` everything below applies unchanged.
+`JARVIS_VOICE_ENGINE=openai|local` forces one. Voices: `JARVIS_LOCAL_VOICES`
+for local, `JARVIS_OPENAI_VOICES` for OpenAI; a voice picked for the other
+engine falls back to that engine's default (`bm_george` / `cedar`).
 
 `POST /jarvis/session` → `JarvisSessionRequest` → `{ clientSecret, expiresAt, url, model, conversationId, serverTools }`;
 `POST /jarvis/tools` → `{ conversationId, callId, name, arguments }` → `{ output, ok }`;

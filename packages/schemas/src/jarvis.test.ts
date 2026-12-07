@@ -5,6 +5,8 @@ import {
   JARVIS_COMPOSE_VIEW_TOOL,
   JARVIS_DEVICE_TOOL_NAMES,
   JARVIS_DEVICE_TOOLS,
+  JARVIS_LOCAL_VOICES,
+  JARVIS_OPENAI_VOICES,
   JARVIS_VOICES,
   jarvisComposeViewInputSchema,
   jarvisSessionRequestSchema,
@@ -12,6 +14,7 @@ import {
   jarvisToolResultSchema,
   jarvisTranscriptSchema,
   jarvisUsageSchema,
+  jarvisVoiceSchema,
 } from "./jarvis";
 import { type JarvisView, jarvisViewSchema } from "./jarvis-view";
 
@@ -804,5 +807,43 @@ describe("compose_view", () => {
     expect(
       ok(jarvisComposeViewInputSchema, { request: "my week", pin: "yes" }),
     ).toBe(false);
+  });
+});
+
+describe("jarvisVoiceSchema", () => {
+  test("the local voices include bm_george and the OpenAI voices include marin", () => {
+    expect(JARVIS_LOCAL_VOICES).toContain("bm_george");
+    expect(JARVIS_OPENAI_VOICES).toContain("marin");
+  });
+
+  test("every voice is either local or OpenAI, never both", () => {
+    expect([...JARVIS_VOICES].sort()).toEqual(
+      [...JARVIS_LOCAL_VOICES, ...JARVIS_OPENAI_VOICES].sort(),
+    );
+    const openai = new Set<string>(JARVIS_OPENAI_VOICES);
+    expect(JARVIS_LOCAL_VOICES.filter((voice) => openai.has(voice))).toEqual(
+      [],
+    );
+  });
+
+  test.each([...JARVIS_LOCAL_VOICES])("accepts the local voice %p", (voice) => {
+    expect(ok(jarvisVoiceSchema, voice)).toBe(true);
+  });
+
+  test.each([...JARVIS_OPENAI_VOICES])(
+    "accepts the OpenAI voice %p",
+    (voice) => {
+      expect(ok(jarvisVoiceSchema, voice)).toBe(true);
+    },
+  );
+
+  test.each(["jarvis", "", "BM_GEORGE", "Marin"])("rejects %p", (voice) => {
+    expect(ok(jarvisVoiceSchema, voice)).toBe(false);
+  });
+
+  test("a session request accepts a local voice", () => {
+    expect(
+      ok(jarvisSessionRequestSchema, { timeZone: "UTC", voice: "bm_george" }),
+    ).toBe(true);
   });
 });

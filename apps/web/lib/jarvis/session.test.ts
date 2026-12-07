@@ -1,5 +1,10 @@
-import { describe, expect, mock, test } from "bun:test";
-import type { JarvisAlert, JarvisDeviceContext } from "@repo/schemas";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import {
+  JARVIS_LOCAL_VOICES,
+  JARVIS_OPENAI_VOICES,
+  type JarvisAlert,
+  type JarvisDeviceContext,
+} from "@repo/schemas";
 
 process.env.MONGODB_URI ??= "mongodb://127.0.0.1:27017/test";
 process.env.MONGO_RESOURCE_URI ??= "mongodb://127.0.0.1:27017/test-resources";
@@ -12,7 +17,16 @@ mock.module("@/models/LlmUsage", () => ({
   LlmUsage: { create: async () => ({}) },
 }));
 
-const { jarvisInstructions } = await import("./session");
+let localSpeechConfigured = false;
+const realLlmService = await import("@/lib/llm-service");
+mock.module("@/lib/llm-service", () => ({
+  ...realLlmService,
+  localSpeechAvailable: () => localSpeechConfigured,
+}));
+
+const { jarvisInstructions, jarvisVoiceEngine, jarvisVoiceFor } = await import(
+  "./session"
+);
 type Options = Parameters<typeof jarvisInstructions>[0];
 
 const NOW = "Sunday, 6 December 2026, 08:14";
@@ -293,5 +307,77 @@ describe("jarvisInstructions: composite", () => {
     }
     expect(out).toMatch(/\b87\s?%/);
     expect(out).not.toMatch(NULLISH_TEXT);
+  });
+});
+
+describe("jarvisVoiceEngine", () => {
+  const savedEngine = process.env.JARVIS_VOICE_ENGINE;
+
+  afterEach(() => {
+    if (savedEngine === undefined) delete process.env.JARVIS_VOICE_ENGINE;
+    else process.env.JARVIS_VOICE_ENGINE = savedEngine;
+    localSpeechConfigured = false;
+  });
+
+  test("JARVIS_VOICE_ENGINE=openai picks OpenAI even with the speech service configured", () => {
+    process.env.JARVIS_VOICE_ENGINE = "openai";
+    localSpeechConfigured = true;
+    expect(jarvisVoiceEngine()).toBe("openai");
+  });
+
+  test("JARVIS_VOICE_ENGINE=local picks the speech service", () => {
+    process.env.JARVIS_VOICE_ENGINE = "local";
+    localSpeechConfigured = true;
+    expect(jarvisVoiceEngine()).toBe("local");
+  });
+
+  test("JARVIS_VOICE_ENGINE=local wins even when the speech service is not configured", () => {
+    process.env.JARVIS_VOICE_ENGINE = "local";
+    localSpeechConfigured = false;
+    expect(jarvisVoiceEngine()).toBe("local");
+  });
+
+  test("unset, it picks the speech service when it is configured", () => {
+    delete process.env.JARVIS_VOICE_ENGINE;
+    localSpeechConfigured = true;
+    expect(jarvisVoiceEngine()).toBe("local");
+  });
+
+  test("unset, it falls back to OpenAI when the speech service is not configured", () => {
+    delete process.env.JARVIS_VOICE_ENGINE;
+    localSpeechConfigured = false;
+    expect(jarvisVoiceEngine()).toBe("openai");
+  });
+});
+
+describe("jarvisVoiceFor", () => {
+  test.each([...JARVIS_LOCAL_VOICES])(
+    "the local engine keeps the local voice %p",
+    (voice) => {
+      expect(jarvisVoiceFor("local", voice)).toBe(voice);
+    },
+  );
+
+  test("the local engine replaces an OpenAI voice with bm_george", () => {
+    expect(jarvisVoiceFor("local", "marin")).toBe("bm_george");
+  });
+
+  test("the local engine defaults to bm_george", () => {
+    expect(jarvisVoiceFor("local", undefined)).toBe("bm_george");
+  });
+
+  test.each([...JARVIS_OPENAI_VOICES])(
+    "the OpenAI engine keeps the OpenAI voice %p",
+    (voice) => {
+      expect(jarvisVoiceFor("openai", voice)).toBe(voice);
+    },
+  );
+
+  test("the OpenAI engine replaces a local voice with cedar", () => {
+    expect(jarvisVoiceFor("openai", "bm_lewis")).toBe("cedar");
+  });
+
+  test("the OpenAI engine defaults to cedar", () => {
+    expect(jarvisVoiceFor("openai", undefined)).toBe("cedar");
   });
 });

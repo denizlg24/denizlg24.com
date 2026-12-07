@@ -10,6 +10,12 @@ Single-user copy rules apply.
 
 ## Voice
 
+- **The socket may be OpenAI or the self-hosted speech service; the app
+  cannot tell.** `/jarvis/session` returns whichever `url` and key web chose
+  (see `apps/web/AGENTS.md`, Jarvis); `apps/speech` speaks the same Realtime
+  events, so nothing below changes with it. On the local engine the voice
+  picker's Kokoro voices (`bm_*`, …) apply and the OpenAI ones fall back to
+  `bm_george`; `response.done` carries no usage, so nothing is reported.
 - **The phone talks to OpenAI directly; web holds the key.** `POST
   /api/admin/jarvis/session` mints a 5-minute ephemeral secret
   (`lib/llm-transports/openai-realtime.ts`) for a session already configured

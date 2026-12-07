@@ -1,7 +1,9 @@
 import { createGateway } from "@ai-sdk/gateway";
+import { isLocalSpeechModel } from "@repo/schemas";
 import { generateSpeech } from "ai";
 import { type NextRequest, NextResponse } from "next/server";
 import { getGatewayCredential } from "@/lib/ai-connections/gateway";
+import { synthesizeLocalSpeech } from "@/lib/llm-service";
 import { requireAdmin } from "@/lib/require-admin";
 import { getTtsSettings } from "@/lib/tts-settings";
 
@@ -27,6 +29,21 @@ export async function POST(request: NextRequest) {
   }
   try {
     const settings = await getTtsSettings();
+    if (isLocalSpeechModel(settings.effectiveTtsModel)) {
+      const speech = await synthesizeLocalSpeech({
+        model: settings.effectiveTtsModel,
+        text: text.trim(),
+        voice: settings.effectiveTtsVoice,
+        format: "mp3",
+        signal: request.signal,
+      });
+      return new Response(new Uint8Array(speech.audio), {
+        headers: {
+          "Content-Type": speech.contentType,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
     const credential = await getGatewayCredential();
     const google = settings.effectiveTtsModel.startsWith("google/");
     const result = await generateSpeech({

@@ -36,6 +36,7 @@ export * from "./people";
 export * from "./project";
 export * from "./resource";
 export * from "./settings";
+export * from "./speech";
 export * from "./spreadsheet";
 export * from "./sprints";
 export * from "./study";

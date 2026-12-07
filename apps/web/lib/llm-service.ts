@@ -1,6 +1,12 @@
 import { createOpenAI } from "@ai-sdk/openai";
 import type Anthropic from "@anthropic-ai/sdk";
-import { parseSubscriptionModel } from "@repo/schemas";
+import {
+  isLocalSpeechModel,
+  parseSubscriptionModel,
+  type SpeechFormat,
+  type SpeechRealtimeSessionRequest,
+  type SpeechRealtimeSessionResponse,
+} from "@repo/schemas";
 import {
   type FlexibleSchema,
   generateText as generateTextOnce,
@@ -60,6 +66,12 @@ import {
 } from "@/lib/llm-transports/openai-realtime";
 import { requestTranscription } from "@/lib/llm-transports/openai-transcription";
 import {
+  openSpeechRealtimeSession,
+  speechConfigured,
+  synthesizeWithSpeechService,
+  transcribeWithSpeechService,
+} from "@/lib/llm-transports/speech-service";
+import {
   subscriptionText,
   subscriptionToolLoop,
   userContent,
@@ -98,7 +110,8 @@ export type LlmPurpose =
   | "nutrition-label"
   | "stream-recommend"
   | "stream-assistant"
-  | "jarvis-view";
+  | "jarvis-view"
+  | "jarvis-voice";
 
 // Catalog capabilities each purpose requires before a request is sent.
 // Per-request needs (tools/web search in chat) are added on top of these.
@@ -133,6 +146,7 @@ const PURPOSE_REQUIRED_TAGS: Record<LlmPurpose, string[]> = {
   "stream-recommend": ["structured-output"],
   "stream-assistant": ["structured-output"],
   "jarvis-view": ["tool-use", "structured-output"],
+  "jarvis-voice": ["tool-use"],
 };
 
 /**
@@ -587,6 +601,9 @@ export async function transcribeAudio({
   prompt,
   signal,
 }: TranscribeAudioRequest): Promise<TranscribeAudioResult> {
+  if (isLocalSpeechModel(model)) {
+    return transcribeLocally({ source, model, file, signal });
+  }
   const result = await requestTranscription({ file, model, prompt, signal });
 
   const pricing = OPENAI_TRANSCRIPTION_PRICING[model];
@@ -643,6 +660,155 @@ export async function transcribeAudio({
     durationSeconds: seconds,
     usage,
   };
+}
+
+/**
+ * The self-hosted speech service: no tokens and no bill, so usage is logged
+ * at $0 under the service's model id, for the record of what was transcribed.
+ * A piece-wise `prompt` is not needed — the service cuts long audio at pauses.
+ */
+async function transcribeLocally({
+  source,
+  model,
+  file,
+  signal,
+}: Pick<
+  TranscribeAudioRequest,
+  "source" | "model" | "file" | "signal"
+>): Promise<TranscribeAudioResult> {
+  const result = await transcribeWithSpeechService(file, signal);
+  const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  await logLlmUsage({
+    llmModel: result.model,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    systemPrompt: "Transcribe recorded audio.",
+    userPrompt: `[audio ${file.name}, ${file.size} bytes, ${Math.round(result.durationSeconds)}s]`,
+    source,
+  });
+  return {
+    text: result.text,
+    model: model === result.model ? model : result.model,
+    durationSeconds: result.durationSeconds,
+    usage,
+  };
+}
+
+export interface SynthesizeSpeechRequest {
+  model: string;
+  text: string;
+  voice: string;
+  format?: SpeechFormat;
+  signal?: AbortSignal;
+}
+
+/** Synthesis on the self-hosted service; Gateway speech models stay with the AI SDK caller. */
+export async function synthesizeLocalSpeech({
+  model,
+  text,
+  voice,
+  format,
+  signal,
+}: SynthesizeSpeechRequest): Promise<{
+  audio: Uint8Array;
+  contentType: string;
+}> {
+  if (!isLocalSpeechModel(model)) {
+    throw new LlmModelError(`"${model}" is not a self-hosted speech model`);
+  }
+  return synthesizeWithSpeechService({ text, voice, format, signal });
+}
+
+/** Whether speech (Jarvis, transcription, synthesis) runs on the self-hosted service. */
+export function localSpeechAvailable(): boolean {
+  return speechConfigured();
+}
+
+/** A realtime session on the self-hosted service: a single-use socket key for the phone. */
+export async function mintLocalVoiceSession(
+  request: SpeechRealtimeSessionRequest,
+): Promise<SpeechRealtimeSessionResponse> {
+  return openSpeechRealtimeSession(request);
+}
+
+export interface VoiceTurnStreamRequest extends LlmRequestContext {
+  model: string;
+  instructions: string;
+  messages: ModelMessage[];
+  /** Declared only: the phone and web's tool route run them, never this turn. */
+  tools: ToolSet;
+  abortSignal?: AbortSignal;
+}
+
+/**
+ * One spoken turn for the self-hosted voice engine: a single step that ends
+ * at the first tool call, since tools run on the phone or through
+ * `/jarvis/tools` and come back as the next turn. Built for time to first
+ * token: Gateway only, reasoning at its floor, a short output cap.
+ */
+export async function streamVoiceTurn({
+  purpose,
+  source,
+  model,
+  instructions,
+  messages,
+  tools,
+  abortSignal,
+}: VoiceTurnStreamRequest) {
+  if (parseSubscriptionModel(model)) {
+    throw new LlmModelError(
+      "The Jarvis voice model must be a Gateway model: a subscription transport cannot stream declared-only tools",
+    );
+  }
+  const resolved = await resolveModel({
+    model,
+    purpose,
+    requiredTags: modelMessagesContainImages(messages) ? ["vision"] : [],
+  });
+  const limits = getModelLimits(resolved.catalogModel);
+  const reasoningModel =
+    resolved.catalogModel?.tags.includes("reasoning") ?? false;
+  return streamTextTurn<ToolSet>({
+    model: await gatewayLanguageModel(resolved.id),
+    instructions,
+    messages,
+    tools,
+    maxOutputTokens: Math.min(1_024, limits.maxOutput),
+    ...(reasoningModel && !ADAPTIVE_THINKING_MODELS.has(resolved.id)
+      ? { reasoning: "minimal" as const }
+      : {}),
+    providerOptions: {
+      anthropic: { cacheControl: { type: "ephemeral" } },
+    },
+    maxRetries: 1,
+    abortSignal,
+    onEnd: async ({ totalUsage }) => {
+      const cacheRead = totalUsage.inputTokenDetails.cacheReadTokens ?? 0;
+      const cacheWrite = totalUsage.inputTokenDetails.cacheWriteTokens ?? 0;
+      const inputTokens = totalUsage.inputTokens ?? 0;
+      const outputTokens = totalUsage.outputTokens ?? 0;
+      await logLlmUsage({
+        llmModel: resolved.id,
+        inputTokens,
+        outputTokens,
+        costUsd: estimateCost({
+          catalogModel: resolved.catalogModel,
+          inputTokens:
+            totalUsage.inputTokenDetails.noCacheTokens ??
+            Math.max(0, inputTokens - cacheRead - cacheWrite),
+          outputTokens,
+          cacheUsage: {
+            cacheCreationInputTokens: cacheWrite,
+            cacheReadInputTokens: cacheRead,
+          },
+        }),
+        systemPrompt: "Jarvis voice turn.",
+        userPrompt: "",
+        source,
+      });
+    },
+  });
 }
 
 /**

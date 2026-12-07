@@ -119,6 +119,7 @@ describe("deniz auth tenants", () => {
             mcp: MCP,
             status: STATUS,
             macros: MACROS,
+            speech: "http://localhost:3013",
           },
         },
       });
