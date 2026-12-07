@@ -39,6 +39,17 @@ import {
   type GithubAppConfig,
   githubAppConfigFromEnv,
 } from "@repo/cloud-core/deploy";
+import {
+  createDataProvider,
+  createProviderRegistry,
+  createSearchProvider,
+  createStorageProvider,
+  createWebProvider,
+  DEFAULT_KMS_DIRECTORY,
+  loadRootKeyRing,
+  type RootKeyRing,
+  recoverInterruptedOperations,
+} from "@repo/cloud-core/platform";
 import type { DiskKind } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
 import { MongoClient } from "mongodb";
@@ -85,6 +96,7 @@ import {
   filesystemSyntheticProbe,
   searchSyntheticProbe,
 } from "./ops/synthetic";
+import { resourceManagerRoutes } from "./platform/routes";
 import { projectRoutes } from "./projects/routes";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
@@ -97,6 +109,25 @@ import { TerminalWebSocketProxy } from "./terminal/proxy";
  * directory's mtime, which makes every namespace backup refuse itself.
  */
 const SYNTHETIC_FOLDER_NAME = ".dr-synthetic";
+
+/**
+ * The Key Vault root key is optional at boot: an API without one serves
+ * everything else, and vault routes and platform-mode deploys answer 503. A
+ * key that is present but unusable is logged rather than ignored silently.
+ */
+function loadKms(): RootKeyRing | null {
+  try {
+    return loadRootKeyRing(
+      process.env.PLATFORM_KMS_DIR ?? DEFAULT_KMS_DIRECTORY,
+    );
+  } catch (error) {
+    console.warn(
+      "KMS root key not loaded:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return null;
+  }
+}
 
 function authSecret(): string {
   const secret = requiredEnv("BETTER_AUTH_SECRET");
@@ -140,6 +171,7 @@ export async function createRuntimeApp() {
 
   try {
     const databaseUrl = requiredEnv("DATABASE_URL");
+    const kms = loadKms();
     const db = createDb(databaseUrl, {
       max: Number(process.env.DB_POOL_MAX ?? 5),
     });
@@ -376,6 +408,14 @@ export async function createRuntimeApp() {
     });
     cleanupActions.push(() => sampler.stop());
     await sampler.start();
+    // Platform operations run in this process, so any still open belong to a
+    // predecessor that died mid-write.
+    await recoverInterruptedOperations(db).catch((error) => {
+      console.error(
+        "[platform] Recovering interrupted operations failed",
+        error,
+      );
+    });
     // No-ops once any rule exists, so a deleted or retuned default stays that
     // way across restarts.
     await seedDefaultAlertRules(db).catch((error) => {
@@ -821,6 +861,12 @@ export async function createRuntimeApp() {
       ticketSecret: requiredEnv("TERMINAL_TICKET_SECRET"),
     });
 
+    const provisionDeps = {
+      registry: provisioners,
+      encryptionSecret: databaseEncryptionSecret,
+      search: meili,
+    };
+
     const deploy =
       forge && deployAgentToken
         ? deployRoutes({
@@ -833,6 +879,7 @@ export async function createRuntimeApp() {
             agentToken: deployAgentToken,
             notifications,
             envEncryptionKey: requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY"),
+            kms,
             databaseEncryptionSecret,
             databaseHosts,
             meilisearchUrl:
@@ -950,6 +997,26 @@ export async function createRuntimeApp() {
             previewShareSecret: sharedAuthSecret,
           })
         : undefined,
+      resourceManager: resourceManagerRoutes({
+        db,
+        kms,
+        providers: createProviderRegistry([
+          createDataProvider(provisionDeps),
+          createStorageProvider(provisionDeps),
+          createSearchProvider(provisionDeps),
+          // Sites need the deploy agent; a host without one leaves Deniz.Web
+          // unregistered, which the write routes answer as PROVIDER_NOT_REGISTERED.
+          ...(deploy && forge
+            ? [
+                createWebProvider({
+                  sites: deploy.siteOperations,
+                  domainContext: forge.domainContext,
+                  republishRoutes: deploy.republishSiteRoutes,
+                }),
+              ]
+            : []),
+        ]),
+      }),
       previewAccess: forgeMonitor
         ? {
             loginUrl: new URL("/login", oauthConfig.authAppUrl).toString(),

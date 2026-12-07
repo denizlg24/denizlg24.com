@@ -407,6 +407,34 @@
       "when": 1796305043284,
       "tag": "0057_drop_smb_and_dav_credentials",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796304617344,
+      "tag": "0058_platform_resource_manager",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796305846473,
+      "tag": "0059_platform_key_vault",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796309628480,
+      "tag": "0060_platform_writes",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796321641376,
+      "tag": "0061_platform_tfstate",
+      "breakpoints": true
     }
   ]
 }

@@ -64,6 +64,8 @@ Web, desktop and the cloud:
 - `apps/storage-metadata/` — compiled Bun host service owning the storage
   namespace metadata on the Pi.
 - `apps/terminal/` — compiled Bun web-terminal daemon on the Pi host (systemd).
+- `apps/dz/` — compiled Bun `dz` CLI over `/platform/v1` (groups, resources,
+  sites, vaults, pg, `apply`); signs in as a `native` public client.
 - `apps/auth/` — Next.js sign-in, consent and OAuth client management
   (Forge, `auth.denizlg24.com`). UI only: talks to the API from the browser,
   holds no secrets.
@@ -405,6 +407,7 @@ you are touching before changing it:
 | Forge host: DR backups, reboots, watchdog, CPU weights, stateful host units | `apps/deploy-agent/AGENTS.md` |
 | Host metadata service release/restarts | `apps/storage-metadata/AGENTS.md` |
 | Web terminal daemon | `apps/terminal/AGENTS.md` |
+| `dz` CLI | `apps/dz/AGENTS.md` |
 | web's admin API: workspace, surfaces, finance, hours, markets, brokerage, study, agent memory, the in-app agent, voice notes, LLM usage, Jev | `apps/web/AGENTS.md` |
 | Shared admin UI for web and desktop | `packages/admin/AGENTS.md` |
 | MCP server tools and catalog | `apps/mcp/AGENTS.md` |

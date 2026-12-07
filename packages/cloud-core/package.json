@@ -15,6 +15,7 @@
     "./middleware": "./src/middleware/index.ts",
     "./mongo": "./src/mongo/index.ts",
     "./ops": "./src/ops/index.ts",
+    "./platform": "./src/platform/index.ts",
     "./projects": "./src/projects/index.ts",
     "./search": "./src/search/index.ts",
     "./services": "./src/services/index.ts",

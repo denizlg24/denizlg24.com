@@ -9,6 +9,7 @@
     "./envoy": "./src/envoy/index.ts",
     "./macros": "./src/macros/index.ts",
     "./markets": "./src/markets.ts",
+    "./platform": "./src/platform/index.ts",
     "./status": "./src/status/index.ts",
     "./stream": "./src/stream/index.ts"
   },
