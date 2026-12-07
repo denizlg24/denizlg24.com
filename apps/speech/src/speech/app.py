@@ -165,16 +165,21 @@ async def client_secret(body: ClientSecretRequest) -> dict:
 
 @app.websocket("/v1/realtime")
 async def realtime(websocket: WebSocket) -> None:
+    if state.sessions >= MAX_REALTIME_SESSIONS:
+        await websocket.close(code=1013)
+        return
     token = bearer_token(websocket.headers.get("authorization"))
     pending = state.secrets.redeem(token) if token else None
     if pending is None or state.engines is None or state.http is None:
         await websocket.close(code=1008)
         return
-    if state.sessions >= MAX_REALTIME_SESSIONS:
-        await websocket.close(code=1013)
-        return
-    await websocket.accept()
+    # Counted before the first await, so concurrent handshakes cannot overshoot the cap.
     state.sessions += 1
+    try:
+        await websocket.accept()
+    except Exception:
+        state.sessions -= 1
+        raise
 
     async def receive() -> str | None:
         try:

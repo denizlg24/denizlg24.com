@@ -127,6 +127,9 @@ export async function voiceTurnStream(
   request: VoiceTurnRequest,
   signal: AbortSignal,
 ): Promise<ReadableStream<Uint8Array>> {
+  // The speech service hanging up must stop the model, not only the response body.
+  const aborter = new AbortController();
+  const abortSignal = AbortSignal.any([signal, aborter.signal]);
   const result = await streamVoiceTurn({
     purpose: "jarvis-voice",
     source: `jarvis-voice:${conversationId}`,
@@ -134,7 +137,7 @@ export async function voiceTurnStream(
     instructions: request.instructions,
     messages: voiceTurnMessages(request.items),
     tools: declaredTools(request.tools),
-    abortSignal: signal,
+    abortSignal,
   });
   const encoder = new TextEncoder();
   const line = (event: VoiceTurnEvent) =>
@@ -164,7 +167,7 @@ export async function voiceTurnStream(
         }
         controller.enqueue(line({ type: "done" }));
       } catch (error) {
-        if (!signal.aborted) {
+        if (!abortSignal.aborted) {
           controller.enqueue(
             line({
               type: "error",
@@ -173,8 +176,15 @@ export async function voiceTurnStream(
           );
         }
       } finally {
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // Already closed by a cancel.
+        }
       }
+    },
+    cancel() {
+      aborter.abort();
     },
   });
 }

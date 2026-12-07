@@ -151,34 +151,43 @@ class StreamingRecognizer:
             provider=settings.provider,
         )
         self._language = settings.streaming_language
+        # Concurrent decodes on one recognizer are not documented as safe; a
+        # decode step is tens of milliseconds, so sessions simply take turns.
+        self._lock = threading.Lock()
 
     def start(self) -> "StreamingTranscript":
         stream = self._recognizer.create_stream()
         if self._language and self._language != "auto":
             stream.set_option("language", self._language)
-        return StreamingTranscript(self._recognizer, stream)
+        return StreamingTranscript(self._recognizer, stream, self._lock)
 
 
 class StreamingTranscript:
-    """One utterance. Not thread-safe: the realtime session feeds it from one task."""
+    """One utterance, fed from one task."""
 
-    def __init__(self, recognizer: sherpa_onnx.OnlineRecognizer, stream) -> None:
+    def __init__(
+        self, recognizer: sherpa_onnx.OnlineRecognizer, stream, lock: threading.Lock
+    ) -> None:
         self._recognizer = recognizer
         self._stream = stream
+        self._lock = lock
 
     def push(self, samples: np.ndarray) -> str:
-        self._stream.accept_waveform(ASR_RATE, samples)
-        while self._recognizer.is_ready(self._stream):
-            self._recognizer.decode_stream(self._stream)
-        return self._recognizer.get_result(self._stream)
+        with self._lock:
+            self._stream.accept_waveform(ASR_RATE, samples)
+            while self._recognizer.is_ready(self._stream):
+                self._recognizer.decode_stream(self._stream)
+            return self._recognizer.get_result(self._stream)
 
     def finish(self) -> str:
-        # Enough trailing silence for the last chunk and its right context to decode.
-        self._stream.accept_waveform(ASR_RATE, np.zeros(int(0.8 * ASR_RATE), dtype=np.float32))
-        self._stream.input_finished()
-        while self._recognizer.is_ready(self._stream):
-            self._recognizer.decode_stream(self._stream)
-        return self._recognizer.get_result(self._stream)
+        with self._lock:
+            # Enough trailing silence for the last chunk and its right context to decode.
+            padding = np.zeros(int(0.8 * ASR_RATE), dtype=np.float32)
+            self._stream.accept_waveform(ASR_RATE, padding)
+            self._stream.input_finished()
+            while self._recognizer.is_ready(self._stream):
+                self._recognizer.decode_stream(self._stream)
+            return self._recognizer.get_result(self._stream)
 
 
 @dataclass(frozen=True)
@@ -294,27 +303,40 @@ class Synthesizer:
                 provider=settings.provider,
             ),
         )
-        self._tts = sherpa_onnx.OfflineTts(config)
-        self.sample_rate = self._tts.sample_rate
+        # Two instances (~330 MB each): a live reply must never queue behind a
+        # page of read-aloud, and one instance runs one synthesis at a time.
+        self._live = sherpa_onnx.OfflineTts(config)
+        self._batch = sherpa_onnx.OfflineTts(config)
+        self.sample_rate = self._live.sample_rate
         self._g2p = {british: _g2p(british) for british in (True, False)}
-        self._lock = threading.Lock()
+        self._g2p_lock = threading.Lock()
+        self._live_lock = threading.Lock()
+        self._batch_lock = threading.Lock()
 
     def phonemes(self, text: str, voice: str) -> list[str]:
-        phonemes, _ = self._g2p[voice.startswith("b")](text)
+        with self._g2p_lock:
+            phonemes, _ = self._g2p[voice.startswith("b")](text)
         return _split_phonemes(phonemes.strip(), self.MAX_PHONEMES)
 
-    def synthesize(self, text: str, voice: str = DEFAULT_VOICE, speed: float = 1.0) -> np.ndarray:
+    def synthesize(
+        self,
+        text: str,
+        voice: str = DEFAULT_VOICE,
+        speed: float = 1.0,
+        live: bool = False,
+    ) -> np.ndarray:
         if voice not in KOKORO_VOICES:
             voice = DEFAULT_VOICE
+        pieces = self.phonemes(text, voice)
+        if not pieces:
+            return np.zeros(0, dtype=np.float32)
         generation = sherpa_onnx.GenerationConfig()
         generation.sid = KOKORO_VOICES[voice]
         generation.speed = speed
-        with self._lock:
-            pieces = self.phonemes(text, voice)
-            if not pieces:
-                return np.zeros(0, dtype=np.float32)
-            generation.phoneme_codepoints = [[ord(c) for c in piece] for piece in pieces]
-            audio = self._tts.generate("", generation)
+        generation.phoneme_codepoints = [[ord(c) for c in piece] for piece in pieces]
+        tts, lock = (self._live, self._live_lock) if live else (self._batch, self._batch_lock)
+        with lock:
+            audio = tts.generate("", generation)
         return np.asarray(audio.samples, dtype=np.float32)
 
 
@@ -368,4 +390,5 @@ class Engines:
         transcript = self.streaming.start()
         transcript.push(silence)
         transcript.finish()
+        self.tts.synthesize("Ready.", live=True)
         self.tts.synthesize("Ready.")

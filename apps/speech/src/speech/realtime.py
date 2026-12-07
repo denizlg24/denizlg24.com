@@ -165,6 +165,7 @@ class Response:
     id: str
     message: AssistantMessage | None = None
     outputs: list[dict[str, Any]] = field(default_factory=list)
+    finished: bool = False
 
 
 class TurnState:
@@ -220,6 +221,12 @@ class RealtimeSession:
         self._last_item: str | None = None
         self._response: Response | None = None
         self._response_task: asyncio.Task | None = None
+        # A response.create that arrived while one was in flight: answered when it ends.
+        self._response_pending = False
+        # Something he said is still waiting for an answer: a reply cut off by speech
+        # that turned out to be noise, or a turn whose commit was overtaken by a newer one.
+        self._owed = False
+        self._closing = False
         self._audible_until = 0.0
 
     # ── lifecycle ────────────────────────────────────────────────────────
@@ -243,13 +250,12 @@ class RealtimeSession:
         try:
             await asyncio.wait({reader, expiry}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for task in (reader, expiry):
-                task.cancel()
-            await self._cancel_response()
-            for task in list(self._tasks):
+            self._closing = True
+            for task in (reader, expiry, *self._tasks):
                 task.cancel()
             if self._stt_task:
                 self._stt_task.cancel()
+            self._cancel_response()
             self._outbox.put_nowait(None)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(sender, 2)
@@ -303,9 +309,9 @@ class RealtimeSession:
             if isinstance(audio, str):
                 self._on_audio(audio)
         elif kind == "response.create":
-            self._start_response()
+            self._request_response(interrupt=False)
         elif kind == "response.cancel":
-            await self._cancel_response()
+            self._cancel_response()
         elif kind == "conversation.item.create":
             self._on_item(event.get("item"))
         elif kind == "conversation.item.truncate":
@@ -367,9 +373,14 @@ class RealtimeSession:
         self._append_item(stored)
 
     def _append_item(self, item: dict[str, Any]) -> None:
-        previous = self._last_item
-        self._items.append(item)
-        self._last_item = item["id"]
+        position = self._output_position(item)
+        if position is None:
+            previous = self._last_item
+            self._items.append(item)
+            self._last_item = item["id"]
+        else:
+            previous = self._items[position - 1]["id"]
+            self._items.insert(position, item)
         self._send(
             {
                 "type": "conversation.item.added",
@@ -377,6 +388,26 @@ class RealtimeSession:
                 "item": {k: v for k, v in item.items() if k != "images"},
             }
         )
+
+    def _output_position(self, item: dict[str, Any]) -> int | None:
+        """Where a tool output belongs: right after its call and the calls beside it.
+
+        The phone sends outputs only once the tool has finished, by which time he
+        may have spoken again; every provider refuses a result that does not
+        follow its call, so it is placed there rather than at the end.
+        """
+        if item["type"] != "function_call_output":
+            return None
+        for index, existing in enumerate(self._items):
+            if existing["type"] == "function_call" and existing["call_id"] == item["call_id"]:
+                position = index + 1
+                while position < len(self._items) and self._items[position]["type"] in (
+                    "function_call",
+                    "function_call_output",
+                ):
+                    position += 1
+                return None if position == len(self._items) else position
+        return None
 
     def _on_truncate(self, event: dict[str, Any]) -> None:
         item_id = event.get("item_id")
@@ -446,8 +477,7 @@ class RealtimeSession:
         elif probability < END_PROBABILITY:
             self._silence_ms += FRAME_MS
 
-        turn_ms = self._turn_samples * 1000 // ASR_RATE
-        if turn_ms >= MAX_TURN_SECONDS * 1000:
+        if self._audio_ms - self._turn_start_ms >= MAX_TURN_SECONDS * 1000:
             self._end_turn()
             return
         if self._silence_ms >= max_pause:
@@ -495,8 +525,9 @@ class RealtimeSession:
                 "item_id": self._turn_item,
             }
         )
-        if self._response_task and self._config.turn_detection.interrupt_response:
-            self._spawn(self._cancel_response())
+        if self._response is not None and self._config.turn_detection.interrupt_response:
+            self._owed = True
+            self._cancel_response()
 
     def _feed_turn(self, samples: np.ndarray) -> None:
         self._turn_audio.append(samples)
@@ -608,16 +639,26 @@ class RealtimeSession:
         )
         if not self._config.turn_detection.create_response:
             return
-        if not transcript:
-            # Noise, not words: close the loop so the phone stops showing "thinking".
-            response = Response(id=_id("resp"))
-            self._send(
-                {"type": "response.created", "response": self._envelope(response, "in_progress")}
-            )
-            self._send({"type": "response.done", "response": self._envelope(response, "completed")})
+        if self._state != TurnState.IDLE:
+            # He is already speaking again; that turn's commit answers both.
+            if transcript:
+                self._owed = True
             return
-        if self._response_task is None:
+        if transcript:
+            self._request_response(interrupt=self._config.turn_detection.interrupt_response)
+            return
+        if self._response is not None:
+            return
+        if self._owed:
+            # The speech that cut the reply off was noise: answer what he actually asked.
             self._start_response()
+            return
+        # Noise, not words: close the loop so the phone stops showing "thinking".
+        response = Response(id=_id("resp"), finished=True)
+        self._send(
+            {"type": "response.created", "response": self._envelope(response, "in_progress")}
+        )
+        self._send({"type": "response.done", "response": self._envelope(response, "completed")})
 
     # ── responses ────────────────────────────────────────────────────────
 
@@ -629,30 +670,44 @@ class RealtimeSession:
             "output": response.outputs,
         }
 
+    def _request_response(self, *, interrupt: bool) -> None:
+        """Answer now; or, with one in flight, replace it or answer once it ends."""
+        if self._response is None:
+            self._start_response()
+        elif interrupt:
+            self._cancel_response()
+            self._start_response()
+        else:
+            self._response_pending = True
+
     def _start_response(self) -> None:
-        if self._response_task is not None:
-            self._error(
-                "invalid_request_error",
-                "Conversation already has an active response",
-                "conversation_already_has_active_response",
-            )
+        if self._closing:
             return
         response = Response(id=_id("resp"))
         self._response = response
-        self._response_task = asyncio.create_task(self._respond(response))
-
-    async def _cancel_response(self) -> None:
-        task = self._response_task
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
-
-    async def _respond(self, response: Response) -> None:
+        self._response_pending = False
+        self._owed = False
         self._send(
             {"type": "response.created", "response": self._envelope(response, "in_progress")}
         )
+        task = asyncio.create_task(self._respond(response))
+        self._response_task = task
+        task.add_done_callback(lambda done: self._response_ended(done, response))
+
+    def _response_ended(self, task: asyncio.Task, response: Response) -> None:
+        """Covers a task cancelled before it ever ran, whose body never reaches its own end."""
+        if not response.finished:
+            self._finish_response(response, "cancelled" if task.cancelled() else "failed")
+
+    def _cancel_response(self) -> None:
+        """Synchronous, so no event of the old reply can follow `speech_started`."""
+        response, task = self._response, self._response_task
+        if response is None or task is None:
+            return
+        task.cancel()
+        self._finish_response(response, "cancelled")
+
+    async def _respond(self, response: Response) -> None:
         chunks: asyncio.Queue[str | None] = asyncio.Queue()
         speaker = asyncio.create_task(self._speak(response, chunks))
         status = "completed"
@@ -674,17 +729,20 @@ class RealtimeSession:
             chunks.put_nowait(None)
             await speaker
         except asyncio.CancelledError:
-            status = "cancelled"
             speaker.cancel()
+            raise
         except Exception as error:
             log.warning("response failed: %s", error)
             status = "failed"
             speaker.cancel()
-            self._error("server_error", str(error) or "Response failed")
-        finally:
-            self._finish_response(response, status)
+            if not response.finished:
+                self._error("server_error", str(error) or "Response failed")
+        self._finish_response(response, status)
 
     def _finish_response(self, response: Response, status: str) -> None:
+        if response.finished:
+            return
+        response.finished = True
         message = response.message
         if message is not None:
             transcript = message.text
@@ -712,8 +770,12 @@ class RealtimeSession:
                     output["status"] = "completed" if status == "completed" else "incomplete"
                     output["content"] = [{"type": "output_audio", "transcript": transcript}]
         self._send({"type": "response.done", "response": self._envelope(response, status)})
-        self._response_task = None
+        if self._response is not response:
+            return
         self._response = None
+        self._response_task = None
+        if self._response_pending or (self._owed and self._state == TurnState.IDLE):
+            self._start_response()
 
     def _emit_function_call(self, response: Response, event: dict[str, Any]) -> None:
         call_id, name = event.get("callId"), event.get("name")
@@ -808,7 +870,9 @@ class RealtimeSession:
             text = speakable(chunk)
             if not text:
                 continue
-            samples = await asyncio.to_thread(tts.synthesize, text, voice, speed)
+            samples = await asyncio.to_thread(tts.synthesize, text, voice, speed, True)
+            if response.finished:
+                return
             message = self._open_message(response)
             message.chunks.append(SpokenChunk(text=text, samples=len(samples)))
             self._send(

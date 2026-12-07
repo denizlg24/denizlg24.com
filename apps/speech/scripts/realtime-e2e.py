@@ -256,6 +256,24 @@ async def main() -> None:
         if call is None:
             failures.append("turn 2 made no tool call")
         else:
+            # He speaks again while the tool runs; its output lands after that turn.
+            await asyncio.sleep(0.3)
+            ended = await speak(clips[0], 3.0)
+            marks, _, seen = await collect(ended, until="never", limit=6.0)
+            for e in seen:
+                if e["type"].startswith(
+                    ("input_audio_buffer.speech", "response.created", "response.done")
+                ) or e["type"].endswith("transcription.completed"):
+                    detail = (
+                        e.get("response", {}).get("status")
+                        or e.get("transcript")
+                        or e.get("item_id")
+                    )
+                    print(f"    {e['type']} {detail}")
+            statuses = [e["response"]["status"] for e in seen if e["type"] == "response.done"]
+            print(f"  turn during the tool call answered: {statuses}")
+            if "completed" not in statuses:
+                failures.append("the turn spoken during a tool call went unanswered")
             await socket.send(
                 json.dumps(
                     {
@@ -285,6 +303,11 @@ async def main() -> None:
             last_payload = seen_payloads[-1]["items"]
             kinds = [i["type"] for i in last_payload]
             print(f"  history sent to the LLM: {kinds}")
+            for index, item in enumerate(last_payload):
+                if item["type"] == "function_call":
+                    follower = last_payload[index + 1] if index + 1 < len(last_payload) else {}
+                    if follower.get("type") != "function_call_output":
+                        failures.append("a tool output does not directly follow its call")
 
         # Barge-in: talk over a reply and expect it cancelled.
         await asyncio.sleep(0.5)
