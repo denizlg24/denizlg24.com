@@ -400,6 +400,13 @@
       "when": 1792947300032,
       "tag": "0056_auth_device_code",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796305043284,
+      "tag": "0057_drop_smb_and_dav_credentials",
+      "breakpoints": true
     }
   ]
 }

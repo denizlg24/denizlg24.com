@@ -30,13 +30,7 @@ import {
   syncRedisProjectAclUsers,
   ThumbnailService,
 } from "@repo/cloud-core";
-import {
-  files,
-  folders,
-  smbCredentials,
-  tusUploads,
-  users,
-} from "@repo/cloud-core/db/schema";
+import { files, folders, tusUploads, users } from "@repo/cloud-core/db/schema";
 import {
   CloudflareCustomHostnameClient,
   CloudflareDnsClient,
@@ -727,7 +721,7 @@ export async function createRuntimeApp() {
       ],
     });
     // The same privileged socket the namespace uses. Only present in broker
-    // mode; in legacy mode there is no host agent and no SMB boundary.
+    // mode; in legacy mode there is no host agent.
     const metadataClient =
       storageConfig.namespace.mode === "broker-mounted" &&
       storageConfig.namespace.metadata
@@ -776,8 +770,8 @@ export async function createRuntimeApp() {
     await scheduler.start();
 
     // The low-latency half of the projection. The scan task remains the
-    // authority on completeness; this only shortens the window in which an SMB
-    // write is on disk but not yet in PostgreSQL, and every way it can fail
+    // authority on completeness; this only shortens the window in which a file
+    // is on disk but not yet in PostgreSQL, and every way it can fail
     // ends in the same place — request the scan it cannot replace.
     if (
       metadataClient &&
@@ -789,7 +783,7 @@ export async function createRuntimeApp() {
         db,
         meili,
       );
-      // A file the watcher projects was written over SMB, so nothing else
+      // A file the watcher projects was not written by the API, so nothing else
       // will ask for its thumbnail before a person opens the folder.
       const projectionRepository = {
         ...indexing,
@@ -801,17 +795,6 @@ export async function createRuntimeApp() {
       const namespaceSource = createNamespaceSource(
         metadataClient,
         storageConfig.namespace.rootPath,
-        // Adoption asks the metadata service who wrote a path and gets back an
-        // SMB principal; only this side can turn that into an account, because
-        // the privileged service holds no database handle by design.
-        async (principal) => {
-          const [credential] = await db
-            .select({ userId: smbCredentials.userId })
-            .from(smbCredentials)
-            .where(eq(smbCredentials.principal, principal))
-            .limit(1);
-          return credential?.userId ?? null;
-        },
       );
       const sync = new NamespaceSyncSupervisor({
         client: metadataClient,
@@ -894,20 +877,6 @@ export async function createRuntimeApp() {
       storage: {
         service: storageService,
         s3: s3Config,
-        // Provisioning reaches the privileged host agent over the same socket
-        // the namespace metadata uses. Absent in legacy mode, where there is
-        // no Samba boundary to provision into.
-        smbProvisioner: metadataClient
-          ? {
-              provision: (input) => metadataClient.provisionSmb(input),
-              revoke: (principal) => metadataClient.revokeSmb(principal),
-            }
-          : undefined,
-        // A host binary from before this op answers BAD_REQUEST; that reads
-        // as nothing observed, the same as a slow or absent host.
-        smbSessions: metadataClient
-          ? () => metadataClient.smbSessions().catch(() => null)
-          : undefined,
       },
       platform: {
         projects: projectRoutes({

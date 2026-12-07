@@ -58,8 +58,7 @@
       "bytes": 100
     },
     { "component": "recovery-host", "method": "uncompressed-tar", "bytes": 10 },
-    { "component": "redis", "method": "max-memory-rdb", "bytes": 20 },
-    { "component": "samba", "method": "restored-files", "bytes": 10 }
+    { "component": "redis", "method": "max-memory-rdb", "bytes": 20 }
   ],
   "inventory": {
     "authoritative": ["postgres"],
@@ -69,7 +68,7 @@
   },
   "totals": {
     "artifactBytes": 128,
-    "restoredBytes": 256,
+    "restoredBytes": 246,
     "imageBytes": 1024,
     "fileCount": 1
   }
