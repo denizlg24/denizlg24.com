@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import jwt
 
 SUPERUSER = "superuser"
+# Cloudflare's bot check answers Python's default User-Agent with 403 (error 1010).
+USER_AGENT = "deniz-speech/1.0"
 ACCESS_TOKEN_TYPES = {"at+jwt", "application/at+jwt"}
 
 
@@ -30,7 +32,12 @@ class TokenVerifier:
     def __init__(self, issuer: str, audience: str, jwks_url: str | None = None) -> None:
         self._issuer = issuer
         self._audience = audience
-        self._jwks = jwt.PyJWKClient(jwks_url or f"{issuer}/jwks", cache_keys=True, lifespan=600)
+        self._jwks = jwt.PyJWKClient(
+            jwks_url or f"{issuer}/jwks",
+            cache_keys=True,
+            lifespan=600,
+            headers={"User-Agent": USER_AGENT},
+        )
 
     def verify(self, token: str) -> AccessToken | None:
         try:
