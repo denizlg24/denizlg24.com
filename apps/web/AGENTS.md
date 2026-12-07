@@ -917,7 +917,7 @@ with the resource bound to it), sessions run on the self-hosted service
 instructions, tools, a Kokoro voice and `/api/jarvis/voice/turn` with an HMAC
 token (`lib/jarvis/voice-token.ts`, derived from `WEB_OAUTH_CLIENT_SECRET`,
 75 minutes, one conversation). That route runs one Gateway turn on the
-`jarvisVoiceModel` setting (`streamVoiceTurn`: declared-only tools, reasoning
+`jarvisVoiceModel` setting (default `google/gemini-3.5-flash-lite`, picked for time to first token; `streamVoiceTurn`: declared-only tools, reasoning
 at its floor, 1 024 output tokens) and answers NDJSON; usage is logged there,
 not by the phone. Without `SPEECH_URL` everything below applies unchanged.
 `JARVIS_VOICE_ENGINE=openai|local` forces one. Voices: `JARVIS_LOCAL_VOICES`

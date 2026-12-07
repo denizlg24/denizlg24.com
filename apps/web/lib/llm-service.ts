@@ -739,6 +739,8 @@ export interface VoiceTurnStreamRequest extends LlmRequestContext {
   /** Declared only: the phone and web's tool route run them, never this turn. */
   tools: ToolSet;
   abortSignal?: AbortSignal;
+  /** What he last said, for the usage log (which requires a prompt). */
+  logPrompt: string;
 }
 
 /**
@@ -755,6 +757,7 @@ export async function streamVoiceTurn({
   messages,
   tools,
   abortSignal,
+  logPrompt,
 }: VoiceTurnStreamRequest) {
   if (parseSubscriptionModel(model)) {
     throw new LlmModelError(
@@ -804,7 +807,7 @@ export async function streamVoiceTurn({
           },
         }),
         systemPrompt: "Jarvis voice turn.",
-        userPrompt: "",
+        userPrompt: logPrompt,
         source,
       });
     },

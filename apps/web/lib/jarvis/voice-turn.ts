@@ -121,6 +121,16 @@ export function voiceTurnMessages(
   return messages;
 }
 
+function lastSpoken(items: readonly VoiceTurnItem[]): string {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.type === "message" && item.role === "user" && item.text.trim()) {
+      return item.text.trim();
+    }
+  }
+  return SPEAK_FIRST;
+}
+
 /** One voice turn as NDJSON: text deltas, then the tool calls it made, then `done`. */
 export async function voiceTurnStream(
   conversationId: string,
@@ -138,6 +148,7 @@ export async function voiceTurnStream(
     messages: voiceTurnMessages(request.items),
     tools: declaredTools(request.tools),
     abortSignal,
+    logPrompt: lastSpoken(request.items),
   });
   const encoder = new TextEncoder();
   const line = (event: VoiceTurnEvent) =>
