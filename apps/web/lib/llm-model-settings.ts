@@ -15,8 +15,12 @@ export const DEFAULT_UNATTENDED_MODEL = "anthropic/claude-haiku-4.5";
 /** Composes Jarvis views: needs tool use and structured output, and speed. */
 export const DEFAULT_JARVIS_VIEW_MODEL = "google/gemini-3.8-flash";
 
-/** Speaks for Jarvis on the self-hosted voice engine: time to first token above all. */
-export const DEFAULT_JARVIS_VOICE_MODEL = "google/gemini-3.8-flash";
+/**
+ * Speaks for Jarvis on the self-hosted voice engine: time to first token above
+ * all. Measured on the Gateway from Forge, 2026-12-07: gemini-3.5-flash-lite
+ * 0.5–0.7 s, claude-haiku-5.5 ~1.3 s, gemini-3.8-flash ~3 s (it thinks first).
+ */
+export const DEFAULT_JARVIS_VOICE_MODEL = "google/gemini-3.5-flash-lite";
 
 export type ModelSettingKey =
   | "semanticModel"
