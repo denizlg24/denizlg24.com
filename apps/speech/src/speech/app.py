@@ -18,7 +18,7 @@ from .audio import (
     to_pcm16,
     to_wav,
 )
-from .auth import IssuerUnavailableError, TokenVerifier, bearer_token
+from .auth import USER_AGENT, IssuerUnavailableError, TokenVerifier, bearer_token
 from .config import Settings
 from .engines import (
     DEFAULT_VOICE,
@@ -54,7 +54,10 @@ async def lifespan(_app: FastAPI):
     state.settings = Settings()
     state.verifier = TokenVerifier(state.settings.issuer, state.settings.resource)
     state.secrets = ClientSecrets()
-    http = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0))
+    http = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+        headers={"User-Agent": USER_AGENT},
+    )
     state.http = http
     engines = await asyncio.to_thread(Engines, state.settings)
     await asyncio.to_thread(engines.warm_up)

@@ -67,5 +67,8 @@ Things worth knowing before touching this:
   the container toolkit, a Forge reboot and a CUDA 12 onnxruntime. Synthesis
   is the stage that would gain most. `SPEECH_PROVIDER=cuda` is the switch
   once that exists.
+- **Every outbound request names itself** (`USER_AGENT`): Cloudflare's bot
+  check answers Python's default User-Agent with 403 (error 1010), which
+  showed up as "Issuer unavailable" on every authenticated route.
 - **Everything is in memory**: socket keys, sessions (max 3), conversation
   state. A redeploy drops live calls; the phone reconnects through web.
