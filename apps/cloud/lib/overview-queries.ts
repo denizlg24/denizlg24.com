@@ -2,6 +2,7 @@ import { isApiError } from "@repo/cloud-ui/api-error";
 import { deployApi } from "@repo/cloud-ui/deploy/api";
 import {
   type Resource as BackingResource,
+  type DeployCapacity,
   type MongoDatabase,
   type PgDatabase,
   resourceKindSchema,
@@ -49,6 +50,11 @@ export const deploymentScreenshotQuery = createQuery<string | null>((key) => {
 /** Key: a legacy resource kind. Every legacy resource of that kind. */
 export const backingResourcesQuery = createQuery<BackingResource[]>((kind) =>
   deployApi.resources({ kind: resourceKindSchema.parse(kind) }),
+);
+
+/** Key: `ALL`. Reservations committed on the Forge host against what it can offer. */
+export const deployCapacityQuery = createQuery<DeployCapacity>(() =>
+  deployApi.capacity(),
 );
 
 export const pgDatabasesQuery = createQuery<PgDatabase[]>(() =>

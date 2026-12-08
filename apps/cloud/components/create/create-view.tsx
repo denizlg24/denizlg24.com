@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_CPU_LIMIT, MIN_MEMORY_MB } from "@repo/schemas/cloud";
 import {
   formatResourceId,
   PLATFORM_API_PREFIX,
@@ -19,6 +20,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ErrorBlock } from "@/components/console/code-block";
 import { HealthDot, KindIcon } from "@/components/console/glyphs";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
+import { ResourceSliders } from "@/components/console/resource-sliders";
 import { SuggestInput } from "@/components/console/suggest-input";
 import {
   newRow,
@@ -60,6 +62,7 @@ import {
 } from "@/lib/console/create-model";
 import { summarizeGroups } from "@/lib/console/estate";
 import { kindOf } from "@/lib/console/kinds";
+import type { ResourceValues } from "@/lib/console/resource-scale";
 import { groupHref, resourceHref } from "@/lib/console/routes";
 import { resourceHcl } from "@/lib/console/terraform";
 import type { WriteResult } from "@/lib/platform";
@@ -195,6 +198,42 @@ function useApplyShortcut(enabled: boolean, onApply: () => void) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [enabled, onApply]);
+}
+
+function ResourceFieldRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return <FieldRow label={label}>{children}</FieldRow>;
+}
+
+function numberOf(value: FieldValue | undefined): number | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** The three resource fields of a site form as slider values; text stays the source. */
+function resourceValuesOf(
+  read: (path: string) => FieldValue | undefined,
+): ResourceValues {
+  return {
+    memoryReservationMb: numberOf(read("memoryReservationMb")) ?? MIN_MEMORY_MB,
+    memoryLimitMb: numberOf(read("memoryLimitMb")),
+    cpuLimit: numberOf(read("cpuLimit")) ?? DEFAULT_CPU_LIMIT,
+  };
+}
+
+function resourceTexts(next: ResourceValues): Record<string, FieldValue> {
+  return {
+    memoryReservationMb: String(next.memoryReservationMb),
+    memoryLimitMb:
+      next.memoryLimitMb === null ? "" : String(next.memoryLimitMb),
+    cpuLimit: String(next.cpuLimit),
+  };
 }
 
 function CreateResource({
@@ -518,6 +557,38 @@ function CreateResource({
                 ) : (
                   <div className="flex flex-col gap-3.5">
                     {fields.map((field) => {
+                      if (
+                        field.path === "memoryLimitMb" ||
+                        field.path === "cpuLimit"
+                      ) {
+                        return null;
+                      }
+                      if (field.path === "memoryReservationMb") {
+                        const read = (path: string) => {
+                          const match = fields.find(
+                            (entry) => entry.path === path,
+                          );
+                          return match ? valueOf(match) : undefined;
+                        };
+                        return (
+                          <ResourceSliders
+                            key="resources"
+                            value={resourceValuesOf(read)}
+                            row={ResourceFieldRow}
+                            issues={{
+                              memoryReservationMb: issues.memoryReservationMb,
+                              memoryLimitMb: issues.memoryLimitMb,
+                              cpuLimit: issues.cpuLimit,
+                            }}
+                            onChange={(next) =>
+                              setValues((current) => ({
+                                ...current,
+                                ...resourceTexts(next),
+                              }))
+                            }
+                          />
+                        );
+                      }
                       // An untouched empty field is not an error yet; the
                       // plan line still counts it.
                       const issue =

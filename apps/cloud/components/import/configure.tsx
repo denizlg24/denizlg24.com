@@ -26,6 +26,7 @@ import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import { ErrorBlock } from "@/components/console/code-block";
 import { ConsolePage } from "@/components/console/page";
+import { ResourceSliders } from "@/components/console/resource-sliders";
 import { SuggestInput } from "@/components/console/suggest-input";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
@@ -61,6 +62,11 @@ import {
   slugifyName,
 } from "@/lib/console/import-model";
 import { importedAs } from "@/lib/console/repo-picker";
+import {
+  formatCores,
+  formatMb,
+  type ResourceValues,
+} from "@/lib/console/resource-scale";
 import { deploymentHref, resourceHref } from "@/lib/console/routes";
 import { resolveReferences } from "@/lib/console/settings-model";
 import { ALL, groupContentsQuery, groupsQuery } from "@/lib/platform-queries";
@@ -105,8 +111,14 @@ function detectedValue(
   return detect?.resolved[field].value ?? null;
 }
 
-function parseNumber(text: string): number {
-  return text.trim() === "" ? Number.NaN : Number(text);
+function ResourceFieldRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return <FieldRow label={label}>{children}</FieldRow>;
 }
 
 function FormSection({
@@ -305,9 +317,11 @@ export function ConfigureImport({
   const [advanced, setAdvanced] = useState(false);
   const [projectDraft, setProjectDraft] = useState<string | null>(null);
   const [healthPath, setHealthPath] = useState("/");
-  const [memoryReservation, setMemoryReservation] = useState("256");
-  const [memoryLimit, setMemoryLimit] = useState("");
-  const [cpuLimit, setCpuLimit] = useState(String(DEFAULT_CPU_LIMIT));
+  const [resources, setResources] = useState<ResourceValues>({
+    memoryReservationMb: 256,
+    memoryLimitMb: null,
+    cpuLimit: DEFAULT_CPU_LIMIT,
+  });
   const [progress, setProgress] = useState<DeployProgress | null>(null);
   const [deploying, setDeploying] = useState(false);
   const [finished, setFinished] = useState<ReadonlySet<DeployStep>>(
@@ -371,9 +385,7 @@ export function ConfigureImport({
     projectSlug,
     overrides,
     healthPath,
-    memoryReservationMb: parseNumber(memoryReservation),
-    memoryLimitMb: memoryLimit.trim() === "" ? null : parseNumber(memoryLimit),
-    cpuLimit: parseNumber(cpuLimit),
+    ...resources,
   };
   const issues = siteIssues(form);
   const envIssues = envRowIssues(envRows);
@@ -793,51 +805,24 @@ export function ConfigureImport({
                     className="font-mono text-xs"
                   />
                 </FieldRow>
-                <FieldRow
-                  label="Memory MB"
-                  htmlFor="import-memory"
-                  issue={issues.memoryReservationMb ?? issues.memoryLimitMb}
-                >
-                  <div className="grid grid-cols-2 gap-2">
-                    <TextInput
-                      id="import-memory"
-                      inputMode="numeric"
-                      aria-label="Reservation"
-                      value={memoryReservation}
-                      onChange={(event) =>
-                        setMemoryReservation(event.target.value)
-                      }
-                      className="tabular-nums"
-                    />
-                    <TextInput
-                      inputMode="numeric"
-                      aria-label="Limit"
-                      placeholder="no limit"
-                      value={memoryLimit}
-                      onChange={(event) => setMemoryLimit(event.target.value)}
-                      className="tabular-nums"
-                    />
-                  </div>
-                </FieldRow>
-                <FieldRow
-                  label="CPU"
-                  htmlFor="import-cpu"
-                  issue={issues.cpuLimit}
-                >
-                  <TextInput
-                    id="import-cpu"
-                    inputMode="decimal"
-                    value={cpuLimit}
-                    onChange={(event) => setCpuLimit(event.target.value)}
-                    className="tabular-nums"
-                  />
-                </FieldRow>
+                <ResourceSliders
+                  value={resources}
+                  onChange={setResources}
+                  row={ResourceFieldRow}
+                  issues={{
+                    memoryReservationMb: issues.memoryReservationMb,
+                    memoryLimitMb: issues.memoryLimitMb,
+                    cpuLimit: issues.cpuLimit,
+                  }}
+                />
               </div>
             ) : (
               <p className="font-mono text-xs text-muted-foreground">
-                {projectSlug} · {memoryReservation} MB
-                {memoryLimit ? ` / ${memoryLimit} MB` : ""} · {cpuLimit} CPU ·{" "}
-                {healthPath}
+                {projectSlug} · {formatMb(resources.memoryReservationMb)}
+                {resources.memoryLimitMb === null
+                  ? ""
+                  : ` / ${formatMb(resources.memoryLimitMb)}`}{" "}
+                · {formatCores(resources.cpuLimit)} · {healthPath}
               </p>
             )}
           </section>

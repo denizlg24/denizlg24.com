@@ -92,7 +92,7 @@ export function PropertyValue({ value }: { value: unknown }) {
  * A staged value for the controls that pick rather than type (switch, list,
  * date): the pick is previewed with the what-if and waits for Apply.
  */
-function StagedPick({
+export function StagedPick({
   change,
   onDone,
 }: {
