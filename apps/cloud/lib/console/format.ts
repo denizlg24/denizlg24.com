@@ -96,3 +96,18 @@ export function operationVerb(action: string): string {
   };
   return verb[last] ?? last;
 }
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+
+/** `0 B`, `812 B`, `4.1 KB`, `41 MB`, `2.3 GB`: one decimal below 10, none above. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < BYTE_UNITS.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  const digits = unit === 0 || size >= 10 ? 0 : 1;
+  return `${size.toFixed(digits)} ${BYTE_UNITS[unit]}`;
+}
