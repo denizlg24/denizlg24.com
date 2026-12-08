@@ -29,6 +29,8 @@ export const deploymentFeedItemSchema = z.object({
   startedAt: platformDateTimeSchema.nullable(),
   readyAt: platformDateTimeSchema.nullable(),
   buildDurationMs: z.number().int().nullable(),
+  /** Whether a captured screenshot is stored; the image is served by the site's screenshot routes. */
+  screenshot: z.boolean(),
 });
 export type DeploymentFeedItem = z.infer<typeof deploymentFeedItemSchema>;
 

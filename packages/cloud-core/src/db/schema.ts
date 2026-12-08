@@ -44,6 +44,7 @@ import {
   boolean,
   char,
   check,
+  customType,
   doublePrecision,
   foreignKey,
   index,
@@ -1494,6 +1495,27 @@ export const deployments = pgTable(
       sql`image_digest IS NULL OR (image_digest ~ '^sha256:[0-9a-f]{64}$' AND image_tag IS NOT NULL AND image_tag LIKE ('%@' || image_digest))`,
     ),
   ],
+);
+
+const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
+  dataType: () => "bytea",
+});
+
+/** One capture of a deployment's public page, taken by apps/browser after it went healthy. */
+export const deployDeploymentScreenshots = pgTable(
+  "deploy_deployment_screenshots",
+  {
+    deploymentId: uuid("deployment_id")
+      .primaryKey()
+      .references(() => deployments.id, { onDelete: "cascade" }),
+    contentType: varchar("content_type", { length: 64 }).notNull(),
+    bytes: bytea("bytes").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    capturedAt: timestamp("captured_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
 );
 
 /**

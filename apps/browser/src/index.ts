@@ -5,6 +5,7 @@ import { configFromEnv } from "./config";
 import { startEgressProxy } from "./egress-proxy";
 import { McpSessions, type PlaywrightMcpConfig } from "./mcp-sessions";
 import { sweepOutputDir } from "./output-dir";
+import { ScreenshotService } from "./screenshot";
 
 const config = configFromEnv();
 const log = (message: string) => console.log(`[browser] ${message}`);
@@ -61,7 +62,8 @@ const sessions = new McpSessions({
 });
 sessions.start();
 
-const app = createBrowserApp({ config, pool, sessions });
+const screenshots = new ScreenshotService(pool, { onError });
+const app = createBrowserApp({ config, pool, sessions, screenshots });
 
 const server = Bun.serve({
   port: config.port,
