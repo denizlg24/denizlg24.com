@@ -24,7 +24,8 @@
  * it also gets its own ports.
  *
  * Overrides: PLATFORM_DEV_API_PORT (3001, where apps/cloud looks),
- * PLATFORM_DEV_AGENT_PORT (random),
+ * PLATFORM_DEV_AGENT_PORT (random), PLATFORM_DEV_CHROMIUM (a Chromium binary
+ * for screenshots; default the newest in ~/Library/Caches/ms-playwright),
  * PLATFORM_DEV_PG_PORT (54329), PLATFORM_DEV_REDIS_PORT (63799),
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
  * PLATFORM_DEV_DOCKER_HOST (unset: the current docker context, never the
@@ -97,6 +98,8 @@ const ENGINE_PORTS = {
 const MEILI_KEY = "platform-dev-meili-master-key";
 const AGENT_PORT = Number(process.env.PLATFORM_DEV_AGENT_PORT ?? 0);
 const AGENT_TOKEN = "platform-dev-agent-token";
+const BROWSER_TOKEN = "platform-dev-screenshot-token-0000000";
+const BROWSER_DIR = resolve(ROOT, "apps/browser");
 const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
@@ -597,7 +600,85 @@ async function dockerSocketPath(): Promise<string> {
   return host.slice("unix://".length);
 }
 
-async function bootApi(db: Database, dockerSocket: string): Promise<string> {
+/**
+ * apps/browser's real `/screenshot` route on a local headless Chromium, so the
+ * API's own client, capture and storage code runs unchanged. Null when no
+ * Chromium is installed: screenshots are then off, as on a host with no
+ * `BROWSER_URL`.
+ */
+async function startDevBrowser(): Promise<string | null> {
+  const proc = Bun.spawn(["bun", "scripts/dev-server.ts"], {
+    cwd: BROWSER_DIR,
+    env: isolatedEnv({
+      PORT: "0",
+      BROWSER_SCREENSHOT_TOKEN: BROWSER_TOKEN,
+      ...(process.env.PLATFORM_DEV_CHROMIUM
+        ? { PLATFORM_DEV_CHROMIUM: process.env.PLATFORM_DEV_CHROMIUM }
+        : {}),
+    }),
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  cleanups.push(() => proc.kill());
+  const reader = proc.stdout.getReader();
+  const first = await Promise.race([
+    reader.read(),
+    proc.exited.then(() => null),
+  ]);
+  const port = first?.value
+    ? /:(\d+)/.exec(new TextDecoder().decode(first.value))?.[1]
+    : undefined;
+  if (!port) {
+    log("no local Chromium for screenshots; they stay off");
+    return null;
+  }
+  void (async () => {
+    while (!(await reader.read()).done) {
+      // Drained so the child never blocks on a full pipe.
+    }
+  })();
+  log(`screenshot browser on 127.0.0.1:${port}`);
+  return `http://127.0.0.1:${port}`;
+}
+
+/** Newest ready production deployment of each site, which is what the console shows first. */
+async function captureSeededScreenshots(
+  apiUrl: string,
+  cookie: string,
+): Promise<number> {
+  const rows = (
+    await psql(
+      `select distinct on (g.name, r.name) g.name, r.name, d.id
+       from rm_resources r
+       join rm_resource_groups g on g.id = r.group_id
+       join deployments d on d.target_id::text = r.backing_id
+       where r.type = 'Deniz.Web/sites' and r.deleted_at is null
+         and d.kind = 'production' and d.status = 'ready'
+       order by g.name, r.name, d.ready_at desc nulls last
+       limit 16`,
+      true,
+    )
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("|") as [string, string, string]);
+  let captured = 0;
+  for (const [group, site, id] of rows) {
+    const response = await fetch(
+      `${apiUrl}/platform/v1/resourceGroups/${group}/providers/Deniz.Web/sites/${site}/deployments/${id}/screenshot`,
+      { method: "POST", headers: { cookie, origin: CLOUD_ORIGIN } },
+    );
+    if (response.ok) captured += 1;
+    else log(`screenshot ${group}/${site}: ${response.status}`);
+  }
+  return captured;
+}
+
+async function bootApi(
+  db: Database,
+  dockerSocket: string,
+  browserUrl: string | null,
+): Promise<string> {
   if (portInUse(API_PORT)) {
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
   }
@@ -671,6 +752,9 @@ async function bootApi(db: Database, dockerSocket: string): Promise<string> {
       DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
       DOCKER_HOST: "tcp://127.0.0.1:1",
       ...githubAppEnv(),
+      ...(browserUrl
+        ? { BROWSER_URL: browserUrl, BROWSER_SCREENSHOT_TOKEN: BROWSER_TOKEN }
+        : {}),
     }),
     stdout: Bun.file(logPath),
     stderr: Bun.file(logPath),
@@ -748,7 +832,8 @@ async function main(): Promise<void> {
   }
 
   const dockerSocket = await dockerSocketPath();
-  const apiUrl = await bootApi(db, dockerSocket);
+  const browserUrl = await startDevBrowser();
+  const apiUrl = await bootApi(db, dockerSocket, browserUrl);
   const { cookie } = await signIn(apiUrl);
   serveSignIn(apiUrl);
   await syncGithubInstallations(apiUrl, cookie);
@@ -778,6 +863,13 @@ async function main(): Promise<void> {
   log(
     `runtime: ${runtime.containers.map((c) => c.site).join(", ")} have containers; open deployments ${runtime.open.map((o) => `${o.site}=${o.status}`).join(", ")}`,
   );
+
+  if (browserUrl) {
+    void captureSeededScreenshots(apiUrl, cookie).then(
+      (count) => log(`screenshots: ${count} captured`),
+      (error) => log(`screenshots failed: ${String(error)}`),
+    );
+  }
 
   const secretBase32 = base32(Buffer.from(OWNER.totpSecret));
   console.log(`

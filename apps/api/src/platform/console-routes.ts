@@ -1,10 +1,15 @@
 import type { AuthVariables, Database } from "@repo/cloud-core";
 import {
+  getSiteDeploymentScreenshot,
+  getSiteProductionScreenshot,
+  loadCapturableDeployment,
   loadSiteDeployment,
   resolveSiteContainer,
+  type StoredScreenshot,
 } from "@repo/cloud-core/platform";
 import {
   consoleTicketRequestSchema,
+  type DeploymentScreenshot,
   resourceParamsSchema,
   runtimeLogsQuerySchema,
   siteDeploymentParamsSchema,
@@ -13,6 +18,10 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 
 import { DeployAgentUnavailableError } from "../deploy/proxy";
+import {
+  type DeploymentScreenshots,
+  ScreenshotUnavailableError,
+} from "../deploy/screenshots";
 import type { ConsoleService } from "./console";
 import { ConsoleTicketLimitError } from "./console";
 import { jsonBody, parsedIdOrThrow } from "./http";
@@ -21,6 +30,8 @@ export interface ConsoleRouteOptions {
   db: Database;
   /** Null on a host with no deploy agent; every route then answers 503. */
   console: ConsoleService | null;
+  /** Null when no browser is configured; capturing then answers 503. */
+  screenshots?: DeploymentScreenshots | null;
 }
 
 const SITE = "/resourceGroups/:group/providers/Deniz.Web/sites/:name";
@@ -47,6 +58,41 @@ function siteIdOf(context: Context) {
   return parsedIdOrThrow(
     `/resourceGroups/${group}/providers/Deniz.Web/sites/${name}`,
   );
+}
+
+const DEPLOYMENT_IMAGE_CACHE = "private, max-age=31536000, immutable";
+const PRODUCTION_IMAGE_CACHE = "private, max-age=60";
+
+function screenshotEtag(shot: StoredScreenshot): string {
+  return `"${shot.deploymentId}-${shot.capturedAt.getTime()}"`;
+}
+
+/**
+ * Loaded by the console as a credentialed cross-origin `<img>`, so the
+ * resource policy has to admit the console's origin as well as the CORS
+ * middleware's allow-credentials answer.
+ */
+function imageResponse(
+  context: Context,
+  shot: StoredScreenshot,
+  cache: string,
+) {
+  const etag = screenshotEtag(shot);
+  const headers = {
+    ETag: etag,
+    "Cache-Control": cache,
+    "Cross-Origin-Resource-Policy": "cross-site",
+    "X-Content-Type-Options": "nosniff",
+  };
+  const presented = context.req.header("if-none-match");
+  if (presented?.split(",").some((tag) => tag.trim() === etag)) {
+    return context.body(null, 304, headers);
+  }
+  return context.body(new Uint8Array(shot.bytes), 200, {
+    ...headers,
+    "Content-Type": shot.contentType,
+    "Content-Length": String(shot.bytes.byteLength),
+  });
 }
 
 /**
@@ -134,6 +180,71 @@ export function consoleRoutes(options: ConsoleRouteOptions) {
     } catch (thrown) {
       if (thrown instanceof DeployAgentUnavailableError) {
         return error(context, 502, "DEPLOY_AGENT_UNAVAILABLE", thrown.message);
+      }
+      throw thrown;
+    }
+  });
+
+  app.get(`${SITE}/screenshot`, async (context) =>
+    imageResponse(
+      context,
+      await getSiteProductionScreenshot(db, siteIdOf(context)),
+      PRODUCTION_IMAGE_CACHE,
+    ),
+  );
+
+  app.get(`${SITE}/deployments/:deploymentId/screenshot`, async (context) => {
+    const { deploymentId } = siteDeploymentParamsSchema.parse({
+      ...context.req.param(),
+      provider: "Deniz.Web",
+      type: "sites",
+    });
+    return imageResponse(
+      context,
+      await getSiteDeploymentScreenshot(db, siteIdOf(context), deploymentId),
+      DEPLOYMENT_IMAGE_CACHE,
+    );
+  });
+
+  app.post(`${SITE}/deployments/:deploymentId/screenshot`, async (context) => {
+    const screenshots = options.screenshots;
+    if (!screenshots) {
+      return error(
+        context,
+        503,
+        "SCREENSHOTS_NOT_CONFIGURED",
+        "This host has no screenshot browser",
+      );
+    }
+    const { deploymentId } = siteDeploymentParamsSchema.parse({
+      ...context.req.param(),
+      provider: "Deniz.Web",
+      type: "sites",
+    });
+    const deployment = await loadCapturableDeployment(
+      db,
+      siteIdOf(context),
+      deploymentId,
+    );
+    if (deployment.status !== "ready") {
+      return error(
+        context,
+        409,
+        "DEPLOYMENT_NOT_READY",
+        "Only a ready deployment can be captured",
+      );
+    }
+    try {
+      const shot = await screenshots.capture(deployment);
+      const body: DeploymentScreenshot = {
+        width: shot.width,
+        height: shot.height,
+        capturedAt: shot.capturedAt.toISOString(),
+      };
+      return context.json(body);
+    } catch (thrown) {
+      if (thrown instanceof ScreenshotUnavailableError) {
+        return error(context, 502, "SCREENSHOT_FAILED", thrown.message);
       }
       throw thrown;
     }
