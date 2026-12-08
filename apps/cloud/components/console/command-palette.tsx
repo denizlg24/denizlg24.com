@@ -28,15 +28,17 @@ import {
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { frameworkOf, ResourceMark } from "@/components/marks";
 import {
   CREATABLE_TYPES,
   CREATE_LABEL,
   type CreatableType,
 } from "@/lib/console/create-model";
 import { summarizeGroups } from "@/lib/console/estate";
-import { kindOf, TYPE_LABEL } from "@/lib/console/kinds";
+import { TYPE_LABEL } from "@/lib/console/kinds";
 import {
   groupHref,
+  newResourceHref,
   PLATFORM_TABS,
   resourceHref,
   scopeOf,
@@ -49,7 +51,7 @@ import {
   resourceSearchQuery,
 } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
-import { HealthDot, KindIcon } from "./glyphs";
+import { HealthDot } from "./glyphs";
 
 const HEADING =
   "[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pt-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.08em]";
@@ -115,8 +117,6 @@ export function CommandPalette({
           ...summaries.map((summary) => ({ type, group: summary.group.name })),
         ])
       : CREATABLE_TYPES.map((type) => ({ type, group: scopeGroup }));
-  const newHref = (type: string, group: string | null) =>
-    `/new?type=${encodeURIComponent(type)}${group ? `&group=${encodeURIComponent(group)}` : ""}`;
 
   const close = () => {
     onOpenChange(false);
@@ -179,7 +179,11 @@ export function CommandPalette({
                     onSelect={() => href && go(href)}
                     className={ITEM}
                   >
-                    <KindIcon kind={kindOf(resource.type)} />
+                    <ResourceMark
+                      type={resource.type}
+                      framework={frameworkOf(resource)}
+                      size="sm"
+                    />
                     <span className="min-w-0 truncate text-accent-strong">
                       {resource.name}
                     </span>
@@ -243,7 +247,7 @@ export function CommandPalette({
                     TYPE_LABEL[type],
                     group ?? "",
                   ]}
-                  onSelect={() => go(newHref(type, group))}
+                  onSelect={() => go(newResourceHref(type, group))}
                   className={ITEM}
                 >
                   <Plus />
@@ -255,10 +259,7 @@ export function CommandPalette({
                       in <span className="font-mono text-xs">{group}</span>
                     </span>
                   ) : null}
-                  <KindIcon
-                    kind={kindOf(type)}
-                    className="ml-auto text-muted-foreground"
-                  />
+                  <ResourceMark type={type} size="sm" className="ml-auto" />
                 </CommandItem>
               ))}
               <CommandItem

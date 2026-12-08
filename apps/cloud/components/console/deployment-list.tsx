@@ -8,6 +8,7 @@ import type { DeploymentFeedItem } from "@repo/schemas/platform";
 import { Skeleton } from "@repo/ui/skeleton";
 import { cn } from "@repo/ui/utils";
 import Link from "next/link";
+import { FrameworkMark, frameworkOf } from "@/components/marks";
 import {
   branchOf,
   type DeploymentTone,
@@ -23,6 +24,8 @@ import {
   resourceTabHref,
 } from "@/lib/console/routes";
 import type { SortState } from "@/lib/console/sort";
+import { ALL, estateQuery } from "@/lib/platform-queries";
+import { useQuery } from "@/lib/platform-store";
 import type { Facet } from "./filter-bar";
 import { SortHeader } from "./sort-header";
 import { useNow } from "./use-now";
@@ -153,6 +156,10 @@ export function DeploymentList({
   highlight?: string | null;
 }) {
   const now = useNow(10_000);
+  const estate = useQuery(estateQuery, showSite ? ALL : null);
+  const frameworks = new Map(
+    (estate.data ?? []).map((resource) => [resource.id, frameworkOf(resource)]),
+  );
   const grid = cn(BASE, gridFor(showSite, showGroup));
   return (
     <div className="flex flex-col">
@@ -242,12 +249,19 @@ export function DeploymentList({
                 <DeploymentDot status={item.status} />
                 {showSite ? (
                   <span className="flex min-w-0 flex-col">
-                    <Link
-                      href={href}
-                      className="truncate text-[13px] font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
-                    >
-                      {item.site}
-                    </Link>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FrameworkMark
+                        framework={frameworks.get(item.siteId)}
+                        size="sm"
+                        className="text-accent-strong"
+                      />
+                      <Link
+                        href={href}
+                        className="truncate text-[13px] font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
+                      >
+                        {item.site}
+                      </Link>
+                    </span>
                     <span className="min-w-0 md:hidden">{commit}</span>
                   </span>
                 ) : null}
