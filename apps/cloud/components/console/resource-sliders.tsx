@@ -1,7 +1,6 @@
 "use client";
 
 import { DEFAULT_CPU_LIMIT } from "@repo/schemas/cloud";
-import { Slider } from "@repo/ui/slider";
 import { Switch } from "@repo/ui/switch";
 import { cn } from "@repo/ui/utils";
 import type { ComponentType, ReactNode } from "react";
@@ -17,13 +16,18 @@ import {
   type ResourceKey,
   type ResourceValues,
   reservationSteps,
-  stepAt,
-  stepIndex,
   withReservation,
 } from "@/lib/console/resource-scale";
+import {
+  isMemoryMajor,
+  isWholeCore,
+  memoryScaleTop,
+  shortMb,
+} from "@/lib/console/ruler";
 import { deployCapacityQuery } from "@/lib/overview-queries";
 import { ALL } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
+import { RulerSlider } from "./ruler-slider";
 
 export type ResourceRow = ComponentType<{
   field: ResourceKey;
@@ -37,52 +41,10 @@ export const RESOURCE_LABEL: Record<ResourceKey, string> = {
   cpuLimit: "CPU",
 };
 
-const SLIDER =
-  "py-2 [&_[data-slot=slider-track]]:h-1 [&_[data-slot=slider-track]]:bg-border";
-const THUMB =
-  "size-3.5 border-accent-strong bg-background shadow-none dark:bg-accent-strong";
 const VALUE =
-  "shrink-0 font-mono text-xs tabular-nums text-accent-strong sm:w-32 sm:text-right";
+  "shrink-0 font-mono text-xs tabular-nums text-accent-strong sm:w-32 sm:pt-2.5 sm:text-right";
 const CONTROL =
-  "flex flex-col-reverse gap-1 sm:flex-row sm:items-center sm:gap-4";
-
-function StepSlider({
-  steps,
-  value,
-  onChange,
-  label,
-  valueText,
-  disabled,
-}: {
-  steps: readonly number[];
-  value: number;
-  onChange: (value: number) => void;
-  label: string;
-  valueText: (value: number) => string;
-  disabled?: boolean;
-}) {
-  const index = stepIndex(steps, value);
-  return (
-    <Slider
-      min={0}
-      max={Math.max(steps.length - 1, 1)}
-      step={1}
-      value={[index]}
-      disabled={disabled || steps.length < 2}
-      onValueChange={([next]) => {
-        if (next === undefined) return;
-        const stepped = stepAt(steps, next);
-        if (stepped !== value) onChange(stepped);
-      }}
-      className={SLIDER}
-      thumbClassName={THUMB}
-      thumbProps={{
-        "aria-label": label,
-        "aria-valuetext": valueText(stepAt(steps, index)),
-      }}
-    />
-  );
-}
+  "flex flex-col-reverse gap-1 sm:flex-row sm:items-start sm:gap-4";
 
 function Meaning({
   children,
@@ -107,78 +69,45 @@ function Issue({ text }: { text: string | undefined }) {
   ) : null;
 }
 
-function CapacityMeter({
+function CapacityLine({
   share,
   loading,
 }: {
   share: CapacityShare;
   loading: boolean;
 }) {
-  const { allocatableMb, othersMb, thisMb, committedMb, freeAfterMb, overMb } =
-    share;
+  const { allocatableMb, committedMb, freeAfterMb, overMb } = share;
   if (loading) {
-    return (
-      <div className="flex flex-col gap-1.5">
-        <div className="h-1 w-full rounded-full bg-border/60" />
-        <p className="text-xs text-muted-foreground tabular-nums">—</p>
-      </div>
-    );
+    return <p className="text-xs text-muted-foreground tabular-nums">—</p>;
   }
   if (allocatableMb === null || freeAfterMb === null) {
     return (
-      <div className="flex flex-col gap-1.5">
-        <div
-          aria-hidden
-          className="h-1 w-full border-t border-dashed border-border"
-        />
-        <p className="text-xs text-muted-foreground tabular-nums">
-          {formatMb(committedMb)} committed · capacity unknown
-        </p>
-      </div>
+      <p className="text-xs text-muted-foreground tabular-nums">
+        {formatMb(committedMb)} committed · capacity unknown
+      </p>
     );
   }
-  const scale = Math.max(allocatableMb, committedMb, 1);
   const over = overMb > 0;
-  const summary = `${formatMb(committedMb)} of ${formatMb(allocatableMb)} committed`;
-  const after = over
-    ? `${formatMb(overMb)} over`
-    : `${formatMb(freeAfterMb)} free after this`;
   return (
-    <div className="flex flex-col gap-1.5">
-      <div
-        role="meter"
-        aria-label="Host memory committed"
-        aria-valuemin={0}
-        aria-valuemax={allocatableMb}
-        aria-valuenow={Math.min(committedMb, allocatableMb)}
-        aria-valuetext={`${summary}, ${after}`}
-        className="flex h-1 w-full overflow-hidden rounded-full bg-border"
-      >
-        <div
-          className="h-full bg-muted-foreground/60 transition-[width] motion-reduce:transition-none"
-          style={{ width: `${(othersMb / scale) * 100}%` }}
-        />
-        <div
-          className={cn(
-            "h-full transition-[width] motion-reduce:transition-none",
-            over ? "bg-status-warning" : "bg-accent-strong",
-          )}
-          style={{ width: `${(thisMb / scale) * 100}%` }}
-        />
-      </div>
-      <p className="text-xs text-muted-foreground tabular-nums">
-        {summary} ·{" "}
-        <span className={cn(over && "text-status-warning")}>{after}</span>
-      </p>
-    </div>
+    <p
+      className="text-xs text-muted-foreground tabular-nums"
+      aria-live="polite"
+    >
+      {formatMb(committedMb)} of {formatMb(allocatableMb)} committed ·{" "}
+      <span className={cn(over && "text-status-warning")}>
+        {over
+          ? `${formatMb(overMb)} over`
+          : `${formatMb(freeAfterMb)} free after this`}
+      </span>
+    </p>
   );
 }
 
 /**
- * Reservation, ceiling and CPU as snapping sliders, each with one line of what
- * it does, and the reservation against the host's committed memory.
- * `savedReservationMb` is this site's reservation as the host already counts
- * it; null for a site that does not exist yet.
+ * Reservation, ceiling and CPU as ruler sliders, each with one line of what
+ * it does. The reservation's ruler runs to the host's capacity with what the
+ * other sites hold hatched. `savedReservationMb` is this site's reservation as
+ * the host already counts it; null for a site that does not exist yet.
  */
 export function ResourceSliders({
   value,
@@ -207,7 +136,11 @@ export function ResourceSliders({
   );
   const auto = value.memoryLimitMb === null;
   const ceiling = effectiveCeilingMb(value);
-  const reservation = reservationSteps(value.memoryReservationMb, share.roomMb);
+  const allowed = reservationSteps(value.memoryReservationMb, share.roomMb);
+  const reservationScale = reservationSteps(
+    value.memoryReservationMb,
+    memoryScaleTop(share.allocatableMb),
+  );
   const ceilings = ceilingSteps(value.memoryReservationMb, value.memoryLimitMb);
   const cores = cpuSteps(value.cpuLimit);
   const atDefault = value.cpuLimit === DEFAULT_CPU_LIMIT;
@@ -218,19 +151,24 @@ export function ResourceSliders({
         field="memoryReservationMb"
         label={RESOURCE_LABEL.memoryReservationMb}
       >
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1">
           <div className={CONTROL}>
-            <StepSlider
-              steps={reservation}
+            <RulerSlider
+              steps={reservationScale}
+              allowed={allowed}
+              takenFrom={share.roomMb}
+              tone={share.overMb > 0 ? "warning" : "accent"}
               value={value.memoryReservationMb}
               label="Memory reservation"
               valueText={formatMb}
+              majors={isMemoryMajor}
+              format={shortMb}
               disabled={disabled}
               onChange={(next) => onChange(withReservation(value, next))}
             />
             <span className={VALUE}>{formatMb(value.memoryReservationMb)}</span>
           </div>
-          <CapacityMeter
+          <CapacityLine
             share={share}
             loading={capacity.loading && !capacity.error}
           />
@@ -240,15 +178,18 @@ export function ResourceSliders({
       </Row>
 
       <Row field="memoryLimitMb" label={RESOURCE_LABEL.memoryLimitMb}>
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1">
           <div className={CONTROL}>
-            <StepSlider
+            <RulerSlider
               steps={ceilings}
               value={ceiling}
+              ghost={auto ? ceiling : null}
               label="Memory ceiling"
               valueText={(mb) =>
                 auto ? `automatic, ${formatMb(mb)}` : formatMb(mb)
               }
+              majors={isMemoryMajor}
+              format={shortMb}
               disabled={disabled || auto}
               onChange={(next) => onChange({ ...value, memoryLimitMb: next })}
             />
@@ -285,13 +226,16 @@ export function ResourceSliders({
       </Row>
 
       <Row field="cpuLimit" label={RESOURCE_LABEL.cpuLimit}>
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1">
           <div className={CONTROL}>
-            <StepSlider
+            <RulerSlider
               steps={cores}
               value={value.cpuLimit}
               label="CPU limit"
               valueText={cpuValueText}
+              majors={isWholeCore}
+              format={String}
+              labelGapPx={40}
               disabled={disabled}
               onChange={(next) => onChange({ ...value, cpuLimit: next })}
             />
