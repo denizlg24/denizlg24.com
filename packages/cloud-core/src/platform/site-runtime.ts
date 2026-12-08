@@ -6,7 +6,7 @@ import {
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
-import { deployments } from "../db/schema";
+import { type DeployTargetRow, deployments, deployTargets } from "../db/schema";
 import { ConflictError, NotFoundError } from "../errors";
 import { locateResource } from "./writes";
 
@@ -38,6 +38,25 @@ async function siteTargetId(
     );
   }
   return row.backingId;
+}
+
+/** The deploy target behind a registered site. */
+export async function loadSiteTarget(
+  db: Database,
+  siteId: ParsedResourceId,
+): Promise<DeployTargetRow> {
+  const [target] = await db
+    .select()
+    .from(deployTargets)
+    .where(eq(deployTargets.id, await siteTargetId(db, siteId)))
+    .limit(1);
+  if (!target) {
+    throw new NotFoundError(
+      `No such site: ${formatResourceId(siteId)}`,
+      "SITE_NOT_FOUND",
+    );
+  }
+  return target;
 }
 
 function toSiteDeployment(

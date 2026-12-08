@@ -2,6 +2,7 @@ export * from "./classification";
 export * from "./common";
 export * from "./console";
 export * from "./deployments";
+export * from "./github";
 export * from "./groups";
 export * from "./manifest";
 export * from "./openapi";

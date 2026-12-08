@@ -13,6 +13,7 @@ import {
   type ProviderRegistry,
   type RootKeyRing,
   type Scheduler,
+  type SiteOperations,
 } from "@repo/cloud-core/platform";
 import {
   activityQuerySchema,
@@ -27,9 +28,12 @@ import {
   resourceParamsSchema,
 } from "@repo/schemas/platform";
 import { Hono } from "hono";
+import type { GithubBrowser } from "../deploy/github-browse";
 import type { ConsoleService } from "./console";
 import { consoleRoutes } from "./console-routes";
+import { githubRoutes } from "./github-routes";
 import { parsedIdOrThrow, resourcePathParams } from "./http";
+import { siteRoutes } from "./site-routes";
 import { tfStateRoutes } from "./tfstate-routes";
 import { vaultRoutes } from "./vault-routes";
 import { writeRoutes } from "./write-routes";
@@ -44,6 +48,10 @@ export interface ResourceManagerRouteOptions {
   schedule?: Scheduler;
   /** Null or absent on a host with no deploy agent; runtime routes then answer 503. */
   console?: ConsoleService | null;
+  /** Null or absent on a host with no deploy agent; deploy-now then answers 503. */
+  sites?: Pick<SiteOperations, "deploy"> | null;
+  /** Absent in tests that do not touch GitHub; its routes then answer 503. */
+  github?: GithubBrowser;
 }
 
 /**
@@ -56,6 +64,8 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
 
   // Before the generic resource routes so vault verbs never fall through to them.
   app.route("/", consoleRoutes({ db, console: options.console ?? null }));
+  app.route("/", githubRoutes({ db, github: options.github ?? null }));
+  app.route("/", siteRoutes({ db, sites: options.sites ?? null }));
   app.route("/", vaultRoutes({ db, kms: options.kms }));
   app.route("/", tfStateRoutes({ db, kms: options.kms }));
   app.route(

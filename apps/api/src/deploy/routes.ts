@@ -59,7 +59,6 @@ import {
   createDeployBindingResolvers,
   createDeployDomain,
   createRepositoryChangeMatcher,
-  DEPLOY_PRESETS,
   decryptDeployEnvValue,
   defaultDeployEnvBindings,
   deleteDeployDomain,
@@ -67,8 +66,6 @@ import {
   deploymentEnvironmentHmacSha256,
   deployNamespaceAvailability,
   describeBindings,
-  detectBuildConfig,
-  detectWorkspaceContext,
   type EnvoyEnvSource,
   encryptDeployEnvValue,
   environmentLabel,
@@ -108,7 +105,6 @@ import {
   setPrimaryDeployDomain,
   supersedeOlderDeployments,
   supersedeQueuedDeployments,
-  syncGithubInstallations,
   targetsForRepository,
   toAgentRequest,
   updateDeployTarget,
@@ -173,6 +169,10 @@ import { z } from "zod";
 import { invalidatePreviewDeploymentCache } from "../forge/preview-auth";
 import type { NotificationDispatcher } from "../ops/notifications";
 import { requireAgentToken } from "./agent-auth";
+import {
+  createGithubBrowser,
+  GithubAppUnavailableError,
+} from "./github-browse";
 import type { GithubSurfaces } from "./github-surfaces";
 import {
   type ForgeOps,
@@ -228,18 +228,6 @@ export interface DeployRouteOptions {
   notifications?: Pick<NotificationDispatcher, "dispatch">;
   /** Sprint run tokens; absent means only people may mint them. */
   runTokens?: Pick<RunTokenRouteOptions, "allowedClientIds" | "audit">;
-}
-
-/**
- * Same shape as the agent's unavailability: the surface is configured out, not
- * broken, so it is a 503 the UI can render as "connect GitHub" rather than an
- * error it has to explain.
- */
-class GithubAppUnavailableError extends Error {
-  constructor() {
-    super("GitHub App is not configured");
-    this.name = "GithubAppUnavailableError";
-  }
 }
 
 function errorResponse(error: unknown) {
@@ -804,114 +792,31 @@ export function deployRoutes(options: DeployRouteOptions) {
   const owner = new Hono<{ Variables: AuthVariables }>();
   owner.use("*", requireSession(), requireRole("superuser"));
 
-  /**
-   * Every browse route needs one. Throwing here rather than returning an empty
-   * list is deliberate: a repository picker that renders "no repositories"
-   * when the App is simply not configured sends you looking at GitHub for a
-   * problem that is in the environment file.
-   */
-  function requireGithub(): { client: GithubAppClient } {
-    if (!options.github) throw new GithubAppUnavailableError();
-    return options.github;
-  }
-
-  /**
-   * The installation that can actually see this repository. Resolved from what
-   * the webhooks recorded rather than trusted from the query string — an
-   * installation id is a bearer of repository access, and accepting one the
-   * caller supplied would let a mistyped id read a repository through an
-   * installation that happens to hold it.
-   */
-  async function installationFor(
-    repoOwner: string,
-    repoName: string,
-  ): Promise<number> {
-    const rows = await db.select().from(deployGithubInstallations);
-    const match = rows.find(
-      (row) =>
-        row.suspendedAt === null &&
-        row.repositories.some(
-          (repository) =>
-            repository.owner.toLowerCase() === repoOwner.toLowerCase() &&
-            repository.name.toLowerCase() === repoName.toLowerCase(),
-        ),
-    );
-    if (match) return match.installationId;
-    // An `all repositories` installation carries no explicit list for anything
-    // created after it was granted, so owner match is the fallback.
-    const byOwner = rows.find(
-      (row) =>
-        row.suspendedAt === null &&
-        row.accountLogin.toLowerCase() === repoOwner.toLowerCase(),
-    );
-    if (byOwner) return byOwner.installationId;
-    throw new NotFoundError(
-      `No GitHub installation can see ${repoOwner}/${repoName}`,
-      "INSTALLATION_NOT_FOUND",
-    );
-  }
-
-  /** The Contents API view of one repository, for detection to read through. */
-  function inspectorFor(
-    installationId: number,
-    repoOwner: string,
-    repoName: string,
-    ref: string | undefined,
-  ) {
-    const { client } = requireGithub();
-    return {
-      readFile: (path: string) =>
-        client.readFile({
-          installationId,
-          owner: repoOwner,
-          repo: repoName,
-          path,
-          ref,
-        }),
-      listDirectory: (path: string) =>
-        client.listDirectory({
-          installationId,
-          owner: repoOwner,
-          repo: repoName,
-          path,
-          ref,
-        }),
-    };
-  }
+  const githubBrowser = createGithubBrowser({
+    db,
+    github: options.github,
+    appSlug: options.githubAppSlug,
+  });
 
   owner.get("/github/connection", async (context) => {
-    const slug = options.githubAppSlug;
-    const rows = await db.select().from(deployGithubInstallations);
+    const { installUrl, installations } = await githubBrowser.connection();
     return context.json({
       data: {
-        installUrl: slug
-          ? `https://github.com/apps/${slug}/installations/new`
-          : null,
-        installations: rows.map((row) => ({
-          installationId: row.installationId,
-          accountLogin: row.accountLogin,
-          accountType: row.accountType,
-          repositorySelection: row.repositorySelection,
-        })),
+        installUrl,
+        installations: installations.map(
+          ({ suspended: _suspended, ...installation }) => installation,
+        ),
       },
     });
   });
 
   owner.post("/github/installations/sync", async (context) => {
     try {
-      const { client } = requireGithub();
-      const rows = await syncGithubInstallations(db, {
-        listInstallations: () => client.listInstallations(),
-        listRepositories: (installationId) =>
-          client.listRepositories(installationId),
-      });
+      const installations = await githubBrowser.syncInstallations();
       return context.json({
-        data: rows.map((row) => ({
-          installationId: row.installationId,
-          accountLogin: row.accountLogin,
-          accountType: row.accountType,
-          repositorySelection: row.repositorySelection,
-        })),
+        data: installations.map(
+          ({ suspended: _suspended, ...installation }) => installation,
+        ),
       });
     } catch (error) {
       const response = errorResponse(error);
@@ -921,30 +826,7 @@ export function deployRoutes(options: DeployRouteOptions) {
 
   owner.get("/github/repositories", async (context) => {
     try {
-      const { client } = requireGithub();
-      const rows = await db.select().from(deployGithubInstallations);
-      const live = await Promise.all(
-        rows
-          .filter((row) => row.suspendedAt === null)
-          .map(async (row) => {
-            const repositories = await client
-              .listRepositories(row.installationId)
-              // One suspended or revoked installation must not empty the whole
-              // picker; the others still list.
-              .catch(() => []);
-            return repositories.map((repository) => ({
-              ...repository,
-              installationId: row.installationId,
-            }));
-          }),
-      );
-      const flattened = live.flat().sort((a, b) => {
-        const left = a.pushedAt ?? "";
-        const right = b.pushedAt ?? "";
-        if (left === right) return a.fullName.localeCompare(b.fullName);
-        return left < right ? 1 : -1;
-      });
-      return context.json({ data: flattened });
+      return context.json({ data: await githubBrowser.listRepositories() });
     } catch (error) {
       const response = errorResponse(error);
       return context.json(response.body, response.status);
@@ -953,16 +835,12 @@ export function deployRoutes(options: DeployRouteOptions) {
 
   owner.get("/github/repos/:owner/:repo/branches", async (context) => {
     try {
-      const { client } = requireGithub();
-      const repoOwner = context.req.param("owner");
-      const repoName = context.req.param("repo");
-      const installationId = await installationFor(repoOwner, repoName);
-      const branches = await client.listBranches({
-        installationId,
-        owner: repoOwner,
-        repo: repoName,
+      return context.json({
+        data: await githubBrowser.listBranches(
+          context.req.param("owner"),
+          context.req.param("repo"),
+        ),
       });
-      return context.json({ data: branches });
     } catch (error) {
       const response = errorResponse(error);
       return context.json(response.body, response.status);
@@ -971,28 +849,14 @@ export function deployRoutes(options: DeployRouteOptions) {
 
   owner.get("/github/repos/:owner/:repo/tree", async (context) => {
     try {
-      const { client } = requireGithub();
-      const repoOwner = context.req.param("owner");
-      const repoName = context.req.param("repo");
-      const installationId = await installationFor(repoOwner, repoName);
-      const path = context.req.query("path") ?? "";
-      const entries = await client.listDirectory({
-        installationId,
-        owner: repoOwner,
-        repo: repoName,
-        path,
-        ref: context.req.query("ref"),
-      });
-      if (!entries) {
-        throw new NotFoundError("Directory not found", "DIRECTORY_NOT_FOUND");
-      }
       return context.json({
-        data: entries.sort((a, b) =>
-          a.type === b.type
-            ? a.name.localeCompare(b.name)
-            : a.type === "dir"
-              ? -1
-              : 1,
+        data: await githubBrowser.listTree(
+          context.req.param("owner"),
+          context.req.param("repo"),
+          {
+            path: context.req.query("path") ?? "",
+            ref: context.req.query("ref"),
+          },
         ),
       });
     } catch (error) {
@@ -1003,22 +867,16 @@ export function deployRoutes(options: DeployRouteOptions) {
 
   owner.get("/github/repos/:owner/:repo/detect", async (context) => {
     try {
-      const repoOwner = context.req.param("owner");
-      const repoName = context.req.param("repo");
-      const installationId = await installationFor(repoOwner, repoName);
-      const ref = context.req.query("ref");
-      const inspector = inspectorFor(installationId, repoOwner, repoName, ref);
-      const workspace = await detectWorkspaceContext(inspector);
-      // Resolved with no overrides: this is the form's placeholder set, which
-      // is what the build runs when every override is off. The same function
-      // resolves the real thing at enqueue, so the two cannot disagree.
-      const resolved = await resolveBuildConfig(inspector, {
-        rootDirectory: context.req.query("dir") ?? "",
-        framework: context.req.query("framework") ?? null,
-        workspace,
-      });
       return context.json({
-        data: { resolved, presets: DEPLOY_PRESETS, workspace },
+        data: await githubBrowser.detect(
+          context.req.param("owner"),
+          context.req.param("repo"),
+          {
+            ref: context.req.query("ref"),
+            dir: context.req.query("dir"),
+            framework: context.req.query("framework"),
+          },
+        ),
       });
     } catch (error) {
       const response = errorResponse(error);
@@ -1026,12 +884,6 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
   });
 
-  /**
-   * Badges for the repositories the picker is showing, not every repository the
-   * installation exposes: this is one Contents call per repository against the
-   * installation's rate limit, for a badge nobody is looking at until they
-   * scroll to it.
-   */
   owner.post("/github/repos/badges", async (context) => {
     const parsed = repoBadgeRequestSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -1048,44 +900,9 @@ export function deployRoutes(options: DeployRouteOptions) {
         400,
       );
     }
-
-    const badges = await Promise.all(
-      parsed.data.repos.map(async (repo) => {
-        // One repository the App cannot see must not fail the whole list — the
-        // picker would then show no badges at all rather than the ones it has.
-        try {
-          const installationId = await installationFor(repo.owner, repo.name);
-          const inspector = inspectorFor(
-            installationId,
-            repo.owner,
-            repo.name,
-            undefined,
-          );
-          const workspace = await detectWorkspaceContext(inspector);
-          const detected = await detectBuildConfig(inspector, "", {
-            workspace,
-          });
-          return {
-            owner: repo.owner,
-            name: repo.name,
-            framework:
-              detected.framework === "unknown" ? null : detected.framework,
-            frameworkLabel:
-              detected.framework === "unknown" ? null : detected.frameworkLabel,
-            isTurbo: workspace.isTurbo,
-          };
-        } catch {
-          return {
-            owner: repo.owner,
-            name: repo.name,
-            framework: null,
-            frameworkLabel: null,
-            isTurbo: false,
-          };
-        }
-      }),
-    );
-    return context.json({ data: badges });
+    return context.json({
+      data: await githubBrowser.badges(parsed.data.repos),
+    });
   });
 
   owner.get("/targets", async (context) => {
@@ -1169,6 +986,7 @@ export function deployRoutes(options: DeployRouteOptions) {
   async function createSite(
     input: CreateDeployTargetRequest,
     ownerId: string,
+    prepare?: (target: DeployTargetRow) => Promise<DeployTargetRow>,
   ): Promise<CreatedSite> {
     if (
       input.memoryLimitMb !== null &&
@@ -1233,8 +1051,14 @@ export function deployRoutes(options: DeployRouteOptions) {
       );
     }
 
+    // Without it the first deployment cannot resolve its branch head, which is
+    // the difference between an import that builds and one that waits for a push.
+    const githubInstallationId =
+      input.githubInstallationId ??
+      (await githubBrowser.findInstallationId(input.repoOwner, input.repoName));
+
     const availability = await deployNamespaceAvailability(db, project.id);
-    const created = await db.transaction(async (tx) => {
+    const inserted = await db.transaction(async (tx) => {
       const [target] = await tx
         .insert(deployTargets)
         .values({
@@ -1243,7 +1067,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           repoOwner: input.repoOwner,
           repoName: input.repoName,
           productionBranch: input.productionBranch,
-          githubInstallationId: input.githubInstallationId ?? null,
+          githubInstallationId,
           rootDirectory: input.rootDirectory ?? null,
           framework: input.framework ?? null,
           builder: input.builder,
@@ -1299,6 +1123,8 @@ export function deployRoutes(options: DeployRouteOptions) {
 
       return target;
     });
+
+    const created = prepare ? await prepare(inserted) : inserted;
 
     // Outside the transaction because it calls Cloudflare. A record that
     // fails to mint leaves a `pending` row the GC pass reconciles, which is
@@ -2947,7 +2773,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       return buildSpecFromTarget(target);
     }
     try {
-      const inspector = inspectorFor(
+      const inspector = githubBrowser.inspectorFor(
         target.githubInstallationId,
         target.repoOwner,
         target.repoName,
@@ -3305,6 +3131,55 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
   });
 
+  /**
+   * A manual deployment of `ref`, as the owner asked for it. The slot is
+   * derived here rather than taken from the request, for the reason
+   * `resolvedRefSchema` already gives: which slot a ref belongs to is a
+   * property of the production branch and the branch rules, and a caller that
+   * could assert it could deploy any branch over the live site by flipping one
+   * field. It is also the only way a manual deploy of the `staging` branch
+   * lands in staging rather than in a preview.
+   *
+   * `promote` is what moves an existing build into production.
+   */
+  async function enqueueManualDeployment(input: {
+    target: DeployTargetRow;
+    ref: string;
+    sha?: string;
+    message?: string | null;
+    createdBy: string;
+  }) {
+    const { target, ref } = input;
+    const project = await db.query.projects.findFirst({
+      where: eq(projects.id, target.projectId),
+    });
+    if (!project) {
+      throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
+    }
+    const resolved = input.sha
+      ? { sha: input.sha, message: input.message ?? null }
+      : await resolveRef(target, ref);
+    const rules = await branchRulesForTarget(db, target.id);
+    const route = resolveBranchRoute(ref, { ...target, rules });
+
+    const created = await enqueueDeployment({
+      target,
+      projectSlug: project.slug,
+      ref,
+      sha: resolved.sha,
+      message: input.message ?? resolved.message,
+      // A ref that resolves to nothing is a branch the owner has excluded
+      // from automatic builds; asking for it by hand is still a request, so
+      // it builds as a preview rather than being refused.
+      kind: route?.kind ?? "preview",
+      environmentId: route?.environmentId ?? null,
+      triggeredBy: "manual",
+      createdBy: input.createdBy,
+    });
+    await options.github?.surfaces.onEnqueued(created, target);
+    return created;
+  }
+
   owner.post("/targets/:id/deployments", async (context) => {
     const parsed = createDeploymentInputSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -3317,42 +3192,13 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
     try {
       const target = await loadTarget(context.req.param("id"));
-      const project = await db.query.projects.findFirst({
-        where: eq(projects.id, target.projectId),
-      });
-      if (!project) {
-        throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
-      }
-      const resolved = parsed.data.sha
-        ? { sha: parsed.data.sha, message: parsed.data.message ?? null }
-        : await resolveRef(target, parsed.data.ref);
-
-      // Derived here rather than taken from the request, for the reason
-      // `resolvedRefSchema` already gives: which slot a ref belongs to is a
-      // property of the production branch and the branch rules, and a caller
-      // that could assert it could deploy any branch over the live site by
-      // flipping one field. It is also the only way a manual deploy of the
-      // `staging` branch lands in staging rather than in a preview.
-      //
-      // `promote` is what moves an existing build into production.
-      const rules = await branchRulesForTarget(db, target.id);
-      const route = resolveBranchRoute(parsed.data.ref, { ...target, rules });
-
-      const created = await enqueueDeployment({
+      const created = await enqueueManualDeployment({
         target,
-        projectSlug: project.slug,
         ref: parsed.data.ref,
-        sha: resolved.sha,
-        message: parsed.data.message ?? resolved.message,
-        // A ref that resolves to nothing is a branch the owner has excluded
-        // from automatic builds; asking for it by hand is still a request, so
-        // it builds as a preview rather than being refused.
-        kind: route?.kind ?? "preview",
-        environmentId: route?.environmentId ?? null,
-        triggeredBy: "manual",
+        sha: parsed.data.sha,
+        message: parsed.data.message,
         createdBy: context.get("user").id,
       });
-      await options.github?.surfaces.onEnqueued(created, target);
       return context.json(
         { data: await serializeOne(created, await primaryHostname(target.id)) },
         202,
@@ -4825,7 +4671,7 @@ export function deployRoutes(options: DeployRouteOptions) {
         });
         if (!comparison.complete) return null;
         return createRepositoryChangeMatcher(
-          inspectorFor(
+          githubBrowser.inspectorFor(
             installationId,
             target.repoOwner,
             target.repoName,
@@ -5361,7 +5207,22 @@ export function deployRoutes(options: DeployRouteOptions) {
   app.route("/", owner);
 
   return Object.assign(app, {
-    siteOperations: { create: createSite, remove: deleteSite },
+    siteOperations: {
+      create: createSite,
+      remove: deleteSite,
+      deploy: async (
+        target: DeployTargetRow,
+        ref: string | undefined,
+        ownerId: string,
+      ) => {
+        const created = await enqueueManualDeployment({
+          target,
+          ref: ref ?? target.productionBranch,
+          createdBy: ownerId,
+        });
+        return { deploymentId: created.id };
+      },
+    },
     republishSiteRoutes: async (targetId: string): Promise<void> => {
       await forge.republishSlotRoutes({ targetId, environmentId: null });
     },
