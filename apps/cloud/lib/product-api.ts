@@ -15,19 +15,19 @@ import {
   type DeploySiteResponse,
   type DetectBuildResponse,
   deploySiteResponseSchema,
-  detectBuildResponseSchema,
   type GithubBranch,
   type GithubConnection,
   type GithubInstallation,
   type GithubRepository,
   type GithubTreeEntry,
+  githubBadgeListSchema,
   githubBranchListSchema,
   githubConnectionSchema,
-  githubInstallationSchema,
-  githubRepositorySchema,
+  githubDetectSchema,
+  githubInstallationListSchema,
+  githubRepositoryListSchema,
   githubTreeSchema,
   type RepoBadge,
-  repoBadgeListSchema,
 } from "./product-schemas";
 
 /**
@@ -74,14 +74,14 @@ export const github = {
     request(githubConnectionSchema, `${GITHUB}/connection`),
   syncInstallations: (): Promise<GithubInstallation[]> =>
     request(
-      githubInstallationSchema.array(),
+      githubInstallationListSchema,
       `${GITHUB}/installations/sync`,
       // One GitHub call for the list, then one per installation.
       { method: "POST", timeoutMs: SLOW_TIMEOUT_MS },
     ),
   /** Newest push first. */
   repositories: (): Promise<GithubRepository[]> =>
-    request(githubRepositorySchema.array(), `${GITHUB}/repositories`, {
+    request(githubRepositoryListSchema, `${GITHUB}/repositories`, {
       timeoutMs: SLOW_TIMEOUT_MS,
     }),
   branches: (owner: string, repo: string): Promise<GithubBranch[]> =>
@@ -97,13 +97,13 @@ export const github = {
     repo: string,
     query: { ref?: string; dir?: string; framework?: string },
   ): Promise<DetectBuildResponse> =>
-    request(detectBuildResponseSchema, `${repoPath(owner, repo)}/detect`, {
+    request(githubDetectSchema, `${repoPath(owner, repo)}/detect`, {
       query,
       timeoutMs: SLOW_TIMEOUT_MS,
     }),
   /** At most 30 per call; only for the rows on screen. */
   badges: (repos: { owner: string; name: string }[]): Promise<RepoBadge[]> =>
-    request(repoBadgeListSchema, `${GITHUB}/badges`, {
+    request(githubBadgeListSchema, `${GITHUB}/badges`, {
       method: "POST",
       body: { repos },
       timeoutMs: SLOW_TIMEOUT_MS,

@@ -32,7 +32,12 @@ const TILE_GLYPH: Record<MarkSize, string> = {
 
 /** What a mark draws: a brand path from simple-icons, or a neutral lucide icon. */
 export type MarkSource =
-  | { kind: "brand"; icon: SimpleIcon }
+  | {
+      kind: "brand";
+      icon: SimpleIcon;
+      /** Outline in the fill colour, in viewBox units, for hairline marks. */
+      weight?: number;
+    }
   | { kind: "neutral"; icon: LucideIcon };
 
 export interface MarkProps {
@@ -77,8 +82,14 @@ function Glyph({
       {...a11y}
       viewBox="0 0 24 24"
       style={style}
+      strokeWidth={source.weight}
+      strokeLinejoin="round"
       className={cn(
         "shrink-0",
+        source.weight !== undefined &&
+          (fills
+            ? "stroke-(--mark-light) dark:stroke-(--mark-dark)"
+            : "stroke-current"),
         fills ? "fill-(--mark-light) dark:fill-(--mark-dark)" : "fill-current",
         className,
       )}

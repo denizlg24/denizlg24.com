@@ -1,22 +1,28 @@
 "use client";
 
-import { parseSettingValue } from "@repo/schemas/platform";
+import { parseResourceId, parseSettingValue } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
 import { cn } from "@repo/ui/utils";
 import { Check, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { SuggestInput } from "@/components/console/suggest-input";
 import { INPUT } from "@/components/create/controls";
+import { frameworkOf, ResourceMark, ServiceMark } from "@/components/marks";
 import { useReferenceCatalog } from "@/components/resource/use-catalog";
 import {
+  applySuggestion,
   type EnvRow,
   envRowIssues,
   isBlankRow,
   isDotenvPaste,
   mergeDotenvPaste,
+  type VaultSecretRef,
+  vaultSuggestions,
 } from "@/lib/console/env-rows";
-import { completeReference } from "@/lib/console/reference-complete";
+import { completeVaultReference } from "@/lib/console/reference-complete";
 import { resolveReferences } from "@/lib/console/settings-model";
+import { ALL, estateQuery, secretsQuery } from "@/lib/platform-queries";
+import { useQuery } from "@/lib/platform-store";
 
 let sequence = 0;
 export function newEnvKey(): string {
@@ -35,10 +41,36 @@ interface PasteReport {
   skipped: number[];
 }
 
+/** The group's vault secrets, each with the resource that owns it when one does. */
+function useGroupSecrets(group: string): VaultSecretRef[] {
+  const secrets = useQuery(secretsQuery, ALL);
+  return (secrets.data ?? []).flatMap((secret) => {
+    if (secret.group !== group) return [];
+    if (secret.type !== "Deniz.KeyVault/vaults/secrets") return [];
+    const [vault, name] = parseResourceId(secret.id)?.names ?? [];
+    if (vault === undefined || name === undefined) return [];
+    return [{ vault, secret: name, managedBy: secret.managedBy }];
+  });
+}
+
+function SuggestionMark({ managedBy }: { managedBy: string | null }) {
+  const estate = useQuery(estateQuery, ALL);
+  const owner = managedBy
+    ? (estate.data ?? []).find((resource) => resource.id === managedBy)
+    : undefined;
+  return owner ? (
+    <ResourceMark type={owner.type} framework={frameworkOf(owner)} size="xs" />
+  ) : (
+    <ServiceMark service="keyvault" size="xs" />
+  );
+}
+
 /**
  * The first settings document as rows. Pasting a `.env` block into any name
- * field fills the table; values autocomplete `@vault(` / `@resource(` against
- * the target group, and each reference shows whether it resolves.
+ * field fills the table; values autocomplete `@vault(` against the target
+ * group, each reference shows whether it resolves, and the group's secrets
+ * are one click away. A create resolves only plain values and vault
+ * references, so `@resource(` is never offered.
  */
 export function EnvEditor({
   rows,
@@ -57,6 +89,7 @@ export function EnvEditor({
   const [report, setReport] = useState<PasteReport | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const filled = rows.filter((row) => !isBlankRow(row)).length;
+  const suggestions = vaultSuggestions(useGroupSecrets(group), rows);
 
   const update = (key: string, patch: Partial<EnvRow>) =>
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
@@ -138,10 +171,10 @@ export function EnvEditor({
                   value={row.raw}
                   onValueChange={(raw) => update(row.key, { raw })}
                   complete={(text, caret) =>
-                    completeReference(text, caret, catalog)
+                    completeVaultReference(text, caret, catalog)
                   }
                   invalid={Boolean(issue?.value) || broken}
-                  placeholder="value, @vault(…) or @resource(…)"
+                  placeholder="value or @vault(…)"
                   className="h-8 px-2.5 font-mono text-xs"
                 />
                 {issue?.value ? (
@@ -182,6 +215,32 @@ export function EnvEditor({
           );
         })}
       </div>
+      {suggestions.length > 0 ? (
+        <ul
+          aria-label="Secrets in this group"
+          className="flex flex-wrap gap-1.5"
+        >
+          {suggestions.slice(0, 12).map((suggestion) => (
+            <li key={suggestion.raw}>
+              <button
+                type="button"
+                title={suggestion.raw}
+                onClick={() =>
+                  onChange(applySuggestion(rows, suggestion, newEnvKey()))
+                }
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-surface/70 px-2 font-mono text-[11px] text-accent-strong transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none dark:bg-surface"
+              >
+                <Plus aria-hidden className="size-3 text-muted-foreground" />
+                <SuggestionMark managedBy={suggestion.managedBy} />
+                {suggestion.name}
+                <span className="text-muted-foreground">
+                  {suggestion.vault}/{suggestion.secret}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button
           variant="ghost"
