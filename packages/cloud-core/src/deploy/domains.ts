@@ -48,9 +48,11 @@ async function notifyDomainsChanged(
   targetId: string,
 ): Promise<void> {
   if (!context.onChanged) return;
-  await context.onChanged(targetId).catch((error: unknown) => {
+  try {
+    await context.onChanged(targetId);
+  } catch (error) {
     console.error("[deploy] domain registry sync failed", error);
-  });
+  }
 }
 
 /**
