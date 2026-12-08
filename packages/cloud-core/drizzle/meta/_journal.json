@@ -477,6 +477,13 @@
       "when": 1797358931736,
       "tag": "0067_deploy_domain_promote_on_active",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797358991736,
+      "tag": "0068_deploy_site_icons",
+      "breakpoints": true
     }
   ]
 }

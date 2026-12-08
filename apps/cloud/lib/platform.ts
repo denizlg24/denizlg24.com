@@ -10,6 +10,8 @@ import {
   type DeploymentFeedQuery,
   deploymentFeedItemSchema,
   type GroupActivityQuery,
+  type IconIndex,
+  iconIndexSchema,
   LIST_LIMIT_MAX,
   type Lock,
   type LockLevel,
@@ -308,6 +310,10 @@ export const platform = {
       params: ListParams<DeploymentFeedQuery> = {},
     ): Promise<Page<DeploymentFeedItem>> =>
       getPage(deploymentFeedItemSchema, "/deployments", params),
+  },
+  icons: {
+    index: async (): Promise<IconIndex> =>
+      (await getParsed(iconIndexSchema, "/icons")).data,
   },
   activity: {
     list: (

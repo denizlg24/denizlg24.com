@@ -30,6 +30,7 @@ import {
 import { Hono } from "hono";
 import type { GithubBrowser } from "../deploy/github-browse";
 import type { DeploymentScreenshots } from "../deploy/screenshots";
+import type { SiteIcons } from "../deploy/site-icons";
 import type { NotificationDispatcher } from "../ops/notifications";
 import { accessTokenRoutes } from "./access-token-routes";
 import type { ConsoleService } from "./console";
@@ -62,6 +63,8 @@ export interface ResourceManagerRouteOptions {
   consoleUrl?: string;
   /** Null or absent when no browser is configured; capturing then answers 503. */
   screenshots?: DeploymentScreenshots | null;
+  /** Absent in tests that do not fetch icons; refreshing then answers 503. */
+  siteIcons?: SiteIcons | null;
 }
 
 /**
@@ -79,6 +82,7 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
       db,
       console: options.console ?? null,
       screenshots: options.screenshots ?? null,
+      siteIcons: options.siteIcons ?? null,
     }),
   );
   app.route("/", githubRoutes({ db, github: options.github ?? null }));

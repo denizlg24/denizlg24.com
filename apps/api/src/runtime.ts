@@ -77,6 +77,7 @@ import {
   DeploymentScreenshots,
   screenshotClientFromEnv,
 } from "./deploy/screenshots";
+import { SiteIcons } from "./deploy/site-icons";
 import { ForgeMonitor } from "./forge/monitor";
 import { forgeManagementRoutes } from "./forge/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
@@ -884,6 +885,11 @@ export async function createRuntimeApp() {
         })
       : null;
 
+    const siteIcons = new SiteIcons({
+      db,
+      log: (message, error) => console.error(`[site-icons] ${message}`, error),
+    });
+
     const provisionDeps = {
       registry: provisioners,
       encryptionSecret: databaseEncryptionSecret,
@@ -904,6 +910,7 @@ export async function createRuntimeApp() {
             consoleUrl:
               process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
             screenshots: screenshots ?? undefined,
+            siteIcons,
             envEncryptionKey: requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY"),
             kms,
             databaseEncryptionSecret,
@@ -1037,6 +1044,7 @@ export async function createRuntimeApp() {
         consoleUrl:
           process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
         screenshots,
+        siteIcons,
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
           createStorageProvider(provisionDeps),

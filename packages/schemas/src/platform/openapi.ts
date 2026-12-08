@@ -43,6 +43,7 @@ import {
   resourceGroupSchema,
   roleAssignmentSchema,
 } from "./groups";
+import { iconIndexSchema, siteIconSchema } from "./icons";
 import {
   notificationChannelListSchema,
   notificationHistoryQuerySchema,
@@ -239,6 +240,8 @@ const components: [string, z.ZodType][] = [
   ["TestNotificationResult", testNotificationResultSchema],
   ["NotificationHistory", notificationHistorySchema],
   ["DeploymentScreenshot", deploymentScreenshotSchema],
+  ["SiteIcon", siteIconSchema],
+  ["IconIndex", iconIndexSchema],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -471,10 +474,12 @@ function eventStream(description: string) {
   };
 }
 
-function imageResponse(description: string) {
+function imageResponse(description: string, mediaType = "image/webp") {
   return {
     description,
-    content: { "image/webp": { schema: { type: "string", format: "binary" } } },
+    content: {
+      [mediaType]: { schema: { type: "string", format: "binary" } },
+    },
   };
 }
 
@@ -605,6 +610,32 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
             "Error",
           ),
           "503": jsonResponse("Screenshots are not configured", "Error"),
+        },
+      }),
+    },
+    [`${SITE_PATH}/icon`]: {
+      get: operation({
+        operationId: "getSiteIcon",
+        summary:
+          "The site's stored favicon in the content type it was fetched as, with an ETag and a one-hour private cache. 404 ICON_NOT_FOUND until one is stored",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        ok: imageResponse("The icon", "image/*"),
+        extraResponses: { "304": { description: "Not modified" } },
+      }),
+      post: operation({
+        operationId: "refreshSiteIcon",
+        summary:
+          "Fetch the icon from the site's public page again and replace the stored one. 502 ICON_FETCH_FAILED when the page links none that can be fetched",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        ok: jsonResponse("The stored icon", "SiteIcon"),
+        extraResponses: {
+          "409": jsonResponse(
+            "The site has no hostname to fetch from",
+            "Error",
+          ),
+          "502": jsonResponse("No icon could be fetched", "Error"),
         },
       }),
     },
@@ -1044,6 +1075,27 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
         tag: ACTIVITY_TAG,
         parameters: parametersOf("query", deploymentFeedQuerySchema),
         ok: jsonResponse("Deployments", "DeploymentFeed"),
+      }),
+    },
+    "/icons": {
+      get: operation({
+        operationId: "listIcons",
+        summary:
+          "Which sites and groups have an icon, so a client requests only icons that exist",
+        tag: ACTIVITY_TAG,
+        parameters: [],
+        ok: jsonResponse("Icon index", "IconIndex"),
+      }),
+    },
+    "/resourceGroups/{group}/icon": {
+      get: operation({
+        operationId: "getResourceGroupIcon",
+        summary:
+          "The group's icon: the site named like the group's product tag, else the site with the most recent ready production deployment that has one. 404 ICON_NOT_FOUND when none",
+        tag: ACTIVITY_TAG,
+        parameters: parametersOf("path", groupParamsSchema),
+        ok: imageResponse("The icon", "image/*"),
+        extraResponses: { "304": { description: "Not modified" } },
       }),
     },
     "/operations": {
