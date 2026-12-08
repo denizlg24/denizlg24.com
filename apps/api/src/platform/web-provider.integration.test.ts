@@ -15,6 +15,8 @@ import {
 } from "@repo/cloud-core";
 import {
   deployDomains,
+  deployEnvironments,
+  deployments,
   deployTargets,
   type Folder,
   folders,
@@ -42,14 +44,17 @@ import {
   createRootKeyRing,
   createWebProvider,
   type Scheduler,
+  syncDomainRowsForTarget,
 } from "@repo/cloud-core/platform";
 import {
+  apiErrorResponseSchema,
   type DbType,
   type DeployDomain,
   type DeployTarget,
   deployDomainSchema,
   deployTargetListEntrySchema,
   deployTargetSchema,
+  forgeDeploymentDetailSchema,
 } from "@repo/schemas/cloud";
 import {
   acceptedWriteSchema,
@@ -684,6 +689,9 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       "web-plat",
       "web-ro",
       "web-cmd",
+      "web-sync",
+      "web-url",
+      "web-tdom",
     ]) {
       await seedProject(slug);
     }
@@ -2127,5 +2135,402 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         expect((await call(id)).status).toBe(200);
       });
     }
+  });
+
+  describe("domain registry sync", () => {
+    const SITE_NAME = "sync-web";
+    const EXTRA = `extra-sync.${ZONE}`;
+    let targetId = "";
+    let generatedHostname = "";
+
+    async function domainRowCount(): Promise<number> {
+      const rows = await db
+        .select({ id: rmResources.id })
+        .from(rmResources)
+        .where(eq(rmResources.type, DOMAIN));
+      return rows.length;
+    }
+
+    beforeAll(async () => {
+      await createSite(SITE_NAME, {
+        projectSlug: "web-sync",
+        repository: { owner: "denizlg24", name: "sync" },
+      });
+      targetId = (await requireTarget("web-sync", SITE_NAME)).id;
+      const generated = (await domainsOf(targetId)).find(
+        (row) => row.origin === "generated",
+      );
+      if (generated === undefined) throw new Error("no generated domain");
+      generatedHostname = generated.hostname;
+    });
+
+    test("a domain row written outside a platform write appears as a site child after a sync", async () => {
+      await db.insert(deployDomains).values({
+        targetId,
+        hostname: EXTRA,
+        mode: "zone_record",
+        origin: "manual",
+        status: "active",
+      });
+
+      await syncDomainRowsForTarget(db, targetId, "system");
+
+      const child = await readDomain(SITE_NAME, EXTRA);
+      expect(child.properties.hostname).toBe(EXTRA);
+      expect(child.properties.origin).toBe("manual");
+      expect(child.properties.mode).toBe("zone_record");
+      expect(child.properties.isPrimary).toBe(false);
+      expect(child.properties.redirectTo).toBeNull();
+    });
+
+    test("a changed row updates its site child after a sync", async () => {
+      await db
+        .update(deployDomains)
+        .set({ redirectTo: generatedHostname })
+        .where(eq(deployDomains.hostname, EXTRA));
+
+      await syncDomainRowsForTarget(db, targetId, "system");
+
+      expect((await readDomain(SITE_NAME, EXTRA)).properties.redirectTo).toBe(
+        generatedHostname,
+      );
+    });
+
+    test("a removed row removes its site child after a sync", async () => {
+      await db.delete(deployDomains).where(eq(deployDomains.hostname, EXTRA));
+
+      await syncDomainRowsForTarget(db, targetId, "system");
+
+      await expectError(await call(domainId(SITE_NAME, EXTRA)), 404);
+    });
+
+    test("a sync for a target with no registered site writes nothing to the registry", async () => {
+      const [bare] = await db
+        .insert(deployTargets)
+        .values({
+          projectId: projectId("web-sync"),
+          name: "sync-bare",
+          repoOwner: "denizlg24",
+          repoName: "bare",
+        })
+        .returning({ id: deployTargets.id });
+      if (bare === undefined) throw new Error("no bare target");
+      await db.insert(deployDomains).values({
+        targetId: bare.id,
+        hostname: `bare-sync.${ZONE}`,
+        mode: "zone_record",
+        origin: "manual",
+        status: "active",
+      });
+      const before = await domainRowCount();
+
+      await syncDomainRowsForTarget(db, bare.id, "system");
+
+      expect(await domainRowCount()).toBe(before);
+    });
+
+    test("a domain added and removed through Forge's domain routes is mirrored in the registry", async () => {
+      const hostname = `forge-sync.${ZONE}`;
+      const created = await forge(`/targets/${targetId}/domains`, {
+        method: "POST",
+        body: { hostname },
+      });
+      const text = await created.text();
+      expect(`${created.status} ${text}`).toMatch(/^20\d /);
+      expect((await readDomain(SITE_NAME, hostname)).properties.hostname).toBe(
+        hostname,
+      );
+
+      const row = (await domainsOf(targetId)).find(
+        (domain) => domain.hostname === hostname,
+      );
+      if (row === undefined) throw new Error("no forge-sync row");
+      const deleted = await forge(`/domains/${row.id}`, { method: "DELETE" });
+      expect(deleted.status).toBeLessThan(300);
+      await expectError(await call(domainId(SITE_NAME, hostname)), 404);
+    });
+
+    test("a platform write making the generated domain primary is refused with DOMAIN_GENERATED_PRIMARY while an active manual domain exists", async () => {
+      const site = "refuse-web";
+      await createSite(site, {
+        projectSlug: "web-sync",
+        repository: { owner: "denizlg24", name: "refuse" },
+      });
+      const refuseTargetId = (await requireTarget("web-sync", site)).id;
+      const generated = (await domainsOf(refuseTargetId)).find(
+        (row) => row.origin === "generated",
+      );
+      if (generated === undefined) throw new Error("no generated domain");
+      const manual = "shop-refuse.example.org";
+      await db
+        .update(deployDomains)
+        .set({ isPrimary: false })
+        .where(eq(deployDomains.targetId, refuseTargetId));
+      await db.insert(deployDomains).values({
+        targetId: refuseTargetId,
+        hostname: manual,
+        mode: "custom_hostname",
+        origin: "manual",
+        isPrimary: true,
+        status: "active",
+        sslValidationMethod: "http",
+      });
+      await syncDomainRowsForTarget(db, refuseTargetId, "system");
+      expect(
+        (await readDomain(site, generated.hostname)).properties.isPrimary,
+      ).toBe(false);
+
+      await expectError(
+        await call(domainId(site, generated.hostname), {
+          method: "PUT",
+          body: { properties: { isPrimary: true } },
+        }),
+        400,
+        "DOMAIN_GENERATED_PRIMARY",
+      );
+      expect(pending).toHaveLength(0);
+      const rows = await domainsOf(refuseTargetId);
+      expect(
+        rows.filter((row) => row.isPrimary).map((row) => row.hostname),
+      ).toEqual([manual]);
+    });
+  });
+
+  describe("deployment url", () => {
+    const SITE_NAME = "url-web";
+    const detailSchema = z.object({ data: forgeDeploymentDetailSchema });
+    let targetId = "";
+    let primaryHostname = "";
+
+    async function insertDeployment(values: {
+      targetId: string;
+      kind: "production" | "environment" | "preview";
+      dnsRecordId: string | null;
+      environmentId?: string;
+    }): Promise<{ id: string; hostname: string }> {
+      const hostname = `url-${crypto.randomUUID().slice(0, 8)}.${ZONE}`;
+      const [row] = await db
+        .insert(deployments)
+        .values({
+          targetId: values.targetId,
+          kind: values.kind,
+          environmentId: values.environmentId ?? null,
+          status: "ready",
+          gitRef: "main",
+          gitSha: "b".repeat(40),
+          hostname,
+          dnsRecordId: values.dnsRecordId,
+          memoryReservationMb: 256,
+          memoryCeilingMb: 512,
+          triggeredBy: "git",
+          prNumber: values.kind === "preview" ? 7 : null,
+          readyAt: new Date(),
+        })
+        .returning({ id: deployments.id });
+      if (row === undefined) throw new Error("no deployment");
+      return { id: row.id, hostname };
+    }
+
+    async function urlOf(deploymentId: string): Promise<string> {
+      const response = await app.request(
+        `${API}/api/forge/deployments/${deploymentId}`,
+        { headers: { cookie: superCookie } },
+      );
+      const text = await response.text();
+      expect(`${response.status} ${text}`).toStartWith("200 ");
+      return detailSchema.parse(JSON.parse(text)).data.url;
+    }
+
+    beforeAll(async () => {
+      await createSite(SITE_NAME, {
+        projectSlug: "web-url",
+        repository: { owner: "denizlg24", name: "url" },
+      });
+      const target = await requireTarget("web-url", SITE_NAME);
+      targetId = target.id;
+      if (target.primaryHostname === null)
+        throw new Error("url-web has no primary hostname");
+      primaryHostname = target.primaryHostname;
+    });
+
+    test("a production deployment without its own record answers on the target's primary", async () => {
+      const deployment = await insertDeployment({
+        targetId,
+        kind: "production",
+        dnsRecordId: null,
+      });
+      expect(await urlOf(deployment.id)).toBe(`https://${primaryHostname}`);
+    });
+
+    test("a production deployment with its own record answers on its own hostname", async () => {
+      const deployment = await insertDeployment({
+        targetId,
+        kind: "production",
+        dnsRecordId: "url-record-1",
+      });
+      expect(await urlOf(deployment.id)).toBe(`https://${deployment.hostname}`);
+    });
+
+    test("an environment deployment without its own record answers on the environment hostname", async () => {
+      const environmentHostname = `url-staging.${ZONE}`;
+      const [environment] = await db
+        .insert(deployEnvironments)
+        .values({ targetId, name: "staging", hostname: environmentHostname })
+        .returning({ id: deployEnvironments.id });
+      if (environment === undefined) throw new Error("no environment");
+      const deployment = await insertDeployment({
+        targetId,
+        kind: "environment",
+        dnsRecordId: null,
+        environmentId: environment.id,
+      });
+      expect(await urlOf(deployment.id)).toBe(`https://${environmentHostname}`);
+    });
+
+    test("a preview without its own record answers on its own hostname, not the primary", async () => {
+      const deployment = await insertDeployment({
+        targetId,
+        kind: "preview",
+        dnsRecordId: null,
+      });
+      expect(await urlOf(deployment.id)).toBe(`https://${deployment.hostname}`);
+    });
+
+    test("a production deployment of a target with no primary answers on its own hostname", async () => {
+      const [bare] = await db
+        .insert(deployTargets)
+        .values({
+          projectId: projectId("web-url"),
+          name: "url-bare",
+          repoOwner: "denizlg24",
+          repoName: "bare",
+        })
+        .returning({ id: deployTargets.id });
+      if (bare === undefined) throw new Error("no bare target");
+      const deployment = await insertDeployment({
+        targetId: bare.id,
+        kind: "production",
+        dnsRecordId: null,
+      });
+      expect(await urlOf(deployment.id)).toBe(`https://${deployment.hostname}`);
+    });
+  });
+
+  describe("POST /api/deploy/targets with domains", () => {
+    const base = {
+      projectId: "",
+      repoOwner: "denizlg24",
+      repoName: "tdom",
+    };
+
+    beforeAll(() => {
+      base.projectId = projectId("web-tdom");
+    });
+
+    async function targetCount(): Promise<number> {
+      return (await db.select({ id: deployTargets.id }).from(deployTargets))
+        .length;
+    }
+
+    async function domainCount(): Promise<number> {
+      return (await db.select({ id: deployDomains.id }).from(deployDomains))
+        .length;
+    }
+
+    test("attaches the listed domains after the generated name, with the requested one primary", async () => {
+      const www = `www-tdom.${ZONE}`;
+      const docs = `docs-tdom.${ZONE}`;
+      const target = await postTarget({
+        ...base,
+        name: "tdom-app",
+        domains: [{ hostname: www }, { hostname: docs, isPrimary: true }],
+      });
+
+      const rows = await domainsOf(target.id);
+      expect(rows.map((row) => row.hostname).sort()).toEqual(
+        [`web-tdom-tdom-app.${ZONE}`, docs, www].sort(),
+      );
+      expect(
+        rows.filter((row) => row.isPrimary).map((row) => row.hostname),
+      ).toEqual([docs]);
+    });
+
+    test("accepts ten domains", async () => {
+      const domains = Array.from({ length: 10 }, (_, index) => ({
+        hostname: `ten-${index}-tdom.${ZONE}`,
+      }));
+      const target = await postTarget({ ...base, name: "tdom-ten", domains });
+
+      const hostnames = (await domainsOf(target.id)).map((row) => row.hostname);
+      for (const domain of domains)
+        expect(hostnames).toContain(domain.hostname);
+    });
+
+    test("refuses eleven domains with a 400 and creates nothing", async () => {
+      const targets = await targetCount();
+      const response = await forge("/targets", {
+        method: "POST",
+        body: {
+          ...base,
+          name: "tdom-eleven",
+          domains: Array.from({ length: 11 }, (_, index) => ({
+            hostname: `eleven-${index}-tdom.${ZONE}`,
+          })),
+        },
+      });
+      expect(response.status).toBe(400);
+      expect(await targetCount()).toBe(targets);
+    });
+
+    test("refuses two primary domains with a 400 and creates nothing", async () => {
+      const targets = await targetCount();
+      const domains = await domainCount();
+      const response = await forge("/targets", {
+        method: "POST",
+        body: {
+          ...base,
+          name: "tdom-two-primaries",
+          domains: [
+            { hostname: `one-tdom.${ZONE}`, isPrimary: true },
+            { hostname: `two-tdom.${ZONE}`, isPrimary: true },
+          ],
+        },
+      });
+      expect(response.status).toBe(400);
+      expect(await targetCount()).toBe(targets);
+      expect(await domainCount()).toBe(domains);
+    });
+
+    test("a hostname already in use rejects the whole create with DOMAIN_TAKEN and writes nothing", async () => {
+      const alpha = await requireTarget("web-alpha", "alpha-web");
+      const taken = (await domainsOf(alpha.id))[0]?.hostname ?? "";
+      expect(taken.length).toBeGreaterThan(0);
+      const fresh = `fresh-tdom.${ZONE}`;
+      const targets = await targetCount();
+      const domains = await domainCount();
+
+      const response = await forge("/targets", {
+        method: "POST",
+        body: {
+          ...base,
+          name: "tdom-taken",
+          domains: [{ hostname: fresh }, { hostname: taken }],
+        },
+      });
+      const text = await response.text();
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(response.status).toBeLessThan(500);
+      expect(apiErrorResponseSchema.parse(JSON.parse(text)).error.code).toBe(
+        "DOMAIN_TAKEN",
+      );
+      expect(await targetCount()).toBe(targets);
+      expect(await domainCount()).toBe(domains);
+      expect(await targetNamed("web-tdom", "tdom-taken")).toBeUndefined();
+      const freshRows = await db
+        .select({ id: deployDomains.id })
+        .from(deployDomains)
+        .where(eq(deployDomains.hostname, fresh));
+      expect(freshRows).toHaveLength(0);
+    });
   });
 });

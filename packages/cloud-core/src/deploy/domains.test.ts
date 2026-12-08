@@ -6,6 +6,7 @@ import type { Database } from "../db";
 import type { DeployDomainRow } from "../db/schema";
 import {
   defaultDomainMode,
+  deploymentUrl,
   isZoneHostname,
   planRouting,
   supersedeGeneratedDomains,
@@ -149,6 +150,7 @@ describe("supersedeGeneratedDomains", () => {
       mode,
       origin,
       isPrimary,
+      promoteOnActive: false,
       redirectTo: null,
       zoneId: null,
       dnsRecordId: null,
@@ -337,5 +339,222 @@ describe("planRouting", () => {
     );
 
     expect(routing.serve).toEqual(["app-staging-a1b2c3.denizlg24.com"]);
+  });
+});
+
+describe("planRouting under a manual primary", () => {
+  const production = {
+    hostname: "web-a1b2c3.denizlg24.com",
+    kind: "production",
+  } as const;
+  const GENERATED = "shop.denizlg24.com";
+  const OLD_GENERATED = "shop-old.denizlg24.com";
+  const PRIMARY = "shop.example.com";
+  const SIBLING = "www.example.com";
+
+  interface RoutedDomain {
+    hostname: string;
+    redirectTo: string | null;
+    origin: "generated" | "manual";
+    isPrimary: boolean;
+  }
+
+  function domain(
+    hostname: string,
+    origin: "generated" | "manual",
+    options: { isPrimary?: boolean; redirectTo?: string | null } = {},
+  ): RoutedDomain {
+    return {
+      hostname,
+      origin,
+      isPrimary: options.isPrimary ?? false,
+      redirectTo: options.redirectTo ?? null,
+    };
+  }
+
+  function byHostname(
+    redirects: readonly { hostname: string; to: string }[],
+  ): { hostname: string; to: string }[] {
+    return [...redirects].sort((a, b) => a.hostname.localeCompare(b.hostname));
+  }
+
+  it("308s every generated name, retired or not, to the manual primary", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated"),
+      domain(OLD_GENERATED, "generated"),
+      domain(PRIMARY, "manual", { isPrimary: true }),
+    ]);
+
+    expect(byHostname(routing.redirects)).toEqual([
+      { hostname: OLD_GENERATED, to: PRIMARY },
+      { hostname: GENERATED, to: PRIMARY },
+    ]);
+  });
+
+  it("stops serving the generated names directly", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated"),
+      domain(OLD_GENERATED, "generated"),
+      domain(PRIMARY, "manual", { isPrimary: true }),
+    ]);
+
+    expect([...routing.serve].sort()).toEqual(
+      [production.hostname, PRIMARY].sort(),
+    );
+  });
+
+  it("keeps serving the deployment's own hostname even when it is a generated name", () => {
+    const routing = planRouting({ hostname: GENERATED, kind: "production" }, [
+      domain(GENERATED, "generated"),
+      domain(PRIMARY, "manual", { isPrimary: true }),
+    ]);
+
+    expect(routing.serve).toContain(GENERATED);
+    expect(
+      routing.redirects.filter((redirect) => redirect.hostname === GENERATED),
+    ).toEqual([]);
+  });
+
+  it("leaves a manual sibling of the primary serving", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated"),
+      domain(PRIMARY, "manual", { isPrimary: true }),
+      domain(SIBLING, "manual"),
+    ]);
+
+    expect(routing.serve).toContain(SIBLING);
+    expect(routing.redirects).toEqual([{ hostname: GENERATED, to: PRIMARY }]);
+  });
+
+  it("adds no redirect while the primary is generated", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated", { isPrimary: true }),
+      domain(SIBLING, "manual"),
+    ]);
+
+    expect(routing.redirects).toEqual([]);
+    expect([...routing.serve].sort()).toEqual(
+      [production.hostname, GENERATED, SIBLING].sort(),
+    );
+  });
+
+  it("adds no redirect when the target has no primary", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated"),
+      domain(SIBLING, "manual"),
+    ]);
+
+    expect(routing.redirects).toEqual([]);
+    expect([...routing.serve].sort()).toEqual(
+      [production.hostname, GENERATED, SIBLING].sort(),
+    );
+  });
+
+  it("adds no implicit redirect when the manual primary itself redirects", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated"),
+      domain(PRIMARY, "manual", { isPrimary: true, redirectTo: SIBLING }),
+      domain(SIBLING, "manual"),
+    ]);
+
+    expect(routing.redirects).toEqual([{ hostname: PRIMARY, to: SIBLING }]);
+    expect(routing.serve).toContain(GENERATED);
+  });
+
+  it("keeps an explicit redirect on a generated name as given", () => {
+    const routing = planRouting(production, [
+      domain(GENERATED, "generated", { redirectTo: SIBLING }),
+      domain(PRIMARY, "manual", { isPrimary: true }),
+      domain(SIBLING, "manual"),
+    ]);
+
+    expect(
+      routing.redirects.filter((redirect) => redirect.hostname === GENERATED),
+    ).toEqual([{ hostname: GENERATED, to: SIBLING }]);
+    expect(routing.serve).not.toContain(GENERATED);
+  });
+});
+
+describe("deploymentUrl", () => {
+  const OWN = "web-a1b2c3.denizlg24.com";
+  const PRIMARY = "shop.example.com";
+  const ENVIRONMENT = "web-staging-zz9x8w.denizlg24.com";
+
+  it("uses the deployment's own hostname when it has its own DNS record", () => {
+    expect(
+      deploymentUrl(
+        { kind: "production", hostname: OWN, dnsRecordId: "record-1" },
+        { primaryHostname: PRIMARY },
+      ),
+    ).toBe(`https://${OWN}`);
+  });
+
+  it("uses an environment deployment's own record over the environment hostname", () => {
+    expect(
+      deploymentUrl(
+        { kind: "environment", hostname: OWN, dnsRecordId: "record-1" },
+        { environmentHostname: ENVIRONMENT },
+      ),
+    ).toBe(`https://${OWN}`);
+  });
+
+  it("sends a production deployment without a record to the target's primary", () => {
+    expect(
+      deploymentUrl(
+        { kind: "production", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: PRIMARY },
+      ),
+    ).toBe(`https://${PRIMARY}`);
+  });
+
+  it("falls back to its own hostname for production when the target has no primary", () => {
+    expect(
+      deploymentUrl(
+        { kind: "production", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: null },
+      ),
+    ).toBe(`https://${OWN}`);
+    expect(
+      deploymentUrl(
+        { kind: "production", hostname: OWN, dnsRecordId: null },
+        {},
+      ),
+    ).toBe(`https://${OWN}`);
+  });
+
+  it("never sends production to an environment hostname", () => {
+    expect(
+      deploymentUrl(
+        { kind: "production", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: null, environmentHostname: ENVIRONMENT },
+      ),
+    ).toBe(`https://${OWN}`);
+  });
+
+  it("sends an environment deployment without a record to its environment hostname, not the primary", () => {
+    expect(
+      deploymentUrl(
+        { kind: "environment", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: PRIMARY, environmentHostname: ENVIRONMENT },
+      ),
+    ).toBe(`https://${ENVIRONMENT}`);
+  });
+
+  it("falls back to its own hostname for an environment without a hostname", () => {
+    expect(
+      deploymentUrl(
+        { kind: "environment", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: PRIMARY, environmentHostname: null },
+      ),
+    ).toBe(`https://${OWN}`);
+  });
+
+  it("never sends a preview to the target's primary", () => {
+    expect(
+      deploymentUrl(
+        { kind: "preview", hostname: OWN, dnsRecordId: null },
+        { primaryHostname: PRIMARY },
+      ),
+    ).toBe(`https://${OWN}`);
   });
 });
