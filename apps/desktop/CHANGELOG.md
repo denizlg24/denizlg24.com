@@ -7,6 +7,15 @@ under `### Added`, `### Changed`, `### Fixed`; inside a release only bullets,
 paragraphs, **bold**, `code` and links are understood. `bun run bump:desktop
 <patch|minor|major>` opens the entry for the next version.
 
+## 3.10.0 — 2026-12-08
+
+### Added
+- Components can bind the Interactive Brokers account (`brokerage`: value, P&L, holdings priced live from the markets relay, daily NAV series) and live quotes (`quotes`, up to 20 tickers).
+- Both stream from the markets relay websocket: quotes, and the account's holdings, value and day P&L, update tick by tick.
+
+### Fixed
+- A malformed quotes response no longer crashes the markets views; it is dropped and the next poll retries.
+
 ## 3.9.0 — 2026-12-08
 
 ### Added
