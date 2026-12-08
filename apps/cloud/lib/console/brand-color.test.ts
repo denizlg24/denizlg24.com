@@ -30,13 +30,6 @@ function referenceContrast(a: string, b: string): number {
 
 const UPPER_HEX = /^#[0-9A-F]{6}$/;
 
-type PerTheme = { light: number; dark: number };
-
-/** Widens the constant so the spec'd per-theme shape can be compared against it. */
-function perTheme(value: number | PerTheme): number | PerTheme {
-  return value;
-}
-
 describe("relativeLuminance", () => {
   test("black is 0 and white is 1", () => {
     expect(relativeLuminance("#000000")).toBe(0);
@@ -111,9 +104,10 @@ describe("contrastRatio", () => {
 });
 
 describe("legibleOn", () => {
-  test("returns a colour that already reaches the minimum unchanged", () => {
-    expect(legibleOn("#1a1a1a", "#FFFFFF")).toBe("#1a1a1a");
-    expect(legibleOn("336791", "#F1F3E0")).toBe("336791");
+  test("returns a colour that already reaches the minimum as uppercase #RRGGBB", () => {
+    expect(legibleOn("#1a1a1a", "#FFFFFF")).toBe("#1A1A1A");
+    expect(legibleOn("336791", "#F1F3E0")).toBe("#336791");
+    expect(legibleOn("#336791", "#F1F3E0")).toBe("#336791");
   });
 
   test("darkens a colour on a light surface in 5% steps until it reaches 3:1", () => {
@@ -152,7 +146,7 @@ describe("legibleOn", () => {
 
 describe("constants", () => {
   test("a mark needs 3:1 on light and 4.5:1 on dark", () => {
-    expect(perTheme(MARK_MIN_CONTRAST)).toEqual({ light: 3, dark: 4.5 });
+    expect(MARK_MIN_CONTRAST).toEqual({ light: 3, dark: 4.5 });
   });
 
   test("marks sit on #F1F3E0 in light and #3D463C in dark", () => {

@@ -248,45 +248,57 @@ describe("isTabActive", () => {
 
 const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
 
-function ownTabsOf(type: ResourceType): ResourceTab[] {
+/**
+ * A type's own tabs split by the Settings rule: operational tabs come before
+ * Settings, tabs listing child resources after it.
+ */
+function ownTabsOf(type: ResourceType): {
+  operational: ResourceTab[];
+  children: ResourceTab[];
+} {
   switch (type) {
     case "Deniz.Web/sites":
-      return ["deployments", "logs", "console", "domains", "slots"];
+      return {
+        operational: ["deployments", "logs", "console"],
+        children: ["domains", "slots"],
+      };
     case "Deniz.Data/postgresDatabases":
     case "Deniz.Data/mongoDatabases":
     case "Deniz.Data/redisCaches":
-      return ["connection"];
+      return { operational: ["connection"], children: [] };
     case "Deniz.KeyVault/vaults":
-      return ["secrets", "keys"];
+      return { operational: [], children: ["secrets", "keys"] };
     case "Deniz.KeyVault/vaults/secrets":
-      return ["versions"];
+      return { operational: ["versions"], children: [] };
     default:
-      return [];
+      return { operational: [], children: [] };
   }
 }
 
 describe("tabsForType", () => {
   test.each([...RESOURCE_TYPES])(
-    "%s has overview, its own tabs, settings, then references, activity, access and json",
+    "%s has overview, its operational tabs, settings, its child-resource tabs, then references, activity, access and json",
     (type) => {
+      const own = ownTabsOf(type);
       expect(tabsForType(type)).toEqual([
         "overview",
-        ...ownTabsOf(type),
+        ...own.operational,
         "settings",
+        ...own.children,
         ...COMMON_TABS,
       ]);
     },
   );
 
-  test("sites get deployments, logs, console, domains and slots, then settings", () => {
+  test("sites get deployments, logs, console, settings, then domains and slots", () => {
     expect(tabsForType("Deniz.Web/sites")).toEqual([
       "overview",
       "deployments",
       "logs",
       "console",
+      "settings",
       "domains",
       "slots",
-      "settings",
       "references",
       "activity",
       "access",

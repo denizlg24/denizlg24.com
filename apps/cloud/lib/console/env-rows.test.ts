@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  applySuggestion,
+  CREATE_ONLY_VAULT,
   type EnvRow,
+  envNameFor,
   envRowIssues,
   envValues,
   isBlankRow,
   isDotenvPaste,
   mergeDotenvPaste,
+  type VaultSecretRef,
+  type VaultSuggestion,
+  vaultSuggestions,
 } from "./env-rows";
 
 function row(key: string, name: string, raw: string): EnvRow {
@@ -112,11 +118,11 @@ describe("mergeDotenvPaste", () => {
     expect(view(merged.rows)).toEqual([["new:OK", "OK", "1"]]);
   });
 
-  test("a name repeated in the paste keeps its last value at the position of its last occurrence", () => {
+  test("a name repeated in the paste keeps its last value at the position of its first occurrence", () => {
     const merged = mergeDotenvPaste([], "A=1\nB=2\nA=3", newKey);
     expect(view(merged.rows)).toEqual([
-      ["new:B", "B", "2"],
       ["new:A", "A", "3"],
+      ["new:B", "B", "2"],
     ]);
     expect([...merged.added].sort()).toEqual(["A", "B"]);
   });
@@ -222,18 +228,16 @@ describe("envRowIssues", () => {
   });
 
   test("a valid resource reference is refused on create", () => {
-    const issue = envRowIssues([row("a", "DB", "@resource(db-main).host")]).a;
-    expect(issue?.name).toBeUndefined();
-    expect(typeof issue?.value).toBe("string");
-    expect((issue?.value ?? "").length).toBeGreaterThan(0);
+    expect(envRowIssues([row("a", "DB", "@resource(db-main).host")])).toEqual({
+      a: { value: CREATE_ONLY_VAULT },
+    });
   });
 
   test("a template reference is refused on create", () => {
     const issue = envRowIssues([
       row("a", "DB_HOST", "${@resource(db-main).host}:5432"),
     ]).a;
-    expect(typeof issue?.value).toBe("string");
-    expect((issue?.value ?? "").length).toBeGreaterThan(0);
+    expect(issue).toEqual({ value: CREATE_ONLY_VAULT });
   });
 
   test("a row can carry a name issue and a value issue together", () => {
@@ -262,5 +266,169 @@ describe("envValues", () => {
   test("no rows give an empty document", () => {
     expect(envValues([])).toEqual({});
     expect(envValues([row("a", " ", "")])).toEqual({});
+  });
+});
+
+describe("envNameFor", () => {
+  test.each([
+    ["jwt-signing-key", "JWT_SIGNING_KEY"],
+    ["jwt-secret", "JWT_SECRET"],
+    ["stripe", "STRIPE"],
+    ["db--pass", "DB_PASS"],
+    ["api.key/v2", "API_KEY_V2"],
+    ["a-_-b", "A_B"],
+    ["key-", "KEY_"],
+  ])("%s becomes %s", (secret, expected) => {
+    expect(envNameFor(secret)).toBe(expected);
+  });
+
+  test("a result starting with a digit gets a leading _", () => {
+    expect(envNameFor("2fa-seed")).toBe("_2FA_SEED");
+    expect(envNameFor("1")).toBe("_1");
+  });
+
+  test("the result is always a POSIX variable name for a secret name", () => {
+    for (const secret of ["jwt-secret", "2fa-seed", "db-pass-2", "x"]) {
+      expect(envNameFor(secret)).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+    }
+  });
+});
+
+const DB_OWNER =
+  "/resourceGroups/shortn-prod/providers/Deniz.Data/postgresDatabases/shortn-db";
+const CACHE_OWNER =
+  "/resourceGroups/shortn-prod/providers/Deniz.Data/redisCaches/shortn-cache";
+
+function ref(
+  vault: string,
+  secret: string,
+  managedBy: string | null = null,
+): VaultSecretRef {
+  return { vault, secret, managedBy };
+}
+
+function suggestion(
+  vault: string,
+  secret: string,
+  managedBy: string | null = null,
+): VaultSuggestion {
+  return {
+    vault,
+    secret,
+    managedBy,
+    name: envNameFor(secret),
+    raw: `@vault(${vault}/${secret})`,
+  };
+}
+
+describe("vaultSuggestions", () => {
+  const secrets = [
+    ref("shortn-kv", "stripe-key"),
+    ref("app-kv", "jwt-secret"),
+    ref("zeta-kv", "cache-password", CACHE_OWNER),
+    ref("app-kv", "session"),
+    ref("shortn-kv", "db-password", DB_OWNER),
+    ref("app-kv", "api-token"),
+  ];
+
+  test("owned secrets come first, then by vault name, then by secret name", () => {
+    expect(
+      vaultSuggestions(secrets, []).map((s) => `${s.vault}/${s.secret}`),
+    ).toEqual([
+      "shortn-kv/db-password",
+      "zeta-kv/cache-password",
+      "app-kv/api-token",
+      "app-kv/jwt-secret",
+      "app-kv/session",
+      "shortn-kv/stripe-key",
+    ]);
+  });
+
+  test("drops secrets a row already uses as its value", () => {
+    const rows = [
+      row("k1", "TOKEN", "@vault(app-kv/api-token)"),
+      row("k2", "DATABASE_PASSWORD", "@vault(shortn-kv/db-password)"),
+      row("k3", "MODE", "production"),
+    ];
+    expect(
+      vaultSuggestions(secrets, rows).map((s) => `${s.vault}/${s.secret}`),
+    ).toEqual([
+      "zeta-kv/cache-password",
+      "app-kv/jwt-secret",
+      "app-kv/session",
+      "shortn-kv/stripe-key",
+    ]);
+  });
+
+  test("a secret of the same name in another vault is still suggested", () => {
+    const rows = [row("k1", "JWT_SECRET", "@vault(other-kv/jwt-secret)")];
+    expect(
+      vaultSuggestions([ref("app-kv", "jwt-secret")], rows).map(
+        (s) => `${s.vault}/${s.secret}`,
+      ),
+    ).toEqual(["app-kv/jwt-secret"]);
+  });
+
+  test("each suggestion names the env variable and the vault reference", () => {
+    expect(vaultSuggestions([ref("app-kv", "jwt-secret")], [])).toEqual([
+      suggestion("app-kv", "jwt-secret"),
+    ]);
+    expect(
+      vaultSuggestions([ref("shortn-kv", "db-password", DB_OWNER)], []),
+    ).toEqual([suggestion("shortn-kv", "db-password", DB_OWNER)]);
+  });
+
+  test("no secrets give no suggestions", () => {
+    expect(vaultSuggestions([], [row("k1", "A", "1")])).toEqual([]);
+  });
+});
+
+describe("applySuggestion", () => {
+  const jwt = suggestion("app-kv", "jwt-secret");
+
+  test("appends a new row with the given key when no row has the name", () => {
+    expect(
+      applySuggestion([row("k1", "MODE", "production")], jwt, "k9"),
+    ).toEqual([
+      row("k1", "MODE", "production"),
+      row("k9", "JWT_SECRET", "@vault(app-kv/jwt-secret)"),
+    ]);
+  });
+
+  test("repoints the existing row of that name in place", () => {
+    expect(
+      applySuggestion(
+        [row("k1", "JWT_SECRET", "old"), row("k2", "MODE", "production")],
+        jwt,
+        "k9",
+      ),
+    ).toEqual([
+      row("k1", "JWT_SECRET", "@vault(app-kv/jwt-secret)"),
+      row("k2", "MODE", "production"),
+    ]);
+  });
+
+  test("drops blank rows first", () => {
+    expect(
+      applySuggestion(
+        [
+          row("k0", "", ""),
+          row("k1", "MODE", "production"),
+          row("k2", " ", ""),
+        ],
+        jwt,
+        "k9",
+      ),
+    ).toEqual([
+      row("k1", "MODE", "production"),
+      row("k9", "JWT_SECRET", "@vault(app-kv/jwt-secret)"),
+    ]);
+  });
+
+  test("does not mutate the input rows", () => {
+    const input = [row("k0", "", ""), row("k1", "JWT_SECRET", "old")];
+    const snapshot = structuredClone(input);
+    applySuggestion(input, jwt, "k9");
+    expect(input).toEqual(snapshot);
   });
 });
