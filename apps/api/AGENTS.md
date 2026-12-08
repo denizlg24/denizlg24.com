@@ -67,6 +67,16 @@ fresh ~32 s build for every viewer, entering at the point its status implies.
 Containers that do not carry a `forge.deployment` label (the Postgres and
 engine containers) are refused by the exec socket, as on Forge.
 
+The real GitHub App is forwarded when the shell running `just platform-dev`
+has `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_WEBHOOK_SECRET`
+(and `GITHUB_APP_SLUG` for the install link), e.g.
+`bun --env-file=<main checkout>/.env apps/api/scripts/platform-dev.ts`; nothing
+is faked without them and `/platform/v1/github/*` answers 503
+`GITHUB_NOT_CONFIGURED`. Installations are synced from GitHub at start, since
+webhooks never reach a laptop. Console origins must be one of the API's
+trusted localhost ports (3000-3002, 3005-3008) or sign-in fails with
+`INVALID_ORIGIN`.
+
 `PLATFORM_DEV_NAME` (default `platform-dev`) prefixes every container and the
 volume (`<name>-pg`, `<name>-pgdata`, `<name>-app-<site>`), so a second
 instance runs beside the first when it also sets `PLATFORM_DEV_API_PORT`,

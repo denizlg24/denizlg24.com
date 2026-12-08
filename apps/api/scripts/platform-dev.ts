@@ -198,6 +198,49 @@ function isolatedEnv(extra: Record<string, string>): Record<string, string> {
   return { ...base, ...extra };
 }
 
+const GITHUB_APP_REQUIRED = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY",
+  "GITHUB_APP_WEBHOOK_SECRET",
+] as const;
+
+/**
+ * The developer's real GitHub App, when this shell has one: nothing is
+ * seeded or faked, so without the three required keys the API starts with the
+ * App unconfigured and the GitHub routes answer 503 GITHUB_NOT_CONFIGURED.
+ */
+function githubAppEnv(): Record<string, string> {
+  const present: Record<string, string> = {};
+  for (const key of [...GITHUB_APP_REQUIRED, "GITHUB_APP_SLUG"]) {
+    const value = process.env[key];
+    if (value !== undefined && value !== "") present[key] = value;
+  }
+  return GITHUB_APP_REQUIRED.every((key) => key in present) ? present : {};
+}
+
+/** Webhooks never reach a laptop, so the installation table is filled by asking GitHub. */
+async function syncGithubInstallations(
+  apiUrl: string,
+  cookie: string,
+): Promise<void> {
+  if (Object.keys(githubAppEnv()).length === 0) return;
+  const response = await fetch(
+    `${apiUrl}/platform/v1/github/installations/sync`,
+    {
+      method: "POST",
+      headers: { cookie, origin: CLOUD_ORIGIN },
+    },
+  );
+  if (!response.ok) {
+    log(`GitHub installation sync failed: ${response.status}`);
+    return;
+  }
+  const installations: unknown = await response.json();
+  log(
+    `GitHub installations synced: ${Array.isArray(installations) ? installations.length : 0}`,
+  );
+}
+
 async function psql(sql: string, tuples = false): Promise<string> {
   return must(
     [
@@ -627,12 +670,18 @@ async function bootApi(db: Database, dockerSocket: string): Promise<string> {
       DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
       DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
       DOCKER_HOST: "tcp://127.0.0.1:1",
+      ...githubAppEnv(),
     }),
     stdout: Bun.file(logPath),
     stderr: Bun.file(logPath),
   });
   cleanups.push(() => proc.kill(9));
   log(`API log: ${logPath}`);
+  log(
+    Object.keys(githubAppEnv()).length > 0
+      ? "GitHub App: forwarded from the environment"
+      : "GitHub App: not configured (set GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY and GITHUB_APP_WEBHOOK_SECRET to browse repositories)",
+  );
   await until(
     "api /healthz",
     async () => (await fetch(`${apiUrl}/healthz`)).ok,
@@ -702,6 +751,7 @@ async function main(): Promise<void> {
   const apiUrl = await bootApi(db, dockerSocket);
   const { cookie } = await signIn(apiUrl);
   serveSignIn(apiUrl);
+  await syncGithubInstallations(apiUrl, cookie);
 
   await seedRegistry({
     db,

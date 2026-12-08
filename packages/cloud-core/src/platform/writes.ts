@@ -12,6 +12,7 @@ import {
   type Resource,
   type ResourceGroup,
   type ResourceType,
+  type SettingsInput,
   type Tags,
 } from "@repo/schemas/platform";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
@@ -78,6 +79,8 @@ export interface WriteInput {
   confirm?: string;
   properties?: PropertiesInput;
   tags?: Tags;
+  /** A site create only: written before the first deployment is queued. */
+  settings?: SettingsInput;
 }
 
 export type WriteOutcome =
@@ -489,6 +492,7 @@ async function accept(
       current,
       properties: input.properties,
       tags: input.tags,
+      settings: input.settings,
     };
     const desired = provider.validate(request);
     const plan = await provider.plan(tx, request, desired);
@@ -591,6 +595,12 @@ export async function writeResource(
 ): Promise<WriteOutcome> {
   const provider = providerFor(ctx.providers, input.id.type);
   if (input.verb === "recover") return recoverResource(ctx, input);
+  if (input.settings !== undefined && input.id.type !== "Deniz.Web/sites") {
+    throw new ValidationError(
+      `${input.id.type} has no settings to create with`,
+      "SETTINGS_NOT_SUPPORTED",
+    );
+  }
 
   const verbInput = { ...input, verb: input.verb };
   let accepted: Accepted;

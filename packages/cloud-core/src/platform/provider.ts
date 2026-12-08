@@ -5,6 +5,7 @@ import type {
   ResourceProvider as ProviderNamespace,
   ProvisioningState,
   ResourceType,
+  SettingsInput,
   Tags,
 } from "@repo/schemas/platform";
 
@@ -17,6 +18,11 @@ export type ProviderVerb = "put" | "patch" | "delete" | "purge";
 export interface ProviderState {
   properties: Record<string, unknown>;
   tags: Tags;
+  /**
+   * Write-only companion of a create: the child settings document to store
+   * with the resource. Never part of `properties` and never read back.
+   */
+  settings?: SettingsInput["values"];
 }
 
 /** The identifier of the typed row that backs a registry row. */
@@ -43,6 +49,8 @@ export interface ProviderRequest {
   /** As sent: PUT and PATCH both shallow-merge these over `current`. */
   properties: PropertiesInput | undefined;
   tags: Tags | undefined;
+  /** Only a create of a site may carry one; see `WriteInput.settings`. */
+  settings?: SettingsInput;
 }
 
 export interface ProviderPlan {

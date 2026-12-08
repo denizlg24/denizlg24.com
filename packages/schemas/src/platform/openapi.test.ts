@@ -50,9 +50,9 @@ describe("buildPlatformOpenApiDocument", () => {
     expect(doc.openapi).toBe("3.1.0");
   });
 
-  test("the contract version is 1.2.0 and is the document's info.version", () => {
-    expect(PLATFORM_OPENAPI_VERSION).toBe("1.2.0");
-    expect(doc.info.version).toBe("1.2.0");
+  test("the contract version is 1.3.0 and is the document's info.version", () => {
+    expect(PLATFORM_OPENAPI_VERSION).toBe("1.3.0");
+    expect(doc.info.version).toBe("1.3.0");
   });
 
   test("documents the group paths", () => {
@@ -139,6 +139,34 @@ describe("buildPlatformOpenApiDocument", () => {
     expect(
       methodsOf(`${SITE_PATH}/deployments/{deploymentId}/buildLogs`),
     ).toEqual(["get"]);
+  });
+
+  test("documents deploy-now as POST only on a site", () => {
+    expect(methodsOf(`${SITE_PATH}/deploy`)).toEqual(["post"]);
+  });
+
+  test("documents the GitHub connection as GET", () => {
+    expect(methodsOf("/github/connection")).toContain("get");
+  });
+
+  test("documents the installation sync as POST only", () => {
+    expect(methodsOf("/github/installations/sync")).toEqual(["post"]);
+  });
+
+  test("documents the repository list as GET", () => {
+    expect(methodsOf("/github/repositories")).toContain("get");
+  });
+
+  test("documents a repository's branches, tree and detection as GET", () => {
+    for (const leaf of ["branches", "tree", "detect"]) {
+      expect(
+        methodsOf(`/github/repositories/{owner}/{repo}/${leaf}`),
+      ).toContain("get");
+    }
+  });
+
+  test("documents repository badges as POST only", () => {
+    expect(methodsOf("/github/badges")).toEqual(["post"]);
   });
 
   test("every $ref points at an existing components schema", () => {
