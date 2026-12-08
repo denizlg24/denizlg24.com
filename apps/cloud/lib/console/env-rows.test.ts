@@ -1,0 +1,266 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  type EnvRow,
+  envRowIssues,
+  envValues,
+  isBlankRow,
+  isDotenvPaste,
+  mergeDotenvPaste,
+} from "./env-rows";
+
+function row(key: string, name: string, raw: string): EnvRow {
+  return { key, name, raw };
+}
+
+const newKey = (name: string) => `new:${name}`;
+
+function view(rows: readonly EnvRow[]): [string, string, string][] {
+  return rows.map((r) => [r.key, r.name, r.raw]);
+}
+
+describe("isBlankRow", () => {
+  test("a whitespace-only name with an empty value is blank", () => {
+    expect(isBlankRow(row("a", "", ""))).toBe(true);
+    expect(isBlankRow(row("a", "   ", ""))).toBe(true);
+  });
+
+  test("a row with a name or a value is not blank", () => {
+    expect(isBlankRow(row("a", "X", ""))).toBe(false);
+    expect(isBlankRow(row("a", "", "x"))).toBe(false);
+    expect(isBlankRow(row("a", "  ", " "))).toBe(false);
+  });
+});
+
+describe("isDotenvPaste", () => {
+  test("a bare name is not a paste", () => {
+    expect(isDotenvPaste("API_KEY")).toBe(false);
+  });
+
+  test("one assignment is a paste", () => {
+    expect(isDotenvPaste("A=1")).toBe(true);
+  });
+
+  test("several assignments are a paste", () => {
+    expect(isDotenvPaste("A=1\nB=2")).toBe(true);
+  });
+
+  test("an exported assignment is a paste", () => {
+    expect(isDotenvPaste("export A=1")).toBe(true);
+  });
+
+  test("text without = is not a paste", () => {
+    expect(isDotenvPaste("")).toBe(false);
+    expect(isDotenvPaste("# just a comment")).toBe(false);
+    expect(isDotenvPaste("one\ntwo")).toBe(false);
+  });
+});
+
+describe("mergeDotenvPaste", () => {
+  const rows: EnvRow[] = [
+    row("k1", "API_URL", "https://old.example.com"),
+    row("k2", "", ""),
+    row("k3", "DEBUG", "1"),
+  ];
+  const text = [
+    "# comment",
+    "API_URL=https://new.example.com",
+    "export TOKEN=abc",
+    "not a line",
+    "NEW=1",
+    "1BAD=x",
+    "NEW=2",
+  ].join("\n");
+
+  test("drops blank rows, updates in place and appends new names in paste order", () => {
+    expect(view(mergeDotenvPaste(rows, text, newKey).rows)).toEqual([
+      ["k1", "API_URL", "https://new.example.com"],
+      ["k3", "DEBUG", "1"],
+      ["new:TOKEN", "TOKEN", "abc"],
+      ["new:NEW", "NEW", "2"],
+    ]);
+  });
+
+  test("reports added and updated names", () => {
+    const merged = mergeDotenvPaste(rows, text, newKey);
+    expect(merged.added).toEqual(["TOKEN", "NEW"]);
+    expect(merged.updated).toEqual(["API_URL"]);
+  });
+
+  test("reports non-POSIX names with their 1-indexed line and leaves them out of rows", () => {
+    const merged = mergeDotenvPaste(rows, text, newKey);
+    expect(merged.invalid).toEqual([{ name: "1BAD", line: 6 }]);
+    expect(merged.rows.some((r) => r.name === "1BAD")).toBe(false);
+  });
+
+  test("reports lines that are neither comments nor assignments, 1-indexed", () => {
+    expect(mergeDotenvPaste(rows, text, newKey).skippedLines).toEqual([4]);
+  });
+
+  test("invalid names are sorted by line", () => {
+    const merged = mergeDotenvPaste(
+      [],
+      ["9X=1", "OK=1", "A-B=2", "has space=3"].join("\n"),
+      newKey,
+    );
+    expect(merged.invalid.map((i) => i.line)).toEqual([1, 3, 4]);
+    expect(merged.invalid.map((i) => i.name)).toEqual([
+      "9X",
+      "A-B",
+      "has space",
+    ]);
+    expect(view(merged.rows)).toEqual([["new:OK", "OK", "1"]]);
+  });
+
+  test("a name repeated in the paste keeps its last value at the position of its last occurrence", () => {
+    const merged = mergeDotenvPaste([], "A=1\nB=2\nA=3", newKey);
+    expect(view(merged.rows)).toEqual([
+      ["new:B", "B", "2"],
+      ["new:A", "A", "3"],
+    ]);
+    expect([...merged.added].sort()).toEqual(["A", "B"]);
+  });
+
+  test("an existing row keeps its key and position when the paste repeats its name", () => {
+    const merged = mergeDotenvPaste(
+      [row("k1", "A", "old"), row("k2", "B", "b")],
+      "A=1\nA=2",
+      newKey,
+    );
+    expect(view(merged.rows)).toEqual([
+      ["k1", "A", "2"],
+      ["k2", "B", "b"],
+    ]);
+    expect(merged.added).toEqual([]);
+  });
+
+  test("comments are neither rows nor skipped lines", () => {
+    const merged = mergeDotenvPaste([], "# a\nA=1\n# b", newKey);
+    expect(view(merged.rows)).toEqual([["new:A", "A", "1"]]);
+    expect(merged.skippedLines).toEqual([]);
+    expect(merged.invalid).toEqual([]);
+  });
+
+  test("keys new rows with newKey", () => {
+    const seen: string[] = [];
+    const merged = mergeDotenvPaste([], "X=1\nY=2", (name, index) => {
+      seen.push(name);
+      return `${name}-${index}`;
+    });
+    expect([...seen].sort()).toEqual(["X", "Y"]);
+    for (const r of merged.rows)
+      expect(r.key.startsWith(`${r.name}-`)).toBe(true);
+  });
+
+  test("does not mutate the input rows", () => {
+    const input: EnvRow[] = [row("k1", "API_URL", "old"), row("k2", "", "")];
+    const snapshot = structuredClone(input);
+    mergeDotenvPaste(input, "API_URL=new\nB=2", newKey);
+    expect(input).toEqual(snapshot);
+  });
+});
+
+describe("envRowIssues", () => {
+  test("blank rows have no issues", () => {
+    expect(envRowIssues([row("a", "", ""), row("b", "   ", "")])).toEqual({});
+  });
+
+  test("valid rows have no entry", () => {
+    expect(
+      envRowIssues([
+        row("a", "API_URL", "https://x"),
+        row("b", "_private", "1"),
+        row("c", "JWT", "@vault(kv/jwt-secret)"),
+      ]),
+    ).toEqual({});
+  });
+
+  test("a value without a name needs one", () => {
+    expect(envRowIssues([row("a", "", "x")])).toEqual({
+      a: { name: "Required" },
+    });
+  });
+
+  test.each(["1BAD", "A-B", "has space", "É"])(
+    "%s is not a POSIX variable name",
+    (name) => {
+      expect(envRowIssues([row("a", name, "x")])).toEqual({
+        a: { name: "Letters, digits and _" },
+      });
+    },
+  );
+
+  test("every row sharing a name is marked repeated", () => {
+    const issues = envRowIssues([
+      row("a", "DUP", "1"),
+      row("b", "OK", "2"),
+      row("c", "DUP", "3"),
+      row("d", "", ""),
+    ]);
+    expect(issues).toEqual({
+      a: { name: "Repeated" },
+      c: { name: "Repeated" },
+    });
+  });
+
+  test("an unparseable vault reference names the vault form", () => {
+    expect(envRowIssues([row("a", "V", "@vault(kv")])).toEqual({
+      a: { value: "Expected @vault(vault/secret)" },
+    });
+    expect(envRowIssues([row("a", "V", "@vault(kv)")])).toEqual({
+      a: { value: "Expected @vault(vault/secret)" },
+    });
+  });
+
+  test("an unparseable resource reference names the resource form", () => {
+    expect(envRowIssues([row("a", "R", "@resource(db")])).toEqual({
+      a: { value: "Expected @resource(name).property" },
+    });
+    expect(envRowIssues([row("a", "R", "@resource(db).nope")])).toEqual({
+      a: { value: "Expected @resource(name).property" },
+    });
+  });
+
+  test("a valid resource reference is refused on create", () => {
+    const issue = envRowIssues([row("a", "DB", "@resource(db-main).host")]).a;
+    expect(issue?.name).toBeUndefined();
+    expect(typeof issue?.value).toBe("string");
+    expect((issue?.value ?? "").length).toBeGreaterThan(0);
+  });
+
+  test("a template reference is refused on create", () => {
+    const issue = envRowIssues([
+      row("a", "DB_HOST", "${@resource(db-main).host}:5432"),
+    ]).a;
+    expect(typeof issue?.value).toBe("string");
+    expect((issue?.value ?? "").length).toBeGreaterThan(0);
+  });
+
+  test("a row can carry a name issue and a value issue together", () => {
+    const issue = envRowIssues([row("a", "1BAD", "@vault(kv")]).a;
+    expect(issue).toEqual({
+      name: "Letters, digits and _",
+      value: "Expected @vault(vault/secret)",
+    });
+  });
+});
+
+describe("envValues", () => {
+  test("parses each non-blank row's value by name", () => {
+    expect(
+      envValues([
+        row("a", "", ""),
+        row("b", "JWT", "@vault(kv/jwt-secret)"),
+        row("c", "MODE", "production"),
+      ]),
+    ).toEqual({
+      JWT: { kind: "vault", vault: "kv", secret: "jwt-secret" },
+      MODE: { kind: "plain", value: "production" },
+    });
+  });
+
+  test("no rows give an empty document", () => {
+    expect(envValues([])).toEqual({});
+    expect(envValues([row("a", " ", "")])).toEqual({});
+  });
+});
