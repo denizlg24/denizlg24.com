@@ -9,7 +9,7 @@ import {
   putNotificationPreferencesRequestSchema,
   testNotificationRequestSchema,
 } from "@repo/schemas/platform";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 
 import type { NotificationDispatcher } from "../ops/notifications";
 import { jsonBody } from "./http";
@@ -26,18 +26,19 @@ export function notificationRoutes(options: NotificationRouteOptions) {
   const { db, notifications } = options;
   const app = new Hono<{ Variables: AuthVariables }>();
 
-  app.get("/notifications/channels", (context) => {
-    if (!notifications) {
-      return context.json(
-        {
-          error: {
-            code: "NOTIFICATIONS_NOT_CONFIGURED",
-            message: "This host has no notification dispatcher",
-          },
+  const notConfigured = (context: Context) =>
+    context.json(
+      {
+        error: {
+          code: "NOTIFICATIONS_NOT_CONFIGURED",
+          message: "This host has no notification dispatcher",
         },
-        503,
-      );
-    }
+      },
+      503,
+    );
+
+  app.get("/notifications/channels", (context) => {
+    if (!notifications) return notConfigured(context);
     return context.json({ value: notifications.channelStatuses });
   });
 
@@ -58,10 +59,11 @@ export function notificationRoutes(options: NotificationRouteOptions) {
     const { channel } = testNotificationRequestSchema.parse(
       await jsonBody(context),
     );
-    const status = notifications?.channelStatuses.find(
+    if (!notifications) return notConfigured(context);
+    const status = notifications.channelStatuses.find(
       (entry) => entry.channel === channel,
     );
-    if (!notifications || !status?.configured) {
+    if (!status?.configured) {
       return context.json(
         {
           error: {
