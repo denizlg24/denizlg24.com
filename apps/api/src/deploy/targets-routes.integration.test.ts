@@ -25,6 +25,7 @@ import {
 } from "@repo/cloud-core/db/schema";
 import { updateDeployTarget } from "@repo/cloud-core/deploy";
 import {
+  apiErrorResponseSchema,
   type DbType,
   type DeployTarget,
   deployDomainSchema,
@@ -345,6 +346,9 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
       "tgt-web",
       "tgt-patch",
       "tgt-del",
+      "tgt-same",
+      "tgt-dup",
+      "tgt-refuse",
     ]) {
       await seedProject(slug);
     }
@@ -414,6 +418,43 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
       expect(rows[0]?.origin).toBe("generated");
       expect(rows[0]?.isPrimary).toBe(true);
       expect(target.primaryHostname).toBe(`tgt-bravo-bravo-app.${ZONE}`);
+    });
+
+    test("a target named after its project slug gets <slug>.<zone> as its generated domain", async () => {
+      const target = await create({
+        projectId: projectId("tgt-same"),
+        name: "tgt-same",
+        repoOwner: "denizlg24",
+        repoName: "same",
+      });
+      const rows = await domains(target.id);
+      expect(rows.map((domain) => domain.hostname)).toEqual([
+        `tgt-same.${ZONE}`,
+      ]);
+      expect(rows[0]?.origin).toBe("generated");
+      expect(target.primaryHostname).toBe(`tgt-same.${ZONE}`);
+    });
+
+    test("when the bare <slug>.<zone> is taken, a target named after its slug falls back to <slug>-<name>", async () => {
+      const first = await create({
+        projectId: projectId("tgt-dup"),
+        name: "web",
+        repoOwner: "denizlg24",
+        repoName: "dup-web",
+      });
+      expect(
+        (await domains(first.id)).map((domain) => domain.hostname),
+      ).toEqual([`tgt-dup.${ZONE}`]);
+
+      const second = await create({
+        projectId: projectId("tgt-dup"),
+        name: "tgt-dup",
+        repoOwner: "denizlg24",
+        repoName: "dup-same",
+      });
+      expect(
+        (await domains(second.id)).map((domain) => domain.hostname),
+      ).toEqual([`tgt-dup-tgt-dup.${ZONE}`]);
     });
 
     test("a hostname label becomes the generated primary domain", async () => {
@@ -702,6 +743,49 @@ describeDb("Forge /api/deploy/targets create, patch and delete", () => {
         updateDeployTarget(db, before, { name: "patch-sibling" }),
       ).rejects.toThrow();
       expect((await row(id)).name).toBe("direct-app");
+    });
+  });
+
+  describe("PATCH /domains/:id", () => {
+    test("making the generated domain primary while an active manual domain exists is 400 DOMAIN_GENERATED_PRIMARY", async () => {
+      const target = await create({
+        projectId: projectId("tgt-refuse"),
+        name: "refuse-app",
+        repoOwner: "denizlg24",
+        repoName: "refuse",
+      });
+      const generated = (await domains(target.id)).find(
+        (domain) => domain.origin === "generated",
+      );
+      if (generated === undefined) throw new Error("no generated domain");
+      const manual = "shop-refuse.example.org";
+      await db
+        .update(deployDomains)
+        .set({ isPrimary: false, status: "active" })
+        .where(eq(deployDomains.targetId, target.id));
+      await db.insert(deployDomains).values({
+        targetId: target.id,
+        hostname: manual,
+        mode: "custom_hostname",
+        origin: "manual",
+        isPrimary: true,
+        status: "active",
+        sslValidationMethod: "http",
+      });
+
+      const response = await request(`/domains/${generated.id}`, "PATCH", {
+        isPrimary: true,
+      });
+      const text = await response.text();
+      expect(`${response.status} ${text}`).toStartWith("400 ");
+      expect(apiErrorResponseSchema.parse(JSON.parse(text)).error.code).toBe(
+        "DOMAIN_GENERATED_PRIMARY",
+      );
+      expect(
+        (await domains(target.id))
+          .filter((domain) => domain.isPrimary)
+          .map((domain) => domain.hostname),
+      ).toEqual([manual]);
     });
   });
 });
