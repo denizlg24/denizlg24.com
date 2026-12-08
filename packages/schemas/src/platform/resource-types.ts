@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   DEFAULT_CPU_LIMIT,
+  DEFAULT_HEALTH_TIMEOUT_MS,
   deployBuilderSchema,
   deployDomainModeSchema,
   deployDomainOriginSchema,
@@ -9,6 +10,8 @@ import {
   deploymentKindSchema,
   deploymentStatusSchema,
   deployRuntimeSchema,
+  MAX_HEALTH_TIMEOUT_MS,
+  MIN_HEALTH_TIMEOUT_MS,
 } from "../cloud/deploy";
 import {
   childResourceNameSchema,
@@ -58,6 +61,11 @@ export const siteProperties = z.object({
   startCommand: z.string().nullable().default(null),
   dockerfilePath: z.string().nullable().default(null),
   healthPath: z.string(),
+  healthTimeoutMs: z
+    .number()
+    .int()
+    .min(MIN_HEALTH_TIMEOUT_MS)
+    .max(MAX_HEALTH_TIMEOUT_MS),
   memoryReservationMb: z.number().int(),
   memoryLimitMb: z.number().int().nullable(),
   cpuLimit: z.number(),
@@ -85,6 +93,9 @@ export const siteCreateProperties = siteProperties.extend({
   startCommand: z.string().nullable().default(null),
   dockerfilePath: z.string().nullable().default(null),
   healthPath: z.string().default("/"),
+  healthTimeoutMs: siteProperties.shape.healthTimeoutMs.default(
+    DEFAULT_HEALTH_TIMEOUT_MS,
+  ),
   memoryReservationMb: z.number().int().default(256),
   memoryLimitMb: z.number().int().nullable().default(null),
   cpuLimit: z.number().default(DEFAULT_CPU_LIMIT),

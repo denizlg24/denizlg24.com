@@ -3,7 +3,7 @@ Description=Forge deploy agent
 After=network-online.target tailscaled.service docker.service forge-buildkit.service
 Wants=network-online.target
 Requires=docker.service forge-buildkit.service
-RequiresMountsFor=/mnt/storage/forge/builds /mnt/storage/forge/logs /mnt/storage/forge/cache
+RequiresMountsFor=/mnt/storage/forge/logs /mnt/storage/forge/cache
 ConditionPathIsMountPoint=/mnt/storage
 # Unit-level start rate limit; placing this in [Service] is silently ignored.
 StartLimitIntervalSec=0
@@ -55,7 +55,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/srv/forge /mnt/storage/forge/builds /mnt/storage/forge/logs /mnt/storage/forge/cache /var/lib/deniz-dr/locks
+ReadWritePaths=/srv/forge -/mnt/storage/forge/builds /mnt/storage/forge/logs /mnt/storage/forge/cache /var/lib/deniz-dr/locks
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

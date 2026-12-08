@@ -83,7 +83,7 @@ CONTROL_PLANE_URL=${controlPlane}
 MAX_CONCURRENT_BUILDS=${maxConcurrentBuilds}
 
 # Production paths. Deliberately not taken from .env: those are this laptop's.
-BUILD_ROOT=/mnt/storage/forge/builds
+BUILD_ROOT=${arg("build-root") ?? "/srv/forge/builds"}
 LOG_ROOT=/mnt/storage/forge/logs
 CACHE_ROOT=/mnt/storage/forge/cache
 # tmpfs — a resolved env set must never reach the disk.

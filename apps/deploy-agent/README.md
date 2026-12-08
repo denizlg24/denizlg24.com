@@ -20,10 +20,18 @@ and invokes the host's narrowly scoped installer.
 | `AGENT_PORT` | `4010` | |
 | `AGENT_TOKEN` | — | **Required**, ≥32 chars. Must match the API's `DEPLOY_AGENT_TOKEN`. |
 | `CONTROL_PLANE_URL` | — | **Required.** e.g. `https://api.denizlg24.com` |
-| `MAX_CONCURRENT_BUILDS` | `3` | 1–4, and it bounds concurrent *builds*, not deployments — see below. A Next.js build peaks 2–4 GB. |
+| `MAX_CONCURRENT_BUILDS` | derived, else `1` | Bounds concurrent *builds*, not deployments. Unset: derived from `BUILD_CGROUP_PATH`'s `memory.max`/`cpu.max`. Set: 1 to max(4, derived). A Next.js build peaks 2–4 GB. |
+| `MAX_IN_FLIGHT` | 4 × capacity | Ceiling on runs in flight, build slot or not. |
+| `BUILD_CGROUP_PATH` | `/sys/fs/cgroup/forge-build.slice` | Where capacity is read; absent on macOS. |
+| `GIT_MIRROR_ROOT` | `/srv/forge/git-mirrors` | Shared bare repositories; `off` clones per build. Not inside `BUILD_ROOT`. |
+| `GIT_MIRROR_KEEP_SHAS` | `20` | Commits kept per mirror by GC. |
+| `IMAGE_HANDOFF` | `docker-load` | `registry` pushes to a loopback registry and pulls the missing blobs; see AGENTS.md. |
+| `IMAGE_REGISTRY_PUSH_ADDRESS` / `IMAGE_REGISTRY_PULL_ADDRESS` | `172.17.0.1:5001` / `127.0.0.1:5001` | BuildKit's and dockerd's view of the registry. |
+| `IMAGE_REGISTRY_CONTAINER` | `forge-registry` | Container GC runs `registry garbage-collect` in. |
+| `CONTROL_PLANE_TIMEOUT_MS` / `CONTROL_PLANE_TERMINAL_TIMEOUT_MS` | `10000` / `30000` | Per-request budget for progress and terminal status reports. |
 | `CLAIM_POLL_MS` | `3000` | |
 | `HEARTBEAT_MS` | `30000` | Must stay well under the control plane's 15-minute interrupted-run threshold. |
-| `BUILD_ROOT` | `/srv/forge/builds` | Checkouts. Production sets `/mnt/storage/forge/builds`; removed after every build, pass or fail. |
+| `BUILD_ROOT` | `/srv/forge/builds` | Workspaces, on the system SSD; removed after every build, pass or fail. |
 | `LOG_ROOT` | `/srv/forge/logs` | One `<deployment-id>.log` per run. Production sets `/mnt/storage/forge/logs`. |
 | `CACHE_ROOT` | `/srv/forge/cache` | Exported cache fallback. Production sets `/mnt/storage/forge/cache`. |
 | `RUN_ENV_ROOT` | `/run/forge` | tmpfs. Holds a deployment's env file for the length of one `docker run`. |
