@@ -7,8 +7,8 @@ export function githubAppSlug(installUrl: string | null): string | null {
   } catch {
     return null;
   }
-  if (url.hostname !== "github.com") return null;
-  const [first, slug] = url.pathname.split("/").filter(Boolean);
+  if (url.protocol !== "https:" || url.hostname !== "github.com") return null;
+  const [, first, slug] = url.pathname.split("/");
   return first === "apps" && slug ? slug : null;
 }
 
