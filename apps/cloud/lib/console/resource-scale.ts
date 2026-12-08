@@ -81,7 +81,11 @@ export function reservationSteps(
 ): number[] {
   return stepsWith(MEMORY_STEPS_MB, {
     min: MIN_MEMORY_MB,
-    max: room === null ? MAX_MEMORY_MB : Math.min(room, MAX_MEMORY_MB),
+    // The smallest reservation stays on the scale even on a full host.
+    max:
+      room === null
+        ? MAX_MEMORY_MB
+        : Math.max(MIN_MEMORY_MB, Math.min(room, MAX_MEMORY_MB)),
     include: [current],
   });
 }
