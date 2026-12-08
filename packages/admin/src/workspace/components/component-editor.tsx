@@ -754,6 +754,11 @@ const BINDING_TEMPLATES: { label: string; value: ComponentBinding[] }[] = [
   },
   { label: "records", value: [{ name: "items", kind: "records", refs: [] }] },
   { label: "json", value: [{ name: "data", kind: "json", value: [] }] },
+  { label: "brokerage", value: [{ name: "account", kind: "brokerage" }] },
+  {
+    label: "quotes",
+    value: [{ name: "market", kind: "quotes", tickers: ["SPY", "QQQ"] }],
+  },
 ];
 
 const PROP_TEMPLATES: { label: string; value: ComponentProp[] }[] = [

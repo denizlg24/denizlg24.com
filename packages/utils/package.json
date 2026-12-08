@@ -23,7 +23,8 @@
     "./sprints": "./src/sprints.ts",
     "./claude-stream": "./src/claude-stream.ts",
     "./knowledge-chunk": "./src/knowledge-chunk.ts",
-    "./study": "./src/study.ts"
+    "./study": "./src/study.ts",
+    "./brokerage-pricing": "./src/brokerage-pricing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

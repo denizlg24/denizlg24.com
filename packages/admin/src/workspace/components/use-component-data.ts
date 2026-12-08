@@ -1,5 +1,6 @@
 "use client";
 
+import { quotesResponseSchema } from "@repo/markets/schemas";
 import {
   type ComponentBinding,
   type ComponentProp,
@@ -12,8 +13,11 @@ import {
 import type { SpecScope } from "@repo/utils/ui-spec";
 import { format } from "date-fns";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { fetchBrokerageOverview } from "../../brokerage/brokerage-data";
 import type { AdminClient } from "../../client";
+import { useQuotes } from "../../markets/use-quotes";
 import { useAdmin } from "../../provider";
+import { applyLiveQuotes, streamedTickers } from "./live-bindings";
 
 const REFRESH_MS = 5 * 60_000;
 
@@ -29,6 +33,14 @@ async function loadBinding(
       );
     case "json":
       return binding.value;
+    case "brokerage":
+      return fetchBrokerageOverview(client);
+    case "quotes":
+      return quotesResponseSchema.parse(
+        await client.get(
+          `markets/quotes?tickers=${encodeURIComponent(binding.tickers.join(","))}`,
+        ),
+      );
     case "records": {
       if (binding.refs.length === 0) return [];
       const refs = binding.refs.slice(0, RECORD_REFS_MAX);
@@ -123,18 +135,28 @@ export function useComponentData(
     };
   }, [client, key, tick]);
 
+  const tickers = useMemo(
+    () => streamedTickers(bindings, loaded.values),
+    [bindings, loaded.values],
+  );
+  const live = useQuotes(tickers, { enabled: tickers.length > 0 });
+  const values = useMemo(
+    () => applyLiveQuotes(bindings, loaded.values, live.quotes),
+    [bindings, loaded.values, live.quotes],
+  );
+
   const scope = useMemo<SpecScope>(() => {
     const props: Record<string, unknown> = {};
     for (const def of propDefs) {
       props[def.name] = propValues[def.name] ?? def.default ?? "";
     }
     return {
-      ...loaded.values,
+      ...values,
       props,
       today: format(new Date(), "yyyy-MM-dd"),
       now: new Date().toISOString(),
     };
-  }, [loaded.values, propDefs, propValues]);
+  }, [values, propDefs, propValues]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
 
