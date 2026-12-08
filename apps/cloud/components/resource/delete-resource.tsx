@@ -87,7 +87,7 @@ function parentVaultId(id: string): string | null {
     : null;
 }
 
-function DeleteDialog({
+export function DeleteDialog({
   open,
   onOpenChange,
 }: {

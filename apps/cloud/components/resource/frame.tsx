@@ -13,6 +13,7 @@ import { useMemo, useState } from "react";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
+import { SettingsTab } from "@/components/product/settings";
 import { SiteConsoleTab } from "@/components/site/console-tab";
 import { SiteLogsTab } from "@/components/site/logs-tab";
 import { shortAge } from "@/lib/console/format";
@@ -32,7 +33,6 @@ import { JsonTab } from "./json-tab";
 import { OverviewTab } from "./overview";
 import { ReferencesTab } from "./references";
 import { SecretVersionsTab } from "./secret";
-import { SiteSettingsTab } from "./settings-editor";
 import { SiteDeploymentsTab } from "./site-deployments";
 import {
   AccessTab,
@@ -174,7 +174,7 @@ function TabBody({ id, tab }: { id: ParsedResourceId; tab: ResourceTab }) {
     case "console":
       return <SiteConsoleTab resource={resource} />;
     case "settings":
-      return <SiteSettingsTab siteId={id} />;
+      return <SettingsTab id={id} />;
     case "domains":
       return <DomainsTab resource={resource} />;
     case "slots":
