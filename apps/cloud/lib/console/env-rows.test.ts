@@ -274,7 +274,7 @@ describe("envNameFor", () => {
     ["jwt-signing-key", "JWT_SIGNING_KEY"],
     ["jwt-secret", "JWT_SECRET"],
     ["stripe", "STRIPE"],
-    ["db--pass", "DB__PASS"],
+    ["db--pass", "DB_PASS"],
     ["api.key/v2", "API_KEY_V2"],
     ["a-_-b", "A___B"],
     ["key-", "KEY_"],
