@@ -24,6 +24,7 @@ import {
   Monitor,
   Moon,
   Plus,
+  Settings,
   Sun,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
@@ -44,6 +45,7 @@ import {
   scopeOf,
 } from "@/lib/console/routes";
 import { commandFilter } from "@/lib/console/search";
+import { SETTINGS_SECTIONS } from "@/lib/console/console-settings-sections";
 import {
   ALL,
   estateQuery,
@@ -232,6 +234,19 @@ export function CommandPalette({
                 >
                   {tab.href === "/groups" ? <LayoutGrid /> : <ArrowRight />}
                   {tab.label}
+                </CommandItem>
+              ))}
+              {SETTINGS_SECTIONS.map((section) => (
+                <CommandItem
+                  key={section.href}
+                  value={`page:${section.href}`}
+                  keywords={["settings", section.label]}
+                  onSelect={() => go(section.href)}
+                  className={ITEM}
+                >
+                  <Settings />
+                  Settings
+                  <span className="text-muted-foreground">{section.label}</span>
                 </CommandItem>
               ))}
             </CommandGroup>
