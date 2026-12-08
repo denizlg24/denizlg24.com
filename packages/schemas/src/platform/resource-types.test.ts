@@ -4,6 +4,8 @@ import {
   RESOURCE_TYPES,
   type ResourceType,
   resourcePropertySchemas,
+  siteCreateProperties,
+  siteProperties,
 } from "./index";
 
 /** A valid properties object per type, written from the published shapes. */
@@ -16,6 +18,10 @@ const VALID_PROPERTIES: Record<ResourceType, Record<string, unknown>> = {
     builder: "auto",
     runtime: null,
     runtimeVersion: null,
+    installCommand: null,
+    buildCommand: null,
+    startCommand: null,
+    dockerfilePath: null,
     healthPath: "/",
     memoryReservationMb: 256,
     memoryLimitMb: null,
@@ -128,4 +134,95 @@ describe("resourcePropertySchemas", () => {
       }
     });
   }
+});
+
+const BUILD_COMMAND_KEYS = [
+  "installCommand",
+  "buildCommand",
+  "startCommand",
+  "dockerfilePath",
+] as const;
+
+describe("site build command properties", () => {
+  const stored = {
+    projectSlug: "acme",
+    repository: { owner: "denizlg24", name: "acme", productionBranch: "main" },
+    rootDirectory: null,
+    framework: null,
+    builder: "auto",
+    runtime: null,
+    runtimeVersion: null,
+    healthPath: "/",
+    memoryReservationMb: 256,
+    memoryLimitMb: null,
+    cpuLimit: 1,
+    autoDeploy: true,
+    previewDeploys: false,
+    pausedAt: null,
+  };
+
+  test("a stored site without the build command keys reads them as null", () => {
+    const parsed = siteProperties.parse(stored);
+    for (const key of BUILD_COMMAND_KEYS) expect(parsed[key]).toBeNull();
+  });
+
+  test("a stored site keeps the build commands it carries", () => {
+    const parsed = siteProperties.parse({
+      ...stored,
+      installCommand: "bun install",
+      buildCommand: "bun run build",
+      startCommand: "bun run start",
+      dockerfilePath: "apps/acme/Dockerfile",
+    });
+    expect({
+      installCommand: parsed.installCommand,
+      buildCommand: parsed.buildCommand,
+      startCommand: parsed.startCommand,
+      dockerfilePath: parsed.dockerfilePath,
+    }).toEqual({
+      installCommand: "bun install",
+      buildCommand: "bun run build",
+      startCommand: "bun run start",
+      dockerfilePath: "apps/acme/Dockerfile",
+    });
+  });
+
+  test("a create that names only the project and repository defaults the build commands to null", () => {
+    const parsed = siteCreateProperties.parse({
+      projectSlug: "acme",
+      repository: { owner: "denizlg24", name: "acme" },
+    });
+    for (const key of BUILD_COMMAND_KEYS) expect(parsed[key]).toBeNull();
+  });
+
+  test("a create carries the build commands it is given", () => {
+    const parsed = siteCreateProperties.parse({
+      projectSlug: "acme",
+      repository: { owner: "denizlg24", name: "acme" },
+      installCommand: "bun install --frozen-lockfile",
+      buildCommand: "bun run build",
+    });
+    expect(parsed.installCommand).toBe("bun install --frozen-lockfile");
+    expect(parsed.buildCommand).toBe("bun run build");
+    expect(parsed.startCommand).toBeNull();
+    expect(parsed.dockerfilePath).toBeNull();
+  });
+
+  test("an explicit null clears a build command", () => {
+    const parsed = siteProperties.parse({
+      ...stored,
+      buildCommand: null,
+      dockerfilePath: null,
+    });
+    expect(parsed.buildCommand).toBeNull();
+    expect(parsed.dockerfilePath).toBeNull();
+  });
+
+  test("a non-string build command is refused", () => {
+    for (const key of BUILD_COMMAND_KEYS) {
+      expect(siteProperties.safeParse({ ...stored, [key]: 42 }).success).toBe(
+        false,
+      );
+    }
+  });
 });
