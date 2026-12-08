@@ -63,6 +63,8 @@ const SAVE_DEBOUNCE_MS = 2_000;
 const HANG_UP_MAX_MS = 12_000;
 const HANG_UP_SILENCE_MS = 900;
 const MAX_RECONNECTS = 2;
+/** A session that stayed up this long earned a fresh set of reconnects. */
+const STABLE_SESSION_MS = 15_000;
 const LIVE_WAIT_MS = 20_000;
 
 let snapshot: JarvisSnapshot = {
@@ -84,6 +86,7 @@ let lastActivityAt = 0;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let userStopped = false;
 let reconnects = 0;
+let liveSince = 0;
 let hangUpRequested = false;
 let hangUpTimer: ReturnType<typeof setInterval> | null = null;
 let quietSince: number | null = null;
@@ -323,7 +326,7 @@ function handleEvent(json: string) {
 
 function handleState(state: RealtimeState, message: string) {
   if (state === "open") {
-    reconnects = 0;
+    liveSince = Date.now();
     set({ status: "live", message: null });
     if (finishWakeOnOpen) {
       finishWakeOnOpen = false;
@@ -345,6 +348,12 @@ function handleState(state: RealtimeState, message: string) {
   hangUpTimer = null;
   const expected = userStopped || hangUpRequested;
   const reconnectable = state !== "unavailable";
+  // Reset only after a session that held: one that opens and drops at once would
+  // otherwise reconnect forever.
+  if (liveSince > 0 && Date.now() - liveSince >= STABLE_SESSION_MS) {
+    reconnects = 0;
+  }
+  liveSince = 0;
   if (
     !expected &&
     reconnectable &&
@@ -423,6 +432,7 @@ export async function startJarvis(options: StartOptions = {}) {
     if (mode !== "talk") stopJarvis();
   }
   sessionMode = mode;
+  if (!options.continueConversation) reconnects = 0;
   resetResponseFlow();
   userStopped = false;
   hangUpRequested = false;
