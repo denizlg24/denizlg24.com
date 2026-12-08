@@ -147,18 +147,14 @@ export class ScreenshotService {
     const timeoutMs = this.options.timeoutMs ?? SCREENSHOT_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
     const remaining = () => Math.max(1, deadline - Date.now());
+    const timeoutError = () =>
+      new ScreenshotError(
+        "timeout",
+        `The capture did not finish in ${timeoutMs / 1000}s`,
+      );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new ScreenshotError(
-              "timeout",
-              `The capture did not finish in ${timeoutMs / 1000}s`,
-            ),
-          ),
-        timeoutMs,
-      );
+      timer = setTimeout(() => reject(timeoutError()), timeoutMs);
     });
     try {
       return await this.pool.withIsolatedContext(
@@ -166,6 +162,11 @@ export class ScreenshotService {
         (context) =>
           Promise.race([this.take(context, request, remaining), expired]),
       );
+    } catch (error) {
+      // Navigation shares the deadline, so its own timeout (or the context
+      // closing under it) can settle first; past the deadline it is a timeout.
+      if (Date.now() >= deadline) throw timeoutError();
+      throw error;
     } finally {
       clearTimeout(timer);
     }

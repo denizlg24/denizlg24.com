@@ -315,6 +315,7 @@ function deployment(input: {
     startedAt: iso(input.createdAt + MINUTE),
     readyAt: null,
     buildDurationMs: null,
+    screenshot: false,
   };
 }
 
