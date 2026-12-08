@@ -37,12 +37,17 @@ export const NOTIFICATION_TYPES = [
   // Security events from the auth hooks, for the owner's phone.
   "auth_sign_in",
   "auth_credential_changed",
+  // Any deployment of a platform site that failed, and a production deployment
+  // that reached healthy. Both carry the site's resource id and console URL.
+  "deployment_failed",
+  "production_deployed",
   "test",
 ] as const;
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
 export type NotificationType = z.infer<typeof notificationTypeSchema>;
 
-export const notificationChannelSchema = z.enum(["email", "webhook", "mobile"]);
+export const NOTIFICATION_CHANNELS = ["email", "webhook", "mobile"] as const;
+export const notificationChannelSchema = z.enum(NOTIFICATION_CHANNELS);
 export type NotificationChannel = z.infer<typeof notificationChannelSchema>;
 
 /**
@@ -124,5 +129,7 @@ export const NOTIFICATION_COOLDOWN_MINUTES: Record<NotificationType, number> = {
   forge_deploy_failed: 0,
   auth_sign_in: 0,
   auth_credential_changed: 0,
+  deployment_failed: 0,
+  production_deployed: 0,
   test: 0,
 };

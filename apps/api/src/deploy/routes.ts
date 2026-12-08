@@ -111,6 +111,7 @@ import {
   verifyGithubSignature,
 } from "@repo/cloud-core/deploy";
 import {
+  findPlatformSiteForTarget,
   KmsError,
   type RootKeyRing,
   readSecretValue,
@@ -174,6 +175,7 @@ import {
   GithubAppUnavailableError,
 } from "./github-browse";
 import type { GithubSurfaces } from "./github-surfaces";
+import { platformDeploymentNotification } from "./notify";
 import {
   type ForgeOps,
   hasImmutableRecoveryImage,
@@ -182,6 +184,8 @@ import {
 } from "./ops";
 import { DeployAgentProxy, DeployAgentUnavailableError } from "./proxy";
 import { type RunTokenRouteOptions, runTokenRoutes } from "./run-token";
+
+const DEFAULT_CONSOLE_URL = "https://cloud.denizlg24.com";
 
 export interface DeployRouteOptions {
   db: Database;
@@ -226,6 +230,8 @@ export interface DeployRouteOptions {
   meili: SearchKeyClient;
   /** Ops notifications, for a deployment that failed. Absent in tests. */
   notifications?: Pick<NotificationDispatcher, "dispatch">;
+  /** Console base URL that deployment notifications link into. */
+  consoleUrl?: string;
   /** Sprint run tokens; absent means only people may mint them. */
   runTokens?: Pick<RunTokenRouteOptions, "allowedClientIds" | "audit">;
 }
@@ -4489,22 +4495,38 @@ export function deployRoutes(options: DeployRouteOptions) {
     } else if (isTerminalDeploymentStatus(updated.status)) {
       await forge.releaseDeployment(updated);
     }
-    if (updated.status === "failed" && options.notifications) {
-      const failedTarget = await db.query.deployTargets.findFirst({
-        where: eq(deployTargets.id, updated.targetId),
-      });
-      // The live deployment keeps serving, so nothing else would say so.
-      await options.notifications
-        .dispatch({
-          type: "forge_deploy_failed",
-          severity: "error",
-          subjectKey: updated.id,
-          title: `${failedTarget?.name ?? "Deployment"} failed`,
-          message: (updated.error ?? "The deployment failed").slice(0, 4_000),
-        })
-        .catch((error) => {
-          console.error("[deploy] failure notification failed", error);
+    if (options.notifications) {
+      const site = await findPlatformSiteForTarget(db, updated.targetId).catch(
+        () => null,
+      );
+      const payload = site
+        ? platformDeploymentNotification(
+            updated,
+            site,
+            options.consoleUrl ?? DEFAULT_CONSOLE_URL,
+          )
+        : null;
+      if (payload) {
+        await options.notifications.dispatch(payload).catch((error) => {
+          console.error("[deploy] deployment notification failed", error);
         });
+      } else if (updated.status === "failed" && !site) {
+        const failedTarget = await db.query.deployTargets.findFirst({
+          where: eq(deployTargets.id, updated.targetId),
+        });
+        // The live deployment keeps serving, so nothing else would say so.
+        await options.notifications
+          .dispatch({
+            type: "forge_deploy_failed",
+            severity: "error",
+            subjectKey: updated.id,
+            title: `${failedTarget?.name ?? "Deployment"} failed`,
+            message: (updated.error ?? "The deployment failed").slice(0, 4_000),
+          })
+          .catch((error) => {
+            console.error("[deploy] failure notification failed", error);
+          });
+      }
     }
     // Best-effort and last, so nothing GitHub does can hold up the agent's
     // status write or the route publish it depends on.
