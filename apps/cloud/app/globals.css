@@ -35,6 +35,43 @@
   font-display: block;
 }
 
+/* Appearance (Settings → Appearance), set on <html> before first paint.
+   Every spacing utility is a multiple of --spacing, so compact tightens
+   padding, gaps and control heights together while type stays put. */
+[data-density="compact"] {
+  --spacing: 0.215rem;
+}
+
+/* Unlayered, so it outranks every Tailwind utility without !important. */
+[data-motion="reduce"] *,
+[data-motion="reduce"] *::before,
+[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms;
+  animation-iteration-count: 1;
+  transition-duration: 0.01ms;
+  scroll-behavior: auto;
+}
+
+/* Theme previews in Settings → Appearance draw one theme inside the other,
+   so they restate the few tokens they paint with (packages/ui theme.css). */
+[data-theme-preview="light"] {
+  --background: #f9f8f6;
+  --surface: #f1f3e0;
+  --border: #d2dcb6;
+  --accent: #a1bc98;
+  --accent-strong: #303630;
+  --muted-foreground: #4f5a4a;
+}
+
+[data-theme-preview="dark"] {
+  --background: #303630;
+  --surface: #3d463c;
+  --border: #536150;
+  --accent: #a1bc98;
+  --accent-strong: #f1f3e0;
+  --muted-foreground: #d2dcb6;
+}
+
 body {
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }

@@ -20,6 +20,7 @@ import {
   Plus,
   Rocket,
   Search,
+  Settings,
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
@@ -414,6 +415,20 @@ export function SidebarContent({
             "data-[state=open]:bg-surface",
           )}
         />
+        <Link
+          href="/settings"
+          aria-current={pathname.startsWith("/settings") ? "page" : undefined}
+          aria-label={collapsed ? "Settings" : undefined}
+          title={collapsed ? "Settings" : undefined}
+          className={cn(
+            ITEM,
+            collapsed && RAIL_ITEM,
+            pathname.startsWith("/settings") && ITEM_ACTIVE,
+          )}
+        >
+          <Settings className="size-4 shrink-0" />
+          {collapsed ? null : "Settings"}
+        </Link>
         {onToggleCollapsed ? (
           <button
             type="button"
