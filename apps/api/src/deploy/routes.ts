@@ -47,6 +47,7 @@ import {
   applyEnvTimeoutMs,
   assertBindingsResolvable,
   assertCapacityAvailable,
+  assertDomainAvailable,
   BindingUnresolvableError,
   backfillPullRequestNumber,
   branchPreviewDeployments,
@@ -65,6 +66,7 @@ import {
   deleteDeployDomain,
   deployCapacity,
   deploymentEnvironmentHmacSha256,
+  deploymentUrl,
   deployNamespaceAvailability,
   describeBindings,
   type EnvoyEnvSource,
@@ -423,13 +425,10 @@ function serializeDeployment(
     //
     // For production the stable name is the target's primary domain; for a
     // custom environment it is the environment's own generated hostname.
-    url: `https://${
-      row.dnsRecordId === null
-        ? row.kind === "production"
-          ? (resolvableHostname ?? row.hostname)
-          : (environment?.hostname ?? row.hostname)
-        : row.hostname
-    }`,
+    url: deploymentUrl(row, {
+      primaryHostname: resolvableHostname,
+      environmentHostname: environment?.hostname,
+    }),
     port: row.port,
     imageTag: row.imageTag,
     imageDigest: row.imageDigest,
@@ -1035,16 +1034,29 @@ export function deployRoutes(options: DeployRouteOptions) {
       );
     }
 
+    // `<slug>-<slug>` is a doubled label, so a target named after its project
+    // takes the bare slug — unless another target already holds that name.
+    // Only new targets get this; existing generated names are CNAME targets.
+    const bareLabel = slugifyHostnameLabel(projectSlug);
+    const bareTaken =
+      input.name === projectSlug &&
+      (await db.query.deployDomains.findFirst({
+        columns: { id: true },
+        where: eq(deployDomains.hostname, `${bareLabel}.${zoneName}`),
+      })) !== undefined;
     const label =
       input.hostname ??
-      slugifyHostnameLabel(
-        input.name === "web" ? projectSlug : `${projectSlug}-${input.name}`,
-      );
+      (input.name === "web" || (input.name === projectSlug && !bareTaken)
+        ? bareLabel
+        : slugifyHostnameLabel(`${projectSlug}-${input.name}`));
     // Runs the reserved-name and one-level-deep guards before anything is
     // written, so a target can never be created holding a hostname the DNS
     // step would refuse — and, on the inline-project path, before a project
     // is provisioned that would then have nothing attached to it.
     const hostname = assertDeployHostname(`${label}.${zoneName}`, zoneName);
+    for (const domain of input.domains ?? []) {
+      await assertDomainAvailable(domainContext, domain.hostname);
+    }
 
     let project = existingProject;
     if (!project) {
@@ -1163,6 +1175,18 @@ export function deployRoutes(options: DeployRouteOptions) {
     }).catch((error: unknown) => {
       console.error("[deploy] primary domain provisioning failed", error);
     });
+
+    for (const domain of input.domains ?? []) {
+      await createDeployDomain(domainContext, {
+        targetId: created.id,
+        hostname: domain.hostname,
+        mode: domain.mode,
+        sslValidationMethod: domain.sslValidationMethod,
+        isPrimary: domain.isPrimary,
+      }).catch((error: unknown) => {
+        console.error(`[deploy] domain ${domain.hostname} failed`, error);
+      });
+    }
 
     /**
      * Import ends in a running application, not an empty project. The button

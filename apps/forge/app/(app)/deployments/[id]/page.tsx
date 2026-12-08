@@ -166,13 +166,18 @@ export default function DeploymentDetailPage() {
             <Field label="host">
               <a
                 className="inline-flex items-baseline gap-1 wrap-anywhere hover:underline"
-                href={`https://${data.hostname}`}
+                href={data.url}
                 target="_blank"
                 rel="noreferrer"
               >
-                {data.hostname}
+                {data.url.replace(/^https?:\/\//, "")}
                 <ExternalLink className="size-3" />
               </a>
+              {data.url.endsWith(`//${data.hostname}`) ? null : (
+                <span className="block font-mono text-[11px] text-muted-foreground wrap-anywhere">
+                  {data.hostname}
+                </span>
+              )}
               {data.port === null ? null : (
                 <span className="block text-[11px] text-muted-foreground">
                   :{data.port}

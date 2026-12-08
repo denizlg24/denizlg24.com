@@ -24,6 +24,7 @@ import {
   toAgentRequest,
   unneededDeploymentDnsRecords,
 } from "@repo/cloud-core/deploy";
+import { syncDomainRowsForTarget } from "@repo/cloud-core/platform";
 import {
   type AgentGcReport,
   type AgentRebootResult,
@@ -204,6 +205,8 @@ export class ForgeOps {
       dns: options.dns,
       customHostnames: options.customHostnames,
       zoneName: options.zoneName,
+      onChanged: (targetId) =>
+        syncDomainRowsForTarget(options.db, targetId, "system"),
     };
   }
 

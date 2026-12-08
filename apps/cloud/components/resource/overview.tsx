@@ -57,7 +57,14 @@ function PropertiesSection({ resource }: { resource: Resource }) {
             <Properties key={index}>
               {column.map((row) => {
                 const key = fieldKey(row.path);
-                const field = fields.get(key);
+                // The GC pass hands primary to an active manual domain, so a
+                // generated row asking for it back would be undone.
+                const locked =
+                  resource.type === "Deniz.Web/sites/domains" &&
+                  resource.properties.origin === "generated" &&
+                  !resource.properties.isPrimary &&
+                  key === "isPrimary";
+                const field = locked ? undefined : fields.get(key);
                 return (
                   <Property
                     key={key}

@@ -64,12 +64,22 @@ export default function DomainsPage() {
   if (!data && loading) return <Skeleton className="h-32 w-full" />;
 
   const domains = data ?? [];
+  // Never the primary: it can be a custom hostname, which is the very thing
+  // an external domain is pointing away from.
+  const zoneRecords = domains.filter(
+    (domain) => domain.mode === "zone_record" && domain.retiredAt === null,
+  );
   const cnameTarget =
-    domains.find(
-      (domain) => domain.mode === "zone_record" && domain.retiredAt === null,
-    )?.hostname ??
-    target.primaryHostname ??
-    null;
+    (
+      zoneRecords.find((domain) => domain.origin === "generated") ??
+      zoneRecords[0]
+    )?.hostname ?? null;
+  const hasActiveManual = domains.some(
+    (domain) =>
+      domain.origin === "manual" &&
+      domain.status === "active" &&
+      domain.retiredAt === null,
+  );
   const needle = query.trim().toLowerCase();
   const visible = needle
     ? domains.filter((domain) => domain.hostname.toLowerCase().includes(needle))
@@ -150,6 +160,9 @@ export default function DomainsPage() {
               domain={domain}
               busy={busy}
               cnameTarget={cnameTarget}
+              canonicalAllowed={
+                !(domain.origin === "generated" && hasActiveManual)
+              }
               siblings={domains.filter(
                 (candidate) =>
                   candidate.id !== domain.id &&
