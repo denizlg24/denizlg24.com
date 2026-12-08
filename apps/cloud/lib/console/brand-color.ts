@@ -1,8 +1,12 @@
 /** Below this WCAG relative luminance a brand reads as black: it follows the text colour. */
 export const MONOCHROME_LUMINANCE = 0.04;
 
-/** WCAG's floor for graphics against what they sit on. */
-export const MARK_MIN_CONTRAST = 3;
+/**
+ * WCAG's 3:1 floor for graphics, raised to text contrast on the dark theme:
+ * thin-stroked marks (PostgreSQL's elephant) still vanish at 3:1 on the
+ * dark tile.
+ */
+export const MARK_MIN_CONTRAST = { light: 3, dark: 4.5 } as const;
 
 /** The surfaces a mark sits on in each theme (`--surface`), the harder of page and tile. */
 export const MARK_SURFACES = { light: "#F1F3E0", dark: "#3D463C" } as const;
@@ -62,7 +66,7 @@ function mix(from: Rgb, to: Rgb, t: number): Rgb {
 export function legibleOn(
   hex: string,
   surface: string,
-  minContrast = MARK_MIN_CONTRAST,
+  minContrast: number = MARK_MIN_CONTRAST.light,
 ): string {
   const rgb = parseHex(hex);
   const base = parseHex(surface);
@@ -80,7 +84,8 @@ export function legibleOn(
 /**
  * The fills a brand mark uses: `null` for near-black brands (Next.js, Rust,
  * GitHub, …) and malformed hexes, which follow `currentColor`; otherwise the
- * brand colour per theme, adjusted only as far as legibility needs.
+ * brand colour per theme, adjusted only as far as legibility needs: 3:1
+ * against the light surface, 4.5:1 against the dark one.
  */
 export function brandFills(
   hex: string,
@@ -89,7 +94,7 @@ export function brandFills(
   if (luminance === null || luminance < MONOCHROME_LUMINANCE) return null;
   const brand = `#${hex.trim().replace(/^#/, "").toUpperCase()}`;
   return {
-    light: legibleOn(brand, MARK_SURFACES.light),
-    dark: legibleOn(brand, MARK_SURFACES.dark),
+    light: legibleOn(brand, MARK_SURFACES.light, MARK_MIN_CONTRAST.light),
+    dark: legibleOn(brand, MARK_SURFACES.dark, MARK_MIN_CONTRAST.dark),
   };
 }

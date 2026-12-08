@@ -45,11 +45,16 @@ export const SERVICES = [
 ] as const;
 export type Service = (typeof SERVICES)[number];
 
-const brand = (icon: SimpleIcon): MarkSource => ({ kind: "brand", icon });
+const brand = (icon: SimpleIcon, weight?: number): MarkSource => ({
+  kind: "brand",
+  icon,
+  weight,
+});
 const neutral = (icon: LucideIcon): MarkSource => ({ kind: "neutral", icon });
 
 const SOURCE: Record<Service, MarkSource> = {
-  postgres: brand(siPostgresql),
+  // The elephant is drawn in hairlines that disappear at 16px without an outline.
+  postgres: brand(siPostgresql, 0.9),
   mongo: brand(siMongodb),
   redis: brand(siRedis),
   meilisearch: brand(siMeilisearch),
