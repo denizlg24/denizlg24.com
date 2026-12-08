@@ -30,6 +30,7 @@ import {
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { frameworkOf, ResourceMark } from "@/components/marks";
+import { SETTINGS_SECTIONS } from "@/lib/console/console-settings-sections";
 import {
   CREATABLE_TYPES,
   CREATE_LABEL,
@@ -45,7 +46,6 @@ import {
   scopeOf,
 } from "@/lib/console/routes";
 import { commandFilter } from "@/lib/console/search";
-import { SETTINGS_SECTIONS } from "@/lib/console/console-settings-sections";
 import {
   ALL,
   estateQuery,
