@@ -45,6 +45,7 @@ MIN_SPEECH_MS = 96
 MIN_SPEECH_MS_WHILE_AUDIBLE = 256
 PAUSE_MS = 192
 RECHECK_MS = 320
+LOUD_FRAME_PEAK = 0.01
 PREROLL_SECONDS = 0.4
 MAX_TURN_SECONDS = 90
 AUDIO_SLICE_SECONDS = 0.25
@@ -169,6 +170,31 @@ class Response:
     finished: bool = False
 
 
+@dataclass
+class SessionStats:
+    """One log line per session: whether audio arrived, how loud it was, what the VAD made of it."""
+
+    events: dict[str, int] = field(default_factory=dict)
+    audio_seconds: float = 0.0
+    peak: float = 0.0
+    loud_frames: int = 0
+    vad_max: float = 0.0
+    turns: int = 0
+    empty_turns: int = 0
+    responses: int = 0
+
+    def summary(self, seconds: float, ended_by: str) -> str:
+        peak_db = 20 * np.log10(self.peak) if self.peak > 0 else float("-inf")
+        events = ",".join(f"{kind}={count}" for kind, count in sorted(self.events.items()))
+        return (
+            f"session ended by {ended_by} after {seconds:.1f}s: "
+            f"audio {self.audio_seconds:.1f}s peak {peak_db:.1f} dBFS "
+            f"frames>-40dBFS {self.loud_frames} vad max {self.vad_max:.2f} "
+            f"turns {self.turns} (empty {self.empty_turns}) responses {self.responses} "
+            f"events [{events}]"
+        )
+
+
 class TurnState:
     IDLE = "idle"
     SPEECH = "speech"
@@ -232,6 +258,7 @@ class RealtimeSession:
         self._commit_tail: asyncio.Task | None = None
         self._commits_in_flight = 0
         self._audible_until = 0.0
+        self._stats = SessionStats()
 
     # ── lifecycle ────────────────────────────────────────────────────────
 
@@ -251,10 +278,16 @@ class RealtimeSession:
             }
         )
         reader = asyncio.create_task(self._read(receive))
+        started = time.monotonic()
+        ended_by = "cancellation"
         try:
             # The sender too: a send refused after a dropped socket must end the session.
-            await asyncio.wait({reader, expiry, sender}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                {reader, expiry, sender}, return_when=asyncio.FIRST_COMPLETED
+            )
+            ended_by = self._ended_by(done, reader, expiry)
         finally:
+            log.info(self._stats.summary(time.monotonic() - started, ended_by))
             self._closing = True
             for task in (reader, expiry, *self._tasks):
                 task.cancel()
@@ -264,6 +297,20 @@ class RealtimeSession:
             self._outbox.put_nowait(None)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(sender, 2)
+
+    @staticmethod
+    def _ended_by(done: set[asyncio.Task], reader: asyncio.Task, expiry: asyncio.Task) -> str:
+        for task in done:
+            if task.cancelled():
+                continue
+            error = task.exception()
+            if error is not None:
+                name = "reader" if task is reader else "sender"
+                log.error("realtime %s failed", name, exc_info=error)
+                return f"{name} error {type(error).__name__}"
+        if expiry in done:
+            return "session limit"
+        return "client" if reader in done else "send failure"
 
     async def _read(self, receive) -> None:
         while True:
@@ -276,6 +323,8 @@ class RealtimeSession:
                 self._error("invalid_request_error", "Event is not JSON")
                 continue
             if isinstance(event, dict):
+                kind = str(event.get("type"))
+                self._stats.events[kind] = self._stats.events.get(kind, 0) + 1
                 await self._handle(event)
 
     async def _sender(self) -> None:
@@ -457,6 +506,8 @@ class RealtimeSession:
         samples = self._resampler.push(from_pcm16(raw))
         if len(samples) == 0:
             return
+        self._stats.audio_seconds += len(samples) / ASR_RATE
+        self._stats.peak = max(self._stats.peak, float(np.max(np.abs(samples))))
         self._remember(samples)
         if self._state != TurnState.IDLE:
             self._feed_turn(samples)
@@ -465,7 +516,11 @@ class RealtimeSession:
             frame = self._frame_buffer[: Vad.FRAME]
             self._frame_buffer = self._frame_buffer[Vad.FRAME :]
             self._audio_ms += FRAME_MS
-            self._on_frame(self._vad.push(frame))
+            if float(np.max(np.abs(frame))) > LOUD_FRAME_PEAK:
+                self._stats.loud_frames += 1
+            probability = self._vad.push(frame)
+            self._stats.vad_max = max(self._stats.vad_max, probability)
+            self._on_frame(probability)
 
     def _remember(self, samples: np.ndarray) -> None:
         self._recent.append(samples)
@@ -521,6 +576,7 @@ class RealtimeSession:
             self._end_turn()
 
     def _start_turn(self) -> None:
+        self._stats.turns += 1
         self._turn_generation += 1
         self._state = TurnState.SPEECH
         self._silence_ms = 0
@@ -656,6 +712,8 @@ class RealtimeSession:
         except Exception:
             log.exception("transcription failed")
             transcript = ""
+        if not transcript:
+            self._stats.empty_turns += 1
         if previous is not None:
             # An earlier turn still transcribing goes into history first.
             with contextlib.suppress(Exception, asyncio.CancelledError):
@@ -726,6 +784,7 @@ class RealtimeSession:
         if self._closing:
             return
         response = Response(id=_id("resp"))
+        self._stats.responses += 1
         self._response = response
         self._response_pending = False
         self._owed = False
