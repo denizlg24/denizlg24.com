@@ -168,7 +168,17 @@ import {
   updateDeployTargetInputSchema,
   type WebhookDeployIntent,
 } from "@repo/schemas/cloud";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { invalidatePreviewDeploymentCache } from "../forge/preview-auth";
@@ -3898,10 +3908,20 @@ export function deployRoutes(options: DeployRouteOptions) {
    * pushed to GHCR, so the restored control-plane row is authoritative.
    */
   agent.get("/recovery/inventory", async (context) => {
+    // A paused target keeps its ready row so resume can rebuild from it, but
+    // its container is gone: listing it would make the Forge backup expect a
+    // container that is not running.
     const live = await db.query.deployments.findMany({
       where: and(
         eq(deployments.kind, "production"),
         eq(deployments.status, "ready"),
+        notInArray(
+          deployments.targetId,
+          db
+            .select({ id: deployTargets.id })
+            .from(deployTargets)
+            .where(isNotNull(deployTargets.pausedAt)),
+        ),
       ),
     });
     const images = [];
