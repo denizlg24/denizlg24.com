@@ -190,7 +190,13 @@ async function getFollowing(
       url = next;
       continue;
     }
-    return { response, finalUrl: url };
+    // The limit is enforced here too, so a transport that ignores it cannot
+    // hand back an oversized body as if it were whole.
+    const oversized = response.body.byteLength > maxBytes;
+    return {
+      response: oversized ? { ...response, truncated: true } : response,
+      finalUrl: url,
+    };
   }
   return null;
 }
