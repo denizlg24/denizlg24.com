@@ -6,6 +6,7 @@ export * from "./backfill-store";
 export * from "./classify";
 export * from "./deployments";
 export * from "./diff";
+export * from "./github-sites";
 export * from "./kms";
 export * from "./locks";
 export * from "./operations";

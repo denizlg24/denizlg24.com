@@ -68,6 +68,7 @@ import {
 } from "./auth/public-accounts-config";
 import { RedisRateLimitStore } from "./auth/redis-rate-limit";
 import { mongoDbAdminRoutes, postgresDbAdminRoutes } from "./db-admin/routes";
+import { createGithubBrowser } from "./deploy/github-browse";
 import { GithubSurfaces } from "./deploy/github-surfaces";
 import { ForgeOps } from "./deploy/ops";
 import { DeployAgentProxy } from "./deploy/proxy";
@@ -1006,6 +1007,12 @@ export async function createRuntimeApp() {
         db,
         kms,
         console: consoleService,
+        sites: deploy?.siteOperations ?? null,
+        github: createGithubBrowser({
+          db,
+          github,
+          appSlug: githubApp?.slug ?? null,
+        }),
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
           createStorageProvider(provisionDeps),
