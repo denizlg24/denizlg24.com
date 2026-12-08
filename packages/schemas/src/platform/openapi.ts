@@ -1,5 +1,11 @@
 import { z } from "zod";
-
+import {
+  accessTokenListSchema,
+  accessTokenParamsSchema,
+  accessTokenSchema,
+  createAccessTokenRequestSchema,
+  createdAccessTokenSchema,
+} from "./access-tokens";
 import {
   listQuerySchema,
   listResponseSchema,
@@ -36,6 +42,15 @@ import {
   resourceGroupSchema,
   roleAssignmentSchema,
 } from "./groups";
+import {
+  notificationChannelListSchema,
+  notificationHistoryQuerySchema,
+  notificationHistorySchema,
+  notificationPreferencesSchema,
+  putNotificationPreferencesRequestSchema,
+  testNotificationRequestSchema,
+  testNotificationResultSchema,
+} from "./notifications";
 import { referenceQuerySchema, resourceReferenceSchema } from "./references";
 import {
   allResourcesQuerySchema,
@@ -209,6 +224,19 @@ const components: [string, z.ZodType][] = [
   ["GithubDetect", githubDetectSchema],
   ["GithubBadgesRequest", githubBadgesRequestSchema],
   ["GithubBadgeList", githubBadgeListSchema],
+  ["AccessToken", accessTokenSchema],
+  ["AccessTokenList", accessTokenListSchema],
+  ["CreateAccessTokenRequest", createAccessTokenRequestSchema],
+  ["CreatedAccessToken", createdAccessTokenSchema],
+  ["NotificationChannelList", notificationChannelListSchema],
+  ["NotificationPreferences", notificationPreferencesSchema],
+  [
+    "PutNotificationPreferencesRequest",
+    putNotificationPreferencesRequestSchema,
+  ],
+  ["TestNotificationRequest", testNotificationRequestSchema],
+  ["TestNotificationResult", testNotificationResultSchema],
+  ["NotificationHistory", notificationHistorySchema],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -699,6 +727,115 @@ function lockPaths(
   };
 }
 
+const ACCESS_TOKENS_TAG = "Access tokens";
+const NOTIFICATIONS_TAG = "Notifications";
+
+function accessTokenPaths(): PlatformOpenApiDocument["paths"] {
+  const humanOnly = {
+    "403": jsonResponse(
+      "Not a superuser, or the caller authenticated with a token: SESSION_REQUIRED",
+      "Error",
+    ),
+  };
+  return {
+    "/accessTokens": {
+      get: operation({
+        operationId: "listAccessTokens",
+        summary:
+          "The signed-in owner's unrevoked personal access tokens; only the prefix of a secret is listed",
+        tag: ACCESS_TOKENS_TAG,
+        parameters: [],
+        ok: jsonResponse("Access tokens", "AccessTokenList"),
+        extraResponses: humanOnly,
+      }),
+      post: operation({
+        operationId: "createAccessToken",
+        summary:
+          "Mint a dzp_ token. The secret is returned once, here; a read token can only make safe-method requests",
+        tag: ACCESS_TOKENS_TAG,
+        parameters: [],
+        requestSchemaId: "CreateAccessTokenRequest",
+        ok: jsonResponse("The token and its secret", "CreatedAccessToken"),
+        extraResponses: {
+          "201": jsonResponse("Created", "CreatedAccessToken"),
+          ...humanOnly,
+        },
+      }),
+    },
+    "/accessTokens/{id}": {
+      delete: operation({
+        operationId: "revokeAccessToken",
+        summary:
+          "Revoke a token; 404 ACCESS_TOKEN_NOT_FOUND when unknown or already revoked",
+        tag: ACCESS_TOKENS_TAG,
+        parameters: parametersOf("path", accessTokenParamsSchema),
+        ok: { description: "Revoked" },
+        extraResponses: { "204": { description: "Revoked" }, ...humanOnly },
+      }),
+    },
+  };
+}
+
+function notificationPaths(): PlatformOpenApiDocument["paths"] {
+  return {
+    "/notifications/channels": {
+      get: operation({
+        operationId: "listNotificationChannels",
+        summary:
+          "Each channel, whether it is configured and its redacted target",
+        tag: NOTIFICATIONS_TAG,
+        parameters: [],
+        ok: jsonResponse("Channels", "NotificationChannelList"),
+        extraResponses: {
+          "503": jsonResponse("NOTIFICATIONS_NOT_CONFIGURED", "Error"),
+        },
+      }),
+    },
+    "/notifications/preferences": {
+      get: operation({
+        operationId: "getNotificationPreferences",
+        summary:
+          "Every notification type against every channel; a pair never set is enabled",
+        tag: NOTIFICATIONS_TAG,
+        parameters: [],
+        ok: jsonResponse("The matrix", "NotificationPreferences"),
+      }),
+      put: operation({
+        operationId: "putNotificationPreferences",
+        summary:
+          "Set the named type and channel pairs, leaving the rest as they are; answers the full matrix",
+        tag: NOTIFICATIONS_TAG,
+        parameters: [],
+        requestSchemaId: "PutNotificationPreferencesRequest",
+        ok: jsonResponse("The matrix", "NotificationPreferences"),
+      }),
+    },
+    "/notifications/test": {
+      post: operation({
+        operationId: "testNotificationChannel",
+        summary:
+          "Send a test message to one channel, ignoring the matrix and the cooldown",
+        tag: NOTIFICATIONS_TAG,
+        parameters: [],
+        requestSchemaId: "TestNotificationRequest",
+        ok: jsonResponse("The delivery", "TestNotificationResult"),
+        extraResponses: {
+          "409": jsonResponse("CHANNEL_NOT_CONFIGURED", "Error"),
+        },
+      }),
+    },
+    "/notifications/history": {
+      get: operation({
+        operationId: "listNotificationHistory",
+        summary: "Recent notification events, most recently seen first",
+        tag: NOTIFICATIONS_TAG,
+        parameters: parametersOf("query", notificationHistoryQuerySchema),
+        ok: jsonResponse("Events", "NotificationHistory"),
+      }),
+    },
+  };
+}
+
 function writePaths(): PlatformOpenApiDocument["paths"] {
   const groupParameters = parametersOf("path", groupParamsSchema);
   const topParameters = parametersOf("path", resourceParamsSchema);
@@ -1024,6 +1161,8 @@ export function buildPlatformOpenApiDocument(
         ...vaultPaths(),
         ...consolePaths(),
         ...githubPaths(),
+        ...accessTokenPaths(),
+        ...notificationPaths(),
       },
       writePaths(),
     ),

@@ -442,6 +442,20 @@
       "when": 1797358631736,
       "tag": "0062_platform_tfstate",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797358691736,
+      "tag": "0063_platform_access_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797358751736,
+      "tag": "0064_notification_preferences",
+      "breakpoints": true
     }
   ]
 }
