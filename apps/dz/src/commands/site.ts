@@ -42,6 +42,10 @@ const SITE_FLAGS: OptionSpecs = {
   runtime: { type: "string", description: DEPLOY_RUNTIMES.join("|") },
   "runtime-version": { type: "string", description: "pinned runtime version" },
   "health-path": { type: "string", description: "health check path" },
+  "health-timeout-ms": {
+    type: "string",
+    description: "milliseconds a new container has to answer (5000-600000)",
+  },
   "memory-mb": { type: "string", description: "memory reservation (MB)" },
   "memory-limit-mb": { type: "string", description: "memory limit (MB)" },
   cpu: { type: "string", description: "CPU limit" },
@@ -107,6 +111,7 @@ function siteProperties(
   assign("runtime", oneOf("runtime", ctx.str("runtime"), DEPLOY_RUNTIMES));
   assign("runtimeVersion", ctx.str("runtime-version"));
   assign("healthPath", ctx.str("health-path"));
+  assign("healthTimeoutMs", ctx.int("health-timeout-ms"));
   assign("memoryReservationMb", ctx.int("memory-mb"));
   assign("memoryLimitMb", ctx.int("memory-limit-mb"));
   assign("cpuLimit", ctx.int("cpu"));

@@ -2,9 +2,9 @@ import type { Database } from "@repo/cloud-core";
 import { deployTargets } from "@repo/cloud-core/db/schema";
 import {
   type DeploymentStatusWrite,
-  findPlatformSiteForTarget,
   supersedeOlderDeployments,
 } from "@repo/cloud-core/deploy";
+import { findPlatformSiteForTarget } from "@repo/cloud-core/platform";
 import { isTerminalDeploymentStatus } from "@repo/schemas/cloud";
 import { eq } from "drizzle-orm";
 
