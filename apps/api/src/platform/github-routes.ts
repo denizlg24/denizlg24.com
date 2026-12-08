@@ -83,7 +83,10 @@ export function githubRoutes(options: GithubRouteOptions) {
     "/github/connection",
     guarded(async (context) =>
       context.json(
-        options.github
+        // Installations stored by an earlier sync are stale once the App is
+        // gone from the environment; listing them beside `configured: false`
+        // would offer repositories nothing can read.
+        options.github?.configured
           ? await options.github.connection()
           : { installUrl: null, configured: false, installations: [] },
       ),
