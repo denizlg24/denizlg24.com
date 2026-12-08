@@ -65,7 +65,8 @@ export const siteProperties = z.object({
     .number()
     .int()
     .min(MIN_HEALTH_TIMEOUT_MS)
-    .max(MAX_HEALTH_TIMEOUT_MS),
+    .max(MAX_HEALTH_TIMEOUT_MS)
+    .default(DEFAULT_HEALTH_TIMEOUT_MS),
   memoryReservationMb: z.number().int(),
   memoryLimitMb: z.number().int().nullable(),
   cpuLimit: z.number(),

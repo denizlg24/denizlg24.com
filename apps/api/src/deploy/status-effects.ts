@@ -80,33 +80,50 @@ export class DeploymentStatusEffects {
     const { row, previousStatus } = write;
     if (row.status === previousStatus) return;
     const { forge, db } = this.#options;
-    try {
-      if (row.status === "ready") {
-        await forge.releaseSuperseded(
+    // Each step stands alone: a release that times out must not keep the new
+    // deployment's routes from being published.
+    if (row.status === "ready") {
+      await this.#step(row, "supersede", async () =>
+        forge.releaseSuperseded(
           await supersedeOlderDeployments(db, {
             targetId: row.targetId,
             kind: row.kind,
             environmentId: row.environmentId,
             keepDeploymentId: row.id,
           }),
-        );
-        // The agent routed the deployment's own hostname when the gate passed;
-        // this adds the slot's stable name on top, which is what makes a custom
-        // domain — or an environment's hostname — follow the release rather
-        // than lag it. A preview has no stable name and needs nothing here.
-        if (row.kind !== "preview") await forge.publishRoutes(row);
-        this.#options.screenshots?.captureInBackground(row);
-      } else if (isTerminalDeploymentStatus(row.status)) {
-        await forge.releaseDeployment(row);
+        ),
+      );
+      // The agent routed the deployment's own hostname when the gate passed;
+      // this adds the slot's stable name on top, which is what makes a custom
+      // domain — or an environment's hostname — follow the release rather
+      // than lag it. A preview has no stable name and needs nothing here.
+      if (row.kind !== "preview") {
+        await this.#step(row, "publish-routes", () => forge.publishRoutes(row));
       }
+      await this.#step(row, "screenshot", async () => {
+        this.#options.screenshots?.captureInBackground(row);
+      });
+    } else if (isTerminalDeploymentStatus(row.status)) {
+      await this.#step(row, "release", () => forge.releaseDeployment(row));
+    }
+    if (isTerminalDeploymentStatus(row.status)) await this.#announce(write);
+  }
+
+  async #step(
+    row: DeploymentStatusWrite["row"],
+    step: string,
+    effect: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await effect();
     } catch (error) {
-      console.error("[deploy] status side effects failed", {
+      console.error("[deploy] status side effect failed", {
         deploymentId: row.id,
         status: row.status,
+        step,
         error: describe(error),
       });
     }
-    if (isTerminalDeploymentStatus(row.status)) await this.#announce(write);
   }
 
   async #announce({ row }: DeploymentStatusWrite): Promise<void> {
