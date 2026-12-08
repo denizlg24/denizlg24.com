@@ -18,6 +18,7 @@ export * from "./providers/search";
 export * from "./providers/storage";
 export * from "./providers/web";
 export * from "./registry";
+export * from "./screenshots";
 export * from "./settings";
 export * from "./site-runtime";
 export * from "./tfstate";

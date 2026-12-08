@@ -184,6 +184,7 @@ import {
 } from "./ops";
 import { DeployAgentProxy, DeployAgentUnavailableError } from "./proxy";
 import { type RunTokenRouteOptions, runTokenRoutes } from "./run-token";
+import type { DeploymentScreenshots } from "./screenshots";
 
 const DEFAULT_CONSOLE_URL = "https://cloud.denizlg24.com";
 
@@ -232,6 +233,8 @@ export interface DeployRouteOptions {
   notifications?: Pick<NotificationDispatcher, "dispatch">;
   /** Console base URL that deployment notifications link into. */
   consoleUrl?: string;
+  /** Absent when no browser is configured; no deployment is then captured. */
+  screenshots?: Pick<DeploymentScreenshots, "captureInBackground">;
   /** Sprint run tokens; absent means only people may mint them. */
   runTokens?: Pick<RunTokenRouteOptions, "allowedClientIds" | "audit">;
 }
@@ -4492,6 +4495,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       // domain — or an environment's hostname — follow the release rather than
       // lag it. A preview has no stable name and needs nothing here.
       if (updated.kind !== "preview") await forge.publishRoutes(updated);
+      options.screenshots?.captureInBackground(updated);
     } else if (isTerminalDeploymentStatus(updated.status)) {
       await forge.releaseDeployment(updated);
     }

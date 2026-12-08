@@ -2,6 +2,8 @@ export interface BrowserConfig {
   port: number;
   /** The bearer the agent's connector presents. */
   token: string;
+  /** The bearer for `POST /screenshot`; falls back to `token` when unset. */
+  screenshotToken?: string;
   proxyPort: number;
   /** Dev only: lets the browser reach loopback and the LAN. */
   allowPrivateEgress: boolean;
@@ -46,9 +48,20 @@ export function configFromEnv(
   if (!token || token.length < 32) {
     throw new Error("BROWSER_MCP_TOKEN must be set to at least 32 characters");
   }
+  const screenshotToken = env.BROWSER_SCREENSHOT_TOKEN?.trim();
+  if (
+    screenshotToken !== undefined &&
+    screenshotToken.length > 0 &&
+    screenshotToken.length < 32
+  ) {
+    throw new Error(
+      "BROWSER_SCREENSHOT_TOKEN must be at least 32 characters when set",
+    );
+  }
   return {
     port: integer(env.PORT, 3010),
     token,
+    ...(screenshotToken ? { screenshotToken } : {}),
     proxyPort: integer(env.BROWSER_PROXY_PORT, 3128),
     allowPrivateEgress: env.BROWSER_ALLOW_PRIVATE_EGRESS === "1",
     viewport: dimensions(env.BROWSER_VIEWPORT, { width: 1280, height: 720 }),

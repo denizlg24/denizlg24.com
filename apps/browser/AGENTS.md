@@ -63,3 +63,12 @@ Chrome is a glibc build and `playwright install --with-deps` only knows apt.
   one it recognises. The Dockerfile's runtime stage installs only those two
   packages (the rest is bundled) and `playwright install chromium` fetches
   the revision that build names.
+- **`POST /screenshot` is the console's deployment thumbnail, not an MCP
+  tool.** Bearer `BROWSER_SCREENSHOT_TOKEN` (falls back to
+  `BROWSER_MCP_TOKEN`), `{ url, width?, height?, waitMs? }` -> `image/webp`.
+  `ScreenshotService` takes a fresh context from the pool's own browser
+  (`withIsolatedContext`), so the egress proxy and launch flags apply and
+  nothing is shared with agent sessions; at most 2 run at once (8 queue), 30 s
+  ceiling. WebP comes from CDP `Page.captureScreenshot`; Playwright encodes
+  only png and jpeg. `scripts/dev-server.ts` runs the same route on a local
+  headless Chromium for `just platform-dev`.

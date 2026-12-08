@@ -42,3 +42,12 @@ export const runtimeLogsQuerySchema = z.object({
   tail: z.coerce.number().int().min(0).max(5_000).default(500),
 });
 export type RuntimeLogsQuery = z.infer<typeof runtimeLogsQuerySchema>;
+
+export const SCREENSHOT_CONTENT_TYPE = "image/webp";
+
+export const deploymentScreenshotSchema = z.object({
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  capturedAt: platformDateTimeSchema,
+});
+export type DeploymentScreenshot = z.infer<typeof deploymentScreenshotSchema>;

@@ -25,7 +25,7 @@ export interface SiteRuntimeContainer extends SiteDeployment {
   containerId: string;
 }
 
-async function siteTargetId(
+export async function siteTargetId(
   db: Database,
   siteId: ParsedResourceId,
 ): Promise<string> {

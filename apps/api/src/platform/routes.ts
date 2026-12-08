@@ -29,7 +29,7 @@ import {
 } from "@repo/schemas/platform";
 import { Hono } from "hono";
 import type { GithubBrowser } from "../deploy/github-browse";
-
+import type { DeploymentScreenshots } from "../deploy/screenshots";
 import type { NotificationDispatcher } from "../ops/notifications";
 import { accessTokenRoutes } from "./access-token-routes";
 import type { ConsoleService } from "./console";
@@ -60,6 +60,8 @@ export interface ResourceManagerRouteOptions {
   notifications?: NotificationDispatcher | null;
   /** Where the console lives; test notifications link to it. */
   consoleUrl?: string;
+  /** Null or absent when no browser is configured; capturing then answers 503. */
+  screenshots?: DeploymentScreenshots | null;
 }
 
 /**
@@ -71,7 +73,14 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
 
   // Before the generic resource routes so vault verbs never fall through to them.
-  app.route("/", consoleRoutes({ db, console: options.console ?? null }));
+  app.route(
+    "/",
+    consoleRoutes({
+      db,
+      console: options.console ?? null,
+      screenshots: options.screenshots ?? null,
+    }),
+  );
   app.route("/", githubRoutes({ db, github: options.github ?? null }));
   app.route("/", siteRoutes({ db, sites: options.sites ?? null }));
   app.route("/", accessTokenRoutes({ db }));
