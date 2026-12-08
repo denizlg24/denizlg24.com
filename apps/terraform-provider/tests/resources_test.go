@@ -90,6 +90,7 @@ func TestSiteStateCarriesApiDefaultsAndComputedFields(t *testing.T) {
 				resource.TestCheckResourceAttr(a, "auto_deploy", "true"),
 				resource.TestCheckResourceAttr(a, "preview_deploys", "true"),
 				resource.TestCheckResourceAttr(a, "health_path", "/healthz"),
+				resource.TestCheckResourceAttr(a, "health_timeout_ms", "90000"),
 			),
 		}},
 	})
@@ -892,6 +893,49 @@ resource "deniz_site_domain" "d" {
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("deniz_site_domain.d", plancheck.ResourceActionUpdate),
 				}},
+			},
+		},
+	})
+}
+
+func TestSiteHealthTimeoutChangePatchesOnlyIt(t *testing.T) {
+	f := newFake(t)
+	a := "deniz_site.web"
+	run(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{Config: cfg(f, siteConfig)},
+			{
+				Config: cfg(f, `
+resource "deniz_site" "web" {
+  group        = "stream"
+  name         = "stream-web"
+  project_slug = "stream"
+  repository = {
+    owner = "denizlg24"
+    name  = "stream"
+  }
+  health_path       = "/healthz"
+  health_timeout_ms = 240000
+  tags              = { env = "prod" }
+}
+`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(a, plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(a, "health_timeout_ms", "240000"),
+					func(*terraform.State) error {
+						patches := f.Matching(http.MethodPatch, siteID)
+						if len(patches) != 1 {
+							return fmt.Errorf("want one PATCH, got:\n%s", describe(f.Writes()))
+						}
+						body := patches[0].json(t)
+						if !jsonEqual(body["properties"], map[string]int{"healthTimeoutMs": 240000}) {
+							return fmt.Errorf("PATCH properties = %v, want only healthTimeoutMs", body["properties"])
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})

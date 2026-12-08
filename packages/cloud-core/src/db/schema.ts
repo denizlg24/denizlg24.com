@@ -1634,6 +1634,12 @@ export const deployDomains = pgTable(
     origin: deployDomainOriginEnum("origin").notNull().default("manual"),
     isPrimary: boolean("is_primary").notNull().default(false),
     /**
+     * Primary was asked for while the row could not serve yet. The role moves
+     * to it, clearing the previous primary in the same transaction, the moment
+     * it goes active.
+     */
+    promoteOnActive: boolean("promote_on_active").notNull().default(false),
+    /**
      * Null serves the deployment. A hostname here is an explicit per-domain
      * redirect choice; `isPrimary` only selects the URL shown for the target
      * and no longer makes every sibling redirect implicitly.

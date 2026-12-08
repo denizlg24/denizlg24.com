@@ -15,6 +15,7 @@ import {
   deployments,
 } from "../db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "../errors";
+import type { Executor } from "../platform/executor";
 import {
   type CloudflareDnsClient,
   domainRecordComment,
@@ -34,6 +35,24 @@ export interface DomainClients {
 export interface DomainContext extends DomainClients {
   db: Database;
   zoneName: string;
+  /**
+   * Called after every change to a target's domain rows so a mirror of them
+   * (the console registry) never keeps the previous truth. A failure here never
+   * fails the change that triggered it.
+   */
+  onChanged?: (targetId: string) => Promise<void>;
+}
+
+async function notifyDomainsChanged(
+  context: DomainContext,
+  targetId: string,
+): Promise<void> {
+  if (!context.onChanged) return;
+  try {
+    await context.onChanged(targetId);
+  } catch (error) {
+    console.error("[deploy] domain registry sync failed", error);
+  }
 }
 
 /**
@@ -132,7 +151,7 @@ export async function assertDomainAvailable(
 }
 
 async function clearPrimary(
-  db: Database,
+  db: Executor,
   targetId: string,
   exceptId: string,
 ): Promise<void> {
@@ -178,6 +197,18 @@ export async function createDeployDomain(
     );
   }
 
+  // With no primary to displace there is nothing to clear, and the row can hold
+  // the role from the start even while it is still waiting to go active.
+  const takesPrimaryNow =
+    input.isPrimary === true &&
+    (await context.db.query.deployDomains.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(deployDomains.targetId, input.targetId),
+        eq(deployDomains.isPrimary, true),
+      ),
+    })) === undefined;
+
   const [row] = await context.db
     .insert(deployDomains)
     .values({
@@ -191,16 +222,44 @@ export async function createDeployDomain(
       // Manual unless the caller says otherwise: only target creation generates
       // a domain, and everything else reaching here was typed by the owner.
       origin: input.origin ?? "manual",
-      isPrimary: input.isPrimary ?? false,
+      // The partial unique index is not deferrable, so displacing an existing
+      // primary happens in a promotion, once the row can actually serve.
+      isPrimary: takesPrimaryNow,
+      promoteOnActive: input.isPrimary === true && !takesPrimaryNow,
       redirectTo: input.redirectTo ?? null,
       status: "pending",
     })
     .returning();
   if (!row) throw new Error("Deploy domain insert returned no row");
-  if (row.isPrimary) await clearPrimary(context.db, row.targetId, row.id);
 
   const provisioned = await provisionDeployDomain(context, row);
-  return await supersedeGeneratedDomains(context.db, provisioned);
+  const promoted = await promoteRequestedPrimary(context.db, provisioned);
+  const result = await supersedeGeneratedDomains(context.db, promoted);
+  await notifyDomainsChanged(context, result.targetId);
+  return result;
+}
+
+/**
+ * A domain added "as primary" cannot take the role while it is still waiting on
+ * validation, so the request is stored on the row and honoured here once it is
+ * active. Clearing the old primary and setting the new one share a transaction
+ * so the target is never without one, and never has two.
+ */
+export async function promoteRequestedPrimary(
+  db: Database,
+  row: DeployDomainRow,
+): Promise<DeployDomainRow> {
+  if (!row.promoteOnActive || row.status !== "active" || row.retiredAt !== null)
+    return row;
+  return db.transaction(async (transaction) => {
+    await clearPrimary(transaction, row.targetId, row.id);
+    const [promoted] = await transaction
+      .update(deployDomains)
+      .set({ isPrimary: true, promoteOnActive: false, redirectTo: null })
+      .where(eq(deployDomains.id, row.id))
+      .returning();
+    return promoted ?? row;
+  });
 }
 
 /**
@@ -349,10 +408,15 @@ export async function refreshDeployDomain(
   // A zone record needs no polling, and a custom hostname with no id was never
   // created — both cases are "provision it", not "check on it".
   if (row.mode === "zone_record" || !row.customHostnameId) {
-    return supersedeGeneratedDomains(
+    const result = await supersedeGeneratedDomains(
       context.db,
-      await provisionDeployDomain(context, row),
+      await promoteRequestedPrimary(
+        context.db,
+        await provisionDeployDomain(context, row),
+      ),
     );
+    await notifyDomainsChanged(context, result.targetId);
+    return result;
   }
   if (!context.customHostnames) return row;
 
@@ -372,6 +436,7 @@ export async function refreshDeployDomain(
       })
       .where(eq(deployDomains.id, row.id))
       .returning();
+    await notifyDomainsChanged(context, row.targetId);
     return updated ?? row;
   }
 
@@ -387,7 +452,14 @@ export async function refreshDeployDomain(
   // This is where a custom hostname finally goes active — usually minutes or
   // hours after it was added — so it is the second place the generated name can
   // be handed back.
-  return updated ? await supersedeGeneratedDomains(context.db, updated) : row;
+  const result = updated
+    ? await supersedeGeneratedDomains(
+        context.db,
+        await promoteRequestedPrimary(context.db, updated),
+      )
+    : row;
+  await notifyDomainsChanged(context, row.targetId);
+  return result;
 }
 
 export interface DomainReleaseResult {
@@ -440,6 +512,7 @@ export async function deleteDeployDomain(
       );
     await tx.delete(deployDomains).where(eq(deployDomains.id, row.id));
   });
+  await notifyDomainsChanged(context, row.targetId);
 }
 
 /**
@@ -473,12 +546,49 @@ export async function renameDeployDomain(
       );
     const [updated] = await tx
       .update(deployDomains)
-      .set({ isPrimary: false, retiredAt: new Date() })
+      // The old primary keeps the role until the new name can take it, so a
+      // rename onto a domain still being validated never leaves a target
+      // without one. The promotion clears it.
+      .set({
+        retiredAt: new Date(),
+        ...(created.isPrimary ? { isPrimary: false } : {}),
+      })
       .where(eq(deployDomains.id, row.id))
       .returning();
     return updated ?? row;
   });
+  await notifyDomainsChanged(context, row.targetId);
   return { created, retired: retired ?? row };
+}
+
+/**
+ * The GC pass hands primary to an active manual domain whenever a generated
+ * row holds it, so letting a generated row take it back would only be undone at
+ * the next sweep. Refused up front instead.
+ */
+export async function assertCanBecomePrimary(
+  executor: Executor,
+  row: DeployDomainRow,
+): Promise<void> {
+  if (row.origin !== "generated") return;
+  const [manual] = await executor
+    .select({ id: deployDomains.id })
+    .from(deployDomains)
+    .where(
+      and(
+        eq(deployDomains.targetId, row.targetId),
+        eq(deployDomains.origin, "manual"),
+        eq(deployDomains.status, "active"),
+        isNull(deployDomains.retiredAt),
+      ),
+    )
+    .limit(1);
+  if (manual) {
+    throw new ValidationError(
+      "A generated domain cannot be canonical while a domain you added is active",
+      "DOMAIN_GENERATED_PRIMARY",
+    );
+  }
 }
 
 export async function setPrimaryDeployDomain(
@@ -491,13 +601,23 @@ export async function setPrimaryDeployDomain(
       "DOMAIN_NOT_ACTIVE",
     );
   }
-  await clearPrimary(context.db, row.targetId, row.id);
-  const [updated] = await context.db
-    .update(deployDomains)
-    .set({ isPrimary: true, redirectTo: null, retiredAt: null })
-    .where(eq(deployDomains.id, row.id))
-    .returning();
-  return updated ?? row;
+  await assertCanBecomePrimary(context.db, row);
+  const updated = await context.db.transaction(async (tx) => {
+    await clearPrimary(tx, row.targetId, row.id);
+    const [promoted] = await tx
+      .update(deployDomains)
+      .set({
+        isPrimary: true,
+        promoteOnActive: false,
+        redirectTo: null,
+        retiredAt: null,
+      })
+      .where(eq(deployDomains.id, row.id))
+      .returning();
+    return promoted ?? row;
+  });
+  await notifyDomainsChanged(context, row.targetId);
+  return updated;
 }
 
 /**
@@ -510,7 +630,7 @@ export async function setDeployDomainRedirect(
   row: DeployDomainRow,
   redirectTo: string | null,
 ): Promise<DeployDomainRow> {
-  return context.db.transaction(async (tx) => {
+  const result = await context.db.transaction(async (tx) => {
     // Every redirect mutation for a target locks the same rows before reading
     // them. Concurrent retargets therefore validate against committed state
     // instead of each independently creating a chain or cycle.
@@ -583,6 +703,8 @@ export async function setDeployDomainRedirect(
       .returning();
     return updated ?? current;
   });
+  await notifyDomainsChanged(context, result.targetId);
+  return result;
 }
 
 export async function loadDeployDomain(
@@ -683,7 +805,12 @@ export function planRouting(
     kind: DeploymentKind;
     environmentHostname?: string | null;
   },
-  domains: readonly { hostname: string; redirectTo: string | null }[],
+  domains: readonly {
+    hostname: string;
+    redirectTo: string | null;
+    origin?: DeployDomainOrigin;
+    isPrimary?: boolean;
+  }[],
 ): DeploymentRouting {
   if (deployment.kind === "environment") {
     const stable = deployment.environmentHostname;
@@ -700,7 +827,7 @@ export function planRouting(
   }
 
   const available = new Set(domains.map((row) => row.hostname));
-  const redirects = domains
+  const explicit = domains
     .filter(
       (row) =>
         row.hostname !== deployment.hostname &&
@@ -708,6 +835,26 @@ export function planRouting(
         available.has(row.redirectTo),
     )
     .map((row) => ({ hostname: row.hostname, to: row.redirectTo as string }));
+  // The generated name outlives a custom primary as the owner's CNAME target.
+  // Custom-host traffic arrives with the custom Host header, so the anchor can
+  // redirect browsers without breaking that CNAME.
+  const primary = domains.find(
+    (row) => row.isPrimary === true && row.redirectTo === null,
+  );
+  const explicitSources = new Set(explicit.map((entry) => entry.hostname));
+  const generatedRedirects =
+    primary?.origin === "manual"
+      ? domains
+          .filter(
+            (row) =>
+              row.origin === "generated" &&
+              row.hostname !== deployment.hostname &&
+              row.hostname !== primary.hostname &&
+              !explicitSources.has(row.hostname),
+          )
+          .map((row) => ({ hostname: row.hostname, to: primary.hostname }))
+      : [];
+  const redirects = [...explicit, ...generatedRedirects];
   const redirectSources = new Set(redirects.map((entry) => entry.hostname));
   return {
     serve: [
@@ -721,6 +868,31 @@ export function planRouting(
     ],
     redirects,
   };
+}
+
+/**
+ * Where a deployment actually answers. A deployment holding a stable slot has
+ * no DNS record of its own once the slot has a stable name, so its per-deployment
+ * hostname does not resolve: production answers on the target's primary domain,
+ * an environment on its own generated hostname.
+ */
+export function deploymentUrl(
+  deployment: {
+    kind: DeploymentKind;
+    hostname: string;
+    dnsRecordId: string | null;
+  },
+  stable: {
+    primaryHostname?: string | null;
+    environmentHostname?: string | null;
+  },
+): string {
+  if (deployment.dnsRecordId !== null) return `https://${deployment.hostname}`;
+  const host =
+    deployment.kind === "production"
+      ? stable.primaryHostname
+      : stable.environmentHostname;
+  return `https://${host ?? deployment.hostname}`;
 }
 
 export async function routeHostnames(
@@ -751,6 +923,8 @@ export async function routeHostnames(
     .select({
       hostname: deployDomains.hostname,
       redirectTo: deployDomains.redirectTo,
+      origin: deployDomains.origin,
+      isPrimary: deployDomains.isPrimary,
     })
     .from(deployDomains)
     .where(
@@ -796,6 +970,7 @@ export async function sweepDeployDomains(
   // after the origin backfill: an active custom domain may predate the column,
   // so it will never pass through create/refresh again to retire the generated
   // name which was serving before it.
+  const touchedTargets = new Set<string>();
   const activeManualDomains = await context.db
     .select()
     .from(deployDomains)
@@ -813,10 +988,16 @@ export async function sweepDeployDomains(
   if (!options.dryRun) {
     const reconciledTargets = new Set<string>();
     for (const row of activeManualDomains) {
+      const promoted = await promoteRequestedPrimary(context.db, row);
+      if (promoted !== row) touchedTargets.add(row.targetId);
       if (reconciledTargets.has(row.targetId)) continue;
       reconciledTargets.add(row.targetId);
-      await supersedeGeneratedDomains(context.db, row);
+      await supersedeGeneratedDomains(context.db, promoted);
+      touchedTargets.add(row.targetId);
     }
+  }
+  for (const targetId of touchedTargets) {
+    await notifyDomainsChanged(context, targetId);
   }
 
   const graceCutoff = new Date(
@@ -867,6 +1048,7 @@ export async function sweepDeployDomains(
           },
         })
         .where(eq(deployDomains.id, row.id));
+      await notifyDomainsChanged(context, row.targetId);
     }
     report.verificationTimedOut.push(row.hostname);
   }

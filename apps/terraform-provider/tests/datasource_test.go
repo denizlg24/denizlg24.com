@@ -55,7 +55,7 @@ func TestDataSite(t *testing.T) {
 		"projectSlug":   "stream",
 		"repository":    map[string]any{"owner": "denizlg24", "name": "stream", "productionBranch": "main"},
 		"rootDirectory": nil, "framework": "nextjs", "builder": "auto", "runtime": nil, "runtimeVersion": nil,
-		"healthPath": "/", "memoryReservationMb": 256, "memoryLimitMb": nil, "cpuLimit": 10,
+		"healthPath": "/", "healthTimeoutMs": 120000, "memoryReservationMb": 256, "memoryLimitMb": nil, "cpuLimit": 10,
 		"autoDeploy": true, "previewDeploys": true, "pausedAt": "2026-11-20T10:00:00.000Z",
 	})
 	a := "data.deniz_site.s"
@@ -76,6 +76,7 @@ data "deniz_site" "s" {
 				resource.TestCheckResourceAttr(a, "tags.product", "stream"),
 				resource.TestCheckResourceAttr(a, "physical_name", "phys-stream-web"),
 				resource.TestCheckResourceAttr(a, "paused_at", "2026-11-20T10:00:00.000Z"),
+				resource.TestCheckResourceAttr(a, "health_timeout_ms", "120000"),
 			),
 		}},
 	})

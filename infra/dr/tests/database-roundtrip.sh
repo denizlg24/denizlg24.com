@@ -76,6 +76,13 @@ CREATE TABLE deploy_domains(
   hostname text NOT NULL,
   is_primary boolean NOT NULL
 );
+CREATE TABLE deploy_targets(
+  id uuid PRIMARY KEY,
+  paused_at timestamptz
+);
+INSERT INTO deploy_targets VALUES
+  ('22222222-2222-4222-8222-222222222222', NULL),
+  ('44444444-4444-4444-8444-444444444444', now());
 INSERT INTO deployments VALUES (
   '11111111-1111-4111-8111-111111111111',
   '22222222-2222-4222-8222-222222222222',
@@ -83,24 +90,73 @@ INSERT INTO deployments VALUES (
   'ready',
   'ghcr.io/denizlg24/example@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
   'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+), (
+  '33333333-3333-4333-8333-333333333333',
+  '44444444-4444-4444-8444-444444444444',
+  'production',
+  'ready',
+  'ghcr.io/denizlg24/paused@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+  'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
 );
 INSERT INTO deploy_domains VALUES (
   '22222222-2222-4222-8222-222222222222',
   'app.denizlg24.com',
   true
+), (
+  '44444444-4444-4444-8444-444444444444',
+  'paused.denizlg24.com',
+  true
 );
 CREATE ROLE reader NOLOGIN;
 GRANT SELECT ON proof TO reader;
+CREATE DATABASE "pre-targets-db";
 SQL
-docker exec -i "$pg_source" psql -X -qAt -v ON_ERROR_STOP=1 -v database=cloud-db \
-  -U user-name -d cloud-db < "$root/infra/dr/lib/postgres-forge-control-plane.sql" \
-  | jq -e '.database=="cloud-db" and .deployments==[{
-      deploymentId:"11111111-1111-4111-8111-111111111111",
-      imageReference:"ghcr.io/denizlg24/example@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      imageDigest:"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      hostname:"app.denizlg24.com"
-    }]' >/dev/null \
+control_plane="$(docker exec -i "$pg_source" psql -X -qAt -v ON_ERROR_STOP=1 -v database=cloud-db \
+  -U user-name -d cloud-db < "$root/infra/dr/lib/postgres-forge-control-plane.sql")" \
+  || { echo "PostgreSQL Forge control-plane inventory query failed" >&2; exit 1; }
+jq -e '.database=="cloud-db" and .deployments==[{
+    deploymentId:"11111111-1111-4111-8111-111111111111",
+    imageReference:"ghcr.io/denizlg24/example@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    imageDigest:"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    hostname:"app.denizlg24.com"
+  }]' <<< "$control_plane" >/dev/null \
   || { echo "PostgreSQL Forge control-plane inventory is not exact" >&2; exit 1; }
+jq -e 'all(.deployments[]; .deploymentId != "33333333-3333-4333-8333-333333333333")' \
+  <<< "$control_plane" >/dev/null \
+  || { echo "PostgreSQL Forge control-plane inventory lists a paused target's deployment" >&2; exit 1; }
+docker exec -i "$pg_source" psql -v ON_ERROR_STOP=1 -U user-name -d pre-targets-db >/dev/null <<'SQL'
+CREATE TABLE deployments(
+  id uuid PRIMARY KEY,
+  target_id uuid NOT NULL,
+  kind text NOT NULL,
+  status text NOT NULL,
+  image_tag text,
+  image_digest text
+);
+CREATE TABLE deploy_domains(
+  target_id uuid NOT NULL,
+  hostname text NOT NULL,
+  is_primary boolean NOT NULL
+);
+INSERT INTO deployments VALUES (
+  '55555555-5555-4555-8555-555555555555',
+  '66666666-6666-4666-8666-666666666666',
+  'production',
+  'ready',
+  'ghcr.io/denizlg24/example@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+  'sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+);
+INSERT INTO deploy_domains VALUES (
+  '66666666-6666-4666-8666-666666666666',
+  'legacy.denizlg24.com',
+  true
+);
+SQL
+pre_targets_plane="$(docker exec -i "$pg_source" psql -X -qAt -v ON_ERROR_STOP=1 -v database=pre-targets-db \
+  -U user-name -d pre-targets-db < "$root/infra/dr/lib/postgres-forge-control-plane.sql")" \
+  || { echo "PostgreSQL Forge control-plane inventory query failed without deploy_targets" >&2; exit 1; }
+[[ -z "$pre_targets_plane" ]] \
+  || { echo "PostgreSQL Forge control-plane inventory emitted output without deploy_targets" >&2; exit 1; }
 docker exec "$pg_source" pg_dumpall -U user-name --globals-only > "$work/globals.sql"
 docker exec "$pg_source" pg_dump -U user-name -Fc --create -d cloud-db > "$work/cloud-db.dump"
 

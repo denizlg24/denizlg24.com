@@ -3,6 +3,7 @@ import {
   DEFAULT_HEALTH_TIMEOUT_MS,
   type DeploymentBuildSpec,
   type DeploymentKind,
+  type DeploymentPhase,
   type DeploymentStatus,
   type DeploymentStatusUpdate,
   isDeployRuntimeVersion,
@@ -165,6 +166,20 @@ export function toAgentRequest(input: {
     buildMemoryMb: target.buildMemoryMb ?? null,
   };
 }
+
+/**
+ * Phases in which a run is still starting its container. A `ready` row in one of
+ * them is not finished; `backing-up` is the one phase that is, because the
+ * container is serving and only the archive push is outstanding. The claim
+ * query's SQL lists the same five.
+ */
+export const IN_FLIGHT_PHASES: readonly DeploymentPhase[] = [
+  "cloning",
+  "building",
+  "starting",
+  "health-check",
+  "routing",
+];
 
 export interface DeploymentStatusWrite {
   row: DeploymentRow;

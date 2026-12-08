@@ -5,11 +5,14 @@ import {
   queryMetricSeries,
 } from "@repo/cloud-core";
 import {
+  deployDomains,
+  deployEnvironments,
   deployments,
   deployTargets,
   projects,
 } from "@repo/cloud-core/db/schema";
 import {
+  deploymentUrl,
   isProjectMetricName,
   queryProjectMetrics,
 } from "@repo/cloud-core/deploy";
@@ -366,14 +369,18 @@ export function forgeManagementRoutes(options: ForgeManagementRouteOptions) {
         400,
       );
     }
-    const [row] = await options.db
-      .select(DEPLOYMENT_COLUMNS)
+    const [found] = await options.db
+      .select({
+        ...DEPLOYMENT_COLUMNS,
+        dnsRecordId: deployments.dnsRecordId,
+        environmentId: deployments.environmentId,
+      })
       .from(deployments)
       .innerJoin(deployTargets, eq(deployTargets.id, deployments.targetId))
       .innerJoin(projects, eq(projects.id, deployTargets.projectId))
       .where(eq(deployments.id, id.data))
       .limit(1);
-    if (!row) {
+    if (!found) {
       return context.json(
         {
           error: {
@@ -384,7 +391,36 @@ export function forgeManagementRoutes(options: ForgeManagementRouteOptions) {
         404,
       );
     }
-    return context.json({ data: serialize(row) });
+    const { dnsRecordId, environmentId, ...row } = found;
+    const [primary] = await options.db
+      .select({ hostname: deployDomains.hostname })
+      .from(deployDomains)
+      .where(
+        and(
+          eq(deployDomains.targetId, row.targetId),
+          eq(deployDomains.isPrimary, true),
+        ),
+      )
+      .limit(1);
+    const [environment] = environmentId
+      ? await options.db
+          .select({ hostname: deployEnvironments.hostname })
+          .from(deployEnvironments)
+          .where(eq(deployEnvironments.id, environmentId))
+          .limit(1)
+      : [];
+    return context.json({
+      data: {
+        ...serialize(row),
+        url: deploymentUrl(
+          { kind: row.kind, hostname: row.hostname, dnsRecordId },
+          {
+            primaryHostname: primary?.hostname,
+            environmentHostname: environment?.hostname,
+          },
+        ),
+      },
+    });
   });
 
   app.post("/deployments/:id/share", async (context) => {

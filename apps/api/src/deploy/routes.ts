@@ -47,6 +47,7 @@ import {
   applyEnvTimeoutMs,
   assertBindingsResolvable,
   assertCapacityAvailable,
+  assertDomainAvailable,
   BindingUnresolvableError,
   backfillPullRequestNumber,
   branchPreviewDeployments,
@@ -65,6 +66,7 @@ import {
   deleteDeployDomain,
   deployCapacity,
   deploymentEnvironmentHmacSha256,
+  deploymentUrl,
   deployNamespaceAvailability,
   describeBindings,
   type EnvoyEnvSource,
@@ -82,6 +84,7 @@ import {
   type GithubCommit,
   HostnameConflictError,
   healthTimeoutFor,
+  IN_FLIGHT_PHASES,
   isPullRequestTeardown,
   listDeployDomains,
   loadDeployDomain,
@@ -166,7 +169,18 @@ import {
   updateDeployTargetInputSchema,
   type WebhookDeployIntent,
 } from "@repo/schemas/cloud";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { invalidatePreviewDeploymentCache } from "../forge/preview-auth";
@@ -423,13 +437,10 @@ function serializeDeployment(
     //
     // For production the stable name is the target's primary domain; for a
     // custom environment it is the environment's own generated hostname.
-    url: `https://${
-      row.dnsRecordId === null
-        ? row.kind === "production"
-          ? (resolvableHostname ?? row.hostname)
-          : (environment?.hostname ?? row.hostname)
-        : row.hostname
-    }`,
+    url: deploymentUrl(row, {
+      primaryHostname: resolvableHostname,
+      environmentHostname: environment?.hostname,
+    }),
     port: row.port,
     imageTag: row.imageTag,
     imageDigest: row.imageDigest,
@@ -1035,16 +1046,29 @@ export function deployRoutes(options: DeployRouteOptions) {
       );
     }
 
+    // `<slug>-<slug>` is a doubled label, so a target named after its project
+    // takes the bare slug — unless another target already holds that name.
+    // Only new targets get this; existing generated names are CNAME targets.
+    const bareLabel = slugifyHostnameLabel(projectSlug);
+    const bareTaken =
+      input.name === projectSlug &&
+      (await db.query.deployDomains.findFirst({
+        columns: { id: true },
+        where: eq(deployDomains.hostname, `${bareLabel}.${zoneName}`),
+      })) !== undefined;
     const label =
       input.hostname ??
-      slugifyHostnameLabel(
-        input.name === "web" ? projectSlug : `${projectSlug}-${input.name}`,
-      );
+      (input.name === "web" || (input.name === projectSlug && !bareTaken)
+        ? bareLabel
+        : slugifyHostnameLabel(`${projectSlug}-${input.name}`));
     // Runs the reserved-name and one-level-deep guards before anything is
     // written, so a target can never be created holding a hostname the DNS
     // step would refuse — and, on the inline-project path, before a project
     // is provisioned that would then have nothing attached to it.
     const hostname = assertDeployHostname(`${label}.${zoneName}`, zoneName);
+    for (const domain of input.domains ?? []) {
+      await assertDomainAvailable(domainContext, domain.hostname);
+    }
 
     let project = existingProject;
     if (!project) {
@@ -1163,6 +1187,18 @@ export function deployRoutes(options: DeployRouteOptions) {
     }).catch((error: unknown) => {
       console.error("[deploy] primary domain provisioning failed", error);
     });
+
+    for (const domain of input.domains ?? []) {
+      await createDeployDomain(domainContext, {
+        targetId: created.id,
+        hostname: domain.hostname,
+        mode: domain.mode,
+        sslValidationMethod: domain.sslValidationMethod,
+        isPrimary: domain.isPrimary,
+      }).catch((error: unknown) => {
+        console.error(`[deploy] domain ${domain.hostname} failed`, error);
+      });
+    }
 
     /**
      * Import ends in a running application, not an empty project. The button
@@ -3874,12 +3910,52 @@ export function deployRoutes(options: DeployRouteOptions) {
    * pushed to GHCR, so the restored control-plane row is authoritative.
    */
   agent.get("/recovery/inventory", async (context) => {
+    // A paused target keeps its ready row so resume can rebuild from it, but
+    // its container is gone: listing it would make the Forge backup expect a
+    // container that is not running.
     const live = await db.query.deployments.findMany({
       where: and(
         eq(deployments.kind, "production"),
         eq(deployments.status, "ready"),
+        notInArray(
+          deployments.targetId,
+          db
+            .select({ id: deployTargets.id })
+            .from(deployTargets)
+            .where(isNotNull(deployTargets.pausedAt)),
+        ),
       ),
     });
+    // Deployments whose container may be running while they are not the recorded
+    // live one: a new release health-waiting, or one reported `ready` before its
+    // predecessor is reaped. The Forge backup holds the host lock and compares
+    // `docker ps` with this list; it tolerates exactly these.
+    const transitioningRows = await db
+      .select({ deploymentId: deployments.id, targetId: deployments.targetId })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.kind, "production"),
+          or(
+            eq(deployments.status, "deploying"),
+            and(
+              eq(deployments.status, "building"),
+              isNotNull(deployments.containerId),
+            ),
+            and(
+              eq(deployments.status, "ready"),
+              inArray(deployments.phase, [...IN_FLIGHT_PHASES]),
+            ),
+          ),
+          notInArray(
+            deployments.targetId,
+            db
+              .select({ id: deployTargets.id })
+              .from(deployTargets)
+              .where(isNotNull(deployTargets.pausedAt)),
+          ),
+        ),
+      );
     const images = [];
     for (const row of live) {
       const target = await db.query.deployTargets.findFirst({
@@ -3902,6 +3978,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       images.push({
         service: project?.slug ?? target?.name ?? row.hostname,
         deploymentId: row.id,
+        targetId: row.targetId,
         reference: row.imageTag,
         digest: row.imageDigest,
         platform: "linux/amd64",
@@ -3920,7 +3997,11 @@ export function deployRoutes(options: DeployRouteOptions) {
           row.imageTag?.endsWith(`@${row.imageDigest}`) === true,
       });
     }
-    return context.json({ expected: live.length, images });
+    return context.json({
+      expected: live.length,
+      images,
+      transitioning: transitioningRows,
+    });
   });
 
   /** One-time bridge for deployments that went live before digest publication. */

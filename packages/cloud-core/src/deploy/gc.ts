@@ -1,4 +1,8 @@
-import type { DeploymentKind, DeploymentStatus } from "@repo/schemas/cloud";
+import type {
+  DeployDomainMode,
+  DeploymentKind,
+  DeploymentStatus,
+} from "@repo/schemas/cloud";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
@@ -204,52 +208,74 @@ export function planDeploymentDnsCleanup(
   });
 }
 
+/**
+ * An external domain's owner may have CNAMEd to a production deployment
+ * hostname, but only a target with no managed-zone domain of its own is in that
+ * position: any `zone_record` row is a stable name in our zone that the CNAME
+ * can follow instead. Keeping per-deployment records for every target with an
+ * external domain leaked one record per deploy for good.
+ */
+export function targetsPinnedToDeploymentHostname(
+  liveDomains: readonly { targetId: string; mode: DeployDomainMode }[],
+): Set<string> {
+  const zoneTargets = new Set(
+    liveDomains
+      .filter((row) => row.mode === "zone_record")
+      .map((row) => row.targetId),
+  );
+  return new Set(
+    liveDomains
+      .filter(
+        (row) =>
+          row.mode === "custom_hostname" && !zoneTargets.has(row.targetId),
+      )
+      .map((row) => row.targetId),
+  );
+}
+
 /** Records which the control plane still references but no longer needs. */
 export async function unneededDeploymentDnsRecords(
   db: Database,
 ): Promise<DeploymentDnsCandidate[]> {
-  const [rows, activeDomains, externalDomains, environments] =
-    await Promise.all([
-      db
-        .select({
-          id: deployments.id,
-          targetId: deployments.targetId,
-          environmentId: deployments.environmentId,
-          hostname: deployments.hostname,
-          kind: deployments.kind,
-          status: deployments.status,
-          readyAt: deployments.readyAt,
-          dnsRecordId: deployments.dnsRecordId,
-        })
-        .from(deployments)
-        .where(sql`${deployments.dnsRecordId} IS NOT NULL`),
-      db
-        .select({ targetId: deployDomains.targetId })
-        .from(deployDomains)
-        .where(eq(deployDomains.status, "active")),
-      db
-        .selectDistinct({ targetId: deployDomains.targetId })
-        .from(deployDomains)
-        .where(
-          and(
-            eq(deployDomains.mode, "custom_hostname"),
-            isNull(deployDomains.retiredAt),
-          ),
-        ),
-      // Only environments whose own DNS record actually exists. One that failed
-      // to provision has nothing else answering, so its deployments keep theirs.
-      db
-        .select({ id: deployEnvironments.id })
-        .from(deployEnvironments)
-        .where(sql`${deployEnvironments.dnsRecordId} IS NOT NULL`),
-    ]);
+  const [rows, activeDomains, liveDomains, environments] = await Promise.all([
+    db
+      .select({
+        id: deployments.id,
+        targetId: deployments.targetId,
+        environmentId: deployments.environmentId,
+        hostname: deployments.hostname,
+        kind: deployments.kind,
+        status: deployments.status,
+        readyAt: deployments.readyAt,
+        dnsRecordId: deployments.dnsRecordId,
+      })
+      .from(deployments)
+      .where(sql`${deployments.dnsRecordId} IS NOT NULL`),
+    db
+      .select({ targetId: deployDomains.targetId })
+      .from(deployDomains)
+      .where(eq(deployDomains.status, "active")),
+    db
+      .selectDistinct({
+        targetId: deployDomains.targetId,
+        mode: deployDomains.mode,
+      })
+      .from(deployDomains)
+      .where(isNull(deployDomains.retiredAt)),
+    // Only environments whose own DNS record actually exists. One that failed
+    // to provision has nothing else answering, so its deployments keep theirs.
+    db
+      .select({ id: deployEnvironments.id })
+      .from(deployEnvironments)
+      .where(sql`${deployEnvironments.dnsRecordId} IS NOT NULL`),
+  ]);
   const candidates = rows.flatMap((row) =>
     row.dnsRecordId ? [{ ...row, dnsRecordId: row.dnsRecordId }] : [],
   );
   return planDeploymentDnsCleanup(
     candidates,
     new Set(activeDomains.map((row) => row.targetId)),
-    new Set(externalDomains.map((row) => row.targetId)),
+    targetsPinnedToDeploymentHostname(liveDomains),
     new Set(environments.map((row) => row.id)),
   );
 }

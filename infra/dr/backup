@@ -687,10 +687,32 @@ forge_images() {
   }
   # Compare identities with the actual host while holding its mutation lock.
   # A fixed count cannot detect a missing app, and breaks whenever one is added.
+  #
+  # The agent holds this lock only for `docker run`, route publish and reap, so a
+  # deployment mid-flight is visible here: a new container health-waiting that is
+  # not the recorded live row yet, or an old container already stopped while its
+  # row is still the live one. The inventory names those as `transitioning`. A
+  # running container that is neither an image nor transitioning, or an image
+  # with no container whose target is not mid-deploy, is still a real mismatch.
+  # The snapshot records only the images, so a target caught mid-deploy is
+  # restored at its previous live version.
   running_deployments="$(docker ps --filter label=forge.kind=production --format '{{.Label "forge.deployment"}}' | jq -Rsc 'split("\n") | map(select(length>0)) | sort')"
-  jq -e --argjson running "$running_deployments" \
-    '([.images[].deploymentId] | sort) == $running' <<< "$response" >/dev/null \
-    || dr_die "Forge recovery inventory does not match the running production containers"
+  unexpected_running="$(jq -r --argjson running "$running_deployments" '
+    ([.images[].deploymentId] + ((.transitioning // []) | map(.deploymentId))) as $known
+    | $running - $known | join(", ")' <<< "$response")" \
+    || dr_die "Forge recovery inventory could not be compared with the running containers"
+  [[ -z "$unexpected_running" ]] \
+    || dr_die "Forge recovery inventory does not match the running production containers; running but unknown: ${unexpected_running}"
+  missing_images="$(jq -r --argjson running "$running_deployments" '
+    ((.transitioning // []) | map(.targetId)) as $moving
+    | [.images[]
+        | select((.deploymentId as $id | $running | index($id)) == null)
+        | select((.targetId as $target | $moving | index($target)) == null)
+        | "\(.service // "unknown") (\(.deploymentId))"]
+    | join(", ")' <<< "$response")" \
+    || dr_die "Forge recovery inventory could not be compared with the running containers"
+  [[ -z "$missing_images" ]] \
+    || dr_die "Forge recovery inventory does not match the running production containers; recorded but not running: ${missing_images}"
   jq '{deploymentCount:.expected}' <<< "$response" | dr_metrics
   jq '[.images[] | {service,deploymentId,reference,digest,platform,domain,imageSizeBytes,environmentHmacSha256,environmentCipher}] | sort_by(.deploymentId)' \
     <<< "$response" > "$output"

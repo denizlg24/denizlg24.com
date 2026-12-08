@@ -463,6 +463,13 @@
       "when": 1796735867556,
       "tag": "0065_deploy_pipeline_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796735927556,
+      "tag": "0066_deploy_domain_promote_on_active",
+      "breakpoints": true
     }
   ]
 }

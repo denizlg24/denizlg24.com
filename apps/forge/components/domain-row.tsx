@@ -166,6 +166,7 @@ function EditPanel({
   onSave,
   onRemove,
   onCanonical,
+  canonicalAllowed,
 }: {
   domain: DeployDomain;
   siblings: readonly DeployDomain[];
@@ -174,6 +175,7 @@ function EditPanel({
   onSave: (input: { hostname?: string; redirectTo?: string | null }) => void;
   onRemove: () => void;
   onCanonical: () => void;
+  canonicalAllowed: boolean;
 }) {
   const groupId = useId();
   const [hostname, setHostname] = useState(domain.hostname);
@@ -263,7 +265,8 @@ function EditPanel({
           </Button>
         )}
         <span className="flex items-center gap-2">
-          {domain.status === "active" &&
+          {canonicalAllowed &&
+          domain.status === "active" &&
           !domain.isPrimary &&
           domain.retiredAt === null &&
           domain.role !== "redirects" ? (
@@ -311,6 +314,7 @@ export function DomainRow({
   onSave,
   onRemove,
   onCanonical,
+  canonicalAllowed,
 }: {
   domain: DeployDomain;
   /** Domains this one may redirect to. */
@@ -321,6 +325,7 @@ export function DomainRow({
   onSave: (input: { hostname?: string; redirectTo?: string | null }) => void;
   onRemove: () => void;
   onCanonical: () => void;
+  canonicalAllowed: boolean;
 }) {
   const [panel, setPanel] = useState<"dns" | "edit" | null>(null);
   const configured = domain.status === "active";
@@ -435,6 +440,7 @@ export function DomainRow({
           }}
           onRemove={onRemove}
           onCanonical={onCanonical}
+          canonicalAllowed={canonicalAllowed}
         />
       ) : null}
     </div>

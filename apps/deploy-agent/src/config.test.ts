@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { DEFAULT_LISTEN } from "./caddy";
 import { agentConfigFromEnv, isPrivateBindAddress } from "./config";
 
@@ -30,11 +34,28 @@ const TOUCHED = [
   "CADDY_LISTEN",
   "RECOVERY_REGISTRY_PREFIX",
   "DR_HOST_MUTATION_LOCK_PATH",
+  "BUILD_CGROUP_PATH",
+  "MAX_IN_FLIGHT",
+  "GIT_MIRROR_ROOT",
+  "GIT_MIRROR_KEEP_SHAS",
+  "IMAGE_HANDOFF",
+  "IMAGE_REGISTRY_PUSH_ADDRESS",
+  "IMAGE_REGISTRY_PULL_ADDRESS",
+  "IMAGE_REGISTRY_CONTAINER",
+  "CONTROL_PLANE_TIMEOUT_MS",
+  "CONTROL_PLANE_TERMINAL_TIMEOUT_MS",
 ];
+
+/** Nothing at this path, so capacity never depends on the machine running the tests. */
+const NO_CGROUP = join(tmpdir(), `forge-no-cgroup-${crypto.randomUUID()}`);
 
 function configWith(overrides: Record<string, string | undefined> = {}) {
   for (const name of TOUCHED) delete process.env[name];
-  for (const [name, value] of Object.entries({ ...BASE_ENV, ...overrides })) {
+  for (const [name, value] of Object.entries({
+    ...BASE_ENV,
+    BUILD_CGROUP_PATH: NO_CGROUP,
+    ...overrides,
+  })) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
@@ -180,5 +201,139 @@ describe("agentConfigFromEnv", () => {
     expect(() => configWith({ SERIALIZE_BUN_INSTALLS: "sometimes" })).toThrow(
       /true or false/,
     );
+  });
+});
+
+describe("agentConfigFromEnv: pipeline limits", () => {
+  /** A build slice of 64 GB and 12 cores: floor(65536 / 6144) = 10, floor(12 / 2) = 6. */
+  function withSlice<T>(body: (path: string) => T): T {
+    const dir = mkdtempSync(join(tmpdir(), "forge-cgroup-"));
+    try {
+      writeFileSync(join(dir, "memory.max"), `${65_536 * 1024 * 1024}\n`);
+      writeFileSync(join(dir, "cpu.max"), "1200000 100000\n");
+      return body(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("defaults the image hand-off, report timeouts and mirror retention", () => {
+    const config = configWith();
+    expect(config.imageHandoff.mode).toBe("docker-load");
+    expect(config.controlPlaneTimeoutMs).toBe(10_000);
+    expect(config.controlPlaneTerminalTimeoutMs).toBe(30_000);
+    expect(config.gitMirrorKeepShas).toBe(20);
+  });
+
+  it("defaults the git mirror to its own root outside the builds", () => {
+    expect(configWith().gitMirrorRoot).toBe("/srv/forge/git-mirrors");
+  });
+
+  it("leaves in-flight runs to the queue's default when unset", () => {
+    expect(configWith().maxInFlight).toBeNull();
+  });
+
+  it("accepts docker-load and registry as the image hand-off", () => {
+    expect(configWith({ IMAGE_HANDOFF: "docker-load" }).imageHandoff.mode).toBe(
+      "docker-load",
+    );
+    expect(configWith({ IMAGE_HANDOFF: "registry" }).imageHandoff.mode).toBe(
+      "registry",
+    );
+  });
+
+  it("refuses any other image hand-off", () => {
+    expect(() => configWith({ IMAGE_HANDOFF: "push" })).toThrow();
+    expect(() => configWith({ IMAGE_HANDOFF: "Registry" })).toThrow();
+  });
+
+  it("defaults the registry addresses to the docker0 gateway and loopback", () => {
+    const { imageHandoff } = configWith({ IMAGE_HANDOFF: "registry" });
+    expect(imageHandoff.registryPushAddress).toBe("172.17.0.1:5001");
+    expect(imageHandoff.registryPullAddress).toBe("127.0.0.1:5001");
+  });
+
+  it("turns the git mirror off with GIT_MIRROR_ROOT=off", () => {
+    expect(configWith({ GIT_MIRROR_ROOT: "off" }).gitMirrorRoot).toBeNull();
+  });
+
+  it("refuses a git mirror root inside BUILD_ROOT", () => {
+    expect(() =>
+      configWith({
+        BUILD_ROOT: "/srv/forge/builds",
+        GIT_MIRROR_ROOT: "/srv/forge/builds/mirrors",
+      }),
+    ).toThrow();
+  });
+
+  it("accepts a git mirror root that only shares a name prefix with BUILD_ROOT", () => {
+    expect(
+      configWith({
+        BUILD_ROOT: "/srv/forge/builds",
+        GIT_MIRROR_ROOT: "/srv/forge/builds-mirrors",
+      }).gitMirrorRoot,
+    ).toBe("/srv/forge/builds-mirrors");
+  });
+
+  it("reads the mirror retention from GIT_MIRROR_KEEP_SHAS", () => {
+    expect(configWith({ GIT_MIRROR_KEEP_SHAS: "5" }).gitMirrorKeepShas).toBe(5);
+  });
+
+  it("refuses MAX_IN_FLIGHT below the build capacity", () => {
+    expect(() =>
+      configWith({ MAX_CONCURRENT_BUILDS: "2", MAX_IN_FLIGHT: "1" }),
+    ).toThrow();
+  });
+
+  it("accepts MAX_IN_FLIGHT equal to or above the build capacity", () => {
+    expect(
+      configWith({ MAX_CONCURRENT_BUILDS: "2", MAX_IN_FLIGHT: "2" })
+        .maxInFlight,
+    ).toBe(2);
+    expect(
+      configWith({ MAX_CONCURRENT_BUILDS: "2", MAX_IN_FLIGHT: "8" })
+        .maxInFlight,
+    ).toBe(8);
+  });
+
+  it("runs one build when no slice can be read and nothing is set", () => {
+    const config = configWith();
+    expect(config.maxConcurrentBuilds).toBe(1);
+    expect(config.buildCapacity.source).toBe("default");
+  });
+
+  it("derives the build capacity from the slice when MAX_CONCURRENT_BUILDS is unset", () => {
+    withSlice((slice) => {
+      const config = configWith({
+        BUILD_CGROUP_PATH: slice,
+        BUILD_MEMORY_LIMIT_MB: "6144",
+      });
+      expect(config.maxConcurrentBuilds).toBe(6);
+      expect(config.buildCapacity.source).toBe("cgroup");
+    });
+  });
+
+  it("lets MAX_CONCURRENT_BUILDS rise to the derived capacity above four, and no further", () => {
+    withSlice((slice) => {
+      const env = { BUILD_CGROUP_PATH: slice, BUILD_MEMORY_LIMIT_MB: "6144" };
+      expect(
+        configWith({ ...env, MAX_CONCURRENT_BUILDS: "6" }).maxConcurrentBuilds,
+      ).toBe(6);
+      expect(() =>
+        configWith({ ...env, MAX_CONCURRENT_BUILDS: "7" }),
+      ).toThrow();
+    });
+  });
+
+  it("lets an explicit MAX_CONCURRENT_BUILDS win below the derived capacity", () => {
+    withSlice((slice) => {
+      const config = configWith({
+        BUILD_CGROUP_PATH: slice,
+        BUILD_MEMORY_LIMIT_MB: "6144",
+        MAX_CONCURRENT_BUILDS: "2",
+      });
+      expect(config.maxConcurrentBuilds).toBe(2);
+      expect(config.buildCapacity.source).toBe("env");
+    });
   });
 });
