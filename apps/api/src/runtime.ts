@@ -80,6 +80,7 @@ import { OpsHealthService } from "./ops/health";
 import type { DiskDevice } from "./ops/host";
 import {
   databaseClaimStore,
+  databasePreferenceStore,
   EmailNotifier,
   MobileNotifier,
   NotificationDispatcher,
@@ -746,6 +747,7 @@ export async function createRuntimeApp() {
     cleanupActions.push(async () => activityRecorder.stop());
     const notifications = new NotificationDispatcher({
       claims: databaseClaimStore(db),
+      preferences: databasePreferenceStore(db),
       notifiers: [
         new WebhookNotifier(
           process.env.METRICS_NOTIFICATION_WEBHOOK_URL || undefined,
@@ -884,6 +886,8 @@ export async function createRuntimeApp() {
             envoyEnv: null,
             agentToken: deployAgentToken,
             notifications,
+            consoleUrl:
+              process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
             envEncryptionKey: requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY"),
             kms,
             databaseEncryptionSecret,
@@ -1013,6 +1017,9 @@ export async function createRuntimeApp() {
           github,
           appSlug: githubApp?.slug ?? null,
         }),
+        notifications,
+        consoleUrl:
+          process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
           createStorageProvider(provisionDeps),

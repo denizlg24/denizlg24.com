@@ -426,6 +426,8 @@ export const CLOUD_NOTIFICATION_KINDS: Record<
   forge_deploy_failed: { kind: "forge_deploy_failed" },
   auth_sign_in: { kind: "new_sign_in" },
   auth_credential_changed: { kind: "credential_changed" },
+  deployment_failed: { kind: "forge_deploy_failed" },
+  production_deployed: null,
   test: null,
 };
 

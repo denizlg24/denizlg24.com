@@ -23,6 +23,7 @@ import {
   type DeployModuleGraph,
   type DeploymentBuildSpec,
   type DomainVerificationRecords,
+  NOTIFICATION_CHANNELS,
   NOTIFICATION_TYPES,
   type NotificationPayload,
   RESOURCE_CONNECTION_SCOPES,
@@ -30,7 +31,7 @@ import {
   type TaskConfig,
   type TaskRunMetadata,
 } from "@repo/schemas/cloud";
-import { SETTINGS_SOURCES } from "@repo/schemas/platform";
+import { ACCESS_TOKEN_SCOPES, SETTINGS_SOURCES } from "@repo/schemas/platform";
 import {
   type InferInsertModel,
   type InferSelectModel,
@@ -41,6 +42,7 @@ import {
   type AnyPgColumn,
   bigint,
   boolean,
+  char,
   check,
   doublePrecision,
   foreignKey,
@@ -850,6 +852,55 @@ export const notificationEvents = pgTable(
   (table) => [
     index("notification_events_type_idx").on(table.type),
     index("notification_events_last_seen_at_idx").on(table.lastSeenAt),
+  ],
+);
+
+/**
+ * type x channel -> enabled. A missing row means enabled, so a new type or
+ * channel notifies until someone turns it off.
+ */
+export const notificationPreferences = pgTable(
+  "notification_preferences",
+  {
+    type: notificationTypeEnum("type").notNull(),
+    channel: varchar("channel", {
+      length: 16,
+      enum: NOTIFICATION_CHANNELS,
+    }).notNull(),
+    enabled: boolean("enabled").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.type, table.channel] })],
+);
+
+/**
+ * Personal access tokens for `/platform/v1`. Only the sha256 of the secret is
+ * kept; `prefix` is the part shown in lists and the lookup key, since the hash
+ * is compared in constant time against every row sharing it.
+ */
+export const platformAccessTokens = pgTable(
+  "platform_access_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 64 }).notNull(),
+    prefix: varchar("prefix", { length: 8 }).notNull(),
+    tokenHash: char("token_hash", { length: 64 }).notNull(),
+    scope: varchar("scope", { length: 8, enum: ACCESS_TOKEN_SCOPES }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("platform_access_tokens_prefix_idx").on(table.prefix),
+    index("platform_access_tokens_owner_idx").on(table.ownerUserId),
   ],
 );
 
@@ -1692,6 +1743,12 @@ export type ActivityLogEntry = InferSelectModel<typeof activityLog>;
 export type NewActivityLogEntry = InferInsertModel<typeof activityLog>;
 export type NotificationEvent = InferSelectModel<typeof notificationEvents>;
 export type NewNotificationEvent = InferInsertModel<typeof notificationEvents>;
+export type NotificationPreferenceRow = InferSelectModel<
+  typeof notificationPreferences
+>;
+export type PlatformAccessTokenRow = InferSelectModel<
+  typeof platformAccessTokens
+>;
 
 export type NamespaceScan = InferSelectModel<typeof namespaceScans>;
 export type NewNamespaceScan = InferInsertModel<typeof namespaceScans>;

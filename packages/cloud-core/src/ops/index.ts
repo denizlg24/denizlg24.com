@@ -42,3 +42,8 @@ export {
   listNotificationEvents,
   pruneNotificationEvents,
 } from "./notification-events";
+export {
+  disabledNotificationChannels,
+  loadNotificationMatrix,
+  updateNotificationMatrix,
+} from "./notification-preferences";

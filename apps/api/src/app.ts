@@ -47,6 +47,11 @@ import { and, eq, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import pkg from "../package.json";
+import {
+  accessTokenFromHeaders,
+  createAccessTokenResolver,
+  methodAllowedForScope,
+} from "./auth/access-token-bearer";
 import { accountRoutes } from "./auth/account";
 import {
   type CloudAuth,
@@ -489,6 +494,63 @@ export function createCloudApiApp(options: CloudApiOptions) {
   const guardSuperuser = (prefix: string) => {
     for (const path of [prefix, `${prefix}/*`]) {
       app.use(path, authenticate, requireSession(), requireRole("superuser"));
+    }
+  };
+
+  const resolveAccessToken = createAccessTokenResolver(options.db);
+  // `dzp_` tokens are accepted on the Resource Manager only, never on the
+  // other superuser surfaces `authenticate` guards.
+  const guardPlatform = (prefix: string) => {
+    for (const path of [prefix, `${prefix}/*`]) {
+      app.use(path, async (context, next) => {
+        const secret = accessTokenFromHeaders(context.req.raw.headers);
+        if (secret === null) return next();
+        try {
+          const session = await resolveAccessToken(secret);
+          if (context.req.path.startsWith(`${prefix}/accessTokens`)) {
+            return context.json(
+              {
+                error: {
+                  code: "SESSION_REQUIRED",
+                  message: "Access tokens are managed from a signed-in session",
+                },
+              },
+              403,
+            );
+          }
+          if (!methodAllowedForScope(session.scope, context.req.method)) {
+            return context.json(
+              {
+                error: {
+                  code: "INSUFFICIENT_SCOPE",
+                  message: "A read token can only make safe requests",
+                },
+              },
+              403,
+            );
+          }
+          context.set("user", session.user);
+          context.set("sessionId", session.sessionId);
+          context.set("machineClientId", undefined);
+          context.set("project", undefined);
+          context.set("scopes", undefined);
+        } catch (error) {
+          if (error instanceof AuthenticationError) {
+            return context.json(
+              { error: { code: error.code, message: error.message } },
+              401,
+            );
+          }
+          throw error;
+        }
+        return next();
+      });
+      app.use(path, async (context, next) =>
+        accessTokenFromHeaders(context.req.raw.headers) === null
+          ? authenticate(context, next)
+          : next(),
+      );
+      app.use(path, requireSession(), requireRole("superuser"));
     }
   };
 
@@ -1499,7 +1561,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
         }),
       );
     }
-    guardSuperuser("/platform/v1");
+    guardPlatform("/platform/v1");
     app.route("/platform/v1", options.resourceManager);
   }
 

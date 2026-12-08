@@ -1,10 +1,12 @@
 import type { Database } from "@repo/cloud-core";
 import { notificationEvents } from "@repo/cloud-core/db/schema";
+import { disabledNotificationChannels } from "@repo/cloud-core/ops";
 import {
   NOTIFICATION_COOLDOWN_MINUTES,
   type NotificationChannel,
   type NotificationDelivery,
   type NotificationPayload,
+  type NotificationType,
 } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
 
@@ -20,7 +22,25 @@ export type FetchLike = (
 export interface Notifier {
   readonly channel: NotificationChannel;
   readonly enabled: boolean;
+  /** Where it delivers, redacted to a host or a masked address; null when unconfigured. */
+  readonly target?: string | null;
   send(payload: NotificationPayload): Promise<boolean>;
+}
+
+function hostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
+function maskAddress(address: string | undefined): string | null {
+  if (!address) return null;
+  const at = address.lastIndexOf("@");
+  if (at < 1) return "***";
+  return `${address[0]}***${address.slice(at)}`;
 }
 
 function plainText(payload: NotificationPayload): string {
@@ -44,6 +64,10 @@ export class WebhookNotifier implements Notifier {
 
   get enabled(): boolean {
     return Boolean(this.webhookUrl);
+  }
+
+  get target(): string | null {
+    return hostOf(this.webhookUrl);
   }
 
   async send(payload: NotificationPayload): Promise<boolean> {
@@ -89,6 +113,10 @@ export class MobileNotifier implements Notifier {
 
   get enabled(): boolean {
     return Boolean(this.options.url && this.options.token);
+  }
+
+  get target(): string | null {
+    return this.enabled ? hostOf(this.options.url) : null;
   }
 
   async send(payload: NotificationPayload): Promise<boolean> {
@@ -176,6 +204,10 @@ export class EmailNotifier implements Notifier {
     return Boolean(this.options.apiKey && this.options.from && this.options.to);
   }
 
+  get target(): string | null {
+    return this.enabled ? maskAddress(this.options.to) : null;
+  }
+
   async send(payload: NotificationPayload): Promise<boolean> {
     const { apiKey, from, to } = this.options;
     if (!apiKey || !from || !to) return false;
@@ -219,9 +251,17 @@ export interface NotificationClaimStore {
   markSent(eventKey: string, now: Date): Promise<void>;
 }
 
+/** Which channels the owner has switched off for a type. */
+export interface NotificationPreferenceStore {
+  disabledChannels(
+    type: NotificationType,
+  ): Promise<readonly NotificationChannel[]>;
+}
+
 export interface NotificationDispatcherOptions {
   claims: NotificationClaimStore;
   notifiers: readonly Notifier[];
+  preferences?: NotificationPreferenceStore;
   /** Overridable so tests do not depend on the wall clock. */
   now?: () => Date;
 }
@@ -239,11 +279,13 @@ export interface DispatchResult {
 export class NotificationDispatcher {
   private readonly claims: NotificationClaimStore;
   private readonly notifiers: readonly Notifier[];
+  private readonly preferences: NotificationPreferenceStore | undefined;
   private readonly now: () => Date;
 
   constructor(options: NotificationDispatcherOptions) {
     this.claims = options.claims;
     this.notifiers = options.notifiers;
+    this.preferences = options.preferences;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -255,6 +297,35 @@ export class NotificationDispatcher {
     return this.notifiers
       .filter((notifier) => notifier.enabled)
       .map((notifier) => notifier.channel);
+  }
+
+  get channelStatuses(): readonly {
+    channel: NotificationChannel;
+    configured: boolean;
+    target: string | null;
+  }[] {
+    return this.notifiers.map((notifier) => ({
+      channel: notifier.channel,
+      configured: notifier.enabled,
+      target: notifier.target ?? null,
+    }));
+  }
+
+  /**
+   * A failed lookup delivers everywhere: losing an alert to a preference
+   * outage is worse than sending one the owner muted.
+   */
+  private async mutedChannels(
+    type: NotificationType,
+    force: boolean | undefined,
+  ): Promise<readonly NotificationChannel[]> {
+    if (force === true || !this.preferences) return [];
+    try {
+      return await this.preferences.disabledChannels(type);
+    } catch (error) {
+      console.error("[notifications] preference lookup failed", error);
+      return [];
+    }
   }
 
   async dispatch(
@@ -282,10 +353,12 @@ export class NotificationDispatcher {
       return { suppressed: true, deliveries: [] };
     }
 
+    const muted = await this.mutedChannels(payload.type, options.force);
     const deliveries = await Promise.all(
       this.notifiers.map(async (notifier): Promise<NotificationDelivery> => {
         const selected =
-          !options.channels || options.channels.includes(notifier.channel);
+          (!options.channels || options.channels.includes(notifier.channel)) &&
+          !muted.includes(notifier.channel);
         if (!notifier.enabled || !selected) {
           return {
             channel: notifier.channel,
@@ -327,6 +400,14 @@ export class NotificationDispatcher {
 
     return { suppressed: false, deliveries };
   }
+}
+
+export function databasePreferenceStore(
+  db: Database,
+): NotificationPreferenceStore {
+  return {
+    disabledChannels: (type) => disabledNotificationChannels(db, type),
+  };
 }
 
 /**
