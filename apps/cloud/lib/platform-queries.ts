@@ -3,6 +3,7 @@ import type { Deployment } from "@repo/schemas/cloud";
 import {
   type ActivityEntry,
   type DeploymentFeedItem,
+  type IconIndex,
   isResourceType,
   LIST_LIMIT_MAX,
   type Lock,
@@ -18,6 +19,11 @@ import { createQuery } from "./platform-store";
 
 /** Single-key families use this key. */
 export const ALL = "all";
+
+/** Which sites and groups have an icon; the console requests no icon outside it. */
+export const iconIndexQuery = createQuery<IconIndex>(() =>
+  platform.icons.index(),
+);
 
 export const groupsQuery = createQuery<ResourceGroup[]>(() =>
   platform.groups.all(),

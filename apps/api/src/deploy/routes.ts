@@ -200,6 +200,7 @@ import {
 import { DeployAgentProxy, DeployAgentUnavailableError } from "./proxy";
 import { type RunTokenRouteOptions, runTokenRoutes } from "./run-token";
 import type { DeploymentScreenshots } from "./screenshots";
+import type { SiteIcons } from "./site-icons";
 import { DeploymentStatusEffects } from "./status-effects";
 
 export interface DeployRouteOptions {
@@ -249,6 +250,7 @@ export interface DeployRouteOptions {
   consoleUrl?: string;
   /** Absent when no browser is configured; no deployment is then captured. */
   screenshots?: Pick<DeploymentScreenshots, "captureInBackground">;
+  siteIcons?: Pick<SiteIcons, "refreshInBackground">;
   /** Sprint run tokens; absent means only people may mint them. */
   runTokens?: Pick<RunTokenRouteOptions, "allowedClientIds" | "audit">;
 }
@@ -628,6 +630,7 @@ export function deployRoutes(options: DeployRouteOptions) {
     notifications: options.notifications,
     github: options.github,
     screenshots: options.screenshots,
+    siteIcons: options.siteIcons,
     consoleUrl: options.consoleUrl,
   });
   const recoveryEnvironmentOverrides = new Map<
