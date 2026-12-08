@@ -507,6 +507,17 @@ export function createCloudApiApp(options: CloudApiOptions) {
         if (secret === null) return next();
         try {
           const session = await resolveAccessToken(secret);
+          if (context.req.path.startsWith(`${prefix}/accessTokens`)) {
+            return context.json(
+              {
+                error: {
+                  code: "SESSION_REQUIRED",
+                  message: "Access tokens are managed from a signed-in session",
+                },
+              },
+              403,
+            );
+          }
           if (!methodAllowedForScope(session.scope, context.req.method)) {
             return context.json(
               {
