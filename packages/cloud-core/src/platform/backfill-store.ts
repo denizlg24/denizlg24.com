@@ -66,6 +66,7 @@ export async function readLegacySnapshot(
         startCommand: legacyTargets.startCommand,
         dockerfilePath: legacyTargets.dockerfilePath,
         healthPath: legacyTargets.healthPath,
+        healthTimeoutMs: legacyTargets.healthTimeoutMs,
         memoryReservationMb: legacyTargets.memoryReservationMb,
         memoryLimitMb: legacyTargets.memoryLimitMb,
         cpuLimit: legacyTargets.cpuLimit,

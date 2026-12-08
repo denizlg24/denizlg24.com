@@ -195,6 +195,7 @@ function createRequest(
     startCommand: properties.startCommand,
     dockerfilePath: properties.dockerfilePath,
     healthPath: properties.healthPath,
+    healthTimeoutMs: properties.healthTimeoutMs,
     memoryReservationMb: properties.memoryReservationMb,
     memoryLimitMb: properties.memoryLimitMb,
     cpuLimit: properties.cpuLimit,
@@ -240,6 +241,7 @@ function sitePatch(
   set("startCommand", current.startCommand, desired.startCommand);
   set("dockerfilePath", current.dockerfilePath, desired.dockerfilePath);
   set("healthPath", current.healthPath, desired.healthPath);
+  set("healthTimeoutMs", current.healthTimeoutMs, desired.healthTimeoutMs);
   set(
     "memoryReservationMb",
     current.memoryReservationMb,

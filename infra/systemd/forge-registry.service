@@ -1,0 +1,27 @@
+[Unit]
+Description=Forge build registry (loopback hand-off from BuildKit to dockerd)
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Not installed by any release. Needed only for IMAGE_HANDOFF=registry; see
+# apps/deploy-agent/AGENTS.md. Published on loopback for dockerd's pull and on
+# the docker0 gateway for BuildKit's push (BuildKit is a container); neither is
+# reachable from outside the host. Blobs live in a named volume, bounded by the
+# agent's GC pass (manifest delete + registry garbage-collect).
+Environment=REGISTRY_GATEWAY=172.17.0.1
+ExecStartPre=-/usr/bin/docker rm --force forge-registry
+ExecStart=/usr/bin/docker run --rm --name forge-registry \
+  --publish 127.0.0.1:5001:5000 --publish ${REGISTRY_GATEWAY}:5001:5000 \
+  --volume forge-registry:/var/lib/registry \
+  --env REGISTRY_STORAGE_DELETE_ENABLED=true \
+  --cpu-shares 102 registry:2
+ExecStop=-/usr/bin/docker stop --time 30 forge-registry
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

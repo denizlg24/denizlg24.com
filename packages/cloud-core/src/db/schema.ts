@@ -1232,6 +1232,10 @@ export const deployTargets = pgTable(
     buildCommand: text("build_command"),
     startCommand: text("start_command"),
     healthPath: text("health_path").notNull().default("/"),
+    /** How long a new container has to answer; the agent fails the deploy after it. */
+    healthTimeoutMs: integer("health_timeout_ms").notNull().default(90_000),
+    /** Null takes the agent's `BUILD_MEMORY_LIMIT_MB`. */
+    buildMemoryMb: integer("build_memory_mb"),
     /**
      * The working set this target is planned around, and the only number
      * admission control adds up. Nullable ceiling below is the burst rope.
@@ -1303,6 +1307,14 @@ export const deployTargets = pgTable(
     (envoy_project_id IS NOT NULL AND envoy_passphrase IS NOT NULL
      AND envoy_passphrase_iv IS NOT NULL AND envoy_passphrase_auth_tag IS NOT NULL)
   `,
+    ),
+    check(
+      "deploy_targets_health_timeout_range",
+      sql`health_timeout_ms BETWEEN 5000 AND 600000`,
+    ),
+    check(
+      "deploy_targets_build_memory_range",
+      sql`build_memory_mb IS NULL OR build_memory_mb BETWEEN 512 AND 131072`,
     ),
     index("deploy_targets_repo_idx").on(table.repoOwner, table.repoName),
   ],

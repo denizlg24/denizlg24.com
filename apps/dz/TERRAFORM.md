@@ -26,7 +26,7 @@ provider mirrors it.
 | Terraform | Platform type | Attributes (besides the common ones) | Read-only |
 |---|---|---|---|
 | `deniz_resource_group` | group | `name`, `tags` | |
-| `deniz_site` | `Deniz.Web/sites` | `project_slug`, `repository{owner,name,production_branch}`, `root_directory`, `framework`, `builder`, `runtime`, `runtime_version`, `health_path`, `memory_reservation_mb`, `memory_limit_mb`, `cpu_limit`, `auto_deploy`, `preview_deploys` | `paused_at` |
+| `deniz_site` | `Deniz.Web/sites` | `project_slug`, `repository{owner,name,production_branch}`, `root_directory`, `framework`, `builder`, `runtime`, `runtime_version`, `health_path`, `health_timeout_ms`, `memory_reservation_mb`, `memory_limit_mb`, `cpu_limit`, `auto_deploy`, `preview_deploys` | `paused_at` |
 | `deniz_site_settings` | `Deniz.Web/sites/settings` | `site`, `values` (`map(string)`, keys verbatim) | |
 | `deniz_site_domain` | `Deniz.Web/sites/domains` | `site`, `hostname`, `mode`, `is_primary`, `redirect_to` | `status`, `origin` |
 | `deniz_postgres_database` | `Deniz.Data/postgresDatabases` | `server`, `placement` | `database`, `username` |

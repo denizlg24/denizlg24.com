@@ -7,16 +7,25 @@ import {
   type DeployModuleGraph,
   type DeploymentKind,
   type DeploymentStatusUpdate,
+  isTerminalDeploymentStatus,
 } from "@repo/schemas/cloud";
 
 export interface ControlPlaneClientOptions {
   baseUrl: string;
   token: string;
   timeoutMs?: number;
+  /**
+   * For a report that closes a run out. The control plane answers a progress
+   * write from one row, but the report that moves a row to a terminal status is
+   * the one a lost response costs the most — it is retried for minutes — so it
+   * is given longer than a heartbeat to arrive.
+   */
+  terminalTimeoutMs?: number;
   fetchImplementation?: typeof fetch;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TERMINAL_TIMEOUT_MS = 30_000;
 
 export class ControlPlaneError extends Error {
   readonly status: number;
@@ -32,12 +41,15 @@ export class ControlPlaneClient {
   readonly #baseUrl: string;
   readonly #token: string;
   readonly #timeoutMs: number;
+  readonly #terminalTimeoutMs: number;
   readonly #fetch: typeof fetch;
 
   constructor(options: ControlPlaneClientOptions) {
     this.#baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.#token = options.token;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#terminalTimeoutMs =
+      options.terminalTimeoutMs ?? DEFAULT_TERMINAL_TIMEOUT_MS;
     this.#fetch = options.fetchImplementation ?? fetch;
   }
 
@@ -60,11 +72,18 @@ export class ControlPlaneClient {
     return response.json();
   }
 
-  async #post(path: string, body: unknown): Promise<unknown> {
+  async #post(
+    path: string,
+    body: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown> {
     return this.#request(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      ...(timeoutMs === undefined
+        ? {}
+        : { signal: AbortSignal.timeout(timeoutMs) }),
     });
   }
 
@@ -103,6 +122,9 @@ export class ControlPlaneClient {
     await this.#post(
       `/api/deploy/agent/deployments/${deploymentId}/status`,
       update,
+      isTerminalDeploymentStatus(update.status)
+        ? this.#terminalTimeoutMs
+        : this.#timeoutMs,
     );
   }
 

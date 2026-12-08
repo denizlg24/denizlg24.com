@@ -1,3 +1,4 @@
+import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -14,6 +15,8 @@ export class BuildLogNotFoundError extends Error {
 
 export interface BuildLogOptions {
   path: string;
+  /** Continue the file a finished run left instead of replacing it. */
+  append?: boolean;
   maxBufferBytes?: number;
   now?: () => number;
 }
@@ -23,7 +26,24 @@ export interface LineSink {
   end(): Promise<void>;
 }
 
-function fileSink(path: string): LineSink {
+function appendSink(path: string): LineSink {
+  const stream = createWriteStream(path, {
+    flags: "a",
+    highWaterMark: FILE_HIGH_WATER_MARK,
+  });
+  return {
+    write: (line) => {
+      stream.write(`${line}\n`);
+    },
+    end: () =>
+      new Promise<void>((resolve) => {
+        stream.end(() => resolve());
+      }),
+  };
+}
+
+function fileSink(path: string, append = false): LineSink {
+  if (append) return appendSink(path);
   const writer = Bun.file(path).writer({ highWaterMark: FILE_HIGH_WATER_MARK });
   return {
     write: (line) => {
@@ -56,7 +76,7 @@ export class BuildLog {
 
   constructor(
     options: BuildLogOptions,
-    sink: LineSink = fileSink(options.path),
+    sink: LineSink = fileSink(options.path, options.append),
   ) {
     this.#sink = sink;
     this.#maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
@@ -89,6 +109,26 @@ export class BuildLog {
       this.#emit(this.#pending.slice(0, index));
       this.#pending = this.#pending.slice(index + 1);
       index = this.#pending.indexOf("\n");
+    }
+  }
+
+  /**
+   * Lines a previous run of this log already wrote, shown to a client attaching
+   * to the continuation. They are in the file and are not written again.
+   */
+  seed(lines: readonly string[]): void {
+    for (const line of lines) {
+      this.#lines.push(line);
+      this.#bufferedBytes += line.length + 1;
+    }
+    while (
+      this.#bufferedBytes > this.#maxBufferBytes &&
+      this.#lines.length > 1
+    ) {
+      const dropped = this.#lines.shift();
+      if (dropped === undefined) break;
+      this.#bufferedBytes -= dropped.length + 1;
+      this.#droppedLines += 1;
     }
   }
 
@@ -200,13 +240,25 @@ export class BuildLogStore {
     return join(this.#options.root, `${deploymentId}.log`);
   }
 
-  async open(deploymentId: string): Promise<BuildLog> {
+  async open(
+    deploymentId: string,
+    options: { append?: boolean } = {},
+  ): Promise<BuildLog> {
     await mkdir(this.#options.root, { recursive: true });
     const log = new BuildLog({
       path: this.pathFor(deploymentId),
+      append: options.append,
       maxBufferBytes: this.#options.maxBufferBytes,
       now: this.#options.now,
     });
+    if (options.append) {
+      const previous = Bun.file(this.pathFor(deploymentId));
+      if (await previous.exists()) {
+        const lines = (await previous.text()).split("\n");
+        if (lines.at(-1) === "") lines.pop();
+        log.seed(lines);
+      }
+    }
     this.#active.set(deploymentId, log);
     return log;
   }

@@ -25,9 +25,9 @@ export interface RequestOptions {
 const DEFAULT_TIMEOUT_MS = 30_000;
 // Query consoles, provisioning and manual task runs legitimately take longer.
 export const SLOW_TIMEOUT_MS = 120_000;
-// One container replacement per live deployment, each gated on a 90s health
-// check, and the API waits 150s on the agent before giving up on one.
-export const APPLY_ENV_TIMEOUT_MS = 300_000;
+// One container replacement per live deployment, each gated on the target's
+// health deadline (up to 600s); the API waits that plus 60s on the agent.
+export const APPLY_ENV_TIMEOUT_MS = 720_000;
 
 export function buildUrl(path: string, query: RequestOptions["query"]): URL {
   const url = new URL(path, API_BASE_URL);
