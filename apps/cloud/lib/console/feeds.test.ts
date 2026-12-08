@@ -46,6 +46,7 @@ function deployment(
     readyAt: input.readyAt === undefined ? null : input.readyAt,
     buildDurationMs:
       input.buildDurationMs === undefined ? null : input.buildDurationMs,
+    screenshot: false,
   };
 }
 
