@@ -103,6 +103,7 @@ const SNAPSHOT: LegacySnapshot = {
       runtime: null,
       runtimeVersion: null,
       healthPath: "/",
+      healthTimeoutMs: 90_000,
       memoryReservationMb: 256,
       memoryLimitMb: null,
       cpuLimit: "1",

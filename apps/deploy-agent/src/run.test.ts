@@ -327,6 +327,78 @@ describe("runDeployment", () => {
     });
   });
 
+  /**
+   * A container under `--restart` that crashes on boot spends the health wait
+   * flipping between running and restarting, and Docker reports it as running
+   * throughout. Treating that as alive burned the target's whole deadline.
+   */
+  it("treats a container restarting during the health wait as exited and fails fast", async () => {
+    await withTempDir(async (dir) => {
+      const request = deploymentRequest();
+      const restarting: Record<string, string> = {
+        Status: "restarting",
+        Running: "true",
+        Restarting: "true",
+        OOMKilled: "false",
+        ExitCode: "1",
+        Paused: "false",
+        Dead: "false",
+      };
+      const exec = fakeExec((call) => {
+        if (call.command.includes("run")) return { stdout: "container-abc\n" };
+        const template = call.command.find((part) => part.includes("{{"));
+        if (template?.includes(".State") === true) {
+          const rendered = template
+            .replace(
+              /\{\{\s*json\s+\.State\s*\}\}/g,
+              JSON.stringify({
+                Status: "restarting",
+                Running: true,
+                Restarting: true,
+                OOMKilled: false,
+                ExitCode: 1,
+              }),
+            )
+            .replace(
+              /\{\{\s*\.State\.(\w+)\s*\}\}/g,
+              (_match, key: string) => restarting[key] ?? "",
+            );
+          return { stdout: `${rendered}\n` };
+        }
+        return undefined;
+      });
+      const log = new BuildLog({ path: join(dir, "run.log") });
+      let probes = 0;
+      let clock = 0;
+
+      await expect(
+        runDeployment({
+          request: { ...request, timeouts: { healthMs: 600_000 } },
+          builder: "dockerfile",
+          imageTag: "forge/app:1",
+          port: 24_817,
+          log,
+          signal: new AbortController().signal,
+          exec: exec.exec,
+          routes: loopbackOnlyRouteManager(),
+          network: "forge-apps",
+          healthProbe: async () => {
+            probes += 1;
+            return null;
+          },
+          healthPollMs: 1_000,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+          now: () => clock,
+        }),
+      ).rejects.toThrow(/exited/);
+      // Far inside the ten-minute deadline: a few polls at most, not 600.
+      expect(probes).toBeLessThanOrEqual(3);
+      expect(clock).toBeLessThan(10_000);
+    });
+  });
+
   it("names the memory ceiling when the cgroup killed the container", async () => {
     await withTempDir(async (dir) => {
       // An OOM kill is a SIGKILL and exit 137, indistinguishable from any other

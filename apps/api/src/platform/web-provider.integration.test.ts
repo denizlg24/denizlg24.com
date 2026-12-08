@@ -310,6 +310,7 @@ function targetConfig(target: DeployTarget) {
     buildCommand: target.buildCommand,
     startCommand: target.startCommand,
     healthPath: target.healthPath,
+    healthTimeoutMs: target.healthTimeoutMs,
     memoryReservationMb: target.memoryReservationMb,
     memoryLimitMb: target.memoryLimitMb,
     memoryCeilingMb: target.memoryCeilingMb,
@@ -770,6 +771,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         startCommand: null,
         dockerfilePath: null,
         healthPath: "/",
+        healthTimeoutMs: 90_000,
         memoryReservationMb: 256,
         memoryLimitMb: null,
         cpuLimit: 10,
@@ -779,6 +781,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       });
       expect(target.builder).toBe("auto");
       expect(target.healthPath).toBe("/");
+      expect(target.healthTimeoutMs).toBe(90_000);
       expect(target.memoryReservationMb).toBe(256);
       expect(target.memoryLimitMb).toBeNull();
       expect(target.cpuLimit).toBe(10);
@@ -916,6 +919,43 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         "UNKNOWN_PROPERTY",
       );
       expect(pending).toHaveLength(0);
+    });
+
+    test("a create with a health timeout stores it on the site and the target", async () => {
+      await createSite("slow-boot", {
+        projectSlug: "web-alpha",
+        repository: { owner: "denizlg24", name: "slow" },
+        healthTimeoutMs: 180_000,
+      });
+      expect((await readSite("slow-boot")).properties.healthTimeoutMs).toBe(
+        180_000,
+      );
+      expect(
+        (await requireTarget("web-alpha", "slow-boot")).healthTimeoutMs,
+      ).toBe(180_000);
+    });
+
+    test("an out-of-range health timeout on create is 400 INVALID_PROPERTIES and creates nothing", async () => {
+      await expectError(
+        await call(siteId("slow-health"), {
+          method: "PUT",
+          body: {
+            properties: {
+              projectSlug: "web-alpha",
+              repository: { owner: "denizlg24", name: "x" },
+              healthTimeoutMs: 1_000,
+            },
+          },
+        }),
+        400,
+        "INVALID_PROPERTIES",
+      );
+      expect(pending).toHaveLength(0);
+      await expectError(
+        await call(siteId("slow-health")),
+        404,
+        "RESOURCE_NOT_FOUND",
+      );
     });
 
     test("a pausedAt on create is a 400", async () => {
@@ -1188,6 +1228,66 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         await call(siteId(NAME), {
           method: "PUT",
           body: { properties: { cpuLimit: "two" } },
+        }),
+        400,
+        "INVALID_PROPERTIES",
+      );
+    });
+
+    test("a health timeout round-trips through the site and the target", async () => {
+      const response = await call(siteId(NAME), {
+        method: "PUT",
+        body: { properties: { healthTimeoutMs: 240_000 } },
+      });
+      expect(response.status).toBe(200);
+      expect((await readSite(NAME)).properties.healthTimeoutMs).toBe(240_000);
+      expect((await requireTarget("web-upd", NAME)).healthTimeoutMs).toBe(
+        240_000,
+      );
+    });
+
+    test("the health timeout bounds 5000 and 600000 are both accepted", async () => {
+      for (const healthTimeoutMs of [5_000, 600_000]) {
+        const response = await call(siteId(NAME), {
+          method: "PUT",
+          body: { properties: { healthTimeoutMs } },
+        });
+        expect(response.status).toBe(200);
+        expect((await readSite(NAME)).properties.healthTimeoutMs).toBe(
+          healthTimeoutMs,
+        );
+      }
+    });
+
+    test("a health timeout below 5000 is 400 INVALID_PROPERTIES and changes nothing", async () => {
+      const before = (await readSite(NAME)).properties.healthTimeoutMs;
+      await expectError(
+        await call(siteId(NAME), {
+          method: "PUT",
+          body: { properties: { healthTimeoutMs: 4_999 } },
+        }),
+        400,
+        "INVALID_PROPERTIES",
+      );
+      expect((await readSite(NAME)).properties.healthTimeoutMs).toBe(before);
+    });
+
+    test("a health timeout above 600000 is 400 INVALID_PROPERTIES", async () => {
+      await expectError(
+        await call(siteId(NAME), {
+          method: "PUT",
+          body: { properties: { healthTimeoutMs: 600_001 } },
+        }),
+        400,
+        "INVALID_PROPERTIES",
+      );
+    });
+
+    test("a fractional health timeout is 400 INVALID_PROPERTIES", async () => {
+      await expectError(
+        await call(siteId(NAME), {
+          method: "PUT",
+          body: { properties: { healthTimeoutMs: 90_000.5 } },
         }),
         400,
         "INVALID_PROPERTIES",
