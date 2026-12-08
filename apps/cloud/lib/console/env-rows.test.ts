@@ -274,9 +274,9 @@ describe("envNameFor", () => {
     ["jwt-signing-key", "JWT_SIGNING_KEY"],
     ["jwt-secret", "JWT_SECRET"],
     ["stripe", "STRIPE"],
-    ["db--pass", "DB_PASS"],
+    ["db--pass", "DB__PASS"],
     ["api.key/v2", "API_KEY_V2"],
-    ["a-_-b", "A_B"],
+    ["a-_-b", "A___B"],
     ["key-", "KEY_"],
   ])("%s becomes %s", (secret, expected) => {
     expect(envNameFor(secret)).toBe(expected);

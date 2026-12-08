@@ -249,8 +249,8 @@ describe("isTabActive", () => {
 const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
 
 /**
- * A type's own tabs split by the Settings rule: operational tabs come before
- * Settings, tabs listing child resources after it.
+ * A type's own tabs split around Settings: a type's primary tabs come before
+ * it; only a site's domains and slots follow it.
  */
 function ownTabsOf(type: ResourceType): {
   operational: ResourceTab[];
@@ -267,7 +267,7 @@ function ownTabsOf(type: ResourceType): {
     case "Deniz.Data/redisCaches":
       return { operational: ["connection"], children: [] };
     case "Deniz.KeyVault/vaults":
-      return { operational: [], children: ["secrets", "keys"] };
+      return { operational: ["secrets", "keys"], children: [] };
     case "Deniz.KeyVault/vaults/secrets":
       return { operational: ["versions"], children: [] };
     default:
@@ -277,7 +277,7 @@ function ownTabsOf(type: ResourceType): {
 
 describe("tabsForType", () => {
   test.each([...RESOURCE_TYPES])(
-    "%s has overview, its operational tabs, settings, its child-resource tabs, then references, activity, access and json",
+    "%s has overview, its primary tabs, settings, a site's domains and slots, then references, activity, access and json",
     (type) => {
       const own = ownTabsOf(type);
       expect(tabsForType(type)).toEqual([
@@ -289,6 +289,19 @@ describe("tabsForType", () => {
       ]);
     },
   );
+
+  test("vaults get secrets and keys before settings", () => {
+    expect(tabsForType("Deniz.KeyVault/vaults")).toEqual([
+      "overview",
+      "secrets",
+      "keys",
+      "settings",
+      "references",
+      "activity",
+      "access",
+      "json",
+    ]);
+  });
 
   test("sites get deployments, logs, console, settings, then domains and slots", () => {
     expect(tabsForType("Deniz.Web/sites")).toEqual([
