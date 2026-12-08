@@ -5,6 +5,7 @@ export * from "./console";
 export * from "./deployments";
 export * from "./github";
 export * from "./groups";
+export * from "./icons";
 export * from "./manifest";
 export * from "./notifications";
 export * from "./openapi";

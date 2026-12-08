@@ -12,6 +12,7 @@ import {
 import { KIND_LABEL } from "@/lib/console/kinds";
 import { groupHref } from "@/lib/console/routes";
 import { HealthDot, KindIcon } from "./glyphs";
+import { GroupIcon } from "./group-icon";
 import { LABEL_CLASS } from "./sort-header";
 
 function describe(summary: GroupSummary): string {
@@ -49,6 +50,7 @@ function Cell({ summary }: { summary: GroupSummary }) {
       aria-label={describe(summary)}
       className="-mx-2 flex h-8 min-w-0 items-center gap-2 px-2 transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none"
     >
+      <GroupIcon name={summary.group.name} size="sm" />
       <HealthDot health={summary.health} />
       <Composition summary={summary} />
     </Link>
@@ -136,6 +138,7 @@ export function GroupMatrix({ matrix }: { matrix: Matrix }) {
                 >
                   <span className="text-xs text-muted-foreground">{stage}</span>
                   <span className="flex min-w-0 items-center gap-2">
+                    <GroupIcon name={summary.group.name} size="sm" />
                     <HealthDot health={summary.health} />
                     <Composition summary={summary} />
                   </span>
@@ -160,9 +163,10 @@ export function GroupMatrix({ matrix }: { matrix: Matrix }) {
               >
                 <Link
                   href={groupHref(summary.group.name)}
-                  className="truncate text-[13px] font-medium text-accent-strong hover:underline"
+                  className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-accent-strong hover:underline"
                 >
-                  {summary.group.name}
+                  <GroupIcon name={summary.group.name} size="sm" />
+                  <span className="truncate">{summary.group.name}</span>
                 </Link>
                 <span className="flex items-center gap-2">
                   <HealthDot health={summary.health} />

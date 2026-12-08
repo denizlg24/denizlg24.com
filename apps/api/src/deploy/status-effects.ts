@@ -13,6 +13,7 @@ import type { GithubSurfaces } from "./github-surfaces";
 import { platformDeploymentNotification } from "./notify";
 import type { ForgeOps } from "./ops";
 import type { DeploymentScreenshots } from "./screenshots";
+import type { SiteIcons } from "./site-icons";
 
 const DEFAULT_CONSOLE_URL = "https://cloud.denizlg24.com";
 
@@ -25,6 +26,7 @@ export interface DeploymentStatusEffectsOptions {
   notifications?: Pick<NotificationDispatcher, "dispatch">;
   github: { surfaces: Pick<GithubSurfaces, "onFinished"> } | null;
   screenshots?: Pick<DeploymentScreenshots, "captureInBackground">;
+  siteIcons?: Pick<SiteIcons, "refreshInBackground">;
   consoleUrl?: string;
 }
 
@@ -102,6 +104,9 @@ export class DeploymentStatusEffects {
       }
       await this.#step(row, "screenshot", async () => {
         this.#options.screenshots?.captureInBackground(row);
+      });
+      await this.#step(row, "site-icon", async () => {
+        this.#options.siteIcons?.refreshInBackground(row);
       });
     } else if (isTerminalDeploymentStatus(row.status)) {
       await this.#step(row, "release", () => forge.releaseDeployment(row));

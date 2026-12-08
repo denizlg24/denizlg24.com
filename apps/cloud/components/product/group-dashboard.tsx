@@ -12,6 +12,7 @@ import {
 } from "@/components/console/activity-list";
 import { DeploymentDot } from "@/components/console/deployment-list";
 import { StateDot } from "@/components/console/glyphs";
+import { SiteFavicon } from "@/components/console/group-icon";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { FrameworkMark, ResourceMark } from "@/components/marks";
@@ -87,6 +88,7 @@ function SiteTile({ card, now }: { card: SiteCard; now: number }) {
             <span className="min-w-0 truncate text-sm font-medium text-accent-strong">
               {site.name}
             </span>
+            <SiteFavicon group={site.group} siteId={site.id} name={site.name} />
             {latest ? (
               <span className="ml-auto shrink-0">
                 <DeploymentDot status={latest.status} />
