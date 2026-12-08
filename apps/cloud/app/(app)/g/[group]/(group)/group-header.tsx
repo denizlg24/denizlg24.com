@@ -19,16 +19,18 @@ import {
 import { Skeleton } from "@repo/ui/skeleton";
 import { ChevronDown, Lock as LockIcon, Plus } from "lucide-react";
 import Link from "next/link";
-import { CallerIcon, KindIcon } from "@/components/console/glyphs";
+import { CallerIcon } from "@/components/console/glyphs";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
+import { ResourceMark } from "@/components/marks";
 import {
   CREATABLE_TYPES,
   CREATE_LABEL,
   type CreatableType,
 } from "@/lib/console/create-model";
 import { shortAge } from "@/lib/console/format";
-import { kindOf, PROVIDER_LABEL } from "@/lib/console/kinds";
+import { PROVIDER_LABEL } from "@/lib/console/kinds";
+import { newResourceHref } from "@/lib/console/routes";
 import {
   groupContentsQuery,
   groupLocksQuery,
@@ -60,10 +62,8 @@ function NewMenu({ group }: { group: string }) {
             </DropdownMenuLabel>
             {types.map((type) => (
               <DropdownMenuItem key={type} asChild>
-                <Link
-                  href={`/new?type=${encodeURIComponent(type)}&group=${encodeURIComponent(group)}`}
-                >
-                  <KindIcon kind={kindOf(type)} />
+                <Link href={newResourceHref(type, group)}>
+                  <ResourceMark type={type} size="sm" />
                   {CREATE_LABEL[type]}
                 </Link>
               </DropdownMenuItem>

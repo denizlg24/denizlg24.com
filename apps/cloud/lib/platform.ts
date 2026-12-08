@@ -144,7 +144,7 @@ function preconditionHeaders(
   return headers;
 }
 
-async function write(
+export async function sendWrite(
   method: "PUT" | "PATCH" | "POST" | "DELETE",
   path: string,
   body: unknown,
@@ -325,21 +325,21 @@ export const platform = {
       id: string,
       body: PatchResourceRequest,
       conditions: Preconditions,
-    ): Promise<WriteResult> => write("PATCH", id, body, conditions),
+    ): Promise<WriteResult> => sendWrite("PATCH", id, body, conditions),
     put: (
       id: string,
       body: PatchResourceRequest,
       conditions: Preconditions,
-    ): Promise<WriteResult> => write("PUT", id, body, conditions),
+    ): Promise<WriteResult> => sendWrite("PUT", id, body, conditions),
     recover: (id: string): Promise<WriteResult> =>
-      write("POST", `${id}/recover`, undefined),
+      sendWrite("POST", `${id}/recover`, undefined),
     /** `confirm` repeats the name when the what-if said it is required. */
     delete: (
       id: string,
       conditions: Preconditions,
       confirm?: string,
     ): Promise<WriteResult> =>
-      write(
+      sendWrite(
         "DELETE",
         id,
         undefined,
@@ -352,7 +352,7 @@ export const platform = {
       id: string,
       body: PutVaultRequest,
       conditions: Preconditions,
-    ): Promise<WriteResult> => write("PUT", id, body, conditions),
+    ): Promise<WriteResult> => sendWrite("PUT", id, body, conditions),
     versions: async (secretId: string): Promise<SecretVersion[]> =>
       (await getParsed(valueOf(secretVersionSchema), `${secretId}/versions`))
         .data.value,
@@ -362,12 +362,12 @@ export const platform = {
       secretId: string,
       body: SetSecretRequest,
       conditions: Preconditions,
-    ): Promise<WriteResult> => write("PUT", secretId, body, conditions),
+    ): Promise<WriteResult> => sendWrite("PUT", secretId, body, conditions),
     updateSecret: (
       secretId: string,
       body: UpdateSecretRequest,
       conditions: Preconditions,
-    ): Promise<WriteResult> => write("PATCH", secretId, body, conditions),
+    ): Promise<WriteResult> => sendWrite("PATCH", secretId, body, conditions),
     setVersionEnabled: async (
       secretId: string,
       version: number,

@@ -28,6 +28,7 @@ import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { TypedConfirm } from "@/components/console/typed-confirm";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
+import { LiveMoment } from "@/components/import/live-moment";
 import { LogViewer } from "@/components/logs/log-viewer";
 import {
   ACTION_LABEL,
@@ -537,6 +538,7 @@ export function DeploymentPage({
   deploymentId: string;
 }) {
   const site = parseResourceId(siteId)?.names[0] ?? "";
+  const fromImport = useUrlState().get("import") === "1";
   const cached = deploymentQuery.snapshot(deploymentId).data;
   // Polled fast while the run is open so the status in the header moves with
   // the log, slowly after.
@@ -573,6 +575,9 @@ export function DeploymentPage({
   return (
     <ConsolePage className="gap-8">
       <Header deployment={deployment} siteId={siteId} site={site} />
+      {fromImport && deployment.status === "ready" ? (
+        <LiveMoment deployment={deployment} siteId={siteId} />
+      ) : null}
       <Logs deployment={deployment} siteId={siteId} site={site} />
       <Details deployment={deployment} />
     </ConsolePage>

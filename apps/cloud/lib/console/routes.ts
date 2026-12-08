@@ -252,3 +252,33 @@ export function deploymentHref(
   const base = resourceTabHref(parsed, "deployments");
   return base ? `${base}/${deploymentId}` : null;
 }
+
+function withGroup(path: string, group: string | null | undefined): string {
+  return group
+    ? `${path}${path.includes("?") ? "&" : "?"}group=${encodeURIComponent(group)}`
+    : path;
+}
+
+/** The schema-driven create form for a type: `/new?type=…[&group=…]`. */
+export function createFormHref(type: string, group?: string | null): string {
+  return withGroup(`/new?type=${encodeURIComponent(type)}`, group);
+}
+
+/** Where "new <type>" goes: sites import from Git, everything else is the form. */
+export function newResourceHref(type: string, group?: string | null): string {
+  return type === "Deniz.Web/sites"
+    ? withGroup("/new/site", group)
+    : createFormHref(type, group);
+}
+
+/** The import configure page for one repository. */
+export function importRepoHref(
+  owner: string,
+  repo: string,
+  group?: string | null,
+): string {
+  return withGroup(
+    `/new/site/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    group,
+  );
+}

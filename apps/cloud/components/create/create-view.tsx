@@ -17,7 +17,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ErrorBlock } from "@/components/console/code-block";
-import type { ComboboxOption } from "@/components/console/combobox";
 import { HealthDot, KindIcon } from "@/components/console/glyphs";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { SuggestInput } from "@/components/console/suggest-input";
@@ -30,6 +29,7 @@ import {
   tagsOf,
 } from "@/components/console/tag-rows";
 import { useUrlState } from "@/components/console/use-url-state";
+import { NewChooser } from "@/components/import/new-chooser";
 import {
   type PlanState,
   usePlan,
@@ -82,57 +82,8 @@ export function CreateView() {
   const group = url.get("group");
 
   if (type === GROUP_TYPE) return <CreateGroup />;
-  if (!isCreatableType(type)) return <TypePicker group={group} />;
+  if (!isCreatableType(type)) return <NewChooser group={group} />;
   return <CreateResource key={type} type={type} group={group} />;
-}
-
-function TypePicker({ group }: { group: string }) {
-  const options = typeOptions();
-  const byProvider = new Map<string, ComboboxOption[]>();
-  for (const option of options) {
-    const key = option.group ?? "";
-    byProvider.set(key, [...(byProvider.get(key) ?? []), option]);
-  }
-  const href = (type: string) =>
-    `/new?type=${encodeURIComponent(type)}${group ? `&group=${encodeURIComponent(group)}` : ""}`;
-  return (
-    <ConsolePage className="gap-8 [&>*]:max-w-3xl">
-      <header className="flex flex-col gap-1">
-        <h1 className="font-calistoga text-3xl leading-tight text-accent-strong">
-          New
-        </h1>
-        {group ? (
-          <p className="font-mono text-xs text-muted-foreground">in {group}</p>
-        ) : null}
-      </header>
-      <div className="flex flex-col gap-7">
-        {[...byProvider].map(([provider, items]) => (
-          <Section key={provider} title={provider}>
-            <ul className="flex flex-col divide-y divide-border/60">
-              {items.map((item) => (
-                <li key={item.value}>
-                  <Link
-                    href={href(item.value)}
-                    className="-mx-2 flex h-10 items-center gap-3 px-2 text-[13px] transition-colors hover:bg-surface/70 focus-visible:bg-surface/70 focus-visible:outline-none"
-                  >
-                    <span className="flex size-4 items-center justify-center text-muted-foreground [&_svg]:size-4">
-                      {item.icon}
-                    </span>
-                    <span className="font-medium text-accent-strong">
-                      {item.label}
-                    </span>
-                    <span className="ml-auto hidden font-mono text-[11px] text-muted-foreground sm:inline">
-                      {item.value === GROUP_TYPE ? "" : item.value}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        ))}
-      </div>
-    </ConsolePage>
-  );
 }
 
 function FieldControl({
