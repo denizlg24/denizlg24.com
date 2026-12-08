@@ -145,7 +145,7 @@ public class JarvisNativeModule: Module {
       session.onState = { [weak self, weak session] state, message in
         // A replaced or stopped socket's late close must not touch the new one.
         guard let self, let session, self.realtime === session else { return }
-        if state == .closed || state == .failed {
+        if state == .closed || state == .failed || state == .unavailable {
           JarvisBedside.shared.setRealtimeActive(false)
           JarvisBedside.shared.resumeAfterRealtime()
         }

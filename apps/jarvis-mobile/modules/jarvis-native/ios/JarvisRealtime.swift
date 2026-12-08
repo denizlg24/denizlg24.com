@@ -11,7 +11,9 @@ import Foundation
 /// assistant item is truncated at the last buffer the speaker played.
 final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
   enum State: String {
-    case connecting, open, closed, failed
+    /// `unavailable`: the phone itself cannot hold a session (no microphone audio);
+    /// reconnecting would only repeat it.
+    case connecting, open, closed, failed, unavailable
   }
 
   static let sampleRate: Double = 24_000
@@ -33,6 +35,14 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
   private let playFormat = AVAudioFormat(
     commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
   private var converter: AVAudioConverter?
+
+  /// Buffers the microphone tap delivered; the watchdog restarts the engine when it stalls.
+  private var tapBuffers = 0
+  private var watchedTapBuffers = 0
+  private var silentSeconds = 0
+  private var micRestarts = 0
+  private var micWatchdog: DispatchSourceTimer?
+  private var configurationObserver: NSObjectProtocol?
 
   private var muted = false
   private var running = false
@@ -66,6 +76,10 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
       self.generation += 1
       self.playedFrames = [:]
       self.playingItem = nil
+      self.tapBuffers = 0
+      self.watchedTapBuffers = 0
+      self.silentSeconds = 0
+      self.micRestarts = 0
     }
     onState?(.connecting, nil)
     task.resume()
@@ -95,6 +109,12 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
     pingTimer = nil
     levelTimer?.cancel()
     levelTimer = nil
+    micWatchdog?.cancel()
+    micWatchdog = nil
+    if let configurationObserver {
+      NotificationCenter.default.removeObserver(configurationObserver)
+      self.configurationObserver = nil
+    }
     socket?.cancel(with: .normalClosure, reason: nil)
     socket = nil
     session?.invalidateAndCancel()
@@ -144,31 +164,70 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
   private func startEngine() throws {
     let input = engine.inputNode
     // Echo cancellation: the model must not hear its own voice from the speaker.
-    try input.setVoiceProcessingEnabled(true)
+    if !input.isVoiceProcessingEnabled {
+      try input.setVoiceProcessingEnabled(true)
+    }
     if engine.attachedNodes.contains(player) == false {
       engine.attach(player)
     }
     engine.connect(player, to: engine.mainMixerNode, format: playFormat)
-
-    let inputFormat = input.outputFormat(forBus: 0)
-    converter = AVAudioConverter(from: inputFormat, to: wireFormat)
-    input.removeTap(onBus: 0)
-    let frames = AVAudioFrameCount(inputFormat.sampleRate * 0.05)
-    input.installTap(onBus: 0, bufferSize: frames, format: inputFormat) { [weak self] buffer, _ in
-      self?.captured(buffer)
+    installTap()
+    if configurationObserver == nil {
+      // A route or session change stops the engine without restarting it.
+      configurationObserver = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+      ) { [weak self] _ in
+        self?.restartEngine()
+      }
     }
     engine.prepare()
     try engine.start()
     player.play()
   }
 
+  /// The tap takes whatever format the input node delivers once running (voice processing can
+  /// change rate and channel count); the converter follows the buffers, not a format read early.
+  private func installTap() {
+    let input = engine.inputNode
+    input.removeTap(onBus: 0)
+    converter = nil
+    let rate = input.outputFormat(forBus: 0).sampleRate
+    let frames = AVAudioFrameCount((rate > 0 ? rate : 48_000) * 0.05)
+    input.installTap(onBus: 0, bufferSize: frames, format: nil) { [weak self] buffer, _ in
+      self?.captured(buffer)
+    }
+  }
+
+  private func restartEngine() {
+    guard queue.sync(execute: { running }) else { return }
+    engine.stop()
+    installTap()
+    engine.prepare()
+    do {
+      try engine.start()
+      player.play()
+    } catch {
+      fail(
+        "The microphone could not restart: \(error.localizedDescription)", state: .unavailable)
+    }
+  }
+
+  private func wireConverter(for format: AVAudioFormat) -> AVAudioConverter? {
+    if let converter, converter.inputFormat == format { return converter }
+    let made = AVAudioConverter(from: format, to: wireFormat)
+    made?.downmix = true
+    converter = made
+    return made
+  }
+
   private func captured(_ buffer: AVAudioPCMBuffer) {
     let level = Self.rms(buffer)
     let isMuted: Bool = queue.sync {
+      tapBuffers += 1
       inputLevel = max(level, inputLevel * 0.6)
       return muted || !running || !opened
     }
-    guard !isMuted, let converter else { return }
+    guard !isMuted, let converter = wireConverter(for: buffer.format) else { return }
     let ratio = wireFormat.sampleRate / buffer.format.sampleRate
     let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
     guard let out = AVAudioPCMBuffer(pcmFormat: wireFormat, frameCapacity: capacity) else { return }
@@ -290,10 +349,10 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
     onEvent?(text)
   }
 
-  private func fail(_ message: String) {
+  private func fail(_ message: String, state: State = .failed) {
     guard claimShutdown() else { return }
     tearDown()
-    onState?(.failed, message)
+    onState?(state, message)
   }
 
   private func startTimers() {
@@ -317,6 +376,46 @@ final class JarvisRealtime: NSObject, URLSessionWebSocketDelegate {
     }
     levels.resume()
     levelTimer = levels
+
+    let watchdog = DispatchSource.makeTimerSource(queue: queue)
+    watchdog.schedule(deadline: .now() + 1, repeating: 1)
+    watchdog.setEventHandler { [weak self] in
+      self?.checkMicrophone()
+    }
+    watchdog.resume()
+    micWatchdog = watchdog
+  }
+
+  /// On `queue`. A tap that delivers nothing for three seconds gets one engine restart; a
+  /// second stall ends the session with what the engine reports, instead of a silent "Listening".
+  private func checkMicrophone() {
+    guard running else { return }
+    if tapBuffers != watchedTapBuffers {
+      watchedTapBuffers = tapBuffers
+      silentSeconds = 0
+      return
+    }
+    silentSeconds += 1
+    guard silentSeconds >= 3 else { return }
+    silentSeconds = 0
+    if micRestarts == 0 {
+      micRestarts += 1
+      DispatchQueue.main.async { [weak self] in self?.restartEngine() }
+      return
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      let format = self.engine.inputNode.outputFormat(forBus: 0)
+      let route = AVAudioSession.sharedInstance().currentRoute.inputs
+        .map(\.portType.rawValue).joined(separator: ",")
+      self.fail(
+        "The microphone delivers no audio (input \(Int(format.sampleRate)) Hz, "
+          + "\(format.channelCount) ch, engine \(self.engine.isRunning ? "running" : "stopped"), "
+          + "route \(route.isEmpty ? "none" : route), "
+          + "permission \(AVAudioApplication.shared.recordPermission == .granted ? "granted" : "not granted"))",
+        state: .unavailable
+      )
+    }
   }
 
   func urlSession(

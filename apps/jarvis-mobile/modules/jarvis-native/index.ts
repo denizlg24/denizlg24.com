@@ -10,7 +10,12 @@ export interface SpotlightItem {
   url: string;
 }
 
-export type RealtimeState = "connecting" | "open" | "closed" | "failed";
+export type RealtimeState =
+  | "connecting"
+  | "open"
+  | "closed"
+  | "failed"
+  | "unavailable";
 
 /** Whatever native code hands back from a device tool: JSON-shaped. */
 export type NativeRecord = Record<string, unknown>;
