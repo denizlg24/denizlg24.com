@@ -5,6 +5,7 @@ import { RESOURCE_REFERENCE_PROPERTIES } from "@repo/schemas/platform";
 import {
   type Completion,
   completeReference,
+  completeVaultReference,
   type ReferenceCatalog,
 } from "./reference-complete";
 
@@ -183,5 +184,56 @@ describe("completeReference: outside a reference", () => {
     ["after a closed vault reference", "@vault(kv/jwt-secret) ", 22],
   ])("returns null for %s", (_label, text, caret) => {
     expect(completeReference(text, caret, catalog)).toBeNull();
+  });
+});
+
+function vaultAt(text: string, caret = text.length): string[] {
+  return inserts(completeVaultReference(text, caret, catalog));
+}
+
+describe("completeVaultReference", () => {
+  test("a bare @ offers only @vault(", () => {
+    expect(vaultAt("@")).toEqual(["@vault("]);
+  });
+
+  test("vault names complete as with completeReference", () => {
+    expect(vaultAt("@vault(sh")).toEqual(["@vault(shared/", "@vault(shortn/"]);
+    expect(vaultAt("@vault(")).toEqual([
+      "@vault(kv/",
+      "@vault(shared/",
+      "@vault(shortn/",
+    ]);
+  });
+
+  test("secrets complete as a closed reference", () => {
+    expect(vaultAt("@vault(kv/jw")).toEqual(["@vault(kv/jwt-secret)"]);
+  });
+
+  test("the range covers the reference being typed", () => {
+    const completion = completeVaultReference("@vault(kv/jw", 12, catalog);
+    expect(completion?.from).toBe(0);
+    expect(completion?.to).toBe(12);
+  });
+
+  test("only the text before the caret counts", () => {
+    expect(vaultAt("@vault(kv/jwt-secret)", 9)).toEqual(["@vault(kv/"]);
+    expect(vaultAt("@vault(x)", 1)).toEqual(["@vault("]);
+  });
+
+  test.each([
+    ["an open resource reference", "@resource("],
+    ["a resource name", "@resource(db"],
+    ["a resource property", "@resource(db-main).co"],
+    ["an empty property", "@resource(db-main)."],
+  ])("completes nothing inside %s", (_label, text) => {
+    expect(vaultAt(text)).toEqual([]);
+  });
+
+  test.each([
+    ["plain text", "plain value", 11],
+    ["empty text", "", 0],
+    ["caret before the @", "@vault(kv", 0],
+  ])("completes nothing for %s", (_label, text, caret) => {
+    expect(vaultAt(text, caret)).toEqual([]);
   });
 });

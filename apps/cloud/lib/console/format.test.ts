@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   describeAction,
+  formatBytes,
   operationVerb,
   shortAge,
   shortDuration,
@@ -168,5 +169,35 @@ describe("operationVerb", () => {
     expect(operationVerb("Deniz.Web/sites/put")).not.toBe(
       operationVerb("Deniz.Web/sites/delete"),
     );
+  });
+});
+
+describe("formatBytes", () => {
+  test("zero is 0 B", () => {
+    expect(formatBytes(0)).toBe("0 B");
+  });
+
+  test("bytes have no decimals", () => {
+    expect(formatBytes(812)).toBe("812 B");
+    expect(formatBytes(999)).toBe("999 B");
+  });
+
+  test("below 10 in KB and up there is one decimal", () => {
+    expect(formatBytes(4148)).toBe("4.1 KB");
+  });
+
+  test("at 10 and up there are no decimals", () => {
+    expect(formatBytes(15000)).toBe("15 KB");
+    expect(formatBytes(11_400_000)).toBe("11 MB");
+    expect(formatBytes(12_400_000_000)).toBe("12 GB");
+  });
+
+  test.each([
+    ["negative", -1],
+    ["NaN", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+    ["negative infinite", Number.NEGATIVE_INFINITY],
+  ])("%s input reads as a dash", (_label, bytes) => {
+    expect(formatBytes(bytes)).toBe("—");
   });
 });

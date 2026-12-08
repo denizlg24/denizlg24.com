@@ -9,7 +9,7 @@ import { ChevronDown } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { CodeBlock, CopyInline } from "@/components/console/code-block";
-import { Combobox } from "@/components/console/combobox";
+import { Combobox, type ComboboxOption } from "@/components/console/combobox";
 import { InlineEdit } from "@/components/console/inline-edit";
 import { useNow } from "@/components/console/use-now";
 import { stableJson } from "@/lib/console/diff";
@@ -141,8 +141,17 @@ function StagedPick({
 const TRIGGER =
   "-mx-1.5 inline-flex min-h-7 max-w-full items-center gap-1 rounded-md px-1.5 text-left font-mono text-xs text-accent-strong transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none";
 
-/** One editable property: types in place, picks in place, always previewed. */
-export function PropertyField({ field }: { field: FieldSpec }) {
+/**
+ * One editable property: types in place, picks in place, always previewed.
+ * `options` turns a text field into a pick over those values (with marks).
+ */
+export function PropertyField({
+  field,
+  options: choices,
+}: {
+  field: FieldSpec;
+  options?: readonly ComboboxOption[];
+}) {
   const { resource, writer, apply } = useResourceEdit();
   const current = valueAtPath(resource.properties, field.path);
   const [picked, setPicked] = useState<{ value: unknown } | null>(null);
@@ -163,7 +172,9 @@ export function PropertyField({ field }: { field: FieldSpec }) {
 
   if (!writer) return <PropertyValue value={current} />;
 
-  switch (field.input.kind) {
+  const kind = choices ? "enum" : field.input.kind;
+  const nullable = "nullable" in field.input && field.input.nullable;
+  switch (kind) {
     case "boolean": {
       const checked = shown === true;
       return (
@@ -184,14 +195,15 @@ export function PropertyField({ field }: { field: FieldSpec }) {
       );
     }
     case "enum": {
-      const options = [
-        ...(field.input.nullable ? [{ value: "", label: "—" }] : []),
-        ...field.input.options.map((option) => ({
-          value: option,
-          label: option,
-        })),
+      const options: ComboboxOption[] = [
+        ...(nullable ? [{ value: "", label: "—" }] : []),
+        ...(choices ??
+          (field.input.kind === "enum" ? field.input.options : []).map(
+            (option) => ({ value: option, label: option }),
+          )),
       ];
       const text = draftText(shown);
+      const chosen = options.find((option) => option.value === text);
       return (
         <div className="flex min-w-0 flex-col">
           <Combobox
@@ -205,7 +217,14 @@ export function PropertyField({ field }: { field: FieldSpec }) {
                 aria-label={`Edit ${label}`}
                 className={cn(TRIGGER, "w-fit")}
               >
-                {text || <span className="text-muted-foreground">—</span>}
+                {text ? (
+                  <>
+                    {chosen?.icon}
+                    {choices ? (chosen?.label ?? text) : text}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
                 <ChevronDown aria-hidden className="size-3 opacity-50" />
               </button>
             }
@@ -221,7 +240,7 @@ export function PropertyField({ field }: { field: FieldSpec }) {
           <div className="w-52">
             <DatePicker
               value={day}
-              clearable={field.input.nullable}
+              clearable={nullable}
               aria-label={label}
               placeholder="—"
               className="h-7 w-48 border-transparent bg-transparent px-1.5 text-xs shadow-none hover:bg-surface"

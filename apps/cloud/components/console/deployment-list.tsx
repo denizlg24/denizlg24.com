@@ -9,6 +9,7 @@ import { Skeleton } from "@repo/ui/skeleton";
 import { cn } from "@repo/ui/utils";
 import Link from "next/link";
 import { FrameworkMark, frameworkOf } from "@/components/marks";
+import { ShotThumb } from "@/components/product/screenshot";
 import {
   branchOf,
   type DeploymentTone,
@@ -123,9 +124,9 @@ export function statusFacet(
 // Tailwind needs whole class names in source; these are the four layouts.
 const GRIDS: Record<string, string> = {
   "true-true":
-    "md:grid-cols-[0.375rem_minmax(0,10rem)_minmax(0,9rem)_minmax(0,1fr)_minmax(0,7rem)_4.5rem_3.5rem]",
+    "md:grid-cols-[0.375rem_minmax(0,14rem)_minmax(0,9rem)_minmax(0,1fr)_minmax(0,7rem)_4.5rem_3.5rem]",
   "true-false":
-    "md:grid-cols-[0.375rem_minmax(0,10rem)_minmax(0,1fr)_minmax(0,7rem)_4.5rem_3.5rem]",
+    "md:grid-cols-[0.375rem_minmax(0,14rem)_minmax(0,1fr)_minmax(0,7rem)_4.5rem_3.5rem]",
   "false-true":
     "md:grid-cols-[0.375rem_minmax(0,9rem)_minmax(0,1fr)_minmax(0,7rem)_4.5rem_3.5rem]",
   "false-false":
@@ -245,24 +246,39 @@ export function DeploymentList({
                 highlight === item.id && "bg-surface/80 dark:bg-surface",
               )}
             >
-              <div className={cn(grid, "min-h-9 py-1.5 md:py-0")}>
+              <div
+                className={cn(
+                  grid,
+                  showSite ? "min-h-12 py-1.5" : "min-h-9 py-1.5 md:py-0",
+                )}
+              >
                 <DeploymentDot status={item.status} />
                 {showSite ? (
-                  <span className="flex min-w-0 flex-col">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <FrameworkMark
-                        framework={frameworks.get(item.siteId)}
-                        size="sm"
-                        className="text-accent-strong"
-                      />
-                      <Link
-                        href={href}
-                        className="truncate text-[13px] font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
-                      >
-                        {item.site}
-                      </Link>
+                  <span className="flex min-w-0 items-center gap-3">
+                    <ShotThumb
+                      siteId={item.siteId}
+                      deploymentId={item.id}
+                      captured={item.screenshot}
+                      framework={frameworks.get(item.siteId) ?? null}
+                      markSize={null}
+                      className="w-14"
+                    />
+                    <span className="flex min-w-0 flex-col">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FrameworkMark
+                          framework={frameworks.get(item.siteId)}
+                          size="sm"
+                          className="text-accent-strong"
+                        />
+                        <Link
+                          href={href}
+                          className="truncate text-[13px] font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
+                        >
+                          {item.site}
+                        </Link>
+                      </span>
+                      <span className="min-w-0 md:hidden">{commit}</span>
                     </span>
-                    <span className="min-w-0 md:hidden">{commit}</span>
                   </span>
                 ) : null}
                 {showGroup ? (

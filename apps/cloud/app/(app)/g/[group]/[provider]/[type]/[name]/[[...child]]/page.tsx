@@ -48,15 +48,16 @@ export default async function ResourcePage(props: Props) {
   if (!path) notFound();
   // A site's settings document is the site's Settings tab, not a page of its own.
   if (path.id.type === "Deniz.Web/sites/settings") {
+    const settings = resourceTabHref(
+      {
+        group: path.id.group,
+        type: "Deniz.Web/sites",
+        names: path.id.names.slice(0, 1),
+      },
+      "settings",
+    );
     redirect(
-      resourceTabHref(
-        {
-          group: path.id.group,
-          type: "Deniz.Web/sites",
-          names: path.id.names.slice(0, 1),
-        },
-        "settings",
-      ) ?? `/g/${path.id.group}`,
+      settings ? `${settings}?section=environment` : `/g/${path.id.group}`,
     );
   }
   return <ResourceFrame id={formatResourceId(path.id)} tab={path.tab} />;

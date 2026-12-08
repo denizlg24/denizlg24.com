@@ -7,8 +7,11 @@ import {
 } from "@repo/schemas/platform";
 
 import {
+  createFormHref,
   deploymentHref,
+  importRepoHref,
   isTabActive,
+  newResourceHref,
   parseDeploymentPath,
   parseResourcePath,
   RESOURCE_TAB_LABEL,
@@ -245,36 +248,62 @@ describe("isTabActive", () => {
 
 const COMMON_TABS: ResourceTab[] = ["references", "activity", "access", "json"];
 
-function ownTabsOf(type: ResourceType): ResourceTab[] {
+/**
+ * A type's own tabs split around Settings: a type's primary tabs come before
+ * it; only a site's domains and slots follow it.
+ */
+function ownTabsOf(type: ResourceType): {
+  operational: ResourceTab[];
+  children: ResourceTab[];
+} {
   switch (type) {
     case "Deniz.Web/sites":
-      return ["deployments", "logs", "console", "settings", "domains", "slots"];
+      return {
+        operational: ["deployments", "logs", "console"],
+        children: ["domains", "slots"],
+      };
     case "Deniz.Data/postgresDatabases":
     case "Deniz.Data/mongoDatabases":
     case "Deniz.Data/redisCaches":
-      return ["connection"];
+      return { operational: ["connection"], children: [] };
     case "Deniz.KeyVault/vaults":
-      return ["secrets", "keys"];
+      return { operational: ["secrets", "keys"], children: [] };
     case "Deniz.KeyVault/vaults/secrets":
-      return ["versions"];
+      return { operational: ["versions"], children: [] };
     default:
-      return [];
+      return { operational: [], children: [] };
   }
 }
 
 describe("tabsForType", () => {
   test.each([...RESOURCE_TYPES])(
-    "%s has overview, its own tabs, then references, activity, access and json",
+    "%s has overview, its primary tabs, settings, a site's domains and slots, then references, activity, access and json",
     (type) => {
+      const own = ownTabsOf(type);
       expect(tabsForType(type)).toEqual([
         "overview",
-        ...ownTabsOf(type),
+        ...own.operational,
+        "settings",
+        ...own.children,
         ...COMMON_TABS,
       ]);
     },
   );
 
-  test("sites get deployments, logs, console, settings, domains and slots", () => {
+  test("vaults get secrets and keys before settings", () => {
+    expect(tabsForType("Deniz.KeyVault/vaults")).toEqual([
+      "overview",
+      "secrets",
+      "keys",
+      "settings",
+      "references",
+      "activity",
+      "access",
+      "json",
+    ]);
+  });
+
+  test("sites get deployments, logs, console, settings, then domains and slots", () => {
     expect(tabsForType("Deniz.Web/sites")).toEqual([
       "overview",
       "deployments",
@@ -290,9 +319,10 @@ describe("tabsForType", () => {
     ]);
   });
 
-  test("a type with no tabs of its own gets only overview and the common tabs", () => {
+  test("a type with no tabs of its own gets overview, settings and the common tabs", () => {
     expect(tabsForType("Deniz.Storage/buckets")).toEqual([
       "overview",
+      "settings",
       "references",
       "activity",
       "access",
@@ -338,6 +368,24 @@ describe("parseResourcePath", () => {
         "settings",
       ]),
     ).toEqual({ id: siteId, tab: "settings" });
+  });
+
+  test("a postgres path ending in settings is the database's settings tab", () => {
+    expect(
+      parseResourcePath("shortn-prod", [
+        "Deniz.Data",
+        "postgresDatabases",
+        "db-main",
+        "settings",
+      ]),
+    ).toEqual({
+      id: {
+        group: "shortn-prod",
+        type: "Deniz.Data/postgresDatabases",
+        names: ["db-main"],
+      },
+      tab: "settings",
+    });
   });
 
   test("a site path ending in deployments is the site's deployments tab", () => {
@@ -421,10 +469,6 @@ describe("parseResourcePath", () => {
     [
       "an explicit overview segment",
       ["Deniz.Web", "sites", "shortn-api", "overview"],
-    ],
-    [
-      "a tab the type does not have (settings on postgres)",
-      ["Deniz.Data", "postgresDatabases", "db-main", "settings"],
     ],
     [
       "a tab the type does not have (versions on a site)",
@@ -518,6 +562,14 @@ describe("resourceTabOf", () => {
     ).toBe("versions");
   });
 
+  test("a postgres path ending in settings is on the settings tab", () => {
+    expect(
+      resourceTabOf(
+        "/g/shortn-prod/Deniz.Data/postgresDatabases/db-main/settings",
+      ),
+    ).toBe("settings");
+  });
+
   test.each([
     "/",
     "/groups",
@@ -526,7 +578,6 @@ describe("resourceTabOf", () => {
     "/g/shortn-prod",
     "/g/shortn-prod/activity",
     "/g/shortn-prod/Deniz.Web/sites/shortn-api/bogus",
-    "/g/shortn-prod/Deniz.Data/postgresDatabases/db-main/settings",
   ])("%s has no resource tab", (pathname) => {
     expect(resourceTabOf(pathname)).toBeNull();
   });
@@ -778,5 +829,70 @@ describe("deploymentHref", () => {
       siteId: SITE_PARSED,
       deploymentId: DEPLOYMENT_UUID,
     });
+  });
+});
+
+describe("createFormHref", () => {
+  test("is /new with the encoded type", () => {
+    expect(createFormHref("Deniz.Data/postgresDatabases")).toBe(
+      "/new?type=Deniz.Data%2FpostgresDatabases",
+    );
+  });
+
+  test("adds the encoded group when one is given", () => {
+    expect(createFormHref("Deniz.Storage/buckets", "shortn-prod")).toBe(
+      "/new?type=Deniz.Storage%2Fbuckets&group=shortn-prod",
+    );
+  });
+
+  test("a null group is left out", () => {
+    expect(createFormHref("Deniz.KeyVault/vaults", null)).toBe(
+      "/new?type=Deniz.KeyVault%2Fvaults",
+    );
+  });
+});
+
+describe("newResourceHref", () => {
+  test("a site goes to the Git import page", () => {
+    expect(newResourceHref("Deniz.Web/sites")).toBe("/new/site");
+  });
+
+  test("a site in a group carries the group", () => {
+    expect(newResourceHref("Deniz.Web/sites", "shortn-prod")).toBe(
+      "/new/site?group=shortn-prod",
+    );
+  });
+
+  test("any other type goes to the create form", () => {
+    expect(newResourceHref("Deniz.Data/redisCaches", "shortn-prod")).toBe(
+      createFormHref("Deniz.Data/redisCaches", "shortn-prod"),
+    );
+    expect(newResourceHref("Deniz.Data/redisCaches")).toBe(
+      "/new?type=Deniz.Data%2FredisCaches",
+    );
+  });
+});
+
+describe("importRepoHref", () => {
+  test("is /new/site/{owner}/{repo}", () => {
+    expect(importRepoHref("denizlg24", "denizlg24.com")).toBe(
+      "/new/site/denizlg24/denizlg24.com",
+    );
+  });
+
+  test("encodes owner and repo as path segments", () => {
+    expect(importRepoHref("a#b", "c/d")).toBe("/new/site/a%23b/c%2Fd");
+  });
+
+  test("adds the group as a query", () => {
+    expect(importRepoHref("denizlg24", "shortn", "shortn-prod")).toBe(
+      "/new/site/denizlg24/shortn?group=shortn-prod",
+    );
+  });
+
+  test("a null group is left out", () => {
+    expect(importRepoHref("denizlg24", "shortn", null)).toBe(
+      "/new/site/denizlg24/shortn",
+    );
   });
 });

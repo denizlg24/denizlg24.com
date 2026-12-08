@@ -156,11 +156,17 @@ const TYPE_TABS: Partial<Record<ResourceType, readonly ResourceTab[]>> = {
   "Deniz.KeyVault/vaults/secrets": ["versions"],
 };
 
-/** Overview, the type's own tabs, then the tabs every resource has. */
+/**
+ * Overview, the type's own tabs, Settings (every type has one: at least
+ * General, Advanced and, where deletable, Danger zone), then the tabs every
+ * resource has.
+ */
 export function tabsForType(type: ResourceType): ResourceTab[] {
+  const own = TYPE_TABS[type] ?? [];
   return [
     "overview",
-    ...(TYPE_TABS[type] ?? []),
+    ...own,
+    ...(own.includes("settings") ? [] : (["settings"] as const)),
     "references",
     "activity",
     "access",

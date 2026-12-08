@@ -17,14 +17,14 @@ import type { ReactNode } from "react";
 import { ErrorBlock } from "@/components/console/code-block";
 import {
   CallerIcon,
-  KindIcon,
   OperationDot,
   StateDot,
 } from "@/components/console/glyphs";
 import { useNow } from "@/components/console/use-now";
+import { frameworkOf, ResourceMark } from "@/components/marks";
 import { shortPath } from "@/lib/console/diff";
 import { operationVerb, shortAge, shortDuration } from "@/lib/console/format";
-import { kindOf, TYPE_LABEL } from "@/lib/console/kinds";
+import { TYPE_LABEL } from "@/lib/console/kinds";
 import { groupHref, resourceHref } from "@/lib/console/routes";
 
 function Dot() {
@@ -86,16 +86,19 @@ export function ResourceTitle({
   return (
     <header className="flex flex-col gap-2">
       <div className="flex items-start gap-3">
-        <KindIcon
-          kind={kindOf(id.type)}
-          className="mt-2.5 size-5 text-muted-foreground"
+        <ResourceMark
+          type={id.type}
+          framework={resource ? frameworkOf(resource) : null}
+          tile
+          size="lg"
+          className="mt-0.5"
         />
         <h1 className="min-w-0 flex-1 font-calistoga text-3xl leading-tight break-words text-accent-strong">
           {name}
         </h1>
         {actions}
       </div>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-8 font-mono text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-muted-foreground sm:pl-[3.25rem]">
         {meta ??
           (resource ? (
             <>
@@ -144,7 +147,9 @@ export function ResourceTitle({
         />
       </div>
       {children ? (
-        <div className="flex flex-col gap-2 pt-2 pl-8">{children}</div>
+        <div className="flex flex-col gap-2 pt-2 sm:pl-[3.25rem]">
+          {children}
+        </div>
       ) : null}
     </header>
   );
