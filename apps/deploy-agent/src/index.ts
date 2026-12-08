@@ -11,8 +11,10 @@ import { DockerClient } from "./docker";
 import { type Exec, spawnExec } from "./exec";
 import { createExecSocket, type ExecSocketData } from "./exec-socket";
 import { runGarbageCollection } from "./gc";
+import { GitMirror } from "./git-mirror";
 import { HealthService } from "./health";
 import { HostMutationLock } from "./host-mutation-lock";
+import { collectRegistryGarbage } from "./image-handoff";
 import { createDeploymentRunner } from "./pipeline";
 import { PortAllocator } from "./ports";
 import { DeploymentQueue, type QueueLogger } from "./queue";
@@ -20,6 +22,7 @@ import {
   assertRecoveryEnvironmentHmac,
   publishRecoveryImage,
 } from "./recovery-image";
+import { createRecoveryPushScheduler } from "./recovery-push";
 import { RequestLogStore } from "./request-log";
 import { createAgentApp } from "./routes";
 import {
@@ -59,6 +62,8 @@ const docker = new DockerClient({ socketPath: config.dockerSocket });
 const controlPlane = new ControlPlaneClient({
   baseUrl: config.controlPlaneUrl,
   token: config.token,
+  timeoutMs: config.controlPlaneTimeoutMs,
+  terminalTimeoutMs: config.controlPlaneTerminalTimeoutMs,
 });
 
 const logs = new BuildLogStore({ root: config.logRoot });
@@ -89,6 +94,24 @@ const caddy = new CaddyRouter({
  * link, and the budget starts when its own upload does.
  */
 const recoveryPushes = createSerialQueue();
+const recoveryPushScheduler = createRecoveryPushScheduler({
+  exec,
+  logs,
+  queue: recoveryPushes,
+  publisher: publishRecoveryImage,
+  registryPrefix: config.recoveryRegistryPrefix,
+  report: (deploymentId, update) => controlPlane.report(deploymentId, update),
+  heartbeatMs: config.heartbeatMs,
+  logger,
+});
+
+const gitMirror = config.gitMirrorRoot
+  ? new GitMirror({
+      root: config.gitMirrorRoot,
+      exec,
+      keepShas: config.gitMirrorKeepShas,
+    })
+  : null;
 
 /**
  * If the host never acts on the sentinel — the path unit missing, or the
@@ -100,6 +123,7 @@ const REBOOT_RESUME_MS = 40 * 60_000;
 
 const queue = new DeploymentQueue({
   capacity: config.maxConcurrentBuilds,
+  maxInFlight: config.maxInFlight ?? undefined,
   pollIntervalMs: config.claimPollMs,
   heartbeatIntervalMs: config.heartbeatMs,
   claim: () => controlPlane.claim(),
@@ -115,12 +139,14 @@ const queue = new DeploymentQueue({
     buildkitEndpoint: config.buildkitEndpoint,
     serializeBunInstalls: config.serializeBunInstalls,
     scopeInstallCopy: config.scopeInstallCopy,
+    gitMirror,
+    imageHandoff: config.imageHandoff,
     network: config.dockerNetwork,
     buildMemoryLimit: `${config.buildMemoryLimitMb}m`,
     drainMs: config.drainMs,
-    recoveryRegistryPrefix: config.recoveryRegistryPrefix,
-    recoveryImagePublisher: (input) =>
-      recoveryPushes(() => publishRecoveryImage(input)),
+    scheduleRecoveryPush: (job) => {
+      void recoveryPushScheduler.schedule(job);
+    },
     healthPollMs: config.healthPollMs,
     acquireHostMutationLock: (owner, signal) =>
       hostMutationLock.acquire(owner, signal),
@@ -331,6 +357,15 @@ const app = createAgentApp({
         buildDataRoot: config.buildRoot,
         buildxBuilder: config.buildxBuilder,
         acquireBuilderMaintenance: () => queue.tryAcquireBuildMaintenance(),
+        pruneGitMirror: gitMirror ? () => gitMirror.prune() : undefined,
+        collectRegistry:
+          config.imageHandoff.mode === "registry"
+            ? () =>
+                collectRegistryGarbage({
+                  exec,
+                  container: config.imageRegistryContainer,
+                })
+            : undefined,
       }),
     ),
   requestReboot: async ({ drainTimeoutMs }) => {
@@ -468,5 +503,11 @@ process.once("SIGTERM", () => void shutdown());
 logger.info("agent listening", {
   address: `${server.hostname}:${server.port}`,
   capacity: config.maxConcurrentBuilds,
+  capacitySource: config.buildCapacity.source,
+  derivedCapacity: config.buildCapacity.derived,
+  buildSlice: config.buildCapacity.limits,
+  buildkitMaxParallelism: config.buildkitMaxParallelism,
+  imageHandoff: config.imageHandoff.mode,
+  gitMirror: config.gitMirrorRoot ?? "off",
   controlPlane: config.controlPlaneUrl,
 });

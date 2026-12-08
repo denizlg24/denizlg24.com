@@ -49,6 +49,7 @@ export interface LegacyTarget {
   startCommand?: string | null;
   dockerfilePath?: string | null;
   healthPath: string;
+  healthTimeoutMs: number;
   memoryReservationMb: number;
   memoryLimitMb: number | null;
   cpuLimit: string;
@@ -177,6 +178,7 @@ export function legacySiteProperties(
     startCommand: target.startCommand ?? null,
     dockerfilePath: target.dockerfilePath ?? null,
     healthPath: target.healthPath,
+    healthTimeoutMs: target.healthTimeoutMs,
     memoryReservationMb: target.memoryReservationMb,
     memoryLimitMb: target.memoryLimitMb,
     cpuLimit: Number(target.cpuLimit),

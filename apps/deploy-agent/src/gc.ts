@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AgentGcReport, AgentGcRequest } from "@repo/schemas/cloud";
 
 import type { Exec } from "./exec";
+import type { MirrorPruneReport } from "./git-mirror";
 import { diskUsageFrom, type StatfsLike } from "./health";
 
 export interface GcOptions {
@@ -26,6 +27,16 @@ export interface GcOptions {
    * active. Cache pruning is maintenance, so it yields to deployment work.
    */
   acquireBuilderMaintenance?: () => (() => void) | null;
+  /**
+   * Trims the shared git mirrors. Independent of the build slots: the mirror
+   * tracks which of its repositories have a checkout in flight itself.
+   */
+  pruneGitMirror?: () => Promise<MirrorPruneReport>;
+  /**
+   * Reclaims blobs of the build registry's deleted manifests. Runs inside the
+   * BuildKit maintenance window, because a push in flight would lose its blobs.
+   */
+  collectRegistry?: () => Promise<void>;
 }
 
 const DEFAULT_BUILD_MAX_AGE_MS = 2 * 60 * 60 * 1_000;
@@ -640,6 +651,28 @@ export async function runGarbageCollection(
     }
   }
 
+  if (!request.dryRun && options.pruneGitMirror) {
+    try {
+      const pruned = await options.pruneGitMirror();
+      for (const key of pruned.removedRepositories) {
+        report.cacheDirsRemoved.push(`git-mirror/${key}`);
+      }
+      for (const failure of pruned.failures) {
+        failures.push({
+          step: "git-mirror",
+          subject: failure.split(":")[0] ?? "mirror",
+          error: failure,
+        });
+      }
+    } catch (error) {
+      failures.push({
+        step: "git-mirror",
+        subject: "prune",
+        error: errorMessage(error),
+      });
+    }
+  }
+
   if (!request.dryRun) {
     // The daemon's own BuildKit is not the named builder's. Pruning only the
     // named one strands everything the embedded builder wrote — which is how
@@ -683,6 +716,15 @@ export async function runGarbageCollection(
               error: pruned.stderr.trim() || `exit ${pruned.exitCode}`,
             });
           }
+        }
+        if (options.collectRegistry) {
+          await options.collectRegistry().catch((error: unknown) => {
+            failures.push({
+              step: "build-registry",
+              subject: "garbage-collect",
+              error: errorMessage(error),
+            });
+          });
         }
       } finally {
         releaseMaintenance();

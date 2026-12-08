@@ -96,7 +96,8 @@ hosts:
         backup: registry-by-digest
         verifier: clean-worker-digest-pull
     derived:
-      - {id: forge-builds, paths: [/mnt/storage/forge/builds], rebuild: source-checkout}
+      - {id: forge-builds, paths: [/srv/forge/builds], rebuild: source-checkout}
+      - {id: forge-git-mirrors, paths: [/srv/forge/git-mirrors], rebuild: lazy}
       - {id: forge-buildkit-cache, paths: [/mnt/storage/forge/buildkit], rebuild: image-pull-or-build}
       - {id: forge-cache, paths: [/mnt/storage/forge/cache], rebuild: lazy}
       - {id: forge-logs, paths: [/mnt/storage/forge/logs, /srv/forge/access], rebuild: empty}

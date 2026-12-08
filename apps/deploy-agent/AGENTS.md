@@ -13,6 +13,61 @@
   republishes whatever is still missing through the agent's `publish-recovery`,
   which no longer holds the host lock through an upload. Its failed run names
   the deployment; so do both backup STOPs.
+- **A deployment reports `ready` only once it is serving and the container it
+  replaced is gone; its recovery push then runs off the run.** The pipeline
+  reports `ready` (phase `backing-up`) after route publish and reap, returns,
+  and hands the push to `createRecoveryPushScheduler`, which uses the same
+  `recoveryPushes` serial queue as `publish-recovery`. Until the digest is
+  recorded the scheduler heartbeats `ready`/`backing-up` every `HEARTBEAT_MS`,
+  which is what keeps `forge_recovery_publish` (`recoveryPublishCandidates`)
+  from republishing a push that is in hand; on success it writes the digest
+  reference, on failure it clears the phase so the row is an immediate
+  republish candidate, and an agent that dies leaves a stale heartbeat for the
+  same job. The final write happens inside the queued task, so the reboot
+  drain (queue, then `recoveryPushes`) also waits for the digest. The DR
+  invariant is unchanged: a live row with no recovery image stops backups
+  until a push or the retry net fills it. The control plane runs ready side
+  effects only on the transition into `ready` (`recordDeploymentStatusWrite`),
+  so the repeated `ready` writes are inert, and ignores reports that would
+  revive a finished row.
+- **The host mutation lock is scoped, not held across a run.** The pipeline
+  takes it for `docker run`, for the route publish, and for the stop/remove of
+  superseded containers; health polling and the drain sleep run outside it.
+  Consequence to know: while a new production container is health-waiting, or
+  between reap and the `ready` report, `docker ps` and the control plane's live
+  set differ, and a DR backup whose inventory comparison lands in that window
+  STOPs with the inventory-mismatch message. It clears on the next run.
+- **Build capacity comes from the build slice.** `MAX_CONCURRENT_BUILDS` unset:
+  `max(1, min(floor(memory.max / BUILD_MEMORY_LIMIT_MB), floor(cpu cores / 2)))`
+  read from `BUILD_CGROUP_PATH` (default `/sys/fs/cgroup/forge-build.slice`);
+  with no readable limit (macOS, no unit installed) it is 1. Set, it wins and
+  may exceed 4 up to the derived value. `forge-agent-install` renders BuildKit's
+  `max-parallelism` from the same quota (3 per build, capped at 1.5x cores)
+  into the active toml, and adds the registry stanza when
+  `IMAGE_HANDOFF=registry`. `BUILDKIT_CGROUP_ARGS=--cgroup-parent=forge-build.slice`
+  in `/etc/forge/buildkit-storage.env` is what places BuildKit in the slice.
+  Start the new box at 1 and move to 2 after measuring a peak (plan 038).
+- **Checkouts come from a shared git mirror** (`GIT_MIRROR_ROOT`, default
+  `/srv/forge/git-mirrors`, `off` restores a clone per build). Fetches are
+  serialised per repository and skipped when the commit is present; each
+  workspace has its own `.git` borrowing the mirror's objects read-only, so
+  nothing a build writes is shared. The GC pass trims each mirror to
+  `GIT_MIRROR_KEEP_SHAS` commits and drops mirrors idle 30 days, skipping any
+  with a checkout in flight. It must stay outside `BUILD_ROOT`, which GC sweeps.
+- **`IMAGE_HANDOFF=registry` is opt-in; `docker-load` stays the default.**
+  BuildKit pushes to a loopback registry (`infra/systemd/forge-registry.service`,
+  not installed by any release) at `IMAGE_REGISTRY_PUSH_ADDRESS` (docker0
+  gateway, default `172.17.0.1:5001`) and dockerd pulls from
+  `IMAGE_REGISTRY_PULL_ADDRESS` (`127.0.0.1:5001`), moving only blobs it lacks.
+  Switch: install and start the unit, set `IMAGE_HANDOFF=registry` in
+  agent.env, run `forge-agent-install` (renders the insecure-registry stanza
+  and restarts BuildKit when idle), restart the agent. Verified against a real
+  buildx build in a local registry:2 container; not run on the Forge host.
+- **`BUILD_ROOT` defaults to `/srv/forge/builds` on the system SSD**, no longer
+  the HDD's `/mnt/storage/forge/builds`; `forge-agent-env.mjs` writes the new
+  default (`--build-root` overrides), the unit no longer requires the builds
+  mount, and DR inventory lists the new paths. An existing agent.env keeps
+  whatever it names.
 - **Forge's board halts instead of resetting after a clean shutdown.** The
   journal shows userspace finishing in seconds; the MSI Z370 then never
   resets, and every `sudo reboot` needed someone at the power button. The

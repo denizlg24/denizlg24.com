@@ -202,6 +202,12 @@ function siteFields(
     },
     {
       kind: "number",
+      path: "healthTimeoutMs",
+      label: "Health timeout ms",
+      initial: "90000",
+    },
+    {
+      kind: "number",
       path: "memoryReservationMb",
       label: "Memory MB",
       initial: "256",

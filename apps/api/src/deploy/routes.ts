@@ -44,6 +44,7 @@ import {
 } from "@repo/cloud-core/db/schema";
 import {
   allocateEnvironmentHostname,
+  applyEnvTimeoutMs,
   assertBindingsResolvable,
   assertCapacityAvailable,
   BindingUnresolvableError,
@@ -80,6 +81,7 @@ import {
   type GithubAppClient,
   type GithubCommit,
   HostnameConflictError,
+  healthTimeoutFor,
   isPullRequestTeardown,
   listDeployDomains,
   loadDeployDomain,
@@ -93,6 +95,7 @@ import {
   type RepositoryChangeMatcher,
   type ResolveDeploymentEnvOptions,
   recordDeploymentStatus,
+  recordDeploymentStatusWrite,
   recordGithubInstallation,
   refreshDeployDomain,
   releaseDeployDomain,
@@ -111,7 +114,6 @@ import {
   verifyGithubSignature,
 } from "@repo/cloud-core/deploy";
 import {
-  findPlatformSiteForTarget,
   KmsError,
   type RootKeyRing,
   readSecretValue,
@@ -175,7 +177,6 @@ import {
   GithubAppUnavailableError,
 } from "./github-browse";
 import type { GithubSurfaces } from "./github-surfaces";
-import { platformDeploymentNotification } from "./notify";
 import {
   type ForgeOps,
   hasImmutableRecoveryImage,
@@ -185,8 +186,7 @@ import {
 import { DeployAgentProxy, DeployAgentUnavailableError } from "./proxy";
 import { type RunTokenRouteOptions, runTokenRoutes } from "./run-token";
 import type { DeploymentScreenshots } from "./screenshots";
-
-const DEFAULT_CONSOLE_URL = "https://cloud.denizlg24.com";
+import { DeploymentStatusEffects } from "./status-effects";
 
 export interface DeployRouteOptions {
   db: Database;
@@ -327,6 +327,8 @@ function serializeTarget(
     buildCommand: target.buildCommand,
     startCommand: target.startCommand,
     healthPath: target.healthPath,
+    healthTimeoutMs: target.healthTimeoutMs,
+    buildMemoryMb: target.buildMemoryMb,
     memoryReservationMb: target.memoryReservationMb,
     memoryLimitMb: target.memoryLimitMb,
     memoryCeilingMb: memoryCeilingMb(target),
@@ -598,15 +600,25 @@ export function decryptRecoveryEnvironment(
 }
 
 /**
- * The agent's health deadline is 90s and it stops the old container first, so
- * the wait is that plus the drain. Sized above both rather than at them.
+ * A restart polls health for the agent's own 90s default after the bounce, so
+ * the wait is that plus the stop. Sized above both rather than at them. An env
+ * apply gates on the target's own health deadline instead — see
+ * `applyEnvTimeoutMs`.
  */
-const APPLY_ENV_TIMEOUT_MS = 150_000;
+const RESTART_TIMEOUT_MS = 150_000;
 
 export function deployRoutes(options: DeployRouteOptions) {
   const { db, forge } = options;
   const app = new Hono<{ Variables: AuthVariables }>();
   const { agent: agentProxy, domainContext, zoneName } = forge;
+  const statusEffects = new DeploymentStatusEffects({
+    db,
+    forge,
+    notifications: options.notifications,
+    github: options.github,
+    screenshots: options.screenshots,
+    consoleUrl: options.consoleUrl,
+  });
   const recoveryEnvironmentOverrides = new Map<
     string,
     {
@@ -1087,6 +1099,8 @@ export function deployRoutes(options: DeployRouteOptions) {
           buildCommand: input.buildCommand ?? null,
           startCommand: input.startCommand ?? null,
           healthPath: input.healthPath,
+          healthTimeoutMs: input.healthTimeoutMs,
+          buildMemoryMb: input.buildMemoryMb ?? null,
           memoryReservationMb: input.memoryReservationMb,
           memoryLimitMb: input.memoryLimitMb,
           cpuLimit: input.cpuLimit.toFixed(2),
@@ -3464,6 +3478,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           targetId: promoted.targetId,
           kind: "production",
           keepDeploymentId: promoted.id,
+          onlyOlder: false,
         }),
       );
       return context.json({
@@ -3499,7 +3514,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       }>(`/deployments/${row.id}/restart`, {
         method: "POST",
         // The agent polls health for up to 90s after the bounce.
-        timeoutMs: APPLY_ENV_TIMEOUT_MS,
+        timeoutMs: RESTART_TIMEOUT_MS,
       });
       if (result.status >= 500 || !result.body?.restarted) {
         return context.json(
@@ -3592,9 +3607,9 @@ export function deployRoutes(options: DeployRouteOptions) {
                 imageTag: row.imageTag,
                 port: row.port,
               }),
-              // The agent gates the replacement on the same 90s health
-              // deadline a deploy uses; the proxy default is a fifth of that.
-              timeoutMs: APPLY_ENV_TIMEOUT_MS,
+              // The agent gates the replacement on the same health deadline a
+              // deploy uses; the proxy default is a fraction of that.
+              timeoutMs: applyEnvTimeoutMs(healthTimeoutFor(target)),
             },
           );
           const body = response.body;
@@ -4473,73 +4488,16 @@ export function deployRoutes(options: DeployRouteOptions) {
         404,
       );
     }
-    const updated = await recordDeploymentStatus(db, id, parsed.data);
-    if (!updated) {
+    const write = await recordDeploymentStatusWrite(db, id, parsed.data);
+    if (!write) {
       return context.json(
         { error: { code: "NOT_FOUND", message: "Unknown deployment" } },
         404,
       );
     }
+    const updated = write.row;
     invalidatePreviewDeploymentCache(db, updated.hostname);
-    if (updated.status === "ready") {
-      await forge.releaseSuperseded(
-        await supersedeOlderDeployments(db, {
-          targetId: updated.targetId,
-          kind: updated.kind,
-          environmentId: updated.environmentId,
-          keepDeploymentId: updated.id,
-        }),
-      );
-      // The agent routed the deployment's own hostname when the gate passed;
-      // this adds the slot's stable name on top, which is what makes a custom
-      // domain — or an environment's hostname — follow the release rather than
-      // lag it. A preview has no stable name and needs nothing here.
-      if (updated.kind !== "preview") await forge.publishRoutes(updated);
-      options.screenshots?.captureInBackground(updated);
-    } else if (isTerminalDeploymentStatus(updated.status)) {
-      await forge.releaseDeployment(updated);
-    }
-    if (options.notifications) {
-      const site = await findPlatformSiteForTarget(db, updated.targetId).catch(
-        () => null,
-      );
-      const payload = site
-        ? platformDeploymentNotification(
-            updated,
-            site,
-            options.consoleUrl ?? DEFAULT_CONSOLE_URL,
-          )
-        : null;
-      if (payload) {
-        await options.notifications.dispatch(payload).catch((error) => {
-          console.error("[deploy] deployment notification failed", error);
-        });
-      } else if (updated.status === "failed" && !site) {
-        const failedTarget = await db.query.deployTargets.findFirst({
-          where: eq(deployTargets.id, updated.targetId),
-        });
-        // The live deployment keeps serving, so nothing else would say so.
-        await options.notifications
-          .dispatch({
-            type: "forge_deploy_failed",
-            severity: "error",
-            subjectKey: updated.id,
-            title: `${failedTarget?.name ?? "Deployment"} failed`,
-            message: (updated.error ?? "The deployment failed").slice(0, 4_000),
-          })
-          .catch((error) => {
-            console.error("[deploy] failure notification failed", error);
-          });
-      }
-    }
-    // Best-effort and last, so nothing GitHub does can hold up the agent's
-    // status write or the route publish it depends on.
-    if (options.github && isTerminalDeploymentStatus(updated.status)) {
-      const target = await db.query.deployTargets.findFirst({
-        where: eq(deployTargets.id, updated.targetId),
-      });
-      if (target) await options.github.surfaces.onFinished(updated, target);
-    }
+    statusEffects.schedule(write);
     return context.json({ data: { status: updated.status } });
   });
 
