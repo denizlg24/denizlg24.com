@@ -344,7 +344,13 @@ function handleState(state: RealtimeState, message: string) {
   if (hangUpTimer) clearInterval(hangUpTimer);
   hangUpTimer = null;
   const expected = userStopped || hangUpRequested;
-  if (!expected && reconnects < MAX_RECONNECTS && snapshot.status === "live") {
+  const reconnectable = state !== "unavailable";
+  if (
+    !expected &&
+    reconnectable &&
+    reconnects < MAX_RECONNECTS &&
+    snapshot.status === "live"
+  ) {
     // A dropped network or the hour-long session limit: pick the same
     // conversation back up; the server recaps it into the new session.
     reconnects += 1;
@@ -352,7 +358,8 @@ function handleState(state: RealtimeState, message: string) {
     return;
   }
   set({
-    status: state === "failed" && !expected ? "error" : "idle",
+    status:
+      (state === "failed" || !reconnectable) && !expected ? "error" : "idle",
     message: expected ? null : message || null,
     transcript: { ...snapshot.transcript, activity: { kind: "idle" } },
   });
