@@ -84,6 +84,7 @@ import {
   type GithubCommit,
   HostnameConflictError,
   healthTimeoutFor,
+  IN_FLIGHT_PHASES,
   isPullRequestTeardown,
   listDeployDomains,
   loadDeployDomain,
@@ -177,6 +178,7 @@ import {
   isNull,
   ne,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 import { Hono } from "hono";
@@ -3924,6 +3926,36 @@ export function deployRoutes(options: DeployRouteOptions) {
         ),
       ),
     });
+    // Deployments whose container may be running while they are not the recorded
+    // live one: a new release health-waiting, or one reported `ready` before its
+    // predecessor is reaped. The Forge backup holds the host lock and compares
+    // `docker ps` with this list; it tolerates exactly these.
+    const transitioningRows = await db
+      .select({ deploymentId: deployments.id, targetId: deployments.targetId })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.kind, "production"),
+          or(
+            eq(deployments.status, "deploying"),
+            and(
+              eq(deployments.status, "building"),
+              isNotNull(deployments.containerId),
+            ),
+            and(
+              eq(deployments.status, "ready"),
+              inArray(deployments.phase, [...IN_FLIGHT_PHASES]),
+            ),
+          ),
+          notInArray(
+            deployments.targetId,
+            db
+              .select({ id: deployTargets.id })
+              .from(deployTargets)
+              .where(isNotNull(deployTargets.pausedAt)),
+          ),
+        ),
+      );
     const images = [];
     for (const row of live) {
       const target = await db.query.deployTargets.findFirst({
@@ -3946,6 +3978,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       images.push({
         service: project?.slug ?? target?.name ?? row.hostname,
         deploymentId: row.id,
+        targetId: row.targetId,
         reference: row.imageTag,
         digest: row.imageDigest,
         platform: "linux/amd64",
@@ -3964,7 +3997,11 @@ export function deployRoutes(options: DeployRouteOptions) {
           row.imageTag?.endsWith(`@${row.imageDigest}`) === true,
       });
     }
-    return context.json({ expected: live.length, images });
+    return context.json({
+      expected: live.length,
+      images,
+      transitioning: transitioningRows,
+    });
   });
 
   /** One-time bridge for deployments that went live before digest publication. */
