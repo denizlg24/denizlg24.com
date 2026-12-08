@@ -65,8 +65,9 @@ function SiteTile({ card, now }: { card: SiteCard; now: number }) {
             deploymentId={production?.id ?? null}
             captured={production?.screenshot ?? false}
             framework={site.properties.framework}
-            markSize="lg"
+            markSize="xl"
             caption={summary.primaryHost}
+            chrome
             className="w-full rounded-none ring-0"
           />
           {site.properties.pausedAt ? (

@@ -369,6 +369,9 @@ export function SiteOverview({ site }: { site: SiteResource }) {
           siteId={site.id}
           host={summary.primaryHost}
           framework={framework}
+          captured={
+            feed.data ? (summary.production?.screenshot ?? false) : null
+          }
           href={summary.primaryHost ? visitUrl(summary.primaryHost) : null}
         />
         <div className="flex min-w-0 flex-col gap-6">
