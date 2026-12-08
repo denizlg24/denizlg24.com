@@ -1,166 +1,29 @@
 "use client";
 
 import { parseResourceId, type Resource } from "@repo/schemas/platform";
-import { Properties, Property } from "@repo/ui/properties";
 import { Section } from "@repo/ui/section";
+import { Skeleton } from "@repo/ui/skeleton";
 import { Stat, StatGroup } from "@repo/ui/stat";
+import { cn } from "@repo/ui/utils";
 import Link from "next/link";
 import { ErrorBlock } from "@/components/console/code-block";
-import { DeploymentDot } from "@/components/console/deployment-list";
 import { useNow } from "@/components/console/use-now";
-import { shortSha } from "@/lib/console/feeds";
-import { editableFields, fieldKey } from "@/lib/console/fields";
-import { shortAge } from "@/lib/console/format";
-import { deploymentHref, resourceTabHref } from "@/lib/console/routes";
-import { expiryState } from "@/lib/console/secret-state";
 import {
-  childrenKey,
-  childrenQuery,
-  siteDeploymentsQuery,
-  siteKey,
-} from "@/lib/platform-queries";
+  ConnectOverview,
+  ResourceFactsRow,
+} from "@/components/product/connect-overview";
+import { LinkedResources } from "@/components/product/linked";
+import { SiteOverview } from "@/components/product/site-overview";
+import { shortAge } from "@/lib/console/format";
+import { resourceHref, resourceTabHref } from "@/lib/console/routes";
+import { expiryState } from "@/lib/console/secret-state";
+import { childrenKey, childrenQuery } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { useResourceEdit } from "./edit-context";
-import { PropertyField, PropertyValue } from "./property-field";
-import { ReferenceList, useResourceReferences } from "./references";
+import { PropertyValue } from "./property-field";
+import { useResourceReferences } from "./references";
 import { SecretValueSection } from "./secret";
-import { TagsEditor } from "./tags-editor";
 import { isDataResource } from "./use-catalog";
-
-/** One level of nesting flattened to `repository.owner`; deeper stays JSON. */
-function propertyRows(
-  properties: Record<string, unknown>,
-): { path: string[]; value: unknown }[] {
-  return Object.entries(properties).flatMap(([key, value]) =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? Object.entries(value).map(([inner, innerValue]) => ({
-          path: [key, inner],
-          value: innerValue,
-        }))
-      : [{ path: [key], value }],
-  );
-}
-
-function PropertiesSection({ resource }: { resource: Resource }) {
-  const fields = new Map(
-    editableFields(resource.type).map((field) => [fieldKey(field.path), field]),
-  );
-  const rows = propertyRows(resource.properties);
-  const half = Math.ceil(rows.length / 2);
-  return (
-    <Section title="Properties" count={rows.length}>
-      {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">—</p>
-      ) : (
-        <div className="grid gap-x-12 md:grid-cols-2">
-          {[rows.slice(0, half), rows.slice(half)].map((column, index) => (
-            <Properties key={index}>
-              {column.map((row) => {
-                const key = fieldKey(row.path);
-                // The GC pass hands primary to an active manual domain, so a
-                // generated row asking for it back would be undone.
-                const locked =
-                  resource.type === "Deniz.Web/sites/domains" &&
-                  resource.properties.origin === "generated" &&
-                  !resource.properties.isPrimary &&
-                  key === "isPrimary";
-                const field = locked ? undefined : fields.get(key);
-                return (
-                  <Property
-                    key={key}
-                    label={<span className="font-mono text-xs">{key}</span>}
-                    className="grid-cols-[minmax(8rem,13rem)_minmax(0,1fr)] items-start [&>dt]:min-h-8 [&>dd]:flex [&>dd]:min-h-8 [&>dd]:flex-col [&>dd]:justify-center"
-                  >
-                    {field ? (
-                      <PropertyField field={field} />
-                    ) : (
-                      <PropertyValue value={row.value} />
-                    )}
-                  </Property>
-                );
-              })}
-            </Properties>
-          ))}
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function memory(reservation: number, limit: number | null): string {
-  return limit === null ? `${reservation}` : `${reservation}–${limit}`;
-}
-
-function SiteSummary({ resource }: { resource: Resource }) {
-  const now = useNow();
-  const feed = useQuery(
-    siteDeploymentsQuery,
-    siteKey(resource.group, resource.name),
-    { intervalMs: 15_000 },
-  );
-  if (resource.type !== "Deniz.Web/sites") return null;
-  const site = resource.properties;
-  const deployments = feed.data ?? [];
-  const production = deployments.find(
-    (deployment) =>
-      deployment.kind === "production" && deployment.status === "ready",
-  );
-  const latest = deployments[0];
-  const showLatest = latest !== undefined && latest.id !== production?.id;
-  return (
-    <StatGroup className="sm:grid-cols-[repeat(auto-fit,minmax(7rem,1fr))]">
-      {production ? (
-        <Stat
-          label="Production"
-          value={
-            <Link
-              href={deploymentHref(resource.id, production.id) ?? "#"}
-              className="font-mono text-xl hover:underline"
-            >
-              {shortSha(production.gitSha)}
-            </Link>
-          }
-          hint={shortAge(production.createdAt, now)}
-        />
-      ) : null}
-      {showLatest && latest ? (
-        <Stat
-          label="Latest"
-          value={
-            <Link
-              href={deploymentHref(resource.id, latest.id) ?? "#"}
-              className="inline-flex items-center gap-2 font-mono text-xl hover:underline"
-            >
-              <DeploymentDot status={latest.status} />
-              {shortSha(latest.gitSha)}
-            </Link>
-          }
-          hint={`${latest.status} · ${shortAge(latest.createdAt, now)}`}
-        />
-      ) : null}
-      <Stat
-        label="Runtime"
-        value={site.runtime ?? "—"}
-        hint={site.runtimeVersion ?? site.builder}
-        tone={site.runtime ? "default" : "muted"}
-      />
-      <Stat label="CPU" value={site.cpuLimit} hint="cores" />
-      <Stat
-        label="Memory"
-        value={memory(site.memoryReservationMb, site.memoryLimitMb)}
-        hint="MB"
-      />
-      <Stat
-        label="Health"
-        value={
-          <span className="font-mono text-base break-all">
-            {site.healthPath}
-          </span>
-        }
-      />
-    </StatGroup>
-  );
-}
 
 function VaultSummary({ resource }: { resource: Resource }) {
   const now = useNow();
@@ -240,45 +103,180 @@ function VaultSummary({ resource }: { resource: Resource }) {
   );
 }
 
-function UsedBy({ resource }: { resource: Resource }) {
-  const { usedBy, loading } = useResourceReferences(resource.id);
+const SECRETS_SHOWN = 6;
+
+const EXPIRY_TONE = {
+  never: "text-muted-foreground",
+  later: "text-foreground",
+  expiring: "text-status-warning",
+  expired: "text-status-critical",
+} as const;
+
+/** The vault's secrets, soonest expiry first, so what needs rotating leads. */
+function VaultSecrets({ resource }: { resource: Resource }) {
+  const now = useNow();
+  const secrets = useQuery(
+    childrenQuery,
+    childrenKey(resource.group, "Deniz.KeyVault/vaults/secrets"),
+  );
+  const mine = (secrets.data ?? []).flatMap((secret) =>
+    secret.type === "Deniz.KeyVault/vaults/secrets" &&
+    secret.id.startsWith(`${resource.id}/`)
+      ? [secret]
+      : [],
+  );
+  const sorted = [...mine].sort((a, b) => {
+    const x = a.properties.expiresAt
+      ? Date.parse(a.properties.expiresAt)
+      : Infinity;
+    const y = b.properties.expiresAt
+      ? Date.parse(b.properties.expiresAt)
+      : Infinity;
+    return x - y || a.name.localeCompare(b.name);
+  });
+  const all = resourceTabHref(resource.id, "secrets");
   return (
-    <ReferenceList
-      title="Used by"
-      references={usedBy}
-      direction="usedBy"
-      loading={loading}
-      prefix="b"
-    />
+    <Section
+      title="Secrets"
+      count={secrets.loading ? undefined : mine.length}
+      actions={
+        all && mine.length > SECRETS_SHOWN ? (
+          <Link
+            href={all}
+            className="text-xs text-muted-foreground hover:text-accent-strong"
+          >
+            All
+          </Link>
+        ) : null
+      }
+    >
+      {secrets.loading ? (
+        <div className="flex flex-col gap-2">
+          {[0, 1, 2].map((index) => (
+            <Skeleton key={index} className="h-8" />
+          ))}
+        </div>
+      ) : sorted.length === 0 ? (
+        <p className="text-xs text-muted-foreground">—</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border/60">
+          {sorted.slice(0, SECRETS_SHOWN).map((secret) => {
+            const state = secret.properties.enabled
+              ? expiryState(secret.properties.expiresAt, now)
+              : "never";
+            return (
+              <li
+                key={secret.id}
+                className="relative -mx-2 grid min-h-9 grid-cols-[minmax(0,1fr)_4rem_5rem] items-center gap-x-4 px-2 text-[13px] transition-colors hover:bg-surface/60"
+              >
+                <Link
+                  href={resourceHref(secret.id) ?? "#"}
+                  className="min-w-0 truncate font-medium text-accent-strong after:absolute after:inset-0 focus-visible:outline-none"
+                >
+                  {secret.name}
+                </Link>
+                <span className="text-right font-mono text-xs text-muted-foreground tabular-nums">
+                  {secret.properties.currentVersion
+                    ? `v${secret.properties.currentVersion}`
+                    : "—"}
+                </span>
+                <span
+                  className={cn(
+                    "text-right text-xs tabular-nums",
+                    secret.properties.enabled
+                      ? EXPIRY_TONE[state]
+                      : "text-status-warning",
+                  )}
+                >
+                  {!secret.properties.enabled
+                    ? "disabled"
+                    : secret.properties.expiresAt
+                      ? shortAge(secret.properties.expiresAt, now)
+                      : "—"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
   );
 }
 
+function ManagedBy({ resource }: { resource: Resource }) {
+  if (!resource.managedBy || !parseResourceId(resource.id)) return null;
+  return (
+    <Section title="Managed by">
+      <PropertyValue value={resource.managedBy} />
+    </Section>
+  );
+}
+
+const CONNECTABLE: readonly Resource["type"][] = [
+  "Deniz.Data/postgresDatabases",
+  "Deniz.Data/mongoDatabases",
+  "Deniz.Data/redisCaches",
+  "Deniz.Storage/buckets",
+  "Deniz.Search/meiliIndexes",
+];
+
+function GenericOverview({ resource }: { resource: Resource }) {
+  const { uses, usedBy, loading } = useResourceReferences(resource.id);
+  return (
+    <div className="flex flex-col gap-12">
+      {resource.type === "Deniz.KeyVault/vaults" ? (
+        <>
+          <VaultSummary resource={resource} />
+          <VaultSecrets resource={resource} />
+        </>
+      ) : (
+        <ResourceFactsRow resource={resource} />
+      )}
+      {resource.type === "Deniz.KeyVault/vaults/secrets" ? (
+        <SecretValueSection resource={resource} />
+      ) : null}
+      {usedBy.length > 0 || isDataResource(resource) ? (
+        <LinkedResources
+          title="Used by"
+          references={usedBy}
+          direction="usedBy"
+          loading={loading}
+          selfId={resource.id}
+        />
+      ) : null}
+      {uses.length > 0 ? (
+        <LinkedResources
+          title="Uses"
+          references={uses}
+          direction="uses"
+          loading={loading}
+          selfId={resource.id}
+        />
+      ) : null}
+      <ManagedBy resource={resource} />
+    </div>
+  );
+}
+
+/**
+ * The product face of every resource: a site's live production, a data
+ * resource's connection, the facts that matter for the rest. The raw
+ * property grid lives in Settings → Advanced.
+ */
 export function OverviewTab() {
   const { resource } = useResourceEdit();
-  const parsed = parseResourceId(resource.id);
-  const isSecret = resource.type === "Deniz.KeyVault/vaults/secrets";
   return (
     <div className="flex flex-col gap-10">
-      {resource.type === "Deniz.Web/sites" ? (
-        <SiteSummary resource={resource} />
-      ) : null}
-      {resource.type === "Deniz.KeyVault/vaults" ? (
-        <VaultSummary resource={resource} />
-      ) : null}
-      {isSecret ? <SecretValueSection resource={resource} /> : null}
       {resource.provisioningError ? (
         <ErrorBlock error={resource.provisioningError} />
       ) : null}
-      <PropertiesSection resource={resource} />
-      <TagsEditor />
-      {isSecret || isDataResource(resource) ? (
-        <UsedBy resource={resource} />
-      ) : null}
-      {resource.managedBy && parsed ? (
-        <Section title="Managed by">
-          <PropertyValue value={resource.managedBy} />
-        </Section>
-      ) : null}
+      {resource.type === "Deniz.Web/sites" ? (
+        <SiteOverview site={resource} />
+      ) : CONNECTABLE.includes(resource.type) ? (
+        <ConnectOverview resource={resource} />
+      ) : (
+        <GenericOverview resource={resource} />
+      )}
     </div>
   );
 }
