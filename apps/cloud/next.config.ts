@@ -5,6 +5,7 @@ import type { NextConfig } from "next";
 const FORGE_URL =
   process.env.NEXT_PUBLIC_FORGE_URL ?? "https://forge.denizlg24.com";
 
+// `/settings` is not among them: it is the console's own settings now.
 const LEGACY_INFRA_PAGES = [
   "engines",
   "disks",
@@ -12,7 +13,6 @@ const LEGACY_INFRA_PAGES = [
   "tasks",
   "terminal",
   "users",
-  "settings",
 ];
 
 const nextConfig: NextConfig = {
