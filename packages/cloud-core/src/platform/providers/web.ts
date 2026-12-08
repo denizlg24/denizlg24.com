@@ -29,6 +29,7 @@ import {
   users,
 } from "../../db/schema";
 import {
+  assertCanBecomePrimary,
   assertDeployTargetShape,
   createDeployDomain,
   type DomainContext,
@@ -328,6 +329,32 @@ export async function syncDomainRows(
       await tx.delete(rmResources).where(inArray(rmResources.id, gone));
     }
   });
+}
+
+/** The registry-side entry point for domain changes made outside a platform write. */
+export async function syncDomainRowsForTarget(
+  db: Database,
+  targetId: string,
+  caller: PlatformCaller,
+): Promise<void> {
+  const [site] = await db
+    .select({ id: rmResources.id, groupId: rmResources.groupId })
+    .from(rmResources)
+    .where(
+      and(
+        eq(rmResources.type, "Deniz.Web/sites"),
+        eq(rmResources.backingType, SITE_BACKING),
+        eq(rmResources.backingId, targetId),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!site) return;
+  await syncDomainRows(
+    db,
+    { rowId: site.id, groupId: site.groupId, targetId },
+    caller,
+  );
 }
 
 const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
@@ -633,6 +660,14 @@ const domainHandler = (deps: WebProviderDeps): TypeHandler => ({
     }
     await siteTarget(executor, request.id);
     if (!isCreate(current)) {
+      if (current?.backing && request.properties?.isPrimary === true) {
+        const [row] = await executor
+          .select()
+          .from(deployDomains)
+          .where(eq(deployDomains.id, current.backing.id))
+          .limit(1);
+        if (row && !row.isPrimary) await assertCanBecomePrimary(executor, row);
+      }
       return { execution: "sync", confirmation: false, retentionDays: null };
     }
     const [taken] = await executor

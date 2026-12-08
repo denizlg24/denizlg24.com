@@ -556,6 +556,12 @@ export type ForgeDeploymentSummary = z.infer<
   typeof forgeDeploymentSummarySchema
 >;
 
+/** The single-deployment view adds where the deployment actually answers. */
+export const forgeDeploymentDetailSchema = forgeDeploymentSummarySchema.extend({
+  url: z.string(),
+});
+export type ForgeDeploymentDetail = z.infer<typeof forgeDeploymentDetailSchema>;
+
 export const forgePreviewShareInputSchema = z.object({
   expiresIn: shareExpiresInSchema,
 });
