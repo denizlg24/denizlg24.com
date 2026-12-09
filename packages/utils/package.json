@@ -21,6 +21,7 @@
     "./workspace-triggers": "./src/workspace-triggers.ts",
     "./workspace-gen.test-util": "./src/workspace-gen.test-util.ts",
     "./sprints": "./src/sprints.ts",
+    "./claude-session": "./src/claude-session.ts",
     "./claude-stream": "./src/claude-stream.ts",
     "./knowledge-chunk": "./src/knowledge-chunk.ts",
     "./study": "./src/study.ts",
