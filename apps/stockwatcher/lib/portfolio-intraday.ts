@@ -1,6 +1,12 @@
 import { type FxRate, unitFactor } from "./fx-rates";
 import type { ChartPoint, Quote } from "./models";
-import { type DayMove, dayMove, type Position, sessionOf } from "./portfolio";
+import {
+  bookDay,
+  type DayMove,
+  dayMove,
+  daySession,
+  type Position,
+} from "./portfolio";
 
 export type IntradayPoint = {
   time: number;
@@ -30,6 +36,8 @@ type Leg = {
   previousRate: number;
   bars: ChartPoint[];
   quote: Quote;
+  /** Its exchange has not opened on the book's day: it sits at its last price. */
+  stale: boolean;
 };
 
 const maxPoints = 390;
@@ -64,7 +72,9 @@ function thin(times: number[]) {
  * intraday bars. Fills carry dates, not times, so a session's own trades are
  * in from the first bar at their fill price; the last point uses each quote's
  * live price and so equals the headline day change. Before a listing's first
- * bar (a later-opening exchange) it sits at its previous close.
+ * bar (a later-opening exchange) it sits at its previous close, and a listing
+ * whose exchange has not opened on the book's day sits at its last price, so
+ * the curve starts at zero at the book's first open.
  */
 export function intradayCurve(input: {
   positions: Position[];
@@ -76,6 +86,11 @@ export function intradayCurve(input: {
   const missing: IntradayCurve["missing"] = [];
   const legs: Leg[] = [];
   const sessions = new Set<string>();
+  const day = bookDay(
+    input.positions.map(
+      (position) => input.series.get(position.symbol)?.quote ?? undefined,
+    ),
+  );
   for (const position of input.positions) {
     const found = input.series.get(position.symbol);
     const quote = found?.quote;
@@ -99,11 +114,15 @@ export function intradayCurve(input: {
       });
       continue;
     }
-    const session = sessionOf(quote);
+    const { session, stale } = daySession(quote, day);
     const move = dayMove(
       position,
       session,
-      quote.previous == null ? null : quote.previous * factor,
+      stale
+        ? quote.price * factor
+        : quote.previous == null
+          ? null
+          : quote.previous * factor,
     );
     if (!move) {
       missing.push({ symbol: position.symbol, reason: "no previous close" });
@@ -117,8 +136,11 @@ export function intradayCurve(input: {
       factor,
       rate: fx.rate,
       previousRate: fx.previousRate ?? fx.rate,
-      bars: (found?.points ?? []).toSorted((a, b) => a.time - b.time),
+      bars: stale
+        ? []
+        : (found?.points ?? []).toSorted((a, b) => a.time - b.time),
       quote,
+      stale,
     });
   }
   const dayBase = legs.reduce(
@@ -138,12 +160,13 @@ export function intradayCurve(input: {
   const stamps = new Set<number>();
   for (const leg of legs) {
     for (const bar of leg.bars) stamps.add(bar.time);
-    stamps.add(leg.quote.time);
+    if (!leg.stale) stamps.add(leg.quote.time);
   }
   const times = thin([...stamps].sort((a, b) => a - b));
   const last = times.at(-1);
   const priceAt = (leg: Leg, time: number) => {
-    if (time >= leg.quote.time) return leg.quote.price * leg.factor;
+    if (leg.stale || time >= leg.quote.time)
+      return leg.quote.price * leg.factor;
     const close = closeAt(leg.bars, time);
     if (close != null) return close * leg.factor;
     const previous = leg.quote.previous;

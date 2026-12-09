@@ -94,6 +94,44 @@ export function checkTrades(trades: Trade[], books: { id: string }[]) {
 export const sessionOf = (quote: Pick<Quote, "time" | "session">) =>
   quote.session ?? new Date(quote.time * 1000).toISOString().slice(0, 10);
 
+const roundTheClock = 20 * 3600;
+const tradesAllDay = (quote: Pick<Quote, "market">) =>
+  quote.market != null &&
+  quote.market.close - quote.market.open >= roundTheClock;
+
+/**
+ * The book's trading day: the latest session any of its exchanges has
+ * opened. It starts at the first open and holds through the last close, until
+ * the next first open. Markets that trade around the clock (crypto) do not
+ * move it.
+ */
+export function bookDay(
+  quotes: Iterable<Pick<Quote, "time" | "session" | "market"> | undefined>,
+) {
+  let day: string | undefined;
+  for (const quote of quotes) {
+    if (!quote || tradesAllDay(quote)) continue;
+    const session = sessionOf(quote);
+    if (!day || session > day) day = session;
+  }
+  return day;
+}
+
+/**
+ * Where a position's day starts on the book's day. A listing whose last
+ * session came before it has not opened yet today, so its day starts at its
+ * current price: it contributes nothing until its own exchange trades.
+ */
+export function daySession(
+  quote: Pick<Quote, "time" | "session" | "market">,
+  day?: string,
+): { session: string; stale: boolean } {
+  const session = sessionOf(quote);
+  return day && session < day && !tradesAllDay(quote)
+    ? { session: day, stale: true }
+    : { session, stale: false };
+}
+
 /** The parts of a position's session P&L, in the position's currency. */
 export type DayMove = {
   /** Shares held at the previous close. */
@@ -156,8 +194,10 @@ export const dayPnl = (move: DayMove, quantity: number, price: number) =>
  * count to their sale price, and a position closed this session still carries
  * its P&L. `dayBase` is the capital at work in the session (the previous
  * close's value plus today's purchases), the denominator of the day's return.
+ * Pass the book's `day` (`bookDay` over its quotes) so a listing whose
+ * exchange has not opened yet today reads zero instead of yesterday's move.
  */
-export function valuePosition(position: Position, quote?: Quote) {
+export function valuePosition(position: Position, quote?: Quote, day?: string) {
   const factor = quote ? unitFactor(quote.currency, position.currency) : null;
   const price = quote && factor != null ? quote.price * factor : null;
   const marketValue =
@@ -166,12 +206,14 @@ export function valuePosition(position: Position, quote?: Quote) {
       : price == null
         ? null
         : position.quantity * price;
-  const previous =
-    quote?.previous != null && factor != null ? quote.previous * factor : null;
-  const move =
-    quote && price != null
-      ? dayMove(position, sessionOf(quote), previous)
+  const start = quote ? daySession(quote, day) : null;
+  const previous = start?.stale
+    ? price
+    : quote?.previous != null && factor != null
+      ? quote.previous * factor
       : null;
+  const move =
+    start && price != null ? dayMove(position, start.session, previous) : null;
   const dayChange =
     move && price != null ? dayPnl(move, position.quantity, price) : null;
   const dayBase = move ? move.previousValue + move.bought : null;
@@ -188,11 +230,11 @@ export function valuePosition(position: Position, quote?: Quote) {
   };
 }
 
-/** True when the position traded during the quote's session or holds shares. */
-export const activeToday = (position: Position, quote?: Quote) =>
+/** True when the position traded during its session of the book's day, or holds shares. */
+export const activeToday = (position: Position, quote?: Quote, day?: string) =>
   position.quantity > 0 ||
   (quote != null &&
-    position.fills.some((fill) => fill.date >= sessionOf(quote)));
+    position.fills.some((fill) => fill.date >= daySession(quote, day).session));
 
 /** Symbols whose quotes a day's P&L needs: open positions plus any closed since `since`. */
 export const quotedSymbols = (positions: Position[], since: string) => [

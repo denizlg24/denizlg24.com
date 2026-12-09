@@ -296,7 +296,15 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   over `dayBase`, the previous close's value plus the session's purchases.
   `baseValuation` takes `previousValue`/`netFlow`/`dayBase` per currency and
   values the start of the session at the previous FX rate, the session's
-  trades at the live one. Fills carry dates, not times. The Performance
+  trades at the live one. Fills carry dates, not times. A book's day is
+  `bookDay` over its quotes: the latest session any of its exchanges has
+  opened (24-hour markets excluded by Yahoo's live `currentTradingPeriod`,
+  carried as `Quote.market`). A listing whose session predates it reads zero
+  from its current price, so the day starts at 0 at the first open and holds
+  through the last close; every caller of `valuePosition`/`activeToday` must
+  pass it. Live ticks outside `Quote.market` are dropped, and the first tick
+  of a new session restarts the quote's day. `lib/exchanges.ts` only drives
+  the clocks; KRX closes at 15:00 since late 2026. The Performance
   panel's `1D` window is `/api/portfolio/intraday` (`lib/portfolio-intraday.ts`):
   5-minute bars per holding, at most 60 symbols, ending exactly at the
   headline day change.
