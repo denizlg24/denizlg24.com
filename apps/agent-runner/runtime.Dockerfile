@@ -10,8 +10,9 @@ FROM debian:trixie-slim
 # The monorepo's pinned Bun (root package.json `packageManager`).
 ARG BUN_VERSION=1.4.4
 ARG NODE_MAJOR=24
-# Exact, never a range: stream-json shapes and CLI flags are what the runner
-# parses, and harness/claude-code.ts names the same version.
+# Exact, never a range: the session JSONL shapes, the Stop hook and statusLine
+# contracts and the CLI flags are what the runner depends on, and
+# harness/claude-code.ts names the same version.
 ARG CLAUDE_CODE_VERSION=2.1.317
 
 ENV DEBIAN_FRONTEND=noninteractive
