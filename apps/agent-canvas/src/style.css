@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@repo/ui/theme.css";
+@import "@repo/agent-terminal/styles.css";
 @source "../../../packages/ui/src/{button,dialog,form-dialog,context-menu}.tsx";
 :root {
   font-family:
@@ -315,37 +316,6 @@ meter::-webkit-meter-optimum-value {
 }
 meter::-moz-meter-bar {
   background: var(--foreground);
-}
-.terminal-wrap {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-}
-.terminal-host {
-  background: var(--terminal-background);
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-/* Padding lives on .xterm: the fit addon subtracts it there, but reads the
-   host's border-box height, so host padding would push rows off-screen. */
-.terminal-host > .xterm {
-  height: 100%;
-  padding: 6px 2px 10px 8px;
-}
-
-.terminal-error {
-  padding: 6px 12px;
-  font-size: 11px;
-  color: #ff8a7a;
-  background: var(--terminal-background);
-  border-bottom: 1px solid #ffffff1a;
-}
-.terminal-host .xterm-viewport {
-  scrollbar-width: thin;
-  scrollbar-color: #ffffff33 transparent;
 }
 .transcript-heading {
   display: flex;

@@ -1,0 +1,33 @@
+.terminal-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.terminal-host {
+  background: var(--terminal-background, #161616);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Padding lives on .xterm: the fit addon subtracts it there, but reads the
+   host's border-box height, so host padding would push rows off-screen. */
+.terminal-host > .xterm {
+  height: 100%;
+  padding: 6px 2px 10px 8px;
+}
+.terminal-error {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: #ff8a7a;
+  background: var(--terminal-background, #161616);
+  border-bottom: 1px solid #ffffff1a;
+}
+/* xterm.css paints the viewport #000, which shows around the rows wherever
+   the WebGL canvas is not drawing. */
+.terminal-host .xterm-viewport {
+  background-color: var(--terminal-background, #161616);
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff33 transparent;
+}

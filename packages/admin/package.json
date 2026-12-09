@@ -40,6 +40,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@hookform/resolvers": "^5.9.1",
+    "@repo/agent-terminal": "workspace:*",
     "@repo/latex-editor": "workspace:*",
     "@repo/markets": "workspace:*",
     "@repo/schemas": "workspace:*",

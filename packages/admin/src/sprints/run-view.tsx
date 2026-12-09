@@ -23,6 +23,7 @@ import { Section } from "@repo/ui/section";
 import { Skeleton } from "@repo/ui/skeleton";
 import { Spinner } from "@repo/ui/spinner";
 import { StatusDot } from "@repo/ui/status-dot";
+import { FilterTabs } from "@repo/ui/toolbar";
 import { cn } from "@repo/ui/utils";
 import type { ChatStatus } from "ai";
 import { formatDistanceStrict } from "date-fns";
@@ -44,6 +45,7 @@ import { formatCost, formatTokenCount } from "../agent/agent-parts";
 import { AdminApiError } from "../client";
 import { useAdmin } from "../provider";
 import { RunConfigSummary } from "./run-composer";
+import { RunTerminal } from "./run-terminal";
 import {
   canRetrySlot,
   errorMessage,
@@ -62,6 +64,12 @@ import { SPRINT_ICON } from "./sprints-page";
 const LIVE_POLL_MS = 2_500;
 
 const NO_HANDLERS: AgentMessageHandlers = { onApproval: () => undefined };
+
+type RunPane = "terminal" | "transcript";
+const PANE_OPTIONS: { value: RunPane; label: string }[] = [
+  { value: "terminal", label: "Terminal" },
+  { value: "transcript", label: "Transcript" },
+];
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -425,6 +433,7 @@ export function RunView({ runId }: { runId: string }) {
   const [detail, setDetail] = useState<SprintDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pane, setPane] = useState<RunPane>("terminal");
 
   const loadSprint = useCallback(
     async (sprintId: string) => {
@@ -542,6 +551,9 @@ export function RunView({ runId }: { runId: string }) {
       await client.post(`sprints/${run.sprintId}/merge`);
       await loadSprint(run.sprintId);
     });
+
+  const hasTerminal = run.terminal === true || run.status === "running";
+  const running = run.status === "running";
 
   const chatStatus: ChatStatus =
     run.status === "running"
@@ -694,7 +706,21 @@ export function RunView({ runId }: { runId: string }) {
               </div>
             </div>
           </div>
-          {run.status === "queued" && run.messages.length === 0 ? (
+          {hasTerminal ? (
+            <div className="flex h-9 shrink-0 items-center gap-2 border-b px-3">
+              <FilterTabs
+                value={pane}
+                onChange={setPane}
+                options={PANE_OPTIONS}
+              />
+              <span className="ml-auto text-xs text-muted-foreground">
+                {running ? "live" : "read-only"}
+              </span>
+            </div>
+          ) : null}
+          {hasTerminal && pane === "terminal" ? (
+            <RunTerminal runId={run.id} running={running} />
+          ) : run.status === "queued" && run.messages.length === 0 ? (
             <div className="flex-1 px-4 py-5">
               <Marker role="status" className="text-xs">
                 <MarkerContent>
