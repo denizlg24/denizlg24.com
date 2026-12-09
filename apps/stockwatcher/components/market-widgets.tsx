@@ -117,7 +117,15 @@ export const marketURL = (query: Record<string, string>) =>
 function withTick(quote: Quote, tick: LiveTick | undefined): Quote {
   const time = tick ? Math.floor(tick.time / 1000) : 0;
   if (!tick || time < quote.time) return quote;
-  const previous = quote.previous ?? tick.previous;
+  const market = quote.market;
+  // Extended-hours prints would move the regular session's price and day P&L.
+  if (market && (time < market.open || time >= market.close)) return quote;
+  // The first tick of a session the quote predates starts a new day from the
+  // quote's price, not from the close before it.
+  const fresh = market != null && quote.time < market.open;
+  const previous = fresh
+    ? (tick.previous ?? quote.price)
+    : (quote.previous ?? tick.previous);
   const change = previous == null ? null : tick.last - previous;
   return {
     ...quote,
@@ -126,10 +134,15 @@ function withTick(quote: Quote, tick: LiveTick | undefined): Quote {
     change,
     percent: change == null || !previous ? null : (change / previous) * 100,
     time,
-    open: quote.open ?? tick.open,
-    high: Math.max(quote.high ?? tick.last, tick.high ?? tick.last, tick.last),
-    low: Math.min(quote.low ?? tick.last, tick.low ?? tick.last, tick.last),
-    volume: tick.volume ?? quote.volume,
+    session: fresh ? market.session : quote.session,
+    open: fresh ? tick.open : (quote.open ?? tick.open),
+    high: fresh
+      ? Math.max(tick.high ?? tick.last, tick.last)
+      : Math.max(quote.high ?? tick.last, tick.high ?? tick.last, tick.last),
+    low: fresh
+      ? Math.min(tick.low ?? tick.last, tick.last)
+      : Math.min(quote.low ?? tick.last, tick.low ?? tick.last, tick.last),
+    volume: fresh ? tick.volume : (tick.volume ?? quote.volume),
   };
 }
 

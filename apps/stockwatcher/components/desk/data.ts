@@ -5,6 +5,7 @@ import { useQuotes } from "@/components/market-widgets";
 import type { Quote, Workspace } from "@/lib/models";
 import {
   activeToday,
+  bookDay,
   mergePositions,
   type Position,
   positionsFor,
@@ -77,10 +78,13 @@ export function useHoldings(
     const bySymbol = new Map(
       quotes.data?.quotes.map((quote) => [quote.symbol, quote]),
     );
+    const day = bookDay(
+      computed.positions.map((position) => bySymbol.get(position.symbol)),
+    );
     const valued = computed.positions.flatMap((position) => {
       const quote = bySymbol.get(position.symbol);
-      return activeToday(position, quote)
-        ? [{ ...position, ...valuePosition(position, quote), quote }]
+      return activeToday(position, quote, day)
+        ? [{ ...position, ...valuePosition(position, quote, day), quote }]
         : [];
     });
     const totals = new Map<string, CurrencyTotal>();

@@ -1,4 +1,8 @@
-/** Regular-session hours in local minutes after midnight, Monday to Friday. Holidays are not modelled. */
+/**
+ * Regular-session hours in local minutes after midnight, Monday to Friday,
+ * for the clocks. Holidays are not modelled. Day P&L does not read this: it
+ * takes each listing's live session from its quote (`Quote.market`).
+ */
 type Session = readonly [open: number, close: number];
 
 type Exchange = {
@@ -127,7 +131,7 @@ export const exchanges = {
     city: "Seoul",
     zone: "Asia/Seoul",
     region: "Asia-Pacific",
-    sessions: [[hm(9), hm(15, 30)]],
+    sessions: [[hm(9), hm(15)]],
   },
   NSE: {
     name: "NSE",

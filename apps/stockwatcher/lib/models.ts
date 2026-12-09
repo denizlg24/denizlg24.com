@@ -478,6 +478,8 @@ export type Quote = {
   time: number;
   /** Exchange-local date (YYYY-MM-DD) of the session `time` belongs to. */
   session?: string;
+  /** The exchange's current or next regular session as Yahoo reports it: UTC seconds and its local date. */
+  market?: { open: number; close: number; session: string };
   open: number | null;
   high: number | null;
   low: number | null;

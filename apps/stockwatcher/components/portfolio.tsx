@@ -36,6 +36,7 @@ import {
 } from "@/lib/models";
 import {
   activeToday,
+  bookDay,
   type Position,
   positionsFor,
   quotedSymbols,
@@ -212,17 +213,20 @@ export function Portfolio({
   const quoteBySymbol = new Map(
     data?.quotes.map((item) => [item.symbol, item]),
   );
+  const tradingDay = bookDay(
+    positions.map((item) => quoteBySymbol.get(item.symbol)),
+  );
   const totals = [...new Set(positions.map((item) => item.currency))].map(
     (currency) => {
       const active = positions
         .filter(
           (item) =>
             item.currency === currency &&
-            activeToday(item, quoteBySymbol.get(item.symbol)),
+            activeToday(item, quoteBySymbol.get(item.symbol), tradingDay),
         )
         .map((item) => ({
           ...item,
-          ...valuePosition(item, quoteBySymbol.get(item.symbol)),
+          ...valuePosition(item, quoteBySymbol.get(item.symbol), tradingDay),
         }));
       const match = active.filter((item) => item.quantity > 0);
       const priced = match.filter((item) => item.marketValue != null);
@@ -309,7 +313,7 @@ export function Portfolio({
       : null;
   const rows: PositionRow[] = open.map((item) => {
     const quote = quoteBySymbol.get(item.symbol);
-    const valued = valuePosition(item, quote);
+    const valued = valuePosition(item, quote, tradingDay);
     const total = totalByCurrency.get(item.currency);
     return {
       ...item,

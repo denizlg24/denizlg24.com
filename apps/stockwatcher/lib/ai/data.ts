@@ -5,6 +5,7 @@ import { quotes, search, series } from "@/lib/market";
 import type { News, Quote, Workspace } from "@/lib/models";
 import {
   activeToday,
+  bookDay,
   type Position,
   positionsFor,
   quotedSymbols,
@@ -112,10 +113,13 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
   const wanted = quotedSymbols([...aggregate.values()], recentCutoff());
   const live = wanted.length ? await quotes(wanted).catch(() => []) : [];
   const bySymbol = new Map(live.map((quote) => [quote.symbol, quote]));
+  const day = bookDay(
+    [...aggregate.values()].map((position) => bySymbol.get(position.symbol)),
+  );
   const active = [...aggregate.values()].flatMap((position) => {
     const quote = bySymbol.get(position.symbol);
-    return activeToday(position, quote)
-      ? [{ position, quote, value: valuePosition(position, quote) }]
+    return activeToday(position, quote, day)
+      ? [{ position, quote, value: valuePosition(position, quote, day) }]
       : [];
   });
   const valued = active.filter(({ position }) => position.quantity > 0);
