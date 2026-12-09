@@ -35,6 +35,7 @@ import { type ISprintSlot, SprintSlotModel } from "@/models/SprintSlot";
 import { pushSprint } from "./push";
 import { serializeRun, serializeSprint, storedRunResult } from "./serialize";
 import { maybeCompleteSprint, SprintError } from "./service";
+import { clearTerminalInput } from "./terminal";
 
 const LIVE: CodingRunStatus[] = ["queued", "running"];
 const CLAIMABLE = ["scheduled", "waiting"] as const;
@@ -114,6 +115,7 @@ export async function sweepLapsedRuns(now = new Date()): Promise<number> {
     );
     if (!run) continue;
     swept += 1;
+    await clearTerminalInput(run._id);
     await settleSlot(run, "failed");
     await pushRun("sprint_run_failed", run);
     await maybeCompleteSprint(run.sprintId);
@@ -599,6 +601,7 @@ export async function completeRun(
   if (!run) return serializeRun(await loadRun(runId));
 
   await settleSlot(run, input.status);
+  await clearTerminalInput(run._id);
 
   const sprint = await SprintModel.findById(run.sprintId);
   if (sprint) {
