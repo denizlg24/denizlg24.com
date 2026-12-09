@@ -1659,3 +1659,40 @@ meter::-moz-meter-bar {
     display: none;
   }
 }
+
+/* Sprint runs */
+.sprint-account .agent-status {
+  gap: 0;
+}
+.sprint-menu {
+  min-width: 220px;
+}
+.sprint-menu [data-slot="dropdown-menu-label"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sprint-menu [data-slot="dropdown-menu-label"] small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.sprint-account.has-error {
+  color: var(--status-critical);
+}
+.window-actions .confirming {
+  color: var(--status-critical);
+}
+.agent-card footer > span:first-child svg {
+  flex: none;
+}
+.card-location {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1180px) {
+  .toolbar-label {
+    display: none;
+  }
+}

@@ -7,6 +7,14 @@ import {
   ContextMenuTrigger,
 } from "@repo/ui/context-menu";
 import { Dialog, DialogContent, DialogTitle } from "@repo/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@repo/ui/dropdown-menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Background,
@@ -26,19 +34,26 @@ import {
 import {
   ArrowUpRight,
   ChevronRight,
+  Cloud,
   Copy,
   Eraser,
+  Eye,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
+  Hash,
   LayoutGrid,
   LayoutPanelLeft,
+  LogIn,
+  LogOut,
   Maximize2,
   Moon,
   PanelLeft,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Square,
   Sun,
   TerminalSquare,
@@ -57,6 +72,14 @@ import React, {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentWindow } from "./agent-window";
+import {
+  cancelSignIn,
+  clearAuthError,
+  hydrateAuth,
+  signIn,
+  signOut,
+  useAuth,
+} from "./auth/session";
 import { api, native } from "./bridge";
 import { ChangesPanel } from "./git-panel";
 import { LaunchDialog, RECENT_KEY, recentDirectories } from "./launch-dialog";
@@ -67,6 +90,15 @@ import {
   tile,
   treeLayout,
 } from "./layout";
+import { openExternal } from "./platform";
+import {
+  isSprintId,
+  type SprintSync,
+  sprintAgents,
+  sprintApi,
+  sprintRunUrl,
+  useSprintSync,
+} from "./sprints";
 import { readStored, writeStored } from "./storage";
 import { ThreadsSidebar } from "./threads";
 import {
@@ -100,6 +132,9 @@ const AgentCard = memo(function AgentCard({
 }: NodeProps<AgentNode>) {
   const a = data.agent;
   const native = a.parentId && !(a.hasTerminal ?? false);
+  const location = a.sprint
+    ? `${a.sprint.repo.split("/").at(-1)} · ${a.sprint.branch}`
+    : a.cwd.split("/").filter(Boolean).slice(-2).join("/");
   return (
     <article
       className={`agent-card status-${a.status} ${selected ? "is-selected" : ""}`}
@@ -115,6 +150,7 @@ const AgentCard = memo(function AgentCard({
           )}
           {a.provider === "codex" ? "Codex" : "Claude"}
           {native && <em>native</em>}
+          {a.sprint && <em>sprint</em>}
         </span>
         <Button
           variant="ghost"
@@ -136,8 +172,8 @@ const AgentCard = memo(function AgentCard({
       </p>
       <footer>
         <span title={a.cwd}>
-          <FolderOpen size={12} />
-          {a.cwd.split("/").filter(Boolean).slice(-2).join("/")}
+          {a.sprint ? <GitBranch size={12} /> : <FolderOpen size={12} />}
+          <span className="card-location">{location}</span>
         </span>
         <span className="numeric">{count(tokens(a))} tokens</span>
       </footer>
@@ -192,11 +228,124 @@ const descendants = (agents: Agent[], id: string) => {
   return ids;
 };
 
+function SprintAccount({
+  sync,
+  hidden,
+  onUnhide,
+}: {
+  sync: SprintSync;
+  hidden: number;
+  onUnhide: () => void;
+}) {
+  const auth = useAuth();
+  if (auth.status === "loading") return null;
+  if (auth.signIn !== "idle")
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={auth.signIn === "exchanging"}
+        title="Cancel sign-in"
+        onClick={cancelSignIn}
+      >
+        {auth.signIn === "waiting" ? "Waiting for browser…" : "Signing in…"}
+      </Button>
+    );
+  if (auth.status === "signed-out")
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={!native}
+        aria-label="Sign in to sprints"
+        title="Sign in to sprints"
+        onClick={() => void signIn()}
+      >
+        <LogIn size={15} />
+        <span className="toolbar-label">Sign in to sprints</span>
+      </Button>
+    );
+  const synced = sync.syncedAt
+    ? new Date(sync.syncedAt).toLocaleTimeString(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label="Sprints"
+          title={sync.error ?? "Sprints"}
+          className={sync.error ? "sprint-account has-error" : "sprint-account"}
+        >
+          <Cloud size={15} />
+          <span className="toolbar-label">Sprints</span>
+          <span
+            className={`agent-status ${sync.error ? "error" : synced ? "done" : "starting"}`}
+          >
+            <i />
+          </span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="sprint-menu">
+        <DropdownMenuLabel>
+          <span>denizlg24.com</span>
+          <small className="numeric">
+            {sync.error ?? (synced ? `Synced ${synced}` : "Syncing…")}
+          </small>
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={sync.refresh}>
+          <RefreshCw size={14} />
+          Sync now
+        </DropdownMenuItem>
+        {hidden > 0 && (
+          <DropdownMenuItem onSelect={onUnhide}>
+            <Eye size={14} />
+            Show {hidden} removed
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void signOut()}>
+          <LogOut size={14} />
+          Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function App() {
   const layout = useRef(loadLayout());
   const flow = useReactFlow<AgentNode>();
   const [nodes, setNodes, onNodesChange] = useNodesState<AgentNode>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
+  const [localAgents, setLocalAgents] = useState<Agent[]>([]);
+  const auth = useAuth();
+  const signedIn = auth.status === "signed-in";
+  const sync = useSprintSync(signedIn);
+  const [hiddenRuns, setHiddenRuns] = useState<Set<string>>(
+    () => new Set(readJson("agents:sprint-hidden", [], isStringArray)),
+  );
+  const remote = useMemo(
+    () =>
+      signedIn
+        ? sprintAgents({
+            details: sync.details,
+            extras: sync.extras,
+            hidden: hiddenRuns,
+            now: sync.syncedAt ?? Date.now(),
+          })
+        : [],
+    [signedIn, sync.details, sync.extras, sync.syncedAt, hiddenRuns],
+  );
+  const agents = useMemo(
+    () => (remote.length ? [...localAgents, ...remote] : localAgents),
+    [localAgents, remote],
+  );
   const [error, setError] = useState("");
   // `windows` is the strip order (stable, ⌘1–9); `stack` is z-order.
   const [windows, setWindows] = useState<string[]>(() =>
@@ -245,6 +394,17 @@ function App() {
     writeStored("agents:windows", windows, setError);
   }, [windows]);
   useEffect(() => {
+    writeStored("agents:sprint-hidden", [...hiddenRuns].slice(-500), setError);
+  }, [hiddenRuns]);
+  useEffect(() => {
+    void hydrateAuth();
+  }, []);
+  useEffect(() => {
+    if (!auth.error) return;
+    setError(auth.error);
+    clearAuthError();
+  }, [auth.error]);
+  useEffect(() => {
     writeStored("agents:expanded", [...expanded], setError);
   }, [expanded]);
   useEffect(() => {
@@ -279,11 +439,31 @@ function App() {
       return next;
     });
   }, []);
+  // A sprint window outlives its card only until web says the card is gone.
+  const remoteIds = remote.map((a) => a.id).join(",");
+  useEffect(() => {
+    if (auth.status === "loading" || (signedIn && sync.syncedAt === null))
+      return;
+    const ids = new Set(remoteIds ? remoteIds.split(",") : []);
+    close(
+      new Set(
+        windowsRef.current.filter((id) => isSprintId(id) && !ids.has(id)),
+      ),
+    );
+  }, [auth.status, signedIn, sync.syncedAt, remoteIds, close]);
+  const hideRuns = (runIds: string[]) =>
+    setHiddenRuns((prev) => new Set([...prev, ...runIds]));
   const forget = (id: string) => {
+    const sprint = agents.find((a) => a.id === id)?.sprint;
+    if (sprint) {
+      close(id);
+      hideRuns([sprint.runId]);
+      return;
+    }
     const ids = descendants(agents, id);
     for (const v of ids) removed.current.add(v);
     close(ids);
-    setAgents((prev) => prev.filter((a) => !ids.has(a.id)));
+    setLocalAgents((prev) => prev.filter((a) => !ids.has(a.id)));
   };
 
   // Finished subagents fold into their parent's card unless it is expanded;
@@ -328,7 +508,7 @@ function App() {
           (a) => !removed.current.has(a.id),
         );
         if (cancelled) return;
-        setAgents((prev) =>
+        setLocalAgents((prev) =>
           JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
         );
         const done = (a: Agent) => a.parentId && finished(a.status);
@@ -347,7 +527,9 @@ function App() {
         close(
           new Set([
             ...justFinished,
-            ...windowsRef.current.filter((id) => !ids.has(id)),
+            ...windowsRef.current.filter(
+              (id) => !ids.has(id) && !isSprintId(id),
+            ),
           ]),
         );
       } catch (e) {
@@ -485,6 +667,16 @@ function App() {
         ),
     );
     for (const root of roots) {
+      if (root.sprint) {
+        const tree = descendants(agents, root.id);
+        close(tree);
+        hideRuns(
+          agents.flatMap((a) =>
+            tree.has(a.id) && a.sprint ? [a.sprint.runId] : [],
+          ),
+        );
+        continue;
+      }
       try {
         await api.stop(root.id);
         forget(root.id);
@@ -509,7 +701,7 @@ function App() {
         setError,
       );
       setCreating(null);
-      setAgents((prev) => [...prev.filter((v) => v.id !== a.id), a]);
+      setLocalAgents((prev) => [...prev.filter((v) => v.id !== a.id), a]);
       open(a.id);
     } catch (e) {
       setError(String(e));
@@ -521,7 +713,7 @@ function App() {
     async (id: string) => {
       try {
         const a = await api.resume(id);
-        setAgents((prev) => prev.map((v) => (v.id === a.id ? a : v)));
+        setLocalAgents((prev) => prev.map((v) => (v.id === a.id ? a : v)));
         open(id);
       } catch (e) {
         setError(String(e));
@@ -534,7 +726,7 @@ function App() {
     try {
       await api.rename(renaming.id, renaming.name);
       const { id, name } = renaming;
-      setAgents((prev) =>
+      setLocalAgents((prev) =>
         prev.map((a) => (a.id === id ? { ...a, name: name.trim() } : a)),
       );
       setRenaming(null);
@@ -547,9 +739,18 @@ function App() {
   const active = agents.filter((a) =>
     ["working", "starting"].includes(a.status),
   ).length;
-  const liveAgents = agents.filter(
+  const liveAgents = localAgents.filter(
     (a) => (a.hasTerminal ?? !a.parentId) && !finished(a.status),
   ).length;
+  const retry = async (target: Agent) => {
+    if (!target.sprint) return;
+    try {
+      await sprintApi.retry(target.sprint.sprintId, target.sprint.slotId);
+      sync.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
   const finishedRoots = agents.some(
     (a) =>
       !a.parentId &&
@@ -598,11 +799,7 @@ function App() {
         setThreadsOpen((v) => !v);
       } else if (e.key.toLowerCase() === "g" && e.shiftKey) {
         e.preventDefault();
-        setChangesFor((v) =>
-          v !== null
-            ? null
-            : (front ?? agents.find((a) => !a.parentId)?.id ?? null),
-        );
+        setChangesFor((v) => (v !== null ? null : changesTarget));
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -626,6 +823,10 @@ function App() {
     ? (agents.find((a) => a.id === changesFor) ?? null)
     : null;
   const front = stack.at(-1);
+  const changesTarget =
+    front && !isSprintId(front)
+      ? front
+      : (localAgents.find((a) => !a.parentId)?.id ?? null);
   return (
     <main className="app">
       <header className="toolbar">
@@ -703,18 +904,19 @@ function App() {
             size="sm"
             aria-pressed={changesFor !== null}
             className={changesFor !== null ? "active" : undefined}
-            disabled={!agents.length}
+            disabled={!localAgents.length}
             title="Changes (⇧⌘G)"
             onClick={() =>
-              setChangesFor((v) =>
-                v !== null
-                  ? null
-                  : (front ?? agents.find((a) => !a.parentId)?.id ?? null),
-              )
+              setChangesFor((v) => (v !== null ? null : changesTarget))
             }
           >
             <GitCommitHorizontal size={15} /> Changes
           </Button>
+          <SprintAccount
+            sync={sync}
+            hidden={hiddenRuns.size}
+            onUnhide={() => setHiddenRuns(new Set())}
+          />
           <Button
             variant="ghost"
             size="icon-sm"
@@ -882,7 +1084,59 @@ function App() {
                 </div>
               </div>
             </ContextMenuTrigger>
-            {target ? (
+            {target?.sprint ? (
+              <ContextMenuContent className="canvas-menu">
+                <div className="canvas-menu-heading">{target.name}</div>
+                <ContextMenuItem onSelect={() => open(target.id)}>
+                  <ArrowUpRight size={14} />
+                  {target.sprint.terminal ? "Open terminal" : "Open result"}
+                </ContextMenuItem>
+                {finished(target.status) && (
+                  <ContextMenuItem onSelect={() => void retry(target)}>
+                    <RotateCcw size={14} />
+                    Retry
+                  </ContextMenuItem>
+                )}
+                <ContextMenuItem
+                  onSelect={() => {
+                    const url = sprintRunUrl(target.sprint?.runId ?? "");
+                    void openExternal(url).catch((e) => setError(String(e)));
+                  }}
+                >
+                  <ArrowUpRight size={14} />
+                  Open in browser
+                </ContextMenuItem>
+                {(hiddenCounts.get(target.id) ?? 0) > 0 && (
+                  <ContextMenuItem onSelect={() => toggle(target.id)}>
+                    <ChevronRight size={14} />
+                    {expanded.has(target.id) ? "Hide" : "Show"} finished
+                    subagents
+                  </ContextMenuItem>
+                )}
+                <ContextMenuItem
+                  onSelect={() =>
+                    void navigator.clipboard?.writeText(
+                      target.sprint?.runId ?? "",
+                    )
+                  }
+                >
+                  <Hash size={14} />
+                  Copy run id
+                </ContextMenuItem>
+                {finished(target.status) && (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      variant="destructive"
+                      onSelect={() => forget(target.id)}
+                    >
+                      <Trash2 size={14} />
+                      Remove from canvas
+                    </ContextMenuItem>
+                  </>
+                )}
+              </ContextMenuContent>
+            ) : target ? (
               <ContextMenuContent className="canvas-menu">
                 <div className="canvas-menu-heading">{target.name}</div>
                 <ContextMenuItem onSelect={() => open(target.id)}>
@@ -1029,6 +1283,7 @@ function App() {
                   onStop={forget}
                   onResume={resume}
                   onError={setError}
+                  onSprintChanged={sync.refresh}
                   changesOpen={changesFor === id}
                   onChanges={(target) =>
                     setChangesFor((v) => (v === target ? null : target))
@@ -1040,7 +1295,7 @@ function App() {
         </div>
         {changesAgent && (
           <ChangesPanel
-            agents={agents}
+            agents={localAgents}
             id={changesAgent.id}
             onSelect={setChangesFor}
             onClose={() => setChangesFor(null)}
