@@ -16,6 +16,7 @@ source_explicit=false
 drive_url=""
 preview_mode=""
 check_only=false
+coresident=false
 no_cutover=false
 reuse_databases=false
 pi_physically_isolated=false
@@ -34,6 +35,7 @@ Usage: recover [--config FILE] --profile pi|forge|all --snapshot latest|ID|PI_ID
   --host root@IP
   --source icloud|r2|drive
   --check-only
+  --coresident (pi only, explicit --host, requires --no-cutover: restore onto a host that already runs Forge)
   --plan | --simulate | --rehearsal (R2 metadata only; no target or bulk storage)
   --no-cutover
   --reuse-databases (resume only; all database semantic checks still run)
@@ -44,6 +46,13 @@ Usage: recover [--config FILE] --profile pi|forge|all --snapshot latest|ID|PI_ID
 
 Runs on macOS. --check-only performs the complete local signature/restic
 preflight and prints all intended mutations without contacting a target.
+
+--coresident restores the Pi profile onto a host that already runs Forge. The
+target preflight then checks only the Pi profile's own roots, units, containers,
+networks and ports, refuses on any collision, never reinstalls or downgrades
+Forge's runtime and leaves Forge's units, mounts, firewall and Tailscale alone.
+Cutover is not part of it: the host takes over the Pi's role through the
+flatten procedure, so --no-cutover is required.
 
 --source selects where snapshots are read from. "icloud" (the default) hydrates
 the mirrored repository out of iCloud Drive through the Mac bridge. "r2" reads
@@ -70,6 +79,7 @@ while (($#)); do
     --plan) preview_mode=plan; shift ;;
     --simulate | --rehearsal) preview_mode=simulate; shift ;;
     --check-only) check_only=true; shift ;;
+    --coresident) coresident=true; shift ;;
     --no-cutover) no_cutover=true; shift ;;
     --reuse-databases) reuse_databases=true; shift ;;
     --pi-physically-isolated) pi_physically_isolated=true; shift ;;
@@ -85,6 +95,9 @@ done
 [[ "$profile" == pi || "$profile" == forge || "$profile" == all ]] || { usage; exit 2; }
 [[ "$reuse_databases" == false || "$profile" == pi || "$profile" == all ]] || dr_die "database reuse requires a Pi profile"
 [[ "$pi_physically_isolated" == false || "$profile" == pi || "$profile" == all ]] || dr_die "physical Pi isolation requires a Pi profile"
+[[ "$coresident" == false || "$profile" == pi ]] || dr_die "--coresident requires --profile pi"
+[[ "$coresident" == false || -z "$provider" ]] || dr_die "--coresident restores onto an existing host with --host; it cannot be combined with --provider"
+[[ "$coresident" == false || "$no_cutover" == true || -n "$preview_mode" ]] || dr_die "--coresident requires --no-cutover; the flatten procedure owns the Pi cutover"
 [[ "$source_kind" == icloud || "$source_kind" == r2 || "$source_kind" == drive ]] || { usage; exit 2; }
 [[ -z "$drive_url" || "$source_kind" == drive ]] || dr_die "--drive-url needs --source drive"
 dr_require_private_file "$config"
@@ -116,7 +129,9 @@ if [[ -n "$preview_mode" ]]; then
   set +a
   dr_require_commands python3 restic ssh-keygen
   if [[ "$source_kind" == drive ]]; then use_drive_source; fi
-  exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode"
+  coresident_args=()
+  [[ "$coresident" == false ]] || coresident_args+=(--coresident)
+  exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode" "${coresident_args[@]}"
 fi
 set -a
 # shellcheck disable=SC1090
@@ -166,8 +181,10 @@ require_curl_config_secret() {
   require_secret "$name" "$minimum"
   [[ "$value" != *'"'* && "$value" != *\\* ]] || dr_die "${name} contains unsafe curl-config characters"
 }
-require_curl_config_secret DR_TAILSCALE_OAUTH_CLIENT_ID 8
-require_curl_config_secret DR_TAILSCALE_OAUTH_CLIENT_SECRET 20
+if [[ "$coresident" == false ]]; then
+  require_curl_config_secret DR_TAILSCALE_OAUTH_CLIENT_ID 8
+  require_curl_config_secret DR_TAILSCALE_OAUTH_CLIENT_SECRET 20
+fi
 if [[ "$profile" == forge || "$profile" == all ]]; then
   [[ "${DR_GHCR_USERNAME:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$ ]] || dr_die "DR_GHCR_USERNAME is missing or unsafe"
   require_secret DR_GHCR_TOKEN 20
@@ -419,6 +436,9 @@ local_tool_versions="$(jq -cn \
   '{git:$git,jq:$jq,restic:$restic,ssh:$ssh,tar:$tar,zstd:$zstd}')"
 
 intended='["install the exact reviewed recovery host package baseline","join Tailscale as tag:dr","create users, swap, firewall, mounts and Docker networks","stream and semantically restore authoritative state","start and locally verify selected services"]'
+if [[ "$coresident" == true ]]; then
+  intended='["verify the target already runs Forge and that no Pi-profile root, unit, container, network or port exists","install only the missing Pi packages; Forge runtime packages are verified, never reinstalled or downgraded","create the Pi users, directories and bind mounts without touching Forge mounts, swap, networks, firewall policy or Tailscale","stream and semantically restore authoritative Pi state","start and locally verify the Pi services"]'
+fi
 if [[ "$no_cutover" == false ]]; then
   intended="$(jq -c '. + ["fence old writable hosts","switch selected profile lease(s) to dr","apply DR tunnel and DNS patch","wait for external verification","retain signed reverse patch"]' <<< "$intended")"
 fi
@@ -432,12 +452,14 @@ jq -n --arg profile "$profile" --argjson snapshots "$snapshot_ids" --argjson age
   --arg targetPackagesSha256 "$(dr_sha256 "$package_source")" \
   --argjson expectedServices "$expected_services" --argjson forgeDeploymentCount "$forge_deployment_count" --argjson intendedMutations "$intended" \
   --argjson cutoverRequested "$([[ "$no_cutover" == false ]] && printf true || printf false)" \
+  --argjson coresident "$coresident" \
   '{packagePolicySha256:$packagePolicySha256,targetPackagesSha256:$targetPackagesSha256,localPreflight:"verified",profile:$profile,iCloudConfirmedSnapshots:$snapshots,oldestSnapshotAgeSeconds:$ageSeconds,
     backupArtifactBytes:$artifactBytes,restoredBytes:$restoredBytes,imageBytes:$imageBytes,requiredTargetDiskBytes:$requiredDiskBytes,
     stale:$stale,staleAccepted:$staleAccepted,recoveryToolRevision:$recoveryToolRevision,recoveryToolDirty:$recoveryToolDirty,
     snapshotGitRevisions:$snapshotGitRevisions,localToolVersions:$localToolVersions,
     expectedServices:$expectedServices,forgeControlPlaneDeployments:$forgeDeploymentCount,
-    cutoverRequested:$cutoverRequested,intendedMutations:$intendedMutations}' | tee "$work/preflight.json"
+    cutoverRequested:$cutoverRequested,intendedMutations:$intendedMutations} +
+    (if $coresident then {coresident:true} else {} end)' | tee "$work/preflight.json"
 preflight="$(jq -c . "$work/preflight.json")"
 
 if [[ "$stale" == true ]]; then
@@ -477,7 +499,11 @@ if [[ -n "$provider" ]]; then
 fi
 [[ "$target_host" =~ ^root@([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || dr_die "--host must be root@ plus an explicit IPv4 address"
 
-recovery_key="$(printf '%s\0%s\0%s' "$target_host" "$profile" "$snapshot_ids" | shasum -a 256 | cut -c1-20)"
+if [[ "$coresident" == true ]]; then
+  recovery_key="$(printf '%s\0%s\0%s\0coresident' "$target_host" "$profile" "$snapshot_ids" | shasum -a 256 | cut -c1-20)"
+else
+  recovery_key="$(printf '%s\0%s\0%s' "$target_host" "$profile" "$snapshot_ids" | shasum -a 256 | cut -c1-20)"
+fi
 recovery_id="dr-${recovery_key}"
 report_dir="$DR_REPORT_ROOT/$recovery_id"
 report="$report_dir/report.json"
@@ -529,12 +555,23 @@ if [[ -f "$report" ]]; then
 fi
 [[ "$reuse_databases" == false || "$resume" == true ]] || dr_die "database reuse requires an existing recovery checkpoint"
 target_json="$(ssh "${ssh_opts[@]}" "$ssh_host" 'set -eu; [[ $(id -u) == 0 ]]; for _ in $(seq 1 24); do timedatectl show -p NTPSynchronized --value | grep -qx yes && break; sleep 5; done; timedatectl show -p NTPSynchronized --value | grep -qx yes; getent ahostsv4 github.com >/dev/null; timeout 10 bash -c "</dev/tcp/github.com/443"; . /etc/os-release; populated=$(find /srv /opt -mindepth 1 -maxdepth 2 -print -quit 2>/dev/null || true); root_device=$(findmnt -no SOURCE -T /); rotational=$(lsblk -ndo ROTA "$root_device" | xargs); [[ "$rotational" == 0 || "$rotational" == 1 ]]; jq -n --arg os "$ID" --arg version "$VERSION_ID" --arg arch "$(uname -m)" --arg virt "$(systemd-detect-virt 2>/dev/null || true)" --arg populated "$populated" --argjson rotational "$rotational" --argjson vcpu "$(nproc)" --argjson memoryBytes "$(awk "/MemTotal/{print \$2*1024}" /proc/meminfo)" --argjson diskBytes "$(df -B1 --output=size / | tail -1)" --argjson availableBytes "$(df -B1 --output=avail / | tail -1)" "{os:\$os,version:\$version,architecture:\$arch,virtualization:\$virt,vcpu:\$vcpu,memoryBytes:\$memoryBytes,diskBytes:\$diskBytes,availableBytes:\$availableBytes,populated:\$populated,storageRotational:(\$rotational==1),timeSynchronized:true,outboundNetwork:true}"')"
-jq -e --argjson required "$required_disk" --argjson resume "$resume" '
+jq -e --argjson required "$required_disk" --argjson resume "$resume" --argjson coresident "$coresident" '
   .os=="ubuntu" and .version=="24.04" and .architecture=="x86_64" and
   .virtualization!="lxc" and .virtualization!="docker" and .vcpu>=8 and
   .memoryBytes>=16000000000 and .diskBytes>=$required and .storageRotational==false and
-  ($resume or (.availableBytes>=$required and .populated==""))
+  ($resume or (.availableBytes>=$required and ($coresident or .populated=="")))
 ' <<< "$target_json" >/dev/null || dr_die "target is unsupported, undersized, or not empty"
+
+coresident_result=""
+if [[ "$coresident" == true && "$resume" == false ]]; then
+  coresident_result="$(ssh "${ssh_opts[@]}" "$ssh_host" "DR_PACKAGES_B64='$(base64 < "$package_source" | tr -d '\n')' bash -s" < "$script_dir/remote/coresident-preflight")"
+  jq -e '.coresident==true and (.blockers|type)=="array" and (.notes|type)=="array"' <<< "$coresident_result" >/dev/null \
+    || dr_die "co-resident preflight returned invalid evidence"
+  if jq -e '.blockers|length>0' <<< "$coresident_result" >/dev/null; then
+    jq -r '.blockers[] | "BLOCKER: " + .' <<< "$coresident_result" >&2
+    dr_die "co-resident preflight found collisions with the Pi profile; nothing was changed"
+  fi
+fi
 
 install -d -m 0700 "$report_dir/checkpoints"
 if [[ "$known_hosts" != "$report_dir/known_hosts" ]]; then
@@ -558,6 +595,12 @@ else
       target:{host:$host,fingerprint:$fingerprint,os:($target.os+" "+$target.version),architecture:$target.architecture,vcpu:$target.vcpu,memoryBytes:$target.memoryBytes,diskBytes:$target.diskBytes,storageRotational:$target.storageRotational},
       cutover:{requested:$cutoverRequested,performed:false,fenced:false,reversePatch:null},resourceMetrics:null,
       phases:[],checks:[],exceptions:[],result:"in-progress"}' > "$report"
+fi
+
+if [[ -n "$coresident_result" ]]; then
+  jq --argjson evidence "$coresident_result" \
+    '.checks += [{name:"Co-resident target preflight",status:"ok",detail:"the target runs Forge and holds no Pi-profile root, unit, container, network or port; Forge runtime packages meet the reviewed baseline",evidence:$evidence}] | .updatedAt=(now|todate)' \
+    "$report" > "${report}.tmp" && mv -- "${report}.tmp" "$report"
 fi
 
 phase_done() { dr_phase_done "$report" "$report_dir/checkpoints" "$1"; }
@@ -647,21 +690,27 @@ if ! phase_done bootstrap; then
   refresh_remote_tools
   scp "${ssh_opts[@]}" "$package_source" "$version_source" "$ssh_host:$remote_root/"
   ssh "${ssh_opts[@]}" "$ssh_host" "mv '$remote_root/version-lock.selected' '$remote_root/versions.lock.json'"
-  mint_tailscale_auth_key > "$work/tailscale.key"; chmod 0600 "$work/tailscale.key"
-  scp "${ssh_opts[@]}" "$work/tailscale.key" "$ssh_host:$remote_root/tailscale.key"; rm -f -- "$work/tailscale.key"
-  bootstrap_result="$(ssh "${ssh_opts[@]}" "$ssh_host" "chmod 0700 '$remote_root/bin/'* && '$remote_root/bin/bootstrap' --profile '$profile' --packages '$remote_root/host-packages.selected' --versions '$remote_root/versions.lock.json' --tailscale-key-file '$remote_root/tailscale.key'")"
-  ssh_host="root@$(jq -er .tailnetIp <<< "$bootstrap_result")"
-  [[ "$ssh_host" =~ ^root@100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] \
-    || dr_die "bootstrap returned an invalid Tailscale transport"
-  jq --arg tailnetHost "$ssh_host" '.target.tailnetHost=$tailnetHost | .updatedAt=(now|todate)' \
-    "$report" > "${report}.tmp" && mv -- "${report}.tmp" "$report"
-  ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o "UserKnownHostsFile=\"$known_hosts\"" -o StrictHostKeyChecking=yes -o "HostKeyAlias=${target_host#*@}")
-  tailnet_ready=false
-  for _ in $(seq 1 60); do
-    if ssh "${ssh_opts[@]}" "$ssh_host" true >/dev/null 2>&1; then tailnet_ready=true; break; fi
-    sleep 5
-  done
-  [[ "$tailnet_ready" == true ]] || dr_die "target did not become reachable over Tailscale after five minutes"
+  if [[ "$coresident" == true ]]; then
+    bootstrap_result="$(ssh "${ssh_opts[@]}" "$ssh_host" "chmod 0700 '$remote_root/bin/'* && '$remote_root/bin/bootstrap' --profile pi --packages '$remote_root/host-packages.selected' --versions '$remote_root/versions.lock.json' --coresident")"
+    jq -e '.bootstrapped==true and .coresident==true' <<< "$bootstrap_result" >/dev/null \
+      || dr_die "co-resident bootstrap did not report completion"
+  else
+    mint_tailscale_auth_key > "$work/tailscale.key"; chmod 0600 "$work/tailscale.key"
+    scp "${ssh_opts[@]}" "$work/tailscale.key" "$ssh_host:$remote_root/tailscale.key"; rm -f -- "$work/tailscale.key"
+    bootstrap_result="$(ssh "${ssh_opts[@]}" "$ssh_host" "chmod 0700 '$remote_root/bin/'* && '$remote_root/bin/bootstrap' --profile '$profile' --packages '$remote_root/host-packages.selected' --versions '$remote_root/versions.lock.json' --tailscale-key-file '$remote_root/tailscale.key'")"
+    ssh_host="root@$(jq -er .tailnetIp <<< "$bootstrap_result")"
+    [[ "$ssh_host" =~ ^root@100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] \
+      || dr_die "bootstrap returned an invalid Tailscale transport"
+    jq --arg tailnetHost "$ssh_host" '.target.tailnetHost=$tailnetHost | .updatedAt=(now|todate)' \
+      "$report" > "${report}.tmp" && mv -- "${report}.tmp" "$report"
+    ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o "UserKnownHostsFile=\"$known_hosts\"" -o StrictHostKeyChecking=yes -o "HostKeyAlias=${target_host#*@}")
+    tailnet_ready=false
+    for _ in $(seq 1 60); do
+      if ssh "${ssh_opts[@]}" "$ssh_host" true >/dev/null 2>&1; then tailnet_ready=true; break; fi
+      sleep 5
+    done
+    [[ "$tailnet_ready" == true ]] || dr_die "target did not become reachable over Tailscale after five minutes"
+  fi
   finish_phase bootstrap
 fi
 # A completed bootstrap must not pin buggy restore helpers across an explicitly
@@ -719,6 +768,7 @@ if [[ "$profile" == pi || "$profile" == all ]] && ! phase_done restore-pi; then
   begin_phase restore-pi
   copy_snapshot pi-cloud
   combined_flag=""; [[ "$profile" == all ]] && combined_flag="--combined"
+  [[ "$coresident" == false ]] || combined_flag="--combined --coresident"
   [[ "$reuse_databases" == false ]] || combined_flag+=" --reuse-databases"
   restore_pi_output="$(ssh "${ssh_opts[@]}" "$ssh_host" "'$remote_root/bin/restore-pi' --root '$remote_root/pi-cloud' $combined_flag")"
   restore_pi_result="$(tail -1 <<< "$restore_pi_output")"
@@ -774,7 +824,12 @@ if ! phase_done install-continuity; then
     -C "$repo_root" -cf - infra/dr \
     infra/scripts/posix-namespace-backup.sh infra/scripts/posix-namespace-restore-verify.sh infra/scripts/posix-namespace-acls.py \
     | ssh "${ssh_opts[@]}" "$ssh_host" 'install -d -m 0755 /opt/deniz-cloud/infra && tar -C /opt/deniz-cloud -xf -'
-  continuity_command='set -e; getent group deniz-dr >/dev/null || groupadd --system deniz-dr; install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -d -m 0700 /var/lib/deniz-dr/staging /var/lib/deniz-dr/external-state /etc/deniz-dr; setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -m 0644 /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.timer /etc/systemd/system/; systemctl daemon-reload'
+  # Unit files are shared with the Forge profile; a co-resident host keeps its own.
+  continuity_unit_install='install -m 0644 /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-backup@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-heartbeat@.timer /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.service /opt/deniz-cloud/infra/dr/systemd/deniz-dr-external-export.timer /etc/systemd/system/'
+  if [[ "$coresident" == true ]]; then
+    continuity_unit_install='for unit in backup@.service backup@.timer heartbeat@.service heartbeat@.timer external-export.service external-export.timer; do [ -e "/etc/systemd/system/deniz-dr-$unit" ] || install -m 0644 "/opt/deniz-cloud/infra/dr/systemd/deniz-dr-$unit" /etc/systemd/system/; done'
+  fi
+  continuity_command='set -e; getent group deniz-dr >/dev/null || groupadd --system deniz-dr; install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -d -m 0700 /var/lib/deniz-dr/staging /var/lib/deniz-dr/external-state /etc/deniz-dr; setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; '"${continuity_unit_install}"'; systemctl daemon-reload'
   if [[ "$profile" == pi || "$profile" == all ]]; then
     continuity_command+='; systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer 2>/dev/null || true'
   fi
@@ -805,7 +860,7 @@ PYCODE
     scp "${ssh_opts[@]}" "$continuity_env" "$ssh_host:$remote_root/"
     rm -f -- "$continuity_env"
   done
-  ssh "${ssh_opts[@]}" "$ssh_host" "bash /opt/deniz-cloud/infra/dr/remote/install-offsite-continuity '$profile' '$remote_root'; result=\$?; rm -f '$remote_root'/r2-*.env; exit \$result"
+  ssh "${ssh_opts[@]}" "$ssh_host" "bash /opt/deniz-cloud/infra/dr/remote/install-offsite-continuity '$profile' '$remote_root' $([[ "$coresident" == true ]] && printf coresident); result=\$?; rm -f '$remote_root'/r2-*.env; exit \$result"
   finish_phase install-continuity
 fi
 
