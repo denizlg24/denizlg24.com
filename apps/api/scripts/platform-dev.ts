@@ -34,7 +34,7 @@
  * must be one of the API's trusted localhost origins).
  *
  * Scheduled jobs run against a real picron built from PICRON_SRC (default
- * ../picron beside the repo; skipped with a message when it or `go` is
+ * apps/picron in this repo; skipped with a message when it or `go` is
  * missing) on a free port, or PLATFORM_DEV_PICRON_PORT. Its SQLite lives in the
  * throwaway state directory, so jobs vanish with the run; the scheduler
  * service client persists in the database and its secret is rotated on every
@@ -113,7 +113,7 @@ const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
 const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
-const PICRON_SRC = resolve(ROOT, process.env.PICRON_SRC ?? "../picron");
+const PICRON_SRC = resolve(ROOT, process.env.PICRON_SRC ?? "apps/picron");
 const PICRON_PORT = Number(process.env.PLATFORM_DEV_PICRON_PORT ?? 0);
 const PICRON_ADMIN = {
   user: "dev-scheduler",
