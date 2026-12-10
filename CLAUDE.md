@@ -88,6 +88,10 @@ Web, desktop and the cloud:
   a Forge binding; no workspace dependencies.
 - `apps/email-classifier/` — classical email classifier used by triage.
 - `apps/ssh-server/` — Go server behind `ssh me.denizlg24.com`.
+- `apps/picron/` — Go cron executor (SQLite), today on pi-cloud as
+  `picron.service`, on the single server a host service. Runs the legacy HTTP
+  jobs and the platform's `Deniz.Scheduler/jobs` as resolver jobs (plan 045).
+  Not a workspace.
 - `apps/recovery-drive/` — Go tray app (macOS, Windows) serving the offsite
   backup drive's restic repositories over the tailnet, append-only unless
   the owner signs a maintenance grant (plan 040 §5.2).
@@ -412,6 +416,7 @@ you are touching before changing it:
 | MCP server tools and catalog | `apps/mcp/AGENTS.md` |
 | The agent's browser | `apps/browser/AGENTS.md` |
 | Sprint agent | `apps/agent-runner/AGENTS.md` |
+| PiCron (cron executor, resolver jobs, wire facts the API depends on) | `apps/picron/AGENTS.md` |
 | Status page and incident triage | `apps/status/AGENTS.md` |
 | Macros API and moderation · iPhone/Android app | `apps/macros/AGENTS.md` · `apps/macros-mobile/AGENTS.md` |
 | Nutrition API | `apps/nutrition/AGENTS.md` |
