@@ -124,5 +124,6 @@ export function serializeRun(run: ICodingRun): CodingRun {
     ...(run.workspacePath ? { workspacePath: run.workspacePath } : {}),
     ...(run.runnerVersion ? { runnerVersion: run.runnerVersion } : {}),
     ...(run.harnessVersion ? { harnessVersion: run.harnessVersion } : {}),
+    ...(run.terminal ? { terminal: true } : {}),
   };
 }

@@ -1014,3 +1014,18 @@ Gateway call like any other (`AI_GATEWAY_API_KEY`), through
   embedding models. Free until 2026-09-25; a stale rate is wrong spend in usage
   reporting, not a failure.
 - `apps/status` reads `AI_GATEWAY_API_KEY` from `.env.status`, not the root env.
+
+### Sprint terminal relay
+
+A sprint run is the interactive CLI under a container TTY (plan 044). The
+runner still pulls: it posts TTY output to `runner/runs/:id/terminal` and
+long-polls `runner/runs/:id/terminal/input`; web never calls it. Web keeps a
+bounded tail of output (`coding_run_terminal_chunks`, at least
+`CODING_RUN_TERMINAL_MAX_CHARS`, always the newest chunk) and appends under a
+compare-and-set on `CodingRun.terminalEnd`, so a runner replay from offset 0
+only adds what lies past the end held. Owner input is queued with an
+increasing sequence and **at-most-once**: the runner's pull deletes what it
+returns. Both reads long-poll (Mongo every ~150 ms plus an in-process wake-up
+keyed by run id, abort on `request.signal`, capped under
+`CODING_RUN_TERMINAL_WAIT_MS`), so they need no cross-instance bus. Logic in
+`lib/sprints/terminal.ts`; deleting a sprint deletes its chunks and inputs.

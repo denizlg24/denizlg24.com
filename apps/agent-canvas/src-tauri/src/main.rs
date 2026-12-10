@@ -3,6 +3,7 @@ mod delegation;
 mod git;
 mod mcp;
 mod model;
+mod oauth;
 mod options;
 mod persistence;
 #[cfg(debug_assertions)]
@@ -799,6 +800,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_store::Builder::new().build())
         .manage(State::default())
         .setup(|app| {
             let path = app.path().app_local_data_dir()?.join("canvas-state.json");
@@ -845,7 +849,8 @@ fn main() {
             read_terminal,
             write_terminal,
             resize_terminal,
-            stop_agent
+            stop_agent,
+            oauth::oauth_listen
         ])
         .build(tauri::generate_context!())
         .expect("Could not start Agents")

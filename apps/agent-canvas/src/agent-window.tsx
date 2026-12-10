@@ -18,6 +18,8 @@ import {
   useState,
 } from "react";
 import { api } from "./bridge";
+import { openExternal } from "./platform";
+import { sprintApi, sprintRunUrl } from "./sprints";
 import { writeStored } from "./storage";
 import { type Agent, count, finished, statusLabel, tokens } from "./types";
 import { Usage } from "./usage";
@@ -89,6 +91,9 @@ function initialRect(id: string, index: number): Rect {
 const AgentTerminal = lazy(() =>
   import("./terminal").then((m) => ({ default: m.AgentTerminal })),
 );
+const SprintTerminal = lazy(() =>
+  import("./sprint-terminal").then((m) => ({ default: m.SprintTerminal })),
+);
 
 function Transcript({ text, live }: { text: string; live: boolean }) {
   const element = useRef<HTMLPreElement>(null);
@@ -141,6 +146,7 @@ export function AgentWindow({
   onStop,
   onResume,
   onError,
+  onSprintChanged,
 }: {
   agent: Agent;
   index: number;
@@ -155,11 +161,18 @@ export function AgentWindow({
   onStop: (id: string) => void;
   onResume: (id: string) => Promise<void>;
   onError: (e: string) => void;
+  onSprintChanged: () => void;
 }) {
   const [maximized, setMaximized] = useState(
     () => readWindow(a.id)?.maximized === true,
   );
   const [pending, setPending] = useState<"stop" | "resume" | null>(null);
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  useEffect(() => {
+    if (!confirmingStop) return;
+    const timer = setTimeout(() => setConfirmingStop(false), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmingStop]);
   const [rect, setRect] = useState(() => initialRect(a.id, index));
   const layoutNonce = layout?.nonce;
   const layoutRect = useRef(layout?.rect);
@@ -241,6 +254,7 @@ export function AgentWindow({
   const end = () => {
     gesture.current = null;
   };
+  const sprint = a.sprint;
   const interactive = a.hasTerminal ?? !a.parentId;
   const live = !finished(a.status);
   const stop = async () => {
@@ -250,6 +264,18 @@ export function AgentWindow({
       onStop(a.id);
     } catch (e) {
       onError(String(e));
+      setPending(null);
+    }
+  };
+  const cancelRun = async (runId: string) => {
+    setConfirmingStop(false);
+    setPending("stop");
+    try {
+      await sprintApi.cancel(runId);
+      onSprintChanged();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
       setPending(null);
     }
   };
@@ -292,17 +318,42 @@ export function AgentWindow({
           {statusLabel[a.status] ?? a.status}
         </span>
         <div className="window-actions">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={changesOpen}
-            className={changesOpen ? "active" : undefined}
-            onClick={() => onChanges(a.id)}
-          >
-            <GitBranch size={12} />
-            Changes
-          </Button>
-          {interactive && live && (
+          {sprint && live && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pending !== null}
+              className={confirmingStop ? "confirming" : undefined}
+              title={
+                confirmingStop ? "Click again to cancel the run" : undefined
+              }
+              onClick={() =>
+                confirmingStop
+                  ? void cancelRun(sprint.runId)
+                  : setConfirmingStop(true)
+              }
+            >
+              <Square size={11} />
+              {pending === "stop"
+                ? "Stopping…"
+                : confirmingStop
+                  ? "Confirm stop"
+                  : "Stop"}
+            </Button>
+          )}
+          {!sprint && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={changesOpen}
+              className={changesOpen ? "active" : undefined}
+              onClick={() => onChanges(a.id)}
+            >
+              <GitBranch size={12} />
+              Changes
+            </Button>
+          )}
+          {!sprint && interactive && live && (
             <Button
               variant="ghost"
               size="sm"
@@ -313,7 +364,7 @@ export function AgentWindow({
               {pending === "stop" ? "Stopping…" : "Stop"}
             </Button>
           )}
-          {interactive && !live && (
+          {!sprint && interactive && !live && (
             <Button
               variant="ghost"
               size="sm"
@@ -343,8 +394,11 @@ export function AgentWindow({
         </div>
       </header>
       <div className="window-info">
-        <div className="window-path" title={a.cwd}>
-          {a.cwd}
+        <div
+          className="window-path"
+          title={sprint ? `${sprint.sprintTitle} · ${a.cwd}` : a.cwd}
+        >
+          {sprint ? `${sprint.sprintTitle} · ${a.cwd}` : a.cwd}
         </div>
         {a.settings && (
           <div className="window-settings">
@@ -367,7 +421,44 @@ export function AgentWindow({
       </div>
       <div className="window-body">
         <div className="window-content">
-          {!interactive ? (
+          {sprint ? (
+            sprint.terminal ? (
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    className="terminal-wrap"
+                    aria-label="Loading terminal"
+                  />
+                }
+              >
+                <SprintTerminal
+                  runId={sprint.runId}
+                  running={sprint.runStatus === "running"}
+                  active={active}
+                />
+              </Suspense>
+            ) : (
+              <>
+                <div className="transcript-heading">
+                  <span>No terminal</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void openExternal(sprintRunUrl(sprint.runId)).catch((e) =>
+                        onError(String(e)),
+                      )
+                    }
+                  >
+                    Open in browser
+                    <ArrowUpRight size={13} />
+                  </Button>
+                </div>
+                <pre className="transcript">{sprint.text}</pre>
+              </>
+            )
+          ) : !interactive ? (
             <>
               <div className="transcript-heading">
                 <span>Native subagent · transcript</span>

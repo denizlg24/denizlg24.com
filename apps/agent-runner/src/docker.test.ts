@@ -56,6 +56,47 @@ describe("runArgs", () => {
   });
 });
 
+describe("runArgs: TTY", () => {
+  const spec = {
+    image: "img@sha256:abc",
+    runtime: "runsc",
+    network: "agent-runs",
+    user: "1000:1000",
+    command: ["x"],
+  };
+
+  test("passes --tty and --interactive when set", () => {
+    const args = runArgs({ ...spec, tty: true, interactive: true });
+    expect(args).toContain("--tty");
+    expect(args).toContain("--interactive");
+    expect(args.slice(-2)).toEqual(["img@sha256:abc", "x"]);
+  });
+
+  test("passes neither when unset", () => {
+    const args = runArgs(spec);
+    expect(args).not.toContain("--tty");
+    expect(args).not.toContain("--interactive");
+    expect(args).not.toContain("-t");
+    expect(args).not.toContain("-i");
+    expect(args).not.toContain("-it");
+  });
+
+  test("passes neither when explicitly false", () => {
+    const args = runArgs({ ...spec, tty: false, interactive: false });
+    expect(args).not.toContain("--tty");
+    expect(args).not.toContain("--interactive");
+  });
+
+  test("each flag is independent", () => {
+    const ttyOnly = runArgs({ ...spec, tty: true });
+    expect(ttyOnly).toContain("--tty");
+    expect(ttyOnly).not.toContain("--interactive");
+    const interactiveOnly = runArgs({ ...spec, interactive: true });
+    expect(interactiveOnly).toContain("--interactive");
+    expect(interactiveOnly).not.toContain("--tty");
+  });
+});
+
 describe("parseRunContainers", () => {
   test("keeps only labelled containers", () => {
     const output = [

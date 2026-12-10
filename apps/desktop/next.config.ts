@@ -11,6 +11,7 @@ const nextConfig: NextConfig = {
   reactCompiler: true,
   transpilePackages: [
     "@repo/admin",
+    "@repo/agent-terminal",
     "@repo/latex-editor",
     "@repo/schemas",
     "@repo/tts",
