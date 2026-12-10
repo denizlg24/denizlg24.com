@@ -15,6 +15,7 @@ export const RESOURCE_PROVIDERS = [
   "Deniz.Identity",
   "Deniz.Network",
   "Deniz.External",
+  "Deniz.Scheduler",
 ] as const;
 export type ResourceProvider = (typeof RESOURCE_PROVIDERS)[number];
 
@@ -37,6 +38,8 @@ export const RESOURCE_TYPES = [
   "Deniz.Identity/servicePrincipals",
   "Deniz.Network/dnsRecords",
   "Deniz.External/endpoints",
+  "Deniz.Scheduler/jobs",
+  "Deniz.Scheduler/schedulers",
 ] as const;
 export type ResourceType = (typeof RESOURCE_TYPES)[number];
 export const resourceTypeSchema = z.enum(RESOURCE_TYPES);

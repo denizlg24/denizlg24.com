@@ -47,6 +47,7 @@ import { NotFoundError, ValidationError } from "../errors";
 import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
 import { escapeLike } from "./like";
+import { servedJobProperties } from "./scheduler/served";
 
 const parentResources = alias(rmResources, "parent_resource");
 
@@ -82,7 +83,10 @@ export function resourceIdOf(record: ResourceRecord): string {
   });
 }
 
-export function toResource(record: ResourceRecord): Resource {
+export function toResource(
+  record: ResourceRecord,
+  properties: Record<string, unknown> | undefined = undefined,
+): Resource {
   const { row } = record;
   return resourceSchema.parse({
     id: resourceIdOf(record),
@@ -91,7 +95,7 @@ export function toResource(record: ResourceRecord): Resource {
     group: record.group,
     tags: row.tags,
     physicalName: row.physicalName,
-    properties: row.properties,
+    properties: properties ?? row.properties,
     provisioningState: row.provisioningState,
     provisioningError: row.provisioningError,
     etag: formatEtag(row.etag),
@@ -103,6 +107,19 @@ export function toResource(record: ResourceRecord): Resource {
       lastModifiedBy: row.lastModifiedBy,
     },
   });
+}
+
+export async function toResources(
+  db: Executor,
+  records: readonly ResourceRecord[],
+): Promise<Resource[]> {
+  const served = await servedJobProperties(
+    db,
+    records.map((record) => record.row),
+  );
+  return records.map((record) =>
+    toResource(record, served.get(record.row.id) ?? record.row.properties),
+  );
 }
 
 export function toGroup(row: RmResourceGroupRow): ResourceGroup {
@@ -255,7 +272,7 @@ export async function listResources(
   const page = records.slice(0, query.limit);
   const last = page.at(-1);
   return {
-    value: page.map(toResource),
+    value: await toResources(db, page),
     nextCursor:
       records.length > query.limit && last
         ? encodeResourceCursor(last.row)
@@ -317,7 +334,7 @@ export async function listAllResources(
   const page = records.slice(0, query.limit);
   const last = page.at(-1);
   return {
-    value: page.map(toResource),
+    value: await toResources(db, page),
     nextCursor:
       records.length > query.limit && last
         ? encodeTimeCursor(last.row.lastModifiedAt, last.row.id)
@@ -360,7 +377,9 @@ export async function getResource(
   db: Database,
   parsed: ParsedResourceId,
 ): Promise<Resource> {
-  return toResource(await findResourceRecord(db, parsed));
+  const record = await findResourceRecord(db, parsed);
+  const served = await servedJobProperties(db, [record.row]);
+  return toResource(record, served.get(record.row.id));
 }
 
 /** Live children of one parent resource, ordered by name; the cursor is a name. */
@@ -384,7 +403,7 @@ export async function listChildResources(
   const page = records.slice(0, query.limit);
   const last = page.at(-1);
   return {
-    value: page.map(toResource),
+    value: await toResources(db, page),
     nextCursor: records.length > query.limit && last ? last.row.name : null,
   };
 }

@@ -103,6 +103,13 @@ export const TERRAFORM_TYPES: readonly TerraformTypeMapping[] = [
     named: true,
     computed: ["currentVersion"],
   },
+  {
+    platformType: "Deniz.Scheduler/jobs",
+    tfType: "deniz_scheduler_job",
+    parent: null,
+    named: true,
+    computed: ["lastRun", "nextRuns"],
+  },
 ];
 
 export const GROUP_TF_TYPE = "deniz_resource_group";
@@ -157,6 +164,27 @@ function convert(value: unknown): TerraformValue | null {
 
 const SETTINGS_TYPE: ResourceType = "Deniz.Web/sites/settings";
 export const SETTINGS_TF_TYPE = "deniz_site_settings";
+const JOB_TYPE: ResourceType = "Deniz.Scheduler/jobs";
+export const JOB_TF_TYPE = "deniz_scheduler_job";
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A job's header values, split like settings: they are the one part of a job
+ * that can hold a credential, so plain ones go to a sensitive variable and
+ * references stay in the configuration.
+ */
+export function splitJobHeaders(properties: Record<string, unknown>): {
+  plain: Record<string, string>;
+  references: Record<string, string>;
+} {
+  const target = properties.target;
+  return splitSettings({
+    values: isRecordValue(target) ? target.headers : undefined,
+  });
+}
 
 /**
  * Configurable attributes of one resource, in schema key order: snake_case
@@ -176,7 +204,15 @@ export function terraformAttributes(
       attributes.values = settingsMap(raw);
       continue;
     }
-    const converted = convert(raw);
+    // Header names are left as written and their values may be secrets, so
+    // the export adds them back itself.
+    const converted = convert(
+      platformType === JOB_TYPE && key === "target" && isRecordValue(raw)
+        ? Object.fromEntries(
+            Object.entries(raw).filter(([field]) => field !== "headers"),
+          )
+        : raw,
+    );
     if (converted !== null) attributes[snakeCase(key)] = converted;
   }
   return attributes;

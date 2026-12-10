@@ -5,6 +5,7 @@ import {
   formatResourceId,
   PLATFORM_API_PREFIX,
   type PlatformErrorDetail,
+  SCHEDULER_JOB_TYPE,
   type Tags,
 } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
@@ -44,6 +45,7 @@ import {
   type ProposedChange,
   retryWriter,
 } from "@/components/resource/writers";
+import { CreateJob } from "@/components/scheduler/create-job";
 import { completeWhole, tagVocabulary } from "@/lib/console/complete";
 import {
   buildProperties,
@@ -85,6 +87,8 @@ export function CreateView() {
   const group = url.get("group");
 
   if (type === GROUP_TYPE) return <CreateGroup />;
+  if (type === SCHEDULER_JOB_TYPE)
+    return <CreateJob key={group} group={group} />;
   if (!isCreatableType(type)) return <NewChooser group={group} />;
   return <CreateResource key={type} type={type} group={group} />;
 }

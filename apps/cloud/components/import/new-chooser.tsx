@@ -9,20 +9,21 @@ import type { ReactNode } from "react";
 import { ConsolePage } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { FrameworkMark, ResourceMark } from "@/components/marks";
-import { CREATE_LABEL, type CreatableType } from "@/lib/console/create-model";
+import { NEW_LABEL, type NewType } from "@/lib/console/create-model";
 import { recentRepositories } from "@/lib/console/repo-picker";
 import { createFormHref, importRepoHref } from "@/lib/console/routes";
 import { GithubBlocked, RepoRow, RepoRowsSkeleton, useGithub } from "./github";
 
 const RECENT = 6;
 
-const PROVISION: readonly Exclude<CreatableType, "Deniz.Web/sites">[] = [
+const PROVISION: readonly Exclude<NewType, "Deniz.Web/sites">[] = [
   "Deniz.Data/postgresDatabases",
   "Deniz.Data/mongoDatabases",
   "Deniz.Data/redisCaches",
   "Deniz.Storage/buckets",
   "Deniz.Search/meiliIndexes",
   "Deniz.KeyVault/vaults",
+  "Deniz.Scheduler/jobs",
 ];
 
 function withGroup(path: string, group: string): string {
@@ -158,7 +159,7 @@ export function NewChooser({ group }: { group: string }) {
                   key={type}
                   href={createFormHref(type, group || null)}
                   mark={<ResourceMark type={type} tile size="md" />}
-                  label={CREATE_LABEL[type]}
+                  label={NEW_LABEL[type]}
                   detail={type.split("/")[1] ?? type}
                 />
               ))}

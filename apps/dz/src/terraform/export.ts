@@ -9,9 +9,11 @@ import {
 import { Expression, hclBlock, hclString, hclValue } from "./hcl";
 import {
   GROUP_TF_TYPE,
+  JOB_TF_TYPE,
   LOCK_TF_TYPE,
   readOnlyProperties,
   SETTINGS_TF_TYPE,
+  splitJobHeaders,
   splitSettings,
   TERRAFORM_TYPES,
   terraformAttributes,
@@ -164,6 +166,33 @@ export function terraformFiles(input: ExportInput): TerraformFiles {
           hasReferences
             ? `merge(var.${variable}, ${hclValue(references, "  ")})`
             : `var.${variable}`,
+        );
+      }
+    }
+
+    if (mapping.tfType === JOB_TF_TYPE) {
+      const { plain, references } = splitJobHeaders(resource.properties);
+      const hasPlain = Object.keys(plain).length > 0;
+      const hasReferences = Object.keys(references).length > 0;
+      let headers: string | null = null;
+      if (hasPlain) {
+        const variable = `${label}_headers`;
+        variables.push(
+          `variable "${variable}" {\n  type      = map(string)\n  sensitive = true\n}\n`,
+        );
+        tfvars.push(`${variable} = ${hclValue(plain, "")}\n`);
+        headers = hasReferences
+          ? `merge(var.${variable}, ${hclValue(references, "    ")})`
+          : `var.${variable}`;
+      } else if (hasReferences) {
+        headers = hclValue(references, "    ");
+      }
+      const target = attributes.target;
+      if (headers !== null && target !== undefined) {
+        const body =
+          target instanceof Expression ? target.text : hclValue(target, "  ");
+        attributes.target = new Expression(
+          body.replace(/\n {2}\}$/, `\n    headers = ${headers}\n  }`),
         );
       }
     }

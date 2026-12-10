@@ -40,6 +40,23 @@ export const CREATE_LABEL: Record<CreatableType, string> = {
   "Deniz.KeyVault/vaults": "Vault",
 };
 
+/** Types with a create page of their own rather than the generic field form. */
+export const CUSTOM_CREATE_TYPES = [
+  "Deniz.Scheduler/jobs",
+] as const satisfies readonly ResourceType[];
+
+/** Everything "New" offers: the generic form's types, then the custom ones. */
+export type NewType = CreatableType | (typeof CUSTOM_CREATE_TYPES)[number];
+export const NEW_TYPES: readonly NewType[] = [
+  ...CREATABLE_TYPES,
+  ...CUSTOM_CREATE_TYPES,
+];
+
+export const NEW_LABEL: Record<NewType, string> = {
+  ...CREATE_LABEL,
+  "Deniz.Scheduler/jobs": "Job",
+};
+
 /**
  * groups.yaml's naming rule (postgres -db, mongo -mongo, redis -cache, s3
  * -bucket, meilisearch -search), plus -kv for vaults as the estate names them.
