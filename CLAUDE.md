@@ -60,6 +60,8 @@ Web, desktop and the cloud:
 - `apps/cloud/` — Next.js admin panel for the cloud (Forge).
 - `apps/forge/` — Next.js Forge dashboard; Forge deploys it from its own Dockerfile.
 - `apps/deploy-agent/` — the Forge host agent (builds, Caddy edge, DR, reboots).
+- `apps/forge-health/` — compiled Bun health sentinel on the Forge host, in its
+  own reserved-resource slice; the API's forge check reads it.
 - `apps/storage/` — Next.js file browser (Forge), family-facing.
 - `apps/storage-metadata/` — compiled Bun host service owning the storage
   namespace metadata on the Pi.
@@ -401,6 +403,7 @@ you are touching before changing it:
 | Pi API operations, cutover scripts, auth internals (tenants, realms, remember-me, passkeys, trust device, sign-in links, device codes) | `apps/api/AGENTS.md` |
 | Storage, tiering, thumbnails, S3, file serving, Forge environments/branch rules | `packages/cloud-core/AGENTS.md` |
 | Forge host: DR backups, reboots, watchdog, CPU weights, stateful host units | `apps/deploy-agent/AGENTS.md` |
+| Forge health sentinel (verdict policy, slice, release) | `apps/forge-health/AGENTS.md` |
 | Host metadata service release/restarts | `apps/storage-metadata/AGENTS.md` |
 | Web terminal daemon | `apps/terminal/AGENTS.md` |
 | `dz` CLI | `apps/dz/AGENTS.md` |

@@ -208,6 +208,83 @@ install_agent_runner() {
   exit 1
 }
 
+install_forge_health() {
+  local staged="$STAGING_DIR/forge-health"
+  local target=/usr/local/bin/forge-health
+  local previous=/var/lib/forge-agent/forge-health.prev
+  [ -f "$staged" ] && [ -s "$staged" ] \
+    || { echo "nothing staged at $staged" >&2; exit 1; }
+  chmod 0755 "$staged"
+  "$staged" --version >/dev/null \
+    || { echo "staged forge-health does not run on this host" >&2; exit 1; }
+
+  install_staged forge-health.slice /etc/systemd/system/forge-health.slice 0644 || true
+  install_staged forge-health.service /etc/systemd/system/forge-health.service 0644 || true
+
+  local first_install=0
+  if [ -f "$target" ]; then
+    cp -f "$target" "$previous"
+  else
+    first_install=1
+  fi
+  install -m 0755 -o root -g root "$staged" "${target}.new"
+  mv -f "${target}.new" "$target"
+  rm -f "$staged"
+  systemctl daemon-reload
+
+  if [ ! -f /etc/forge/health.env ]; then
+    echo "forge-health installed; /etc/forge/health.env is missing, so not started"
+    return 0
+  fi
+  # Enabled on the first install only: an operator who disabled it keeps it so.
+  if [ "$first_install" = "1" ]; then
+    systemctl enable forge-health.service >/dev/null
+  elif ! systemctl is-enabled --quiet forge-health.service; then
+    echo "forge-health installed; not enabled, so not started"
+    return 0
+  fi
+
+  local host port
+  host="$(awk -F= '$1 == "FORGE_HEALTH_HOST" { print $2; exit }' /etc/forge/health.env)"
+  port="$(awk -F= '$1 == "FORGE_HEALTH_PORT" { print $2; exit }' /etc/forge/health.env)"
+  port="${port:-4011}"
+
+  # A 503 is a sentinel that is up and reporting the host down, which is not
+  # an install failure; only silence or a foreign body is.
+  forge_health_answers() {
+    curl -sS --max-time 3 "http://${host}:${port}/healthz" 2>/dev/null \
+      | grep -q '"service":"forge-health"'
+  }
+
+  local healthy=0
+  # `set -e` would abort the function on a failed restart before the rollback.
+  if systemctl restart forge-health.service; then
+    for _ in $(seq 1 30); do
+      if forge_health_answers; then
+        healthy=1
+        break
+      fi
+      sleep 1
+    done
+  fi
+  if [ "$healthy" = "1" ]; then
+    echo "forge-health restarted"
+    return 0
+  fi
+  echo "forge-health did not answer /healthz; rolling back" >&2
+  if [ -f "$previous" ] && [ "$first_install" = "0" ]; then
+    install -m 0755 -o root -g root "$previous" "${target}.new"
+    mv -f "${target}.new" "$target"
+    systemctl restart forge-health.service || true
+  fi
+  exit 1
+}
+
+if [ "${1:-}" = "--install-forge-health" ]; then
+  [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
+  install_forge_health
+  exit 0
+fi
 if [ "${1:-}" = "--install-agent-runner" ]; then
   [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
   install_agent_runner
