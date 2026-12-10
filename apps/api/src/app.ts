@@ -13,20 +13,14 @@ import {
   type Database,
   deleteUser,
   hashPassword,
-  issueSmbCredential,
-  listAllSmbCredentials,
   listLegacyS3Credentials,
-  listSmbCredentials,
   listUsers,
   type PeekableRateLimitStore,
   rateLimit,
   requireRole,
   requireSession,
   resetUserMfa,
-  revokeSmbCredential,
   type S3ApiConfig,
-  type SmbProvisioner,
-  type SmbSessionsReader,
   type StorageService,
   s3Routes,
   toSafeUser,
@@ -45,7 +39,6 @@ import {
   adminSignInLinkInputSchema,
   completeSignupInputSchema,
   createPendingUserInputSchema,
-  createSmbCredentialInputSchema,
   type PublicSignUpResult,
   publicSignUpInputSchema,
 } from "@repo/schemas/cloud";
@@ -204,17 +197,6 @@ export interface CloudApiOptions {
   storage?: {
     service: StorageService;
     s3: S3ApiConfig;
-    /**
-     * Provisions Samba accounts on the host. Absent when the host has no SMB
-     * boundary, in which case the credential routes answer 503 rather than
-     * pretending to issue something that cannot authenticate.
-     */
-    smbProvisioner?: SmbProvisioner;
-    /**
-     * The host's record of SMB sign-ins, for `last_authenticated_at`. Absent
-     * with the provisioner; a failure reads as "nothing new observed".
-     */
-    smbSessions?: SmbSessionsReader;
   };
   platform?: {
     projects: ReturnType<typeof projectRoutes>;
@@ -1422,140 +1404,6 @@ export function createCloudApiApp(options: CloudApiOptions) {
       requireRole("superuser"),
       async (context) =>
         context.json({ data: await listLegacyS3Credentials(options.db) }),
-    );
-    // A device credential grants the whole of a user's storage over SMB, so
-    // issuing one takes a human session — a project API key must not be able
-    // to mint a credential broader than itself.
-    app.get(
-      "/api/storage/smb-credentials",
-      requireSession(),
-      async (context) => {
-        const user = context.get("user");
-        if (context.req.query("owner") === "all") {
-          if (user.role !== "superuser") {
-            return context.json(
-              {
-                error: {
-                  code: "FORBIDDEN",
-                  message: "Only a superuser can list everyone's devices",
-                },
-              },
-              403,
-            );
-          }
-          return context.json({
-            data: await listAllSmbCredentials(
-              options.db,
-              options.storage?.smbSessions,
-            ),
-          });
-        }
-        return context.json({
-          data: await listSmbCredentials(
-            options.db,
-            user.id,
-            options.storage?.smbSessions,
-          ),
-        });
-      },
-    );
-    app.post(
-      "/api/storage/smb-credentials",
-      requireSession(),
-      async (context) => {
-        const provisioner = options.storage?.smbProvisioner;
-        if (!provisioner) {
-          return context.json(
-            {
-              error: {
-                code: "SMB_UNAVAILABLE",
-                message: "SMB drives are not enabled on this host",
-              },
-            },
-            503,
-          );
-        }
-        const parsed = createSmbCredentialInputSchema.safeParse(
-          await context.req.json().catch(() => null),
-        );
-        if (!parsed.success) {
-          return context.json(
-            {
-              error: {
-                code: "INVALID_INPUT",
-                message: "A device name is required",
-              },
-            },
-            400,
-          );
-        }
-        try {
-          const issued = await issueSmbCredential(options.db, provisioner, {
-            deviceName: parsed.data.deviceName,
-            expiresAt: parsed.data.expiresAt
-              ? new Date(parsed.data.expiresAt)
-              : null,
-            platform: parsed.data.platform ?? null,
-            userId: context.get("user").id,
-          });
-          return context.json({ data: issued }, 201);
-        } catch (error) {
-          // Provisioning reaches a root agent over a socket. A failure there
-          // is an operational fault, not a client error, and its message can
-          // name host paths — so it is logged, not returned.
-          console.error("SMB provisioning failed", error);
-          return context.json(
-            {
-              error: {
-                code: "SMB_PROVISION_FAILED",
-                message: "Could not issue the device credential",
-              },
-            },
-            502,
-          );
-        }
-      },
-    );
-    app.delete(
-      "/api/storage/smb-credentials/:id",
-      requireSession(),
-      async (context) => {
-        const provisioner = options.storage?.smbProvisioner;
-        if (!provisioner) {
-          return context.json(
-            {
-              error: {
-                code: "SMB_UNAVAILABLE",
-                message: "SMB drives are not enabled on this host",
-              },
-            },
-            503,
-          );
-        }
-        const id = context.req.param("id");
-        // The column is a uuid, so anything else reaches Postgres as a cast
-        // error and surfaces as a 500 instead of the intended miss.
-        if (!z.uuid().safeParse(id).success) {
-          return context.json(
-            { error: { code: "NOT_FOUND", message: "Credential not found" } },
-            404,
-          );
-        }
-        const revoked = await revokeSmbCredential(
-          options.db,
-          provisioner,
-          context.get("user").id,
-          id,
-        );
-        return revoked
-          ? context.json({ data: { id } })
-          : context.json(
-              {
-                error: { code: "NOT_FOUND", message: "Credential not found" },
-              },
-              404,
-            );
-      },
     );
     app.route(
       "/api/storage",
