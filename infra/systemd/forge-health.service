@@ -1,0 +1,53 @@
+[Unit]
+Description=Forge health sentinel
+After=network-online.target tailscaled.service docker.service
+Wants=network-online.target
+# Unit-level start rate limit; placing this in [Service] is silently ignored.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Slice=forge-health.slice
+# No Requires on docker or the agent: the sentinel must keep running, and
+# report them down, when either is broken.
+# DynamicUser: no account to maintain and no files of its own. Be plain about
+# the cost: docker group membership is root-equivalent (anyone who can talk to
+# the socket can mount / into a container), so this unit is not unprivileged in
+# practice, only unable to write the filesystem. The socket is root:docker 0660
+# and the group is the only access taken; /proc/pressure, meminfo and loadavg
+# are world-readable.
+DynamicUser=yes
+SupplementaryGroups=docker
+EnvironmentFile=/etc/forge/health.env
+
+# FORGE_HEALTH_HOST is a Tailscale address, and tailscaled being started does
+# not mean its interface is up. Waiting is quieter than crash-looping, and
+# bounded so a genuinely wrong address still fails.
+ExecStartPre=/bin/bash -c 'for _ in $(seq 1 90); do ip -4 -o addr show | grep -qF "$FORGE_HEALTH_HOST" && exit 0; sleep 1; done; echo "FORGE_HEALTH_HOST $FORGE_HEALTH_HOST never appeared on any interface" >&2; exit 1'
+ExecStart=/usr/local/bin/forge-health
+
+Restart=always
+RestartSec=2
+TimeoutStartSec=120
+
+# Last in line for the OOM killer and ahead of everything else on the scheduler.
+OOMScoreAdjust=-900
+Nice=-5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

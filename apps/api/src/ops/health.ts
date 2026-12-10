@@ -1,5 +1,10 @@
 import type { Database } from "@repo/cloud-core";
-import type { HealthCheck, OpsHealth } from "@repo/schemas/cloud";
+import {
+  type ForgeHealth,
+  forgeHealthSchema,
+  type HealthCheck,
+  type OpsHealth,
+} from "@repo/schemas/cloud";
 import { sql } from "drizzle-orm";
 import type { MongoClient } from "mongodb";
 import { z } from "zod";
@@ -21,6 +26,12 @@ export interface OpsHealthServiceOptions {
   /** Null when no deploy agent is configured; the check then reports unknown. */
   forgeUrl?: string | null;
   forgeToken?: string | null;
+  /**
+   * The forge-health sentinel's `/healthz`. When set it replaces the agent as
+   * the source of the forge check: it answers from a cached sample, so a
+   * timeout against it means it is unreachable rather than busy.
+   */
+  forgeHealthUrl?: string | null;
   diskHeadroomPercent?: number;
   fetchImplementation?: typeof fetch;
 }
@@ -109,6 +120,70 @@ export function interpretForgeHealth(
   return { status: "ok", latencyMs, message: depth };
 }
 
+/** A sample older than this means the sentinel stopped sampling, whatever it last said. */
+export const FORGE_HEALTH_STALE_MS = 60_000;
+
+/** What the forge-health sentinel said about the host, collapsed into a check. */
+export function interpretForgeSentinel(
+  status: number,
+  body: unknown,
+  latencyMs: number,
+  nowMs: number,
+): HealthCheck {
+  const parsed = forgeHealthSchema.safeParse(body);
+  if (!parsed.success) {
+    return status >= 500
+      ? { status: "down", latencyMs, message: `HTTP ${status}` }
+      : {
+          status: "degraded",
+          latencyMs,
+          message: "The forge-health response was unreadable",
+        };
+  }
+  const health: ForgeHealth = parsed.data;
+  const named = (wanted: (checkStatus: string) => boolean): string =>
+    Object.entries(health.checks)
+      .filter(([, check]) => wanted(check.status))
+      .map(([name, check]) =>
+        check.message ? `${name} (${check.message})` : name,
+      )
+      .join(", ");
+
+  if (health.status === "down") {
+    return {
+      status: "down",
+      latencyMs,
+      message: named((value) => value === "down") || "The host is down",
+    };
+  }
+  if (health.sampledAt !== null) {
+    const ageMs = nowMs - Date.parse(health.sampledAt);
+    if (ageMs > FORGE_HEALTH_STALE_MS) {
+      return {
+        status: "degraded",
+        latencyMs,
+        message: `stale: last sample ${Math.round(ageMs / 1_000)}s ago`,
+      };
+    }
+  }
+  if (health.status === "starting") {
+    return {
+      status: "degraded",
+      latencyMs,
+      message: "forge-health is starting",
+    };
+  }
+  if (health.status === "degraded") {
+    const degraded = named((value) => value !== "ok");
+    return {
+      status: "degraded",
+      latencyMs,
+      message: degraded ? `degraded: ${degraded}` : "The host is degraded",
+    };
+  }
+  return { status: "ok", latencyMs, message: null };
+}
+
 export class OpsHealthService {
   private readonly fetchImplementation: typeof fetch;
   private readonly diskHeadroomPercent: number;
@@ -186,6 +261,8 @@ export class OpsHealthService {
    * is what `interpretForgeHealth` reads, not just the transport succeeding.
    */
   private async forgeCheck(): Promise<HealthCheck> {
+    const sentinelUrl = this.options.forgeHealthUrl;
+    if (sentinelUrl) return this.forgeSentinelCheck(sentinelUrl);
     const url = this.options.forgeUrl;
     if (!url) {
       return {
@@ -206,6 +283,28 @@ export class OpsHealthService {
         response.status,
         await response.json().catch(() => null),
         performance.now() - startedAt,
+      );
+    } catch (error) {
+      return {
+        status: "down",
+        latencyMs: performance.now() - startedAt,
+        message:
+          error instanceof Error ? error.message.slice(0, 500) : "Failed",
+      };
+    }
+  }
+
+  private async forgeSentinelCheck(url: string): Promise<HealthCheck> {
+    const startedAt = performance.now();
+    try {
+      const response = await this.fetchImplementation(url, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      return interpretForgeSentinel(
+        response.status,
+        await response.json().catch(() => null),
+        performance.now() - startedAt,
+        Date.now(),
       );
     } catch (error) {
       return {

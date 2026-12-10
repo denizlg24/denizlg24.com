@@ -534,6 +534,9 @@ export async function createRuntimeApp() {
       // 200 from it means it can actually build — not merely that it is up.
       forgeUrl: deployAgentUrl && forge ? `${deployAgentUrl}/healthz` : null,
       forgeToken: deployAgentToken ?? null,
+      // Preferred over the agent when set: the sentinel is its own process and
+      // answers from a cached sample, so a busy host reads as degraded.
+      forgeHealthUrl: process.env.FORGE_HEALTH_URL?.trim() || null,
       diskHeadroomPercent: numberEnv("DISK_MIN_HEADROOM_PERCENT", 10, 1, 99),
     });
     const syntheticToken = process.env.DR_SYNTHETIC_TOKEN || null;
