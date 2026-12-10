@@ -24,11 +24,7 @@ import { GroupIcon } from "@/components/console/group-icon";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
 import { ResourceMark } from "@/components/marks";
-import {
-  CREATABLE_TYPES,
-  CREATE_LABEL,
-  type CreatableType,
-} from "@/lib/console/create-model";
+import { NEW_LABEL, NEW_TYPES, type NewType } from "@/lib/console/create-model";
 import { shortAge } from "@/lib/console/format";
 import { PROVIDER_LABEL } from "@/lib/console/kinds";
 import { newResourceHref } from "@/lib/console/routes";
@@ -40,8 +36,8 @@ import {
 import { useQuery } from "@/lib/platform-store";
 
 function NewMenu({ group }: { group: string }) {
-  const byProvider = new Map<string, CreatableType[]>();
-  for (const type of CREATABLE_TYPES) {
+  const byProvider = new Map<string, NewType[]>();
+  for (const type of NEW_TYPES) {
     const provider = PROVIDER_LABEL[resourceTypeProvider(type)];
     byProvider.set(provider, [...(byProvider.get(provider) ?? []), type]);
   }
@@ -65,7 +61,7 @@ function NewMenu({ group }: { group: string }) {
               <DropdownMenuItem key={type} asChild>
                 <Link href={newResourceHref(type, group)}>
                   <ResourceMark type={type} size="sm" />
-                  {CREATE_LABEL[type]}
+                  {NEW_LABEL[type]}
                 </Link>
               </DropdownMenuItem>
             ))}

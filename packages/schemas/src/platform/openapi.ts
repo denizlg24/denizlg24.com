@@ -67,6 +67,7 @@ import {
   dnsRecordSchema,
   domainSchema,
   endpointSchema,
+  jobSchema,
   keySchema,
   managedIdentitySchema,
   meiliIndexSchema,
@@ -75,6 +76,7 @@ import {
   postgresDatabaseSchema,
   redisCacheSchema,
   resourceSchema,
+  schedulerSchema,
   secretSchema,
   servicePrincipalSchema,
   settingsSchema,
@@ -82,6 +84,17 @@ import {
   slotSchema,
   vaultSchema,
 } from "./resource-types";
+import {
+  runJobResponseSchema,
+  SCHEDULER_INTERNAL_PREFIX,
+  schedulerDriftSchema,
+  schedulerExecResponseSchema,
+  schedulerJobParamsSchema,
+  schedulerResolveRequestSchema,
+  schedulerResolveResponseSchema,
+  schedulerRunListSchema,
+  schedulerRunsQuerySchema,
+} from "./scheduler";
 import {
   putVaultRequestSchema,
   revealedSecretSchema,
@@ -117,7 +130,7 @@ import {
 } from "./writes";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
-export const PLATFORM_OPENAPI_VERSION = "1.3.0";
+export const PLATFORM_OPENAPI_VERSION = "1.4.0";
 
 type JsonSchema = z.core.JSONSchema.BaseSchema;
 
@@ -184,6 +197,8 @@ const components: [string, z.ZodType][] = [
   ["ServicePrincipal", servicePrincipalSchema],
   ["DnsRecord", dnsRecordSchema],
   ["Endpoint", endpointSchema],
+  ["SchedulerJob", jobSchema],
+  ["Scheduler", schedulerSchema],
   ["Resource", resourceSchema],
   ["ResourceList", RegisteredResourceList],
   ["ResourceReference", resourceReferenceSchema],
@@ -239,6 +254,12 @@ const components: [string, z.ZodType][] = [
   ["TestNotificationRequest", testNotificationRequestSchema],
   ["TestNotificationResult", testNotificationResultSchema],
   ["NotificationHistory", notificationHistorySchema],
+  ["SchedulerRunList", schedulerRunListSchema],
+  ["RunJobResponse", runJobResponseSchema],
+  ["SchedulerDrift", schedulerDriftSchema],
+  ["SchedulerResolveRequest", schedulerResolveRequestSchema],
+  ["SchedulerResolveResponse", schedulerResolveResponseSchema],
+  ["SchedulerExecResponse", schedulerExecResponseSchema],
   ["DeploymentScreenshot", deploymentScreenshotSchema],
   ["SiteIcon", siteIconSchema],
   ["IconIndex", iconIndexSchema],
@@ -465,6 +486,9 @@ const IF_MATCH_NOTE =
 type PathItem = Partial<Record<HttpMethod, OpenApiOperation>>;
 
 const SITE_PATH = "/resourceGroups/{group}/providers/Deniz.Web/sites/{name}";
+const JOB_PATH =
+  "/resourceGroups/{group}/providers/Deniz.Scheduler/jobs/{name}";
+const SCHEDULER_TAG = "Scheduler";
 const RUNTIME_TAG = "Site runtime";
 
 function eventStream(description: string) {
@@ -504,6 +528,106 @@ function consoleSocketOperation(
       "401": jsonResponse("Missing, invalid, expired or used ticket", "Error"),
       "403": jsonResponse("Untrusted or missing Origin", "Error"),
       "429": jsonResponse("Too many open console sessions", "Error"),
+    },
+  };
+}
+
+function schedulerPaths(): PlatformOpenApiDocument["paths"] {
+  const jobParameters = parametersOf("path", schedulerJobParamsSchema);
+  const encodedId: OpenApiParameter = {
+    name: "encodedId",
+    in: "path",
+    required: true,
+    schema: { type: "string" },
+  };
+  const internalBearer = [{ bearerAuth: [] }];
+  const internal = (
+    input: Parameters<typeof operation>[0],
+  ): OpenApiOperation => ({
+    ...operation(input),
+    security: internalBearer,
+  });
+  const unavailable = {
+    "502": jsonResponse("Picron could not be reached", "Error"),
+    "503": jsonResponse("The scheduler is not configured", "Error"),
+  };
+  return {
+    "/scheduler/drift": {
+      get: operation({
+        operationId: "getSchedulerDrift",
+        summary:
+          "Compare picron's resolver jobs with the registry. Reports only; nothing is adopted or deleted",
+        tag: SCHEDULER_TAG,
+        parameters: [],
+        ok: jsonResponse("The differences", "SchedulerDrift"),
+        extraResponses: unavailable,
+      }),
+    },
+    [`${JOB_PATH}/runs`]: {
+      get: operation({
+        operationId: "listJobRuns",
+        summary: "Picron's run history of the job, newest first",
+        tag: SCHEDULER_TAG,
+        parameters: [
+          ...jobParameters,
+          ...parametersOf("query", schedulerRunsQuerySchema),
+        ],
+        ok: jsonResponse("Runs", "SchedulerRunList"),
+        extraResponses: unavailable,
+      }),
+    },
+    [`${JOB_PATH}/run`]: {
+      post: operation({
+        operationId: "runJob",
+        summary:
+          "Run the job now, outside its schedule. started is false, not an error, when concurrency is skip and a run is already in flight",
+        tag: SCHEDULER_TAG,
+        parameters: jobParameters,
+        ok: jsonResponse("The run was triggered or skipped", "RunJobResponse"),
+        extraResponses: {
+          "409": jsonResponse("JOB_DISABLED", "Error"),
+          ...unavailable,
+        },
+      }),
+    },
+    [`${SCHEDULER_INTERNAL_PREFIX}/jobs/{encodedId}/resolve`]: {
+      post: internal({
+        operationId: "resolveSchedulerJob",
+        summary:
+          "Picron only: what to send for this run. The bearer must be the scheduler service client; every other caller gets 403",
+        tag: SCHEDULER_TAG,
+        parameters: [encodedId],
+        requestSchemaId: "SchedulerResolveRequest",
+        ok: jsonResponse("The request to fire", "SchedulerResolveResponse"),
+        extraResponses: {
+          "409": jsonResponse("The job is disabled or deleted", "Error"),
+          "424": jsonResponse(
+            "target_unavailable: the site has no healthy deployment",
+            "Error",
+          ),
+          "503": jsonResponse("The scheduler is not configured", "Error"),
+        },
+      }),
+    },
+    [`${SCHEDULER_INTERNAL_PREFIX}/jobs/{encodedId}/exec`]: {
+      post: internal({
+        operationId: "execSchedulerJob",
+        summary:
+          "Picron only: run the job's command in the slot's container. The bearer is the 60-second, single-use ticket from resolve. Non-zero exit answers 500",
+        tag: SCHEDULER_TAG,
+        parameters: [encodedId],
+        ok: jsonResponse("The command exited 0", "SchedulerExecResponse"),
+        extraResponses: {
+          "500": jsonResponse(
+            "The command exited non-zero; the body is the exec answer",
+            "SchedulerExecResponse",
+          ),
+          "504": jsonResponse(
+            "The command hit timeoutMs; the body is the exec answer",
+            "SchedulerExecResponse",
+          ),
+        },
+      }),
     },
   };
 }
@@ -1260,6 +1384,7 @@ export function buildPlatformOpenApiDocument(
           }),
         },
         ...vaultPaths(),
+        ...schedulerPaths(),
         ...consolePaths(),
         ...githubPaths(),
         ...accessTokenPaths(),

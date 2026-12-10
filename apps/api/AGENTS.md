@@ -27,6 +27,23 @@
   to down, degraded/starting or a `sampledAt` older than 60 s to degraded,
   unreachable (5 s) to down. Unset keeps the agent probe. Also in `.env.example`
   and `.env.pi.example`; compose must pass it through to the api service.
+- **Scheduler jobs (`Deniz.Scheduler/jobs`, plan 045) need five env vars.**
+  `PICRON_ADMIN_USER`/`PICRON_ADMIN_PASSWORD` log the API in to picron's admin
+  API (`PICRON_URL` overrides the base URL kept on
+  `platform/Deniz.Scheduler/schedulers/picron`), `SCHEDULER_RESOLVER_ORIGIN` is
+  the single control-plane origin every `resolver_url` is built from (picron
+  refuses any other; loopback or the forge-apps bridge address) and
+  `SCHEDULER_OAUTH_CLIENT_ID` is the `service` client picron resolves with:
+  `POST /platform/v1/internal/scheduler/jobs/{id}/resolve` answers 403 to every
+  other bearer. Without the picron pair or the origin the provider is not
+  registered (writes answer `PROVIDER_NOT_REGISTERED`) and the poller does not
+  start. `SCHEDULER_SITE_HOST` (default `127.0.0.1`) is the host part of a
+  site job's address: the agent publishes `deployments.port` on loopback, so
+  picron must run on the host. The exec route takes the 60 s single-use ticket
+  as its bearer and is exempt from the session guard in `app.ts`
+  (`isSchedulerExecPath`). Jobs resolve at every run, so a vault rotation marks
+  nothing and restarts nothing. A poller polls picron history every minute and
+  raises `job_failed` once per streak; migration 0068 holds its state.
 - **The healthcheck does not mean ready.** `createRuntimeApp()` is built lazily on
   the first `/api/*` request and `/healthz` sits outside `/api/*`. A container can
   report healthy having seeded no tasks, reconciled no Redis ACLs and started no

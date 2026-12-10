@@ -270,6 +270,8 @@ function ownTabsOf(type: ResourceType): {
       return { operational: ["secrets", "keys"], children: [] };
     case "Deniz.KeyVault/vaults/secrets":
       return { operational: ["versions"], children: [] };
+    case "Deniz.Scheduler/jobs":
+      return { operational: ["runs"], children: [] };
     default:
       return { operational: [], children: [] };
   }

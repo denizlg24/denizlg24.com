@@ -57,6 +57,9 @@ groups:
       - type: Deniz.External/endpoints
         name: picron
         properties: { consumer: job, projectSlug: null }
+      - type: Deniz.Scheduler/schedulers
+        name: picron
+        properties: { baseUrl: "http://127.0.0.1:3012", health: unknown }
 
   denizlg24:
     tags: { product: denizlg24, stage: prod }

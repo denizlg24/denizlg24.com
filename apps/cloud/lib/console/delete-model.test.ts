@@ -113,6 +113,7 @@ const DELETABLE: ResourceType[] = [
   "Deniz.Storage/buckets",
   "Deniz.Search/meiliIndexes",
   "Deniz.KeyVault/vaults/secrets",
+  "Deniz.Scheduler/jobs",
 ];
 
 describe("isDeletable", () => {
@@ -122,6 +123,14 @@ describe("isDeletable", () => {
 
   test("a vault itself is not deletable", () => {
     expect(isDeletable("Deniz.KeyVault/vaults")).toBe(false);
+  });
+
+  test("a scheduler job is deletable", () => {
+    expect(isDeletable("Deniz.Scheduler/jobs")).toBe(true);
+  });
+
+  test("the scheduler system resource is not deletable", () => {
+    expect(isDeletable("Deniz.Scheduler/schedulers")).toBe(false);
   });
 });
 
@@ -155,6 +164,7 @@ describe("retentionDays", () => {
     "Deniz.Storage/buckets",
     "Deniz.Search/meiliIndexes",
     "Deniz.KeyVault/vaults",
+    "Deniz.Scheduler/jobs",
   ] as const)("%s is deleted outright", (type) => {
     expect(retentionDays(type)).toBeNull();
     expect(retentionDays(type, 30)).toBeNull();

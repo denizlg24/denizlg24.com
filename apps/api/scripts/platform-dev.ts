@@ -32,6 +32,13 @@
  * root .env's DOCKER_HOST), PLATFORM_DEV_SIGN_IN_PORT (3011),
  * PLATFORM_DEV_CLOUD_PORT (3002, the console;
  * must be one of the API's trusted localhost origins).
+ *
+ * Scheduled jobs run against a real picron built from PICRON_SRC (default
+ * ../picron beside the repo; skipped with a message when it or `go` is
+ * missing) on a free port, or PLATFORM_DEV_PICRON_PORT. Its SQLite lives in the
+ * throwaway state directory, so jobs vanish with the run; the scheduler
+ * service client persists in the database and its secret is rotated on every
+ * start.
  */
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -59,9 +66,11 @@ import {
   hashPassword,
   users,
 } from "@repo/cloud-core";
+import { oauthClientCredentialsSchema } from "@repo/schemas/cloud";
 import { groupsManifestSchema } from "@repo/schemas/platform";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
+import { z } from "zod";
 
 import { startDevAgent } from "./lib/platform-dev-agent";
 import { seedEstate } from "./lib/platform-dev-estate";
@@ -104,6 +113,14 @@ const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
 const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
+const PICRON_SRC = resolve(ROOT, process.env.PICRON_SRC ?? "../picron");
+const PICRON_PORT = Number(process.env.PLATFORM_DEV_PICRON_PORT ?? 0);
+const PICRON_ADMIN = {
+  user: "dev-scheduler",
+  password: "platform-dev-picron-password",
+};
+const PICRON_JWT_KEY = "platform-dev-picron-jwt-key-00000000";
+const SCHEDULER_CLIENT_STATE = "scheduler-client";
 
 // A throwaway local database, so every secret below is a fixed constant: the
 // volume survives restarts and its sealed values must stay readable.
@@ -708,11 +725,19 @@ async function backfillSiteIcons(
   return stored;
 }
 
+interface ApiHandle {
+  apiUrl: string;
+  restart: () => Promise<void>;
+}
+
+/** Extra API environment; the scheduler's once picron is up. */
+let schedulerEnv: Record<string, string> = {};
+
 async function bootApi(
   db: Database,
   dockerSocket: string,
   browserUrl: string | null,
-): Promise<string> {
+): Promise<ApiHandle> {
   if (portInUse(API_PORT)) {
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
   }
@@ -759,58 +784,193 @@ async function bootApi(
   mkdirSync(join(dataDir, "ssd"), { recursive: true });
   mkdirSync(join(dataDir, "hdd"), { recursive: true });
   const logPath = join(work, "api.log");
-  const proc = Bun.spawn(["bun", "src/index.ts"], {
-    cwd: API_DIR,
+  let current: ReturnType<typeof Bun.spawn> | null = null;
+  cleanups.push(() => current?.kill(9));
+  const spawnApi = async (): Promise<void> => {
+    const proc = Bun.spawn(["bun", "src/index.ts"], {
+      cwd: API_DIR,
+      env: isolatedEnv({
+        PORT: String(API_PORT),
+        DATABASE_URL: databaseUrl(),
+        REDIS_ADMIN_URL: `redis://127.0.0.1:${ENGINE_PORTS.redis}`,
+        MONGODB_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/platform-dev`,
+        MONGODB_ADMIN_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/admin`,
+        MEILISEARCH_URL: `http://127.0.0.1:${ENGINE_PORTS.meili}`,
+        MEILI_MASTER_KEY: MEILI_KEY,
+        BETTER_AUTH_SECRET: DEV_SECRET,
+        BETTER_AUTH_URL: apiUrl,
+        OAUTH_RESOURCE_API: apiUrl,
+        S3_CREDENTIAL_ENCRYPTION_KEY: DEV_S3_KEY,
+        DATABASE_CREDENTIAL_ENCRYPTION_KEY: DEV_DATABASE_KEY,
+        DEPLOY_ENV_ENCRYPTION_KEY: DEV_DEPLOY_ENV_KEY,
+        JWT_SECRET: DEV_JWT_KEY,
+        TERMINAL_TICKET_SECRET: DEV_JWT_KEY,
+        SSD_STORAGE_PATH: join(dataDir, "ssd"),
+        HDD_STORAGE_PATH: join(dataDir, "hdd"),
+        PLATFORM_KMS_DIR: kmsDir,
+        POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
+        POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
+        DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
+        DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
+        DOCKER_HOST: "tcp://127.0.0.1:1",
+        ...schedulerEnv,
+        ...githubAppEnv(),
+        ...(browserUrl
+          ? { BROWSER_URL: browserUrl, BROWSER_SCREENSHOT_TOKEN: BROWSER_TOKEN }
+          : {}),
+      }),
+      stdout: Bun.file(logPath),
+      stderr: Bun.file(logPath),
+    });
+    current = proc;
+    log(`API log: ${logPath}`);
+    log(
+      Object.keys(githubAppEnv()).length > 0
+        ? "GitHub App: forwarded from the environment"
+        : "GitHub App: not configured (set GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY and GITHUB_APP_WEBHOOK_SECRET to browse repositories)",
+    );
+    await until(
+      "api /healthz",
+      async () => (await fetch(`${apiUrl}/healthz`)).ok,
+    );
+    // The runtime is built on the first /api/* request.
+    await until(
+      "api runtime",
+      async () => (await fetch(`${apiUrl}/api/me`)).status === 401,
+      90_000,
+    );
+  };
+  await spawnApi();
+  return {
+    apiUrl,
+    restart: async () => {
+      current?.kill(9);
+      await current?.exited;
+      await spawnApi();
+    },
+  };
+}
+
+const credentialsBody = z.object({ data: oauthClientCredentialsSchema });
+
+interface PicronBuild {
+  binary: string;
+  port: number;
+}
+
+function freePort(): number {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const port = probe.port;
+  probe.stop(true);
+  if (port === undefined) fail("no free port for picron");
+  return port;
+}
+
+/** Null, with the reason logged, when picron cannot be built here. */
+async function buildPicron(): Promise<PicronBuild | null> {
+  if (!existsSync(join(PICRON_SRC, "go.mod"))) {
+    log(`picron: skipped, no source at ${PICRON_SRC} (set PICRON_SRC)`);
+    return null;
+  }
+  if (!Bun.which("go")) {
+    log("picron: skipped, go is not installed");
+    return null;
+  }
+  const dir = join(work, "picron");
+  mkdirSync(dir, { recursive: true });
+  const binary = join(dir, "picron");
+  const built = await exec(["go", "build", "-o", binary, "."], {
+    cwd: PICRON_SRC,
+    env: isolatedEnv({}),
+  });
+  if (built.code !== 0) {
+    log(`picron: skipped, go build failed\n${built.out}`);
+    return null;
+  }
+  const port = PICRON_PORT || freePort();
+  if (PICRON_PORT && portInUse(port)) {
+    fail(`port ${port} is taken; set PLATFORM_DEV_PICRON_PORT`);
+  }
+  return { binary, port };
+}
+
+/**
+ * The service client picron resolves with, made through the API's own client
+ * route as the signed-in owner. The client persists in the database; its
+ * secret is shown once, so every start rotates it. `created` tells the caller
+ * the API was booted without this client id.
+ */
+async function ensureSchedulerClient(
+  apiUrl: string,
+  cookie: string,
+): Promise<{ clientId: string; clientSecret: string; created: boolean }> {
+  const headers = {
+    cookie,
+    origin: CLOUD_ORIGIN,
+    "content-type": "application/json",
+  };
+  const credentials = async (
+    response: Response,
+  ): Promise<{ clientId: string; clientSecret: string }> => {
+    if (!response.ok) {
+      fail(`scheduler client ${response.status}: ${await response.text()}`);
+    }
+    const { data: parsed } = credentialsBody.parse(await response.json());
+    if (!parsed.clientSecret)
+      fail("scheduler client came back without a secret");
+    return { clientId: parsed.clientId, clientSecret: parsed.clientSecret };
+  };
+  const stored = await stateValue(SCHEDULER_CLIENT_STATE);
+  if (stored) {
+    const rotated = await fetch(
+      `${apiUrl}/api/oauth/clients/${encodeURIComponent(stored)}/rotate-secret`,
+      { method: "POST", headers },
+    );
+    if (rotated.ok) return { ...(await credentials(rotated)), created: false };
+  }
+  const made = await credentials(
+    await fetch(`${apiUrl}/api/oauth/clients`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        kind: "service",
+        name: `${NAME} scheduler`,
+        resources: [apiUrl],
+      }),
+    }),
+  );
+  await setState(SCHEDULER_CLIENT_STATE, made.clientId);
+  return { ...made, created: true };
+}
+
+function startPicron(
+  build: PicronBuild,
+  apiUrl: string,
+  client: { clientId: string; clientSecret: string },
+): void {
+  const dir = join(work, "picron");
+  const secretFile = join(dir, "client-secret");
+  writeFileSync(secretFile, client.clientSecret, { mode: 0o600 });
+  const logPath = join(dir, "picron.log");
+  const proc = Bun.spawn([build.binary], {
+    cwd: dir,
     env: isolatedEnv({
-      PORT: String(API_PORT),
-      DATABASE_URL: databaseUrl(),
-      REDIS_ADMIN_URL: `redis://127.0.0.1:${ENGINE_PORTS.redis}`,
-      MONGODB_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/platform-dev`,
-      MONGODB_ADMIN_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/admin`,
-      MEILISEARCH_URL: `http://127.0.0.1:${ENGINE_PORTS.meili}`,
-      MEILI_MASTER_KEY: MEILI_KEY,
-      BETTER_AUTH_SECRET: DEV_SECRET,
-      BETTER_AUTH_URL: apiUrl,
-      OAUTH_RESOURCE_API: apiUrl,
-      S3_CREDENTIAL_ENCRYPTION_KEY: DEV_S3_KEY,
-      DATABASE_CREDENTIAL_ENCRYPTION_KEY: DEV_DATABASE_KEY,
-      DEPLOY_ENV_ENCRYPTION_KEY: DEV_DEPLOY_ENV_KEY,
-      JWT_SECRET: DEV_JWT_KEY,
-      TERMINAL_TICKET_SECRET: DEV_JWT_KEY,
-      SSD_STORAGE_PATH: join(dataDir, "ssd"),
-      HDD_STORAGE_PATH: join(dataDir, "hdd"),
-      PLATFORM_KMS_DIR: kmsDir,
-      POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
-      POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
-      DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
-      DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
-      DOCKER_HOST: "tcp://127.0.0.1:1",
-      ...githubAppEnv(),
-      ...(browserUrl
-        ? { BROWSER_URL: browserUrl, BROWSER_SCREENSHOT_TOKEN: BROWSER_TOKEN }
-        : {}),
+      PORT: String(build.port),
+      DB_PATH: join(dir, "picron.db"),
+      JWT_SECRET: PICRON_JWT_KEY,
+      ADMIN_USER: PICRON_ADMIN.user,
+      ADMIN_PASS: PICRON_ADMIN.password,
+      PICRON_RESOLVER_ORIGIN: apiUrl,
+      PICRON_OAUTH_TOKEN_URL: `${apiUrl}/api/auth/oauth2/token`,
+      PICRON_OAUTH_CLIENT_ID: client.clientId,
+      PICRON_OAUTH_CLIENT_SECRET_FILE: secretFile,
+      PICRON_OAUTH_RESOURCE: apiUrl,
     }),
     stdout: Bun.file(logPath),
     stderr: Bun.file(logPath),
   });
   cleanups.push(() => proc.kill(9));
-  log(`API log: ${logPath}`);
-  log(
-    Object.keys(githubAppEnv()).length > 0
-      ? "GitHub App: forwarded from the environment"
-      : "GitHub App: not configured (set GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY and GITHUB_APP_WEBHOOK_SECRET to browse repositories)",
-  );
-  await until(
-    "api /healthz",
-    async () => (await fetch(`${apiUrl}/healthz`)).ok,
-  );
-  // The runtime is built on the first /api/* request.
-  await until(
-    "api runtime",
-    async () => (await fetch(`${apiUrl}/api/me`)).status === 401,
-    90_000,
-  );
-  return apiUrl;
+  log(`picron on 127.0.0.1:${build.port}, log: ${logPath}`);
 }
 
 function databaseUrl(): string {
@@ -867,8 +1027,33 @@ async function main(): Promise<void> {
 
   const dockerSocket = await dockerSocketPath();
   const browserUrl = await startDevBrowser();
-  const apiUrl = await bootApi(db, dockerSocket, browserUrl);
+  const picronBuild = await buildPicron();
+  const resolverOrigin = `http://localhost:${API_PORT}`;
+  if (picronBuild) {
+    const storedClient = await stateValue(SCHEDULER_CLIENT_STATE);
+    schedulerEnv = {
+      PICRON_URL: `http://127.0.0.1:${picronBuild.port}`,
+      PICRON_ADMIN_USER: PICRON_ADMIN.user,
+      PICRON_ADMIN_PASSWORD: PICRON_ADMIN.password,
+      SCHEDULER_RESOLVER_ORIGIN: resolverOrigin,
+      ...(storedClient ? { SCHEDULER_OAUTH_CLIENT_ID: storedClient } : {}),
+    };
+  }
+  const api = await bootApi(db, dockerSocket, browserUrl);
+  const { apiUrl } = api;
   const { cookie } = await signIn(apiUrl);
+  if (picronBuild) {
+    const client = await ensureSchedulerClient(apiUrl, cookie);
+    if (client.created) {
+      schedulerEnv = {
+        ...schedulerEnv,
+        SCHEDULER_OAUTH_CLIENT_ID: client.clientId,
+      };
+      await api.restart();
+      log("api restarted with the scheduler client");
+    }
+    startPicron(picronBuild, apiUrl, client);
+  }
   serveSignIn(apiUrl);
   await syncGithubInstallations(apiUrl, cookie);
 
@@ -911,10 +1096,13 @@ async function main(): Promise<void> {
   );
 
   const secretBase32 = base32(Buffer.from(OWNER.totpSecret));
+  const picronLine = picronBuild
+    ? `\n  picron      http://127.0.0.1:${picronBuild.port}   (admin ${PICRON_ADMIN.user} / ${PICRON_ADMIN.password})`
+    : "";
   console.log(`
 platform-dev is up
   API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
-  Postgres    ${databaseUrl()}
+  Postgres    ${databaseUrl()}${picronLine}
   console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
@@ -933,7 +1121,7 @@ runtime (sites with a running container: ${runtime.containers.map((c) => c.site)
   runtime log /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/runtimeLogs
   console     POST …/sites/<site>/console/tickets, then the returned wsUrl
 
-Ctrl-C stops the API and the containers; the volume keeps the data.`);
+Ctrl-C stops the API, picron and the containers; the volume keeps the data.`);
 
   await new Promise<never>(() => undefined);
 }

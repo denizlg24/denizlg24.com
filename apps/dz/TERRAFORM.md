@@ -36,9 +36,13 @@ provider mirrors it.
 | `deniz_meili_index` | `Deniz.Search/meiliIndexes` | `index_prefix` | `key_uid` |
 | `deniz_key_vault` | `Deniz.KeyVault/vaults` | `soft_delete_retention_days`, `purge_protection` | |
 | `deniz_key_vault_secret` | `Deniz.KeyVault/vaults/secrets` | `vault`, `content_type`, `enabled`, `not_before`, `expires_at`, `value_wo` (write-only, never exported) | `current_version` |
+| `deniz_scheduler_job` | `Deniz.Scheduler/jobs` | `schedule`, `target` (`kind` plus `url`/`site`/`slot`/`path`/`method`/`headers`/`body`/`command`/`shell`), `timeout_ms`, `retry`, `concurrency`, `enabled`, `notify` | `last_run` |
 | `deniz_lock` | group lock | `scope` (`deniz_resource_group.<g>.id`), `level` (`CanNotDelete`\|`ReadOnly`), `notes` | |
 
 `deniz_site_settings.values` is `Sensitive`: plans show `(sensitive value)`.
+`deniz_scheduler_job.target.headers` is a `Sensitive` `map(string)` with keys
+verbatim, like settings; the export puts plain header values in a sensitive
+variable (`<label>_headers`, gitignored tfvars) and keeps `@vault(...)` references inline.
 
 Settings `values` entries are the reference string forms: plain text,
 `@vault(<vault>/<secret>)`, `@resource(<name>).<property>`, or a

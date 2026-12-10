@@ -26,6 +26,7 @@ import {
 } from "./common";
 import { settingValueSchema } from "./references";
 import { resourceIdSchema } from "./resource-id";
+import { jobProperties, schedulerProperties } from "./scheduler";
 import { KEY_ALGORITHMS } from "./vault";
 
 /**
@@ -219,6 +220,8 @@ export const resourcePropertySchemas = {
   "Deniz.Identity/servicePrincipals": servicePrincipalProperties,
   "Deniz.Network/dnsRecords": dnsRecordProperties,
   "Deniz.External/endpoints": endpointProperties,
+  "Deniz.Scheduler/jobs": jobProperties,
+  "Deniz.Scheduler/schedulers": schedulerProperties,
 } as const;
 
 function envelope<T extends string, P extends z.ZodType>(
@@ -313,6 +316,12 @@ export const endpointSchema = envelope(
   endpointProperties,
 );
 
+export const jobSchema = envelope("Deniz.Scheduler/jobs", jobProperties);
+export const schedulerSchema = envelope(
+  "Deniz.Scheduler/schedulers",
+  schedulerProperties,
+);
+
 export const resourceEnvelopeSchemas = {
   "Deniz.Web/sites": siteSchema,
   "Deniz.Web/sites/slots": slotSchema,
@@ -332,6 +341,8 @@ export const resourceEnvelopeSchemas = {
   "Deniz.Identity/servicePrincipals": servicePrincipalSchema,
   "Deniz.Network/dnsRecords": dnsRecordSchema,
   "Deniz.External/endpoints": endpointSchema,
+  "Deniz.Scheduler/jobs": jobSchema,
+  "Deniz.Scheduler/schedulers": schedulerSchema,
 } as const;
 
 export const resourceSchema = z.discriminatedUnion("type", [
@@ -353,6 +364,8 @@ export const resourceSchema = z.discriminatedUnion("type", [
   servicePrincipalSchema,
   dnsRecordSchema,
   endpointSchema,
+  jobSchema,
+  schedulerSchema,
 ]);
 export type Resource = z.infer<typeof resourceSchema>;
 export type SiteResource = z.infer<typeof siteSchema>;

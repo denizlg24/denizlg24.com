@@ -60,6 +60,8 @@ export interface ProviderPlan {
   confirmation: boolean;
   /** Days a delete leaves the resource recoverable; null deletes it outright. */
   retentionDays: number | null;
+  /** Valid but probably unintended; what-if shows them, the write ignores them. */
+  warnings?: string[];
 }
 
 export interface ProviderContext {

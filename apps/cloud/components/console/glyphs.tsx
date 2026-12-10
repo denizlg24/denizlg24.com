@@ -9,6 +9,7 @@ import {
   AppWindow,
   Archive,
   Bot,
+  CalendarClock,
   Cog,
   Database,
   Fingerprint,
@@ -35,6 +36,7 @@ export const KIND_ICON: Record<Kind, LucideIcon> = {
   identity: Fingerprint,
   network: Network,
   external: Plug,
+  scheduler: CalendarClock,
 };
 
 export function KindIcon({

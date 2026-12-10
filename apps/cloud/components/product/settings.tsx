@@ -40,6 +40,7 @@ import {
 import { SiteSettingsTab } from "@/components/resource/settings-editor";
 import { TagsEditor } from "@/components/resource/tags-editor";
 import { DomainsTab } from "@/components/resource/type-tabs";
+import { JobSection, JobSettings } from "@/components/scheduler/job-settings";
 import { isDeletable, retentionDays } from "@/lib/console/delete-model";
 import { editableFields, fieldKey, valueAtPath } from "@/lib/console/fields";
 import { shortAge } from "@/lib/console/format";
@@ -510,6 +511,11 @@ function SectionBody({
       return <Resources />;
     case "danger":
       return <Danger />;
+    case "schedule":
+    case "target":
+    case "execution":
+    case "notifications":
+      return <JobSection id={section.id} />;
     default:
       return <Fields keys={section.fields} />;
   }
@@ -546,7 +552,7 @@ export function SettingsTab({ id }: { id: ParsedResourceId }) {
     sections.find((section) => section.id === active) ?? sections[0];
   if (!current) return null;
 
-  return (
+  const body = (
     <div className="grid gap-x-12 gap-y-6 lg:grid-cols-[11rem_minmax(0,1fr)]">
       <nav
         aria-label="Settings sections"
@@ -589,5 +595,10 @@ export function SettingsTab({ id }: { id: ParsedResourceId }) {
         <SectionBody section={current} siteId={id} />
       </div>
     </div>
+  );
+  return resource.type === "Deniz.Scheduler/jobs" ? (
+    <JobSettings job={resource}>{body}</JobSettings>
+  ) : (
+    body
   );
 }

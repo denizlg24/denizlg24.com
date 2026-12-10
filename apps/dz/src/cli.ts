@@ -8,6 +8,7 @@ import {
 import { applyCommands } from "./commands/apply";
 import { authCommands } from "./commands/auth";
 import { groupCommands } from "./commands/group";
+import { jobCommands } from "./commands/job";
 import { opCommands } from "./commands/op";
 import { pgCommands } from "./commands/pg";
 import { resourceCommands } from "./commands/resource";
@@ -33,6 +34,7 @@ export const COMMANDS: Command[] = [
   ...resourceCommands,
   ...siteCommands,
   ...vaultCommands,
+  ...jobCommands,
   ...pgCommands,
   ...opCommands,
   ...applyCommands,

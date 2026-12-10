@@ -284,6 +284,60 @@ func (boolCodec) dataAttr(p propAttr) dschema.Attribute {
 	return dschema.BoolAttribute{Description: p.desc, Computed: true}
 }
 
+// stringListCodec is an ordered list of strings, such as a command's argv.
+type stringListCodec struct{}
+
+func (stringListCodec) attrType() attr.Type { return types.ListType{ElemType: types.StringType} }
+
+func (stringListCodec) fromAPI(v any) (attr.Value, error) {
+	if v == nil {
+		return types.ListNull(types.StringType), nil
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("expected an array, got %T", v)
+	}
+	out := make([]attr.Value, 0, len(items))
+	for i, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("[%d]: expected a string, got %T", i, item)
+		}
+		out = append(out, types.StringValue(s))
+	}
+	return types.ListValueMust(types.StringType, out), nil
+}
+
+func (stringListCodec) toAPI(v attr.Value) (any, bool) {
+	l, ok := v.(types.List)
+	if !ok || l.IsNull() || l.IsUnknown() {
+		return nil, false
+	}
+	out := make([]string, 0, len(l.Elements()))
+	for _, element := range l.Elements() {
+		s, ok := element.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			return nil, false
+		}
+		out = append(out, s.ValueString())
+	}
+	return out, true
+}
+
+func (stringListCodec) resourceAttr(p propAttr) schema.Attribute {
+	return schema.ListAttribute{
+		ElementType: types.StringType,
+		Description: p.desc,
+		Required:    p.mode.required(),
+		Optional:    p.mode.optional(),
+		Computed:    p.mode.computed(),
+	}
+}
+
+func (stringListCodec) dataAttr(p propAttr) dschema.Attribute {
+	return dschema.ListAttribute{ElementType: types.StringType, Description: p.desc, Computed: true}
+}
+
 // objectCodec is a nested JSON object whose fields are described like top-level properties.
 type objectCodec struct {
 	fields []propAttr

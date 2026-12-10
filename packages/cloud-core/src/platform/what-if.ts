@@ -130,6 +130,7 @@ async function planOne(
     execution: plan.execution,
     confirmationRequired: verb === "delete" && plan.confirmation,
     blockedBy,
+    ...(plan.warnings?.length ? { warnings: plan.warnings } : {}),
   };
 }
 
