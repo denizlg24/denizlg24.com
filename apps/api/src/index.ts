@@ -3,6 +3,7 @@ import { Hono } from "hono";
 
 import pkg from "../package.json";
 import { isCloudAuthTrustedOrigin } from "./auth/better-auth";
+import { metricsHandler } from "./ops/prometheus-metrics";
 import { createRuntimeApp } from "./runtime";
 import {
   type TerminalProxySocketData,
@@ -38,6 +39,11 @@ app.get("/healthz", (c) => {
     version: process.env.APP_VERSION ?? pkg.version,
   });
 });
+
+// Outside /api/* and the runtime: answers before the lazy runtime exists.
+app.get("/metrics", (c) =>
+  metricsHandler(process.env.API_METRICS_TOKEN || undefined)(c.req.raw),
+);
 
 app.all("*", async (context) => {
   if (!runtimeApp) {
