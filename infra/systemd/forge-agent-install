@@ -218,6 +218,16 @@ install_forge_health() {
   "$staged" --version >/dev/null \
     || { echo "staged forge-health does not run on this host" >&2; exit 1; }
 
+  # Kept beside the binary so a failed gate restores the units it replaced; a
+  # unit that did not exist before is removed instead.
+  local unit
+  for unit in forge-health.slice forge-health.service; do
+    if [ -f "/etc/systemd/system/$unit" ]; then
+      cp -f "/etc/systemd/system/$unit" "/var/lib/forge-agent/$unit.prev"
+    else
+      rm -f "/var/lib/forge-agent/$unit.prev"
+    fi
+  done
   install_staged forge-health.slice /etc/systemd/system/forge-health.slice 0644 || true
   install_staged forge-health.service /etc/systemd/system/forge-health.service 0644 || true
 
@@ -272,9 +282,18 @@ install_forge_health() {
     return 0
   fi
   echo "forge-health did not answer /healthz; rolling back" >&2
-  if [ -f "$previous" ] && [ "$first_install" = "0" ]; then
-    install -m 0755 -o root -g root "$previous" "${target}.new"
-    mv -f "${target}.new" "$target"
+  if [ "$first_install" = "0" ]; then
+    if [ -f "$previous" ]; then
+      install -m 0755 -o root -g root "$previous" "${target}.new"
+      mv -f "${target}.new" "$target"
+    fi
+    for unit in forge-health.slice forge-health.service; do
+      if [ -f "/var/lib/forge-agent/$unit.prev" ]; then
+        install -m 0644 -o root -g root "/var/lib/forge-agent/$unit.prev" \
+          "/etc/systemd/system/$unit"
+      fi
+    done
+    systemctl daemon-reload
     systemctl restart forge-health.service || true
   fi
   exit 1

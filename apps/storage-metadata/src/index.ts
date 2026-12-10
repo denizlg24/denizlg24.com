@@ -52,14 +52,21 @@ const tiering = config.branchRoots
   ? new BranchTieringAgent(config.branchRoots, xattr)
   : undefined;
 
+// The health sentinel's probe target: `<name>-health.sock` beside the main one.
+const healthSocketPath = config.socketPath.replace(/\.sock$/, "-health.sock");
+
 // A stale socket from an unclean stop would make bind fail; only remove one
 // that is actually a socket, never a regular file someone put there.
-try {
-  const stats = await lstat(config.socketPath);
-  if (stats.isSocket()) await unlink(config.socketPath);
-} catch {
-  // Nothing to clean up.
+async function removeStaleSocket(path: string): Promise<void> {
+  try {
+    const stats = await lstat(path);
+    if (stats.isSocket()) await unlink(path);
+  } catch {
+    // Nothing to clean up.
+  }
 }
+await removeStaleSocket(config.socketPath);
+await removeStaleSocket(healthSocketPath);
 
 function deny(code: string, message: string, status: number): Response {
   return Response.json({ code, message, ok: false }, { status });
@@ -72,12 +79,16 @@ const watcher = new WatchBroadcaster({
   namespaceRoot: config.namespaceRoot,
 });
 
+async function healthResponse(): Promise<Response> {
+  return (await namespaceIsMounted())
+    ? Response.json({ status: "ok" })
+    : deny("UNAVAILABLE", "Namespace is not mounted", 503);
+}
+
 const server = Bun.serve({
   async fetch(request) {
     if (new URL(request.url).pathname === "/healthz") {
-      return (await namespaceIsMounted())
-        ? Response.json({ status: "ok" })
-        : deny("UNAVAILABLE", "Namespace is not mounted", 503);
+      return healthResponse();
     }
     if (request.method !== "POST") {
       return deny("BAD_REQUEST", "Only POST is supported", 405);
@@ -133,11 +144,27 @@ const server = Bun.serve({
 await chown(config.socketPath, 0, config.socketGid);
 await chmod(config.socketPath, 0o660);
 
+// The main socket's group is the storage gid, which can read every family
+// file, so the sentinel is not put in it. This one answers `GET /healthz`
+// and nothing else, carries no data and no token, and is world-connectable.
+const healthServer = Bun.serve({
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (request.method === "GET" && pathname === "/healthz") {
+      return healthResponse();
+    }
+    return deny("BAD_REQUEST", "Not found", 404);
+  },
+  unix: healthSocketPath,
+});
+await chmod(healthSocketPath, 0o666);
+
 console.info(
   JSON.stringify({
     event: "listening",
     namespaceRoot: config.namespaceRoot,
     socket: config.socketPath,
+    healthSocket: healthSocketPath,
   }),
 );
 
@@ -145,7 +172,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     watcher.stop();
     server.stop();
+    healthServer.stop();
     void unlink(config.socketPath).catch(() => {});
+    void unlink(healthSocketPath).catch(() => {});
     process.exit(0);
   });
 }

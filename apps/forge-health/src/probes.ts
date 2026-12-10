@@ -204,6 +204,7 @@ export function httpProbe(
   return () =>
     runProbe(spec.timeoutMs, async (signal) => {
       const response = await fetchImplementation(url, { signal });
+      await response.body?.cancel();
       return response.status < maxStatus
         ? { kind: "ok" }
         : { kind: "hard", message: `answered ${response.status}` };
