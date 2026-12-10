@@ -28,6 +28,7 @@ jobs:
       sandbox_runtime: ${{ steps.select.outputs.sandbox_runtime }}
       envoy_cli: ${{ steps.select.outputs.envoy_cli }}
       ssh_server: ${{ steps.select.outputs.ssh_server }}
+      picron: ${{ steps.select.outputs.picron }}
       workflow_lint: ${{ steps.select.outputs.workflow_lint }}
       docker_prune: ${{ steps.select.outputs.docker_prune }}
     steps:
@@ -497,6 +498,30 @@ jobs:
         run: go test ./...
       - name: Vet
         run: go vet ./...
+
+  picron:
+    name: PiCron
+    needs: changes
+    if: needs.changes.outputs.picron == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/picron
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/picron/go.mod
+          cache-dependency-path: apps/picron/go.sum
+      - name: Test
+        run: go test -race ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Format
+        run: test -z "$(gofmt -l .)"
 
   envoy-cli:
     name: Envoy CLI

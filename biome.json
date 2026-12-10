@@ -16,6 +16,7 @@
       "!vendor",
       "!**/generated",
       "!apps/macros/db/schema.ts",
+      "!apps/picron",
       "!.claude/helpers"
     ]
   },

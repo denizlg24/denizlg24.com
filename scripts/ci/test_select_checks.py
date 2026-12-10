@@ -7,7 +7,7 @@ class SelectChecksTest(unittest.TestCase):
     def test_python_only(self):
         self.assertEqual(
             select(["apps/macros-vision/service.py"]),
-            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "workflow_lint": False, "docker_prune": False},
+            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "picron": False, "workflow_lint": False, "docker_prune": False},
         )
 
     def test_database_and_javascript(self):
@@ -67,6 +67,39 @@ class SelectChecksTest(unittest.TestCase):
         for path in ("bun.lock", "apps/web/package.json", "apps/stockwatcher/Dockerfile.worker", ".dockerignore"):
             self.assertTrue(select([path])["docker_prune"], path)
         self.assertFalse(select(["apps/web/app/page.tsx"])["docker_prune"])
+
+    def test_picron_is_off_by_default(self):
+        self.assertIn("picron", select([]))
+        self.assertFalse(select([])["picron"])
+        self.assertFalse(select(["apps/web/app/page.tsx"])["picron"])
+
+    def test_picron_paths_run_picron_only_among_build_checks(self):
+        for path in ("apps/picron/internal/server/api.go", "apps/picron/go.mod", "apps/picron/cmd/picron/main.go"):
+            with self.subTest(path=path):
+                checks = select([path])
+                self.assertTrue(checks["picron"])
+                self.assertFalse(checks["build"])
+                self.assertFalse(checks["full_js"])
+                self.assertFalse(checks["ssh_server"])
+
+    def test_picron_markdown_runs_none(self):
+        self.assertFalse(any(select(["apps/picron/README.md"]).values()))
+        self.assertFalse(any(select(["apps/picron/AGENTS.md"]).values()))
+
+    def test_ci_workflow_change_runs_picron(self):
+        self.assertTrue(select([".github/workflows/ci.yml"])["picron"])
+
+    def test_ssh_server_does_not_run_picron(self):
+        checks = select(["apps/ssh-server/main.go"])
+        self.assertTrue(checks["ssh_server"])
+        self.assertFalse(checks["picron"])
+        self.assertEqual([key for key, value in checks.items() if value], ["ssh_server"])
+
+    def test_picron_and_ssh_server_together_run_both(self):
+        checks = select(["apps/picron/internal/server/api.go", "apps/ssh-server/main.go"])
+        self.assertTrue(checks["picron"])
+        self.assertTrue(checks["ssh_server"])
+        self.assertFalse(checks["build"])
 
     def test_docs_only_runs_none(self):
         self.assertFalse(any(select(["docs/guide.md"]).values()))
