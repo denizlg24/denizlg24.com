@@ -44,6 +44,27 @@
   (`isSchedulerExecPath`). Jobs resolve at every run, so a vault rotation marks
   nothing and restarts nothing. A poller polls picron history every minute and
   raises `job_failed` once per streak; migration 0068 holds its state.
+- **`FORGE_HEALTH_READ_TOKEN` beside `FORGE_HEALTH_URL` makes the API a reader of
+  the sentinel** — an interim bridge until phase 7 retires this alert engine.
+  `OpsHealthService.check()` then builds the whole result from
+  `<FORGE_HEALTH_URL origin>/v1/snapshot` (`ops/forge-health-reader.ts`):
+  postgres, mongodb/mongot, redis (only the instance named `shared` in the
+  sentinel's `REDIS_HEALTH_INSTANCES`; that name is required), meilisearch,
+  disk (the worse of the sentinel's `mount:*` rollup and the API's own headroom
+  check from `sampler.overview()`, so low headroom still degrades it), tunnel
+  (both) and forge. A slow check reads degraded, a name the sentinel does not
+  run is `unknown`. An unreadable snapshot (401/404/5xx, a network error or a
+  parse failure) is `forge: down` naming the cause, with the engines `unknown`;
+  unknown areas and checks in a newer sentinel's snapshot are ignored. `/healthz/status` and `service_down`
+  serve that. Without the token, or without the URL, today's live probes run
+  (the `platform-dev` fallback). `FORGE_HEALTH_API_TOKEN` (>= 32 chars) opens
+  `GET /healthz/status/forge-health/deep` (runs `DeepSyntheticService.check()`;
+  503 when down; 503 "not configured" without `DR_SYNTHETIC_TOKEN`) and `/sites` (live production slots: stable `name` (primary domain, else the
+  target's name), `hostname` (the `Host` header), healthPath,
+  `containerUrl` = the full probe URL `http://127.0.0.1:<port><healthPath>`, used
+  as-is for `#container`; the edge check requests `SITES_EDGE_URL` + `healthPath`; live = latest `readyAt`, `liveDeploymentOrder`)
+  for the sentinel; both 404 without it. Both tokens are checked at startup
+  (>= 32 chars) like `DR_SYNTHETIC_TOKEN`.
 - **The healthcheck does not mean ready.** `createRuntimeApp()` is built lazily on
   the first `/api/*` request and `/healthz` sits outside `/api/*`. A container can
   report healthy having seeded no tasks, reconciled no Redis ACLs and started no

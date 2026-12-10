@@ -46,6 +46,9 @@ import { revokePreviewShareGrants } from "../forge/preview-share";
 import type { GithubSurfaces } from "./github-surfaces";
 import type { DeployAgentProxy } from "./proxy";
 
+/** Of several ready deployments behind one stable name, the latest to become ready is live. */
+export const liveDeploymentOrder = desc(deployments.readyAt);
+
 /**
  * A stable name that has to keep pointing at whatever is live behind it.
  * `environmentId: null` is production, whose stable names are the target's
@@ -283,7 +286,7 @@ export class ForgeOps {
           eq(deployments.status, "ready"),
         ),
       )
-      .orderBy(desc(deployments.readyAt))
+      .orderBy(liveDeploymentOrder)
       .limit(1);
     return row ?? null;
   }
