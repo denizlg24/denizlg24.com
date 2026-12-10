@@ -21,6 +21,12 @@
   answers, and it serves the old build. `/healthz` reports `version`, which is
   `API_VERSION`: if it says `latest` rather than a sha, the wrong image is
   running.
+- **`FORGE_HEALTH_URL` moves the forge health check off the deploy agent.**
+  Set it to the sentinel's `/healthz` (`http://<forge tailnet ip>:4011/healthz`)
+  and `forgeCheck` reads that instead of `DEPLOY_AGENT_URL`/healthz: down maps
+  to down, degraded/starting or a `sampledAt` older than 60 s to degraded,
+  unreachable (5 s) to down. Unset keeps the agent probe. Also in `.env.example`
+  and `.env.pi.example`; compose must pass it through to the api service.
 - **The healthcheck does not mean ready.** `createRuntimeApp()` is built lazily on
   the first `/api/*` request and `/healthz` sits outside `/api/*`. A container can
   report healthy having seeded no tasks, reconciled no Redis ACLs and started no
