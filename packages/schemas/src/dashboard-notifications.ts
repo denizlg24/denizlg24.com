@@ -428,6 +428,8 @@ export const CLOUD_NOTIFICATION_KINDS: Record<
   auth_credential_changed: { kind: "credential_changed" },
   deployment_failed: { kind: "forge_deploy_failed" },
   production_deployed: null,
+  job_failed: { kind: "cloud_task_failed" },
+  job_recovered: { kind: "cloud_task_failed", level: "passive" },
   test: null,
 };
 

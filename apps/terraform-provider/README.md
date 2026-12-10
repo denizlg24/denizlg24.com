@@ -46,7 +46,7 @@ and refreshes before expiry. Every request carries `x-platform-caller: terraform
 
 `deniz_resource_group`, `deniz_site`, `deniz_site_settings`, `deniz_site_domain`,
 `deniz_postgres_database`, `deniz_mongo_database`, `deniz_redis_cache`, `deniz_bucket`,
-`deniz_meili_index`, `deniz_key_vault`, `deniz_key_vault_secret`, `deniz_lock`.
+`deniz_meili_index`, `deniz_key_vault`, `deniz_scheduler_job`, `deniz_key_vault_secret`, `deniz_lock`.
 
 Data sources: `deniz_resource_group`, `deniz_site`, `deniz_key_vault_secret` (metadata only), `deniz_resource` (by id).
 

@@ -74,7 +74,7 @@ const GRID =
 const TEMPLATE_TOKEN =
   /\$\{@resource\(([a-z][a-z0-9-]{1,62})\)\.([a-zA-Z]+)\}/g;
 
-function RefChip({
+export function RefChip({
   resolution,
   muted = false,
 }: {

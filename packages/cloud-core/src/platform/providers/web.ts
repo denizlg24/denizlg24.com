@@ -8,6 +8,7 @@ import {
   domainProperties,
   type ParsedResourceId,
   type PlatformCaller,
+  SCHEDULER_JOB_TYPE,
   type SettingValue,
   settingReferences,
   settingsProperties,
@@ -357,6 +358,31 @@ export async function syncDomainRowsForTarget(
   );
 }
 
+/** A site a scheduler job targets cannot be deleted from under it. */
+async function assertNoScheduledJobs(
+  executor: Executor,
+  siteRowId: string,
+): Promise<void> {
+  const [caller] = await executor
+    .select({ id: rmReferences.id })
+    .from(rmReferences)
+    .innerJoin(rmResources, eq(rmReferences.fromResourceId, rmResources.id))
+    .where(
+      and(
+        eq(rmReferences.toResourceId, siteRowId),
+        eq(rmResources.type, SCHEDULER_JOB_TYPE),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (caller) {
+    throw new ConflictError(
+      "A scheduler job still targets this site",
+      "RESOURCE_REFERENCED",
+    );
+  }
+}
+
 const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
   validate(request: ProviderRequest): ProviderState | null {
     if (request.verb === "delete" || request.verb === "purge") return null;
@@ -429,6 +455,9 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
     desired: ProviderState | null,
   ): Promise<ProviderPlan> {
     if (request.verb === "delete" || request.verb === "purge") {
+      if (request.current) {
+        await assertNoScheduledJobs(executor, request.current.rowId);
+      }
       return { execution: "async", confirmation: true, retentionDays: null };
     }
     if (!isCreate(request.current)) {
@@ -791,7 +820,7 @@ async function storeCreateSettings(
  * it cannot resolve, so the write refuses it first. A legacy target keeps its
  * settings document as a plan only: nothing reads it until the target flips.
  */
-async function assertResolvable(
+export async function assertResolvable(
   executor: Executor,
   values: SettingsValues,
 ): Promise<void> {

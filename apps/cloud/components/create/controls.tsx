@@ -74,8 +74,10 @@ export function ChoiceInput({
   icon,
   className,
   invalid = false,
+  disabled = false,
 }: {
   id?: string;
+  disabled?: boolean;
   value: string;
   options: readonly ComboboxOption[];
   onChange: (value: string) => void;
@@ -100,10 +102,11 @@ export function ChoiceInput({
         <button
           id={id}
           type="button"
+          disabled={disabled}
           aria-invalid={invalid || undefined}
           className={cn(
             INPUT,
-            "flex items-center gap-2 text-left focus-visible:border-ring/60",
+            "flex items-center gap-2 text-left focus-visible:border-ring/60 disabled:opacity-60",
             className,
           )}
         >

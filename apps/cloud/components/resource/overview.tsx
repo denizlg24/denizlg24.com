@@ -14,6 +14,10 @@ import {
 } from "@/components/product/connect-overview";
 import { LinkedResources } from "@/components/product/linked";
 import { SiteOverview } from "@/components/product/site-overview";
+import {
+  JobOverview,
+  SchedulerOverview,
+} from "@/components/scheduler/job-overview";
 import { shortAge } from "@/lib/console/format";
 import { resourceHref, resourceTabHref } from "@/lib/console/routes";
 import { expiryState } from "@/lib/console/secret-state";
@@ -229,6 +233,8 @@ function GenericOverview({ resource }: { resource: Resource }) {
           <VaultSummary resource={resource} />
           <VaultSecrets resource={resource} />
         </>
+      ) : resource.type === "Deniz.Scheduler/schedulers" ? (
+        <SchedulerOverview resource={resource} />
       ) : (
         <ResourceFactsRow resource={resource} />
       )}
@@ -272,6 +278,8 @@ export function OverviewTab() {
       ) : null}
       {resource.type === "Deniz.Web/sites" ? (
         <SiteOverview site={resource} />
+      ) : resource.type === "Deniz.Scheduler/jobs" ? (
+        <JobOverview job={resource} />
       ) : CONNECTABLE.includes(resource.type) ? (
         <ConnectOverview resource={resource} />
       ) : (

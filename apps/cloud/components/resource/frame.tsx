@@ -14,6 +14,7 @@ import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
 import { SettingsTab } from "@/components/product/settings";
+import { JobRunsTab } from "@/components/scheduler/job-runs";
 import { SiteConsoleTab } from "@/components/site/console-tab";
 import { SiteLogsTab } from "@/components/site/logs-tab";
 import { shortAge } from "@/lib/console/format";
@@ -187,6 +188,8 @@ function TabBody({ id, tab }: { id: ParsedResourceId; tab: ResourceTab }) {
       return <KeysTab resource={resource} />;
     case "versions":
       return <SecretVersionsTab resource={resource} />;
+    case "runs":
+      return <JobRunsTab jobId={resource.id} />;
     case "references":
       return <ReferencesTab id={resource.id} />;
     case "activity":

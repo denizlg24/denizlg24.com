@@ -31,11 +31,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { frameworkOf, ResourceMark } from "@/components/marks";
 import { SETTINGS_SECTIONS } from "@/lib/console/console-settings-sections";
-import {
-  CREATABLE_TYPES,
-  CREATE_LABEL,
-  type CreatableType,
-} from "@/lib/console/create-model";
+import { NEW_LABEL, NEW_TYPES, type NewType } from "@/lib/console/create-model";
 import { summarizeGroups } from "@/lib/console/estate";
 import { TYPE_LABEL } from "@/lib/console/kinds";
 import {
@@ -112,13 +108,13 @@ export function CommandPalette({
 
   // Idle: create in the group on screen. Typing: every type in every group,
   // so "new postgres shortn-prod" lands on a prefilled form.
-  const createTargets: { type: CreatableType; group: string | null }[] =
+  const createTargets: { type: NewType; group: string | null }[] =
     search.trim().length > 0
-      ? CREATABLE_TYPES.flatMap((type) => [
+      ? NEW_TYPES.flatMap((type) => [
           { type, group: null },
           ...summaries.map((summary) => ({ type, group: summary.group.name })),
         ])
-      : CREATABLE_TYPES.map((type) => ({ type, group: scopeGroup }));
+      : NEW_TYPES.map((type) => ({ type, group: scopeGroup }));
 
   const close = () => {
     onOpenChange(false);
@@ -258,7 +254,7 @@ export function CommandPalette({
                   keywords={[
                     "new",
                     "create",
-                    CREATE_LABEL[type],
+                    NEW_LABEL[type],
                     TYPE_LABEL[type],
                     group ?? "",
                   ]}
@@ -267,7 +263,7 @@ export function CommandPalette({
                 >
                   <Plus />
                   <span className="text-accent-strong">
-                    New {CREATE_LABEL[type]}
+                    New {NEW_LABEL[type]}
                   </span>
                   {group ? (
                     <span className="min-w-0 truncate text-muted-foreground">

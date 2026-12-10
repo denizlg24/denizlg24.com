@@ -122,6 +122,7 @@ func (p *denizProvider) Resources(context.Context) []func() resource.Resource {
 		newGenericResource(bucketSpec),
 		newGenericResource(meiliIndexSpec),
 		newGenericResource(keyVaultSpec),
+		newGenericResource(schedulerJobSpec),
 		newSecretResource,
 		newLockResource,
 	}

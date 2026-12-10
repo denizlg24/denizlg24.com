@@ -119,6 +119,18 @@ export function resourceFacts(resource: Resource): Fact[] {
         fact("Consumer", resource.properties.consumer),
         fact("Project", resource.properties.projectSlug, true),
       ];
+    case "Deniz.Scheduler/jobs":
+      return [
+        fact("Schedule", resource.properties.schedule.expression, true),
+        fact("Zone", resource.properties.schedule.timeZone),
+        fact("Target", resource.properties.target.kind),
+        fact("Enabled", resource.properties.enabled),
+      ];
+    case "Deniz.Scheduler/schedulers":
+      return [
+        fact("URL", resource.properties.baseUrl, true),
+        fact("Health", resource.properties.health),
+      ];
     case "Deniz.Web/sites/domains":
       return [
         fact("Status", resource.properties.status),

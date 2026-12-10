@@ -12,10 +12,12 @@ import {
   type ResourceGroup,
   type ResourceReference,
   type ResourceType,
+  type SchedulerRun,
   type SecretVersion,
 } from "@repo/schemas/platform";
 import { collectAll, platform, type Tagged } from "./platform";
 import { createQuery } from "./platform-store";
+import { schedulerApi } from "./scheduler-api";
 
 /** Single-key families use this key. */
 export const ALL = "all";
@@ -200,4 +202,9 @@ export const groupExportResourcesQuery = createQuery<Resource[]>((group) =>
 /** One deployment in full (phase, error, container), over the deploy API. */
 export const deploymentQuery = createQuery<Deployment>((id) =>
   deployApi.deployment(id),
+);
+
+/** Picron's last runs of one job, newest first, keyed by the job id. */
+export const jobRunsQuery = createQuery<SchedulerRun[]>((id) =>
+  schedulerApi.runs(id),
 );

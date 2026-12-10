@@ -189,6 +189,8 @@ export const whatIfChangeSchema = z.object({
   confirmationRequired: z.boolean(),
   /** Why applying would be refused right now; null when nothing blocks it. */
   blockedBy: platformErrorDetailSchema.nullable(),
+  /** Things that are valid but probably not intended; absent when there are none. */
+  warnings: z.array(z.string()).optional(),
 });
 export type WhatIfChange = z.infer<typeof whatIfChangeSchema>;
 

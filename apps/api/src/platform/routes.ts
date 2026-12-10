@@ -38,6 +38,10 @@ import { consoleRoutes } from "./console-routes";
 import { githubRoutes } from "./github-routes";
 import { parsedIdOrThrow, resourcePathParams } from "./http";
 import { notificationRoutes } from "./notification-routes";
+import {
+  type SchedulerRouteOptions,
+  schedulerRoutes,
+} from "./scheduler-routes";
 import { siteRoutes } from "./site-routes";
 import { tfStateRoutes } from "./tfstate-routes";
 import { vaultRoutes } from "./vault-routes";
@@ -65,6 +69,8 @@ export interface ResourceManagerRouteOptions {
   screenshots?: DeploymentScreenshots | null;
   /** Absent in tests that do not fetch icons; refreshing then answers 503. */
   siteIcons?: SiteIcons | null;
+  /** Absent when no scheduler is configured; its routes then answer 503. */
+  scheduler?: Omit<SchedulerRouteOptions, "db">;
 }
 
 /**
@@ -83,6 +89,16 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
       console: options.console ?? null,
       screenshots: options.screenshots ?? null,
       siteIcons: options.siteIcons ?? null,
+    }),
+  );
+  app.route(
+    "/",
+    schedulerRoutes({
+      db,
+      serviceClientId: options.scheduler?.serviceClientId ?? null,
+      resolve: options.scheduler?.resolve ?? null,
+      exec: options.scheduler?.exec ?? null,
+      picron: options.scheduler?.picron ?? null,
     }),
   );
   app.route("/", githubRoutes({ db, github: options.github ?? null }));
@@ -216,5 +232,9 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
     },
   );
 
-  return app;
+  // The app refuses this client everywhere but the resolve route, so it reads
+  // the id from here rather than from a second option that could disagree.
+  return Object.assign(app, {
+    schedulerClientId: options.scheduler?.serviceClientId ?? null,
+  });
 }

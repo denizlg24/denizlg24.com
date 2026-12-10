@@ -87,6 +87,27 @@ const VALID_PROPERTIES: Record<ResourceType, Record<string, unknown>> = {
     proxied: false,
   },
   "Deniz.External/endpoints": { consumer: "external", projectSlug: null },
+  "Deniz.Scheduler/jobs": {
+    schedule: { expression: "0 9 * * 1", timeZone: "Europe/Lisbon" },
+    target: {
+      kind: "url",
+      url: "https://example.com/cron",
+      method: "GET",
+      headers: {},
+      body: null,
+    },
+    timeoutMs: 30_000,
+    retry: { attempts: 0, backoffMs: 30_000 },
+    concurrency: "skip",
+    enabled: true,
+    notify: { afterConsecutiveFailures: 3, onRecovery: false },
+    lastRun: null,
+    nextRuns: [],
+  },
+  "Deniz.Scheduler/schedulers": {
+    baseUrl: "https://picron.example.com",
+    health: "unknown",
+  },
 };
 
 const CREDENTIAL_KEYS = [

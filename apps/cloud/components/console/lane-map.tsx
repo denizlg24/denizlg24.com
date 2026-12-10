@@ -4,13 +4,7 @@ import { cn } from "@repo/ui/utils";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { MapNodeMeta } from "@/lib/console/group-model";
-import {
-  KIND_LABEL,
-  KINDS,
-  type Kind,
-  LANE_OF_KIND,
-  LANES,
-} from "@/lib/console/kinds";
+import { KIND_LABEL, KINDS, type Kind, laneOf } from "@/lib/console/kinds";
 import {
   type RoutedHop,
   routeHops,
@@ -266,10 +260,7 @@ export function LaneMap({
               {laneTitle(
                 laneKinds[index]?.length
                   ? (laneKinds[index] ?? [])
-                  : KINDS.filter(
-                      (kind) =>
-                        LANES.indexOf(LANE_OF_KIND[kind]) === column.lane,
-                    ),
+                  : KINDS.filter((kind) => laneOf(kind) === column.lane),
               )}
             </span>
           ))}

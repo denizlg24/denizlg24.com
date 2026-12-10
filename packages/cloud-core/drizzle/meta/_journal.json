@@ -477,6 +477,13 @@
       "when": 1796756411502,
       "tag": "0067_deploy_site_icons",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796893367500,
+      "tag": "0068_platform_scheduler",
+      "breakpoints": true
     }
   ]
 }

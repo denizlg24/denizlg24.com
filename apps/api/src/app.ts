@@ -12,6 +12,7 @@ import {
   cors,
   type Database,
   deleteUser,
+  ForbiddenError,
   hashPassword,
   listLegacyS3Credentials,
   listUsers,
@@ -106,6 +107,10 @@ import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
 import type { resourceManagerRoutes } from "./platform/routes";
+import {
+  isSchedulerExecPath,
+  isSchedulerResolvePath,
+} from "./platform/scheduler-routes";
 import type { projectRoutes } from "./projects/routes";
 import { storageRoutes, storageSearchRoutes } from "./storage/routes";
 
@@ -452,7 +457,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
         audience: options.oauth.audience,
       })
     : null;
-  const authenticate = unifiedAuth({
+  const authenticateSession = unifiedAuth({
     resolveApiKey: async (key) => {
       const result = await validateApiKey(options.db, key);
       const owner = await options.db.query.authUser.findFirst({
@@ -491,6 +496,25 @@ export function createCloudApiApp(options: CloudApiOptions) {
       };
     },
   });
+  // The scheduler's client is a full superuser token that sits on the picron
+  // host; the one thing it may do is resolve a job run. Every guard below
+  // authenticates through here, so the refusal is made once.
+  const schedulerClientId = options.resourceManager?.schedulerClientId ?? null;
+  const authenticate: typeof authenticateSession = async (context, next) =>
+    authenticateSession(context, async () => {
+      const clientId = context.get("machineClientId");
+      if (
+        schedulerClientId &&
+        clientId === schedulerClientId &&
+        !isSchedulerResolvePath(context.req.path, context.req.method)
+      ) {
+        throw new ForbiddenError(
+          "The scheduler client may only resolve job runs",
+          "SCHEDULER_CLIENT_RESTRICTED",
+        );
+      }
+      return next();
+    });
   const guardSuperuser = (prefix: string) => {
     for (const path of [prefix, `${prefix}/*`]) {
       app.use(path, authenticate, requireSession(), requireRole("superuser"));
@@ -502,7 +526,10 @@ export function createCloudApiApp(options: CloudApiOptions) {
   // other superuser surfaces `authenticate` guards.
   const guardPlatform = (prefix: string) => {
     for (const path of [prefix, `${prefix}/*`]) {
+      // The scheduler's exec route carries a single-use ticket, not a session;
+      // the route verifies it itself.
       app.use(path, async (context, next) => {
+        if (isSchedulerExecPath(context.req.path)) return next();
         const secret = accessTokenFromHeaders(context.req.raw.headers);
         if (secret === null) return next();
         try {
@@ -546,11 +573,16 @@ export function createCloudApiApp(options: CloudApiOptions) {
         return next();
       });
       app.use(path, async (context, next) =>
-        accessTokenFromHeaders(context.req.raw.headers) === null
-          ? authenticate(context, next)
-          : next(),
+        isSchedulerExecPath(context.req.path) ||
+        accessTokenFromHeaders(context.req.raw.headers) !== null
+          ? next()
+          : authenticate(context, next),
       );
-      app.use(path, requireSession(), requireRole("superuser"));
+      for (const guard of [requireSession(), requireRole("superuser")]) {
+        app.use(path, async (context, next) =>
+          isSchedulerExecPath(context.req.path) ? next() : guard(context, next),
+        );
+      }
     }
   };
 
