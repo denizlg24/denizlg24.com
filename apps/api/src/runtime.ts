@@ -88,6 +88,8 @@ import { SiteIcons } from "./deploy/site-icons";
 import { ForgeMonitor } from "./forge/monitor";
 import { forgeManagementRoutes } from "./forge/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
+import { forgeHealthRoutes } from "./ops/forge-health-routes";
+import { listForgeHealthSites } from "./ops/forge-health-sites";
 import { OpsHealthService } from "./ops/health";
 import type { DiskDevice } from "./ops/host";
 import {
@@ -546,8 +548,18 @@ export async function createRuntimeApp() {
       // Preferred over the agent when set: the sentinel is its own process and
       // answers from a cached sample, so a busy host reads as degraded.
       forgeHealthUrl: process.env.FORGE_HEALTH_URL?.trim() || null,
+      forgeHealthToken: process.env.FORGE_HEALTH_READ_TOKEN?.trim() || null,
       diskHeadroomPercent: numberEnv("DISK_MIN_HEADROOM_PERCENT", 10, 1, 99),
     });
+    for (const name of [
+      "FORGE_HEALTH_API_TOKEN",
+      "FORGE_HEALTH_READ_TOKEN",
+    ] as const) {
+      const value = process.env[name]?.trim();
+      if (value && value.length < 32) {
+        throw new Error(`${name} must be at least 32 characters`);
+      }
+    }
     const syntheticToken = process.env.DR_SYNTHETIC_TOKEN || null;
     if (syntheticToken && syntheticToken.length < 32) {
       throw new Error("DR_SYNTHETIC_TOKEN must be at least 32 characters");
@@ -1061,6 +1073,11 @@ export async function createRuntimeApp() {
         db,
         health,
         synthetic,
+        forgeHealth: forgeHealthRoutes({
+          token: process.env.FORGE_HEALTH_API_TOKEN?.trim() || undefined,
+          synthetic,
+          listSites: () => listForgeHealthSites(db),
+        }),
         extraProbes: statusProbeSchema
           .array()
           .max(32)

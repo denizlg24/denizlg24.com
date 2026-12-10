@@ -36,6 +36,8 @@ export interface SamplerOptions {
   sampleIntervalMs: number;
   now?: () => number;
   hostReadTimeoutMs?: number;
+  /** Called after every completed sample, never after a skipped or failed one. */
+  onSampled?: () => void;
 }
 
 export class HealthSampler {
@@ -44,6 +46,7 @@ export class HealthSampler {
   readonly #intervalMs: number;
   readonly #now: () => number;
   readonly #hostReadTimeoutMs: number;
+  readonly #onSampled: (() => void) | undefined;
   readonly #checks = new Map<CheckName, CheckState>();
   #host: HostReading | null = null;
   #sampledAtMs: number | null = null;
@@ -57,6 +60,7 @@ export class HealthSampler {
     this.#intervalMs = options.sampleIntervalMs;
     this.#now = options.now ?? Date.now;
     this.#hostReadTimeoutMs = options.hostReadTimeoutMs ?? HOST_READ_TIMEOUT_MS;
+    this.#onSampled = options.onSampled;
   }
 
   start(): void {
@@ -90,6 +94,7 @@ export class HealthSampler {
     this.#running = true;
     try {
       await this.#sample();
+      this.#onSampled?.();
       return true;
     } finally {
       this.#running = false;

@@ -27,6 +27,11 @@ import {
 import { monitoringSchema } from "./contracts";
 import { collections, statusConfig } from "./db";
 import {
+  fetchForgeHealthSnapshot,
+  forgeHealthReaderFromEnv,
+  siteEvidence,
+} from "./forge-health";
+import {
   combineHealth,
   confirmStatus,
   fromCheck,
@@ -148,6 +153,7 @@ export async function collectStatus() {
         return null;
       }
     };
+    const forgeHealthReader = forgeHealthReaderFromEnv();
     const [monitoring, monitors, heartbeats, incidents] = await Promise.all([
       provider("Cloud observations", async () => {
         if (!process.env.STATUS_COLLECTOR_TOKEN)
@@ -170,16 +176,39 @@ export async function collectStatus() {
       provider("Better Stack incidents", () =>
         betterList("/api/v3/incidents?per_page=50&resolved=false"),
       ),
-      mapConcurrent(Object.entries(appOrigins), 4, async ([id, origin]) => {
-        const result = await probeApp(id, origin);
-        add(id, {
-          source: "Application runtime",
-          status: result.status,
-          at: stamp(),
-          latencyMs: result.latencyMs,
-          detail: result.detail,
-        });
-      }),
+      forgeHealthReader
+        ? provider("Forge health sentinel", async () => {
+            const { evidence, unmapped } = siteEvidence(
+              await fetchForgeHealthSnapshot(forgeHealthReader),
+              stamp(),
+            );
+            for (const item of evidence) add(item.serviceId, item.evidence);
+            if (unmapped.length > 0)
+              warnings.push(
+                `Forge health sentinel: no service for ${unmapped.join(", ")}`,
+              );
+            return true;
+          }).then((read) => {
+            if (read) return;
+            for (const id of Object.keys(appOrigins))
+              add(id, {
+                source: "Application runtime",
+                status: "unknown",
+                at: stamp(),
+                latencyMs: null,
+                detail: "The forge-health sentinel could not be read",
+              });
+          })
+        : mapConcurrent(Object.entries(appOrigins), 4, async ([id, origin]) => {
+            const result = await probeApp(id, origin);
+            add(id, {
+              source: "Application runtime",
+              status: result.status,
+              at: stamp(),
+              latencyMs: result.latencyMs,
+              detail: result.detail,
+            });
+          }),
     ]);
     if (monitoring?.deep)
       for (const [name, check] of Object.entries(monitoring.deep.checks)) {

@@ -13,6 +13,7 @@
   "dependencies": {
     "@repo/schemas": "workspace:*",
     "hono": "^4.13.23",
+    "mongodb": "^7.6.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

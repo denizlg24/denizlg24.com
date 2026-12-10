@@ -20,6 +20,16 @@ DynamicUser=yes
 SupplementaryGroups=docker
 EnvironmentFile=/etc/forge/health.env
 
+# Monitoring-only roles, never the vault or the API. Credentials are files named
+# /etc/credstore/forge-health.<name> (or /run/credstore); health.env names the
+# ones it uses through *_CREDENTIAL values as `forge-health.<name>`.
+# ImportCredential (systemd >= 254; Ubuntu 24.04 ships 255) skips a glob with no
+# match, where LoadCredential= refuses to start on any missing source file.
+ImportCredential=forge-health.*
+# /var/lib/forge-health holds the last good site list so an API outage does not
+# blind the site probes; it is the only writable path under ProtectSystem.
+StateDirectory=forge-health
+
 # FORGE_HEALTH_HOST is a Tailscale address, and tailscaled being started does
 # not mean its interface is up. Waiting is quieter than crash-looping, and
 # bounded so a genuinely wrong address still fails.
