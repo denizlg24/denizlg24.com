@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Builds the rescue kit: an offline apt repository for Ubuntu 24.04 amd64 with
+# the bench tools, plus infra/dr at this commit. Runs on Ubuntu 24.04 as root
+# (the release job's runner) or in an ubuntu:24.04 container.
+set -Eeuo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+dr_root="$(cd "$here/.." && pwd)"
+out="${1:?usage: build-kit OUT_DIR}"
+revision="$(git -C "$dr_root" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+kit="$out/deniz-dr"
+rm -rf "$kit" && mkdir -p "$kit/debs"
+
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ "$VERSION_ID" == 24.04 ]] || { echo "STOP: build on Ubuntu 24.04 so the packages match the live ISO" >&2; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq dpkg-dev >/dev/null
+mapfile -t packages < <(grep -vE '^\s*(#|$)' "$here/packages.txt")
+# Resolve against an empty dpkg status so every dependency is downloaded, not
+# only those missing from the build machine: the live system is a different
+# package set.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/state/lists/partial" "$work/cache/archives/partial"
+: > "$work/status"
+apt_opts=(-o "Dir::State::status=$work/status" -o "Dir::State=$work/state" -o "Dir::Cache=$work/cache"
+  -o "Debug::NoLocking=1" -o "APT::Install-Recommends=0")
+apt-get "${apt_opts[@]}" update -qq
+apt-get "${apt_opts[@]}" install -y -qq --download-only "${packages[@]}" >/dev/null
+cp "$work/cache/archives/"*.deb "$kit/debs/"
+(cd "$kit/debs" && dpkg-scanpackages --multiversion . /dev/null | gzip -9 > Packages.gz)
+
+tar -C "$dr_root/.." --exclude='dr/opentofu/.terraform' --exclude='dr/opentofu/*.tfstate*' \
+  --exclude='dr/rescue' -cf - dr | tar -C "$kit" -xf -
+install -m 0755 "$here/install-tools" "$kit/install-tools"
+install -m 0644 "$here/packages.txt" "$kit/packages.txt"
+cat > "$kit/README.txt" <<README
+Deniz DR rescue kit, infra/dr at ${revision}, built $(date -u +%Y-%m-%dT%H:%M:%SZ).
+
+Boot the stick (UEFI), open a terminal, then:
+  sudo /cdrom/deniz-dr/install-tools      (or wherever the stick is mounted)
+That installs the bench tools from the stick without a network and copies
+infra/dr to /opt/deniz-dr. Recovery runbook: forge-portugal-recovery.md and
+infra/dr/README.md.
+README
+printf '%s\n' "$revision" > "$kit/REVISION"
+(cd "$kit" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$work/SHA256SUMS" && mv "$work/SHA256SUMS" SHA256SUMS)
+echo "$kit"

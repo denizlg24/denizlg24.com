@@ -81,3 +81,10 @@ operator side: `docs/internal/runbooks/status-incident-agent.md`.
   status resource, else the cloud cookie) and go through `adminRoute`; every
   write is audited under the actor (`client:<id>` for the MCP server).
   Input contracts are `@repo/schemas/status`.
+- **The recovery drive reports itself.** The Recovery Drive app
+  (`apps/recovery-drive`) posts its diagnostics to `POST /api/drive` every
+  five minutes (bearer `STATUS_RECOVERY_DRIVE_TOKEN`, row per drive id in
+  `status_recovery_drives`). `/backups` shows it under Disaster recovery; a
+  report older than 15 minutes reads "Offline". Pushes to the drive are the
+  `offsite` DR job (`deniz-dr-offsite@<profile>`), read by the status agent
+  like the R2 jobs.

@@ -1,0 +1,332 @@
+name: Recovery Drive
+
+# Pull requests test and build the app unsigned, with no secret in reach. A
+# change to apps/recovery-drive/VERSION on main releases it: the macOS app
+# Developer ID signed, notarized and stapled, and the Windows executables, on a
+# `recovery-drive-v*` release that is never marked latest — the Envoy CLI's
+# updater reads this repository's latest release.
+
+on:
+  pull_request:
+    paths:
+      - "apps/recovery-drive/**"
+      - ".github/workflows/release-recovery-drive.yml"
+      - "!**/*.md"
+  push:
+    branches: ["main"]
+    paths:
+      - "apps/recovery-drive/VERSION"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-drive-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APP_DIR: apps/recovery-drive
+
+jobs:
+  verify:
+    name: Test and build (unsigned)
+    if: github.event_name == 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ env.APP_DIR }}/go.mod
+          cache-dependency-path: ${{ env.APP_DIR }}/go.sum
+
+      # The server tests drive a real restic against the app.
+      - name: Install restic
+        run: brew install restic
+
+      - name: Vet and test
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          packaging/bundle-macos.sh "$RUNNER_TEMP/dist"
+          packaging/build-windows.sh "$RUNNER_TEMP/dist"
+          GOOS=linux go build -o /dev/null .
+
+  prepare:
+    name: Prepare release
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.version.outputs.changed }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect version change
+        id: version
+        shell: bash
+        run: |
+          current_version="$(tr -d '[:space:]' < "$APP_DIR/VERSION")"
+          if [[ ! "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION is not a semantic version" >&2
+            exit 1
+          fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            previous_version="$(git show "${{ github.event.before }}:$APP_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+            if [[ "$current_version" == "$previous_version" ]]; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          {
+            echo "changed=true"
+            echo "tag=recovery-drive-v$current_version"
+            echo "version=$current_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Bun
+        if: steps.version.outputs.changed == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      # Not --generate-notes: that lists every PR merged into the monorepo.
+      - name: Write release notes
+        if: steps.version.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          bun scripts/ci/release-notes.ts \
+            --version "$VERSION" \
+            --tag-prefix recovery-drive-v \
+            --changelog "$APP_DIR/CHANGELOG.md" \
+            --paths "$APP_DIR" \
+            --head "${{ github.sha }}" \
+            --repo "${{ github.repository }}" > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create draft release and tag
+        if: steps.version.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+            if [[ "$is_draft" != "true" ]]; then
+              echo "Release $TAG already exists and is published." >&2
+              exit 1
+            fi
+            target="$(gh release view "$TAG" --json targetCommitish --jq '.targetCommitish')"
+            if [[ "$target" != "${{ github.sha }}" ]]; then
+              echo "Draft $TAG targets $target, not ${{ github.sha }}; delete the draft to rebuild it from this commit." >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+            exit 0
+          fi
+          gh release create "$TAG" \
+            --draft \
+            --latest=false \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --target "${{ github.sha }}" \
+            --title "Recovery Drive v$VERSION"
+
+  macos:
+    name: macOS — sign, notarize and upload
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    # The Developer ID certificate and the App Store Connect key, shared with
+    # the desktop app's and Tally's releases.
+    environment: desktop-release
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ env.APP_DIR }}/go.mod
+          cache-dependency-path: ${{ env.APP_DIR }}/go.sum
+
+      # Family computers run this unattended, so a missing secret fails the
+      # release rather than shipping something Gatekeeper refuses.
+      - name: Import signing material
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          DEVELOPER_ID_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_PRIVATE_KEY: ${{ secrets.APPLE_ASC_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          missing=()
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD DEVELOPER_ID_IDENTITY \
+            APPLE_ASC_KEY_ID APPLE_ASC_ISSUER_ID APPLE_ASC_PRIVATE_KEY; do
+            [[ -z "${!name}" ]] && missing+=("$name")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Developer ID signing is not set up (missing: ${missing[*]})."
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+            -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          existing=()
+          while IFS= read -r line; do
+            existing+=("$(echo "$line" | tr -d '" ')")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          key_path="$RUNNER_TEMP/AuthKey_$APPLE_ASC_KEY_ID.p8"
+          printf '%s\n' "$APPLE_ASC_PRIVATE_KEY" > "$key_path"
+          chmod 600 "$key_path"
+          {
+            echo "SIGNING_KEYCHAIN=$keychain"
+            echo "SIGNING_IDENTITY=$DEVELOPER_ID_IDENTITY"
+            echo "ASC_KEY_PATH=$key_path"
+            echo "ASC_KEY_ID=$APPLE_ASC_KEY_ID"
+            echo "ASC_ISSUER_ID=$APPLE_ASC_ISSUER_ID"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and sign
+        working-directory: ${{ env.APP_DIR }}
+        run: packaging/bundle-macos.sh "$RUNNER_TEMP/dist"
+
+      - name: Notarize and staple
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/dist/Recovery Drive.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+            --wait --timeout 30m --output-format json | tee "$RUNNER_TEMP/notary.json"
+          status="$(jq -r '.status' "$RUNNER_TEMP/notary.json")"
+          if [[ "$status" != "Accepted" ]]; then
+            id="$(jq -r '.id' "$RUNNER_TEMP/notary.json")"
+            xcrun notarytool log "$id" \
+              --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" || true
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+
+      - name: Verify
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/dist/Recovery Drive.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          asset="$RUNNER_TEMP/Recovery-Drive-$VERSION-macos.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/dist/Recovery Drive.app" "$asset"
+          (cd "$RUNNER_TEMP" && shasum -a 256 "${asset##*/}") | tee "$asset.sha256"
+          gh release upload "$TAG" "$asset" "$asset.sha256" --clobber
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
+
+  # Unsigned: there is no Windows code-signing certificate yet. SmartScreen
+  # warns once; the owner installs it on the family PC in person.
+  windows:
+    name: Windows — build and upload
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ env.APP_DIR }}/go.mod
+          cache-dependency-path: ${{ env.APP_DIR }}/go.sum
+
+      - name: Build and upload
+        working-directory: ${{ env.APP_DIR }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          packaging/build-windows.sh "$RUNNER_TEMP/dist"
+          assets=()
+          for arch in amd64 arm64; do
+            asset="$RUNNER_TEMP/Recovery-Drive-$VERSION-windows-$arch.zip"
+            (cd "$RUNNER_TEMP/dist/windows-$arch" && zip -q "$asset" "Recovery Drive.exe")
+            (cd "$RUNNER_TEMP" && sha256sum "${asset##*/}") | tee "$asset.sha256"
+            assets+=("$asset" "$asset.sha256")
+          done
+          gh release upload "$TAG" "${assets[@]}" --clobber
+
+  publish:
+    name: Publish release
+    needs: [prepare, macos, windows]
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false --latest=false

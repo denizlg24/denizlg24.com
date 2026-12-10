@@ -1,0 +1,17 @@
+# Installed offline from the stick's local apt repository (plan 040 §5.6).
+gddrescue
+cryptsetup
+smartmontools
+nvme-cli
+rsync
+acl
+attr
+restic
+jq
+age
+zstd
+python3
+openssh-client
+lvm2
+mergerfs
+exfatprogs
