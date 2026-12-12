@@ -13,7 +13,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@playwright/mcp": "0.0.86",
-    "hono": "^4.13.23",
+    "hono": "^5.0.0",
     "playwright": "1.66.0-alpha-2026-11-18"
   },
   "devDependencies": {
