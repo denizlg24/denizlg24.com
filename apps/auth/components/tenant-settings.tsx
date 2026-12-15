@@ -97,6 +97,7 @@ function ProfileSection({
   const [draft, setDraft] = useState<TenantProfileDraft>(stored);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
+  const [readingLogo, setReadingLogo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const dirty = !sameProfile(draft, stored);
@@ -137,24 +138,30 @@ function ProfileSection({
         className="flex max-w-xl flex-col gap-5"
       >
         <TenantProfileFields
+          onReading={setReadingLogo}
           idPrefix="app-profile"
           value={draft}
           errors={errors}
-          disabled={!editable || busy}
+          disabled={!editable || busy || readingLogo}
           onChange={(next) => {
             setDraft(next);
             setSaved(false);
           }}
         />
         {editable ? (
-          <SaveRow dirty={dirty} busy={busy} saved={saved} error={error} />
+          <SaveRow
+            dirty={dirty}
+            busy={busy || readingLogo}
+            saved={saved}
+            error={error}
+          />
         ) : null}
       </form>
     </PageSection>
   );
 }
 
-function PolicySection({
+export function PolicySection({
   tenant,
   editable,
   onSaved,
@@ -191,6 +198,7 @@ function PolicySection({
       <form onSubmit={submit} className="flex max-w-xl flex-col gap-6">
         <TenantPolicyFields
           idPrefix="app-policy"
+          sharedAudience={!!tenant.audienceId}
           value={draft}
           disabled={!editable || busy}
           onChange={(next) => {
@@ -328,7 +336,7 @@ export function TenantSettings({
         </OwnerOnlyNote>
       )}
       <ProfileSection tenant={tenant} editable={editable} onSaved={onChanged} />
-      <PolicySection tenant={tenant} editable={editable} onSaved={onChanged} />
+
       {tenant.access === "superuser" ? (
         <AvailabilitySection
           tenant={tenant}

@@ -78,11 +78,13 @@ export function TenantPolicyFields({
   idPrefix,
   value,
   disabled = false,
+  sharedAudience = false,
   onChange,
 }: {
   idPrefix: string;
   value: TenantPolicy;
   disabled?: boolean;
+  sharedAudience?: boolean;
   onChange: (value: TenantPolicy) => void;
 }) {
   return (
@@ -95,14 +97,20 @@ export function TenantPolicyFields({
         disabled={disabled}
         onChange={(signup) => onChange({ ...value, signup })}
       />
-      <OptionGroup
-        id={`${idPrefix}-mfa`}
-        legend="Two-factor"
-        options={MFA_OPTIONS}
-        value={value.mfa}
-        disabled={disabled}
-        onChange={(mfa) => onChange({ ...value, mfa })}
-      />
+      {sharedAudience ? (
+        <p className="text-sm text-muted-foreground">
+          The shared audience sets the two-factor rule.
+        </p>
+      ) : (
+        <OptionGroup
+          id={`${idPrefix}-mfa`}
+          legend="Two-factor"
+          options={MFA_OPTIONS}
+          value={value.mfa}
+          disabled={disabled}
+          onChange={(mfa) => onChange({ ...value, mfa })}
+        />
+      )}
       <label
         htmlFor={`${idPrefix}-verified-email`}
         className="flex cursor-pointer items-start gap-3 has-[button:disabled]:cursor-default"

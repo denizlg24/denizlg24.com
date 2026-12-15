@@ -84,7 +84,8 @@ about who gets one and gentle with everyone else.
   client), "resource" (an OAuth resource server).
 - "app" in the UI is a tenant. Self-service sign-up exists only inside an
   app whose policy allows it; cloud accounts are still created by the owner.
-- Undecided: invitations for invite-only apps, social sign-in, account
+- The owner creates reusable sign-in audiences at `/audiences` and selects one on each app’s Access tab. An audience can admit any account or listed verified emails, and sets the two-factor rule across all assigned apps. For a new account the owner can copy a one-use, 24-hour setup link for a registered web destination.
+- Undecided: social sign-in, account
   deletion for public accounts.
 
 ## Brand Commitments

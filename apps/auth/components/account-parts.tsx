@@ -71,8 +71,7 @@ export function AppLogo({
   const box = size === "md" ? "size-8 text-sm" : "size-6 text-xs";
   if (logoUrl) {
     return (
-      // A logo is an arbitrary https URL its developer chose; next/image would
-      // need every host allow-listed.
+      // Existing apps may still use an external logo.
       <img
         src={logoUrl}
         alt=""
@@ -109,7 +108,7 @@ export function LoadError({
       <p className="text-sm text-destructive" role="alert">
         {message}
       </p>
-      <Button variant="outline" onClick={onRetry}>
+      <Button type="button" variant="outline" onClick={onRetry}>
         Try again
       </Button>
     </div>

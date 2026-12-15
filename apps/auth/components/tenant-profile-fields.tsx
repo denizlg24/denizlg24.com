@@ -1,10 +1,13 @@
 "use client";
 
 import type { TenantSummary } from "@repo/schemas/cloud";
+import { Button } from "@repo/ui/button";
 import { Input } from "@repo/ui/input";
 import { Label } from "@repo/ui/label";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { z } from "zod";
+import { readLogo } from "@/lib/logo-file";
+import { AppLogo } from "./account-parts";
 
 export interface TenantProfileDraft {
   name: string;
@@ -45,7 +48,7 @@ export type FieldErrors = Partial<Record<string, string>>;
 const FRIENDLY_MESSAGES: Record<string, string> = {
   name: "Give the app a name, up to 80 characters.",
   homepageUrl: "Use a full address that starts with https://",
-  logoUrl: "Use a full address that starts with https://",
+  logoUrl: "Choose a PNG, JPEG or WebP image.",
   privacyUrl: "Use a full address that starts with https://",
   termsUrl: "Use a full address that starts with https://",
 };
@@ -70,11 +73,6 @@ const URL_FIELDS: {
     key: "homepageUrl",
     label: "Homepage",
     hint: "Linked from the sign-in screen.",
-  },
-  {
-    key: "logoUrl",
-    label: "Logo",
-    hint: "A square image, shown over the sign-in steps and on people's accounts.",
   },
   {
     key: "privacyUrl",
@@ -135,6 +133,7 @@ export function TenantProfileFields({
   errors,
   disabled = false,
   afterName,
+  onReading,
   onChange,
 }: {
   idPrefix: string;
@@ -143,8 +142,10 @@ export function TenantProfileFields({
   disabled?: boolean;
   /** A field that belongs next to the name, like the slug derived from it. */
   afterName?: ReactNode;
+  onReading: (busy: boolean) => void;
   onChange: (value: TenantProfileDraft) => void;
 }) {
+  const [logoError, setLogoError] = useState("");
   const nameId = `${idPrefix}-name`;
   return (
     <div className="flex flex-col gap-5">
@@ -166,6 +167,64 @@ export function TenantProfileFields({
         />
       </FormField>
       {afterName}
+      <FormField
+        id={`${idPrefix}-logo`}
+        label="Logo"
+        hint="PNG, JPEG or WebP, up to 5 MB."
+        error={logoError || errors.logoUrl}
+      >
+        <div className="flex items-center gap-2">
+          <AppLogo
+            name={value.name}
+            logoUrl={value.logoUrl || null}
+            size="md"
+          />
+          <Input
+            id={`${idPrefix}-logo`}
+            className="min-w-0"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            disabled={disabled}
+            aria-describedby={describedBy(
+              `${idPrefix}-logo`,
+              logoError || errors.logoUrl,
+              true,
+            )}
+            onChange={async (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              setLogoError("");
+              onReading(true);
+              try {
+                onChange({ ...value, logoUrl: await readLogo(file) });
+              } catch (e) {
+                setLogoError(
+                  e instanceof Error && e.name !== "EncodingError"
+                    ? e.message
+                    : "This image could not be read.",
+                );
+              } finally {
+                onReading(false);
+              }
+            }}
+          />
+          {value.logoUrl && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={disabled}
+              onClick={() => {
+                setLogoError("");
+                onChange({ ...value, logoUrl: "" });
+              }}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      </FormField>
       {URL_FIELDS.map((field) => {
         const id = `${idPrefix}-${field.key}`;
         const error = errors[field.key];
