@@ -15,12 +15,14 @@ import {
   authJwks,
   authOauthClient,
   authOauthResource,
+  authPasskey,
   authTenant,
   authVerification,
 } from "@repo/cloud-core/db/schema";
 import {
   audiencePersonSchema,
   audienceSchema,
+  directoryUserSchema,
   invitationInfoSchema,
   inviteAudienceResultSchema,
 } from "@repo/schemas/cloud";
@@ -508,6 +510,79 @@ describe("deniz auth tenants", () => {
       const firstPartyWeb = credentialsSchema.parse(
         await webClient.json(),
       ).data;
+
+      // --- What the sign-in page may learn about a client, signed out. --------
+      const publicClientSchema = z.object({
+        client_id: z.string(),
+        client_name: z.string().optional(),
+        client_uri: z.string().optional(),
+        logo_uri: z.string().optional(),
+        resources: z.array(
+          z.object({ identifier: z.string(), name: z.string() }),
+        ),
+      });
+      const notFoundSchema = z.object({
+        error: z.object({ code: z.string() }),
+      });
+      const publicClient = (clientId: string) =>
+        request(`/api/public/clients/${encodeURIComponent(clientId)}`);
+
+      const acmeClientResponse = await publicClient(acmeWeb.clientId);
+      expect(acmeClientResponse.status).toBe(200);
+      const acmeClientBody: unknown = await acmeClientResponse.json();
+      expect(acmeClientBody).not.toHaveProperty("data");
+      const acmeClient = publicClientSchema.parse(acmeClientBody);
+      expect(acmeClient.client_id).toBe(acmeWeb.clientId);
+      expect(acmeClient.client_name).toBe("Acme web");
+      expect(acmeClient.resources).toEqual([
+        { identifier: ACME_API, name: "Acme API" },
+      ]);
+
+      const firstPartyClient = publicClientSchema.parse(
+        await (await publicClient(firstPartyWeb.clientId)).json(),
+      );
+      expect(firstPartyClient.client_id).toBe(firstPartyWeb.clientId);
+      expect(firstPartyClient.client_name).toBe("denizlg24.com");
+      expect(
+        firstPartyClient.resources.map((resource) => resource.identifier),
+      ).toEqual([WEB]);
+
+      const bareClientId = `bare-${crypto.randomUUID()}`;
+      await db.insert(authOauthClient).values({
+        id: crypto.randomUUID(),
+        clientId: bareClientId,
+        name: "Bare client",
+        uri: "https://bare.example",
+        icon: "https://bare.example/logo.png",
+        redirectUris: ["https://bare.example/callback"],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const bareResponse = await publicClient(bareClientId);
+      expect(bareResponse.status).toBe(200);
+      expect(publicClientSchema.parse(await bareResponse.json())).toEqual({
+        client_id: bareClientId,
+        client_name: "Bare client",
+        client_uri: "https://bare.example",
+        logo_uri: "https://bare.example/logo.png",
+        resources: [],
+      });
+
+      const unknownClient = await publicClient("no-such-client");
+      expect(unknownClient.status).toBe(404);
+      expect(notFoundSchema.parse(await unknownClient.json()).error.code).toBe(
+        "NOT_FOUND",
+      );
+      await db
+        .update(authOauthClient)
+        .set({ disabled: true })
+        .where(eq(authOauthClient.clientId, bareClientId));
+      const disabledClient = await publicClient(bareClientId);
+      expect(disabledClient.status).toBe(404);
+      expect(notFoundSchema.parse(await disabledClient.json()).error.code).toBe(
+        "NOT_FOUND",
+      );
+
       const refused = await authorize(
         alice.cookie,
         firstPartyWeb.clientId,
@@ -985,6 +1060,194 @@ describe("deniz auth tenants", () => {
         ok: true,
         audienceId: audience.id,
       });
+
+      // --- The owner's directory of every account, cloud and public. ---------
+      // A second grant on the same tenant must not list Acme twice.
+      await signInToAcme(cookieHeader(signIn.headers), false);
+      // The owner signs in to a first-party client, so it holds a grant there.
+      const ownerWebFlow = await pkce();
+      const ownerWebAuthorize = await request(
+        `/api/auth/oauth2/authorize?${new URLSearchParams({
+          response_type: "code",
+          client_id: firstPartyWeb.clientId,
+          redirect_uri: `${WEB}/auth/callback`,
+          scope: "openid offline_access",
+          resource: WEB,
+          state: "web-state",
+          code_challenge: ownerWebFlow.challenge,
+          code_challenge_method: "S256",
+        })}`,
+        { headers: { Cookie: owner.cookie } },
+      );
+      expect(ownerWebAuthorize.status).toBe(302);
+      let ownerWebCallback = new URL(
+        ownerWebAuthorize.headers.get("Location") ?? "",
+      );
+      if (ownerWebCallback.pathname === "/consent") {
+        const consent = await json(
+          "POST",
+          "/api/auth/oauth2/consent",
+          owner.cookie,
+          { accept: true, oauth_query: ownerWebCallback.search.slice(1) },
+        );
+        expect(consent.status).toBe(200);
+        ownerWebCallback = new URL(
+          redirectSchema.parse(await consent.json()).url,
+        );
+      }
+      expect(`${ownerWebCallback.origin}${ownerWebCallback.pathname}`).toBe(
+        `${WEB}/auth/callback`,
+      );
+      const ownerWebTokens = await tokenRequest(
+        {
+          grant_type: "authorization_code",
+          code: ownerWebCallback.searchParams.get("code") ?? "",
+          code_verifier: ownerWebFlow.verifier,
+          redirect_uri: `${WEB}/auth/callback`,
+          resource: WEB,
+        },
+        basic(firstPartyWeb.clientId, firstPartyWeb.clientSecret),
+      );
+      expect(ownerWebTokens.status).toBe(200);
+
+      // Alice is on a second list too.
+      expect(
+        (
+          await json("POST", "/api/audiences", owner.cookie, {
+            name: "Close friends",
+            access: "emails",
+            emails: ["alice@example.com"],
+            mfa: "optional",
+          })
+        ).status,
+      ).toBe(201);
+      // Two passkeys for alice, none for anyone else.
+      for (const n of [1, 2]) {
+        await db.insert(authPasskey).values({
+          id: `passkey-${n}-${alice.id}`,
+          name: `Key ${n}`,
+          publicKey: `public-key-${n}`,
+          userId: alice.id,
+          credentialID: `credential-${n}-${alice.id}`,
+          counter: 0,
+          deviceType: "multiDevice",
+          backedUp: true,
+        });
+      }
+      // An account that never signed in, created last.
+      const dormantId = crypto.randomUUID();
+      const dormantCreated = new Date(Date.now() + 60_000);
+      await db.insert(authUser).values({
+        id: dormantId,
+        createdAt: dormantCreated,
+        displayUsername: "dormant",
+        email: "dormant@example.com",
+        emailVerified: true,
+        name: "dormant",
+        realm: "public",
+        role: "user",
+        status: "active",
+        twoFactorEnabled: false,
+        updatedAt: dormantCreated,
+        username: "dormant",
+      });
+
+      expect(
+        (
+          await request("/api/directory", {
+            headers: { Accept: "application/json" },
+          })
+        ).status,
+      ).toBe(401);
+      const developerDirectory = await json(
+        "GET",
+        "/api/directory",
+        developer.cookie,
+      );
+      expect(developerDirectory.status).toBe(403);
+      expect(
+        notFoundSchema.parse(await developerDirectory.json()).error.code,
+      ).toBe("FORBIDDEN");
+
+      const directoryResponse = await json(
+        "GET",
+        "/api/directory",
+        owner.cookie,
+      );
+      expect(directoryResponse.status).toBe(200);
+      const directory = z
+        .object({ data: z.array(directoryUserSchema) })
+        .parse(await directoryResponse.json()).data;
+      expect(directory.map((entry) => entry.id)).toEqual([
+        dormantId,
+        friendId,
+        bob.id,
+        alice.id,
+        developer.id,
+        owner.id,
+      ]);
+      const entry = (id: string) => {
+        const found = directory.find((row) => row.id === id);
+        if (!found) throw new Error(`${id} is missing from the directory`);
+        return found;
+      };
+      const friendRow = await db.query.authUser.findFirst({
+        where: eq(authUser.id, friendId),
+      });
+      if (!friendRow) throw new Error("The friend has no auth_user row");
+      expect(
+        directory.map((row) => ({
+          id: row.id,
+          realm: row.realm,
+          twoFactorEnabled: row.twoFactorEnabled,
+        })),
+      ).toEqual([
+        { id: dormantId, realm: "public", twoFactorEnabled: false },
+        {
+          id: friendId,
+          realm: friendRow.realm,
+          twoFactorEnabled: friendRow.twoFactorEnabled === true,
+        },
+        { id: bob.id, realm: "public", twoFactorEnabled: false },
+        { id: alice.id, realm: "public", twoFactorEnabled: false },
+        { id: developer.id, realm: "public", twoFactorEnabled: true },
+        { id: owner.id, realm: "cloud", twoFactorEnabled: true },
+      ]);
+      expect(directory.map((row) => [row.id, row.passkeys])).toEqual([
+        [dormantId, 0],
+        [friendId, 0],
+        [bob.id, 0],
+        [alice.id, 2],
+        [developer.id, 0],
+        [owner.id, 0],
+      ]);
+
+      expect(entry(friendId).apps).toEqual(["Acme"]);
+      expect(entry(alice.id).apps).toEqual([]);
+      expect(entry(bob.id).apps).toEqual([]);
+      expect(entry(developer.id).apps).toEqual([]);
+      expect(entry(dormantId).apps).toEqual([]);
+      const ownerApps = entry(owner.id).apps;
+      expect(ownerApps).toContain("denizlg24.com");
+      expect(ownerApps).toEqual([...new Set(ownerApps)].sort());
+
+      expect([...entry(alice.id).audiences].sort()).toEqual([
+        "Close friends",
+        audience.name,
+      ]);
+      expect(entry(friendId).audiences).toEqual([audience.name]);
+      expect(entry(bob.id).audiences).toEqual([]);
+      expect(entry(developer.id).audiences).toEqual([]);
+      expect(entry(owner.id).audiences).toEqual([]);
+      expect(entry(dormantId).audiences).toEqual([]);
+
+      expect(entry(dormantId).lastSeenAt).toBeNull();
+      for (const id of [friendId, bob.id, alice.id, developer.id, owner.id]) {
+        const seen = entry(id).lastSeenAt;
+        expect(seen).toBeString();
+        expect(Number.isNaN(Date.parse(seen ?? ""))).toBe(false);
+      }
+
       const edit = (version: number, changes: Partial<typeof listPolicy>) =>
         json("PATCH", `/api/audiences/${audience.id}`, owner.cookie, {
           ...listPolicy,
@@ -1031,6 +1294,6 @@ describe("deniz auth tenants", () => {
       });
       expect(forged.status).toBe(400);
     },
-    60_000,
+    180_000,
   );
 });
