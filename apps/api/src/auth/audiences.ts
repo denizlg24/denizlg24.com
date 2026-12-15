@@ -2,8 +2,10 @@ import {
   authAudience,
   authAudienceInvite,
   authTenant,
+  authUser,
 } from "@repo/cloud-core/db/schema";
 import {
+  type AudiencePerson,
   audiencePolicySchema,
   inviteAudienceInputSchema,
 } from "@repo/schemas/cloud";
@@ -58,6 +60,42 @@ export function audienceRoutes(options: TenantRouteOptions) {
           .filter((app) => app.audienceId === audience.id)
           .map(({ slug, name }) => ({ slug, name })),
       })),
+    });
+  });
+
+  // Everyone the owner might invite: listed addresses and existing accounts.
+  app.get("/people", async (c) => {
+    const [users, audiences] = await Promise.all([
+      db
+        .select({ email: authUser.email, name: authUser.name })
+        .from(authUser)
+        .orderBy(authUser.email)
+        .limit(5000),
+      db
+        .select({ name: authAudience.name, emails: authAudience.emails })
+        .from(authAudience),
+    ]);
+    const people = new Map<string, AudiencePerson>();
+    for (const user of users)
+      people.set(user.email, {
+        email: user.email,
+        name: user.name,
+        account: true,
+        audiences: [],
+      });
+    for (const audience of audiences)
+      for (const email of audience.emails) {
+        const person = people.get(email) ?? {
+          email,
+          name: null,
+          account: false,
+          audiences: [],
+        };
+        person.audiences.push(audience.name);
+        people.set(email, person);
+      }
+    return c.json({
+      data: [...people.values()].sort((a, b) => a.email.localeCompare(b.email)),
     });
   });
 
@@ -221,7 +259,7 @@ export function audienceRoutes(options: TenantRouteOptions) {
         { error: { code: "INVALID_INVITATION", message: result.error } },
         400,
       );
-    return c.json({ data: { token: result.token } }, 201);
+    return c.json({ data: result }, result.status === "invited" ? 201 : 200);
   });
   app.delete("/apps/:slug/invitations/:id", async (c) => {
     const tenant = await db.query.authTenant.findFirst({

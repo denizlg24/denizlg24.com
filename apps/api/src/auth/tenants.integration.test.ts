@@ -18,8 +18,13 @@ import {
   authTenant,
   authVerification,
 } from "@repo/cloud-core/db/schema";
-import { audienceSchema, invitationInfoSchema } from "@repo/schemas/cloud";
-import { eq, sql } from "drizzle-orm";
+import {
+  audiencePersonSchema,
+  audienceSchema,
+  invitationInfoSchema,
+  inviteAudienceResultSchema,
+} from "@repo/schemas/cloud";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { createLocalJWKSet } from "jose";
 import { z } from "zod";
 import { createCloudApiApp } from "../app";
@@ -738,38 +743,145 @@ describe("deniz auth tenants", () => {
           })
         ).status,
       ).toBe(400);
-      expect(
-        (
-          await json("POST", invites, owner.cookie, {
-            ...input,
-            email: "outsider@example.com",
+      const inviteResponseSchema = z.object({
+        data: inviteAudienceResultSchema,
+      });
+      const invite = async (email: string, status: 200 | 201) => {
+        const issuedFrom = Date.now();
+        const response = await json("POST", invites, owner.cookie, {
+          ...input,
+          email,
+        });
+        const issuedTo = Date.now();
+        expect(response.status).toBe(status);
+        const result = inviteResponseSchema.parse(await response.json()).data;
+        return { result, issuedFrom, issuedTo };
+      };
+      const invited = async (email: string) => {
+        const { result, issuedFrom, issuedTo } = await invite(email, 201);
+        if (result.status !== "invited") {
+          throw new Error(`${email} came back as ${result.status}`);
+        }
+        return { ...result, issuedFrom, issuedTo };
+      };
+      const alreadyAnAccount = async (email: string) => {
+        const { result } = await invite(email, 200);
+        if (result.status !== "account") {
+          throw new Error(`${email} came back as ${result.status}`);
+        }
+        return result;
+      };
+      // The raw list, without audienceSchema's sorting transform.
+      const currentAudience = async () => {
+        const list = z
+          .object({
+            data: z.array(
+              audienceSchema.extend({ emails: z.array(z.string()) }),
+            ),
           })
-        ).status,
-      ).toBe(400);
+          .parse(
+            await (await json("GET", "/api/audiences", owner.cookie)).json(),
+          ).data;
+        const found = list.find((entry) => entry.id === audience.id);
+        if (!found) throw new Error("The Friends audience is gone");
+        return found;
+      };
+      const invitationRows = async (email: string) =>
+        (
+          await db.query.authAudienceInvite.findMany({
+            where: eq(authAudienceInvite.email, email),
+          })
+        ).length;
+      const errorSchema = z.object({
+        error: z.object({ code: z.string(), message: z.string() }),
+      });
+      const expectInvalidInvitation = async (response: Response) => {
+        expect(response.status).toBe(404);
+        expect(errorSchema.parse(await response.json()).error.code).toBe(
+          "INVALID_INVITATION",
+        );
+      };
+      const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+      const SLACK_MS = 60_000;
+
+      // Inviting an address the audience does not list yet adds it to the list.
+      const outsider = await invited("outsider@example.com");
+      expect(outsider.addedTo).toBe(audience.name);
+      expect(outsider.token).toMatch(/^[0-9a-f]{64}$/);
+      const outsiderExpiry = Date.parse(outsider.expiresAt);
+      expect(outsiderExpiry).toBeGreaterThanOrEqual(
+        outsider.issuedFrom + SEVEN_DAYS_MS - SLACK_MS,
+      );
+      expect(outsiderExpiry).toBeLessThanOrEqual(
+        outsider.issuedTo + SEVEN_DAYS_MS + SLACK_MS,
+      );
+      const early = await invited("early@example.com");
+      expect(early.addedTo).toBe(audience.name);
+      expect(early.token).toMatch(/^[0-9a-f]{64}$/);
+      expect((await invited("outsider@example.com")).addedTo).toBeNull();
+      const widened = await currentAudience();
+      expect(widened.emails).toEqual([
+        "early@example.com",
+        "friend@example.com",
+        "outsider@example.com",
+      ]);
+      expect(widened.version).toBe(audience.version + 2);
+
+      // The app's detail lists where each pending invitation leads.
+      const acmeDetail = z
+        .object({
+          data: z.object({
+            invitations: z.array(
+              z.object({
+                email: z.string(),
+                clientId: z.string(),
+                destination: z.string(),
+              }),
+            ),
+          }),
+        })
+        .parse(
+          await (await json("GET", "/api/tenants/acme", owner.cookie)).json(),
+        ).data;
+      expect(
+        acmeDetail.invitations.filter(
+          (invitation) => invitation.email === "early@example.com",
+        ),
+      ).toEqual([
+        {
+          email: "early@example.com",
+          clientId: acmeWeb.clientId,
+          destination: input.destination,
+        },
+      ]);
+
       const issue = async () => {
-        const result = await json("POST", invites, owner.cookie, input);
-        expect(result.status).toBe(201);
-        return z
-          .object({ data: z.object({ token: z.string() }) })
-          .parse(await result.json()).data.token;
+        const issued = await invited(input.email);
+        expect(issued.addedTo).toBeNull();
+        expect(issued.token).toMatch(/^[0-9a-f]{64}$/);
+        return issued.token;
       };
       const preview = (token: string) =>
         json("POST", "/api/public/invitations/preview", "", { token });
+      await expectInvalidInvitation(await preview("0123456789"));
       const expired = await issue();
       await db
         .update(authAudienceInvite)
         .set({ expiresAt: new Date(0) })
         .where(eq(authAudienceInvite.email, input.email));
-      expect((await preview(expired)).status).toBe(404);
+      await expectInvalidInvitation(await preview(expired));
       const cancelled = await issue();
       const pending = await db.query.authAudienceInvite.findFirst({
-        where: eq(authAudienceInvite.email, input.email),
+        where: and(
+          eq(authAudienceInvite.email, input.email),
+          gt(authAudienceInvite.expiresAt, new Date()),
+        ),
       });
       expect(
         (await json("DELETE", `${invites}/${pending?.id}`, owner.cookie))
           .status,
       ).toBe(200);
-      expect((await preview(cancelled)).status).toBe(404);
+      await expectInvalidInvitation(await preview(cancelled));
       const token = await issue();
       const info = z
         .object({ data: invitationInfoSchema })
@@ -786,9 +898,76 @@ describe("deniz auth tenants", () => {
       expect(
         (await Promise.all([accept(), accept()])).map((r) => r.status).sort(),
       ).toEqual([200, 404]);
-      expect((await json("POST", invites, owner.cookie, input)).status).toBe(
-        400,
-      );
+
+      // Once the address has an account, inviting it only confirms the listing.
+      const friendRowsBefore = await invitationRows(input.email);
+      expect((await alreadyAnAccount(input.email)).addedTo).toBeNull();
+      expect(await invitationRows(input.email)).toBe(friendRowsBefore);
+      const aliceListed = await alreadyAnAccount("alice@example.com");
+      expect(aliceListed.addedTo).toBe(audience.name);
+      expect(await invitationRows("alice@example.com")).toBe(0);
+      expect((await currentAudience()).emails).toContain("alice@example.com");
+
+      // Everyone with an account or a place on a list, sorted by address.
+      expect(
+        (await json("GET", "/api/audiences/people", developer.cookie)).status,
+      ).toBe(403);
+      const people = z
+        .object({ data: z.array(audiencePersonSchema) })
+        .parse(
+          await (
+            await json("GET", "/api/audiences/people", owner.cookie)
+          ).json(),
+        ).data;
+      expect(people.map((person) => person.email)).toEqual([
+        "alice@example.com",
+        "bob@example.com",
+        "dev@example.com",
+        "early@example.com",
+        "friend@example.com",
+        "outsider@example.com",
+        "owner@example.com",
+      ]);
+      expect(people).toEqual([
+        expect.objectContaining({
+          email: "alice@example.com",
+          account: true,
+          audiences: [audience.name],
+        }),
+        expect.objectContaining({
+          email: "bob@example.com",
+          account: true,
+          audiences: [],
+        }),
+        expect.objectContaining({
+          email: "dev@example.com",
+          account: true,
+          audiences: [],
+        }),
+        {
+          email: "early@example.com",
+          name: null,
+          account: false,
+          audiences: [audience.name],
+        },
+        expect.objectContaining({
+          email: "friend@example.com",
+          account: true,
+          audiences: [audience.name],
+        }),
+        {
+          email: "outsider@example.com",
+          name: null,
+          account: false,
+          audiences: [audience.name],
+        },
+        expect.objectContaining({
+          email: "owner@example.com",
+          account: true,
+          audiences: [],
+        }),
+      ]);
+
       const signIn = await json("POST", "/api/auth/sign-in/email", "", {
         email: input.email,
         password,
@@ -812,10 +991,13 @@ describe("deniz auth tenants", () => {
           version,
           ...changes,
         });
-      expect((await edit(1, { mfa: "required", access: "open" })).status).toBe(
-        200,
-      );
-      expect((await edit(1, { access: "open" })).status).toBe(409);
+      // Each address an invitation added bumped the version.
+      const listedVersion = (await currentAudience()).version;
+      expect(listedVersion).toBe(audience.version + 3);
+      expect(
+        (await edit(listedVersion, { mfa: "required", access: "open" })).status,
+      ).toBe(200);
+      expect((await edit(listedVersion, { access: "open" })).status).toBe(409);
       expect(await tenantAccess(db, secondTenantId, friendId)).toEqual({
         ok: false,
         reason: "mfa_required",
@@ -825,13 +1007,14 @@ describe("deniz auth tenants", () => {
         true,
       );
       expect(
-        (await edit(2, { access: "open", mfa: "unenrolled" })).status,
+        (await edit(listedVersion + 1, { access: "open", mfa: "unenrolled" }))
+          .status,
       ).toBe(200);
       expect((await tenantAccess(db, secondTenantId, developer.id)).ok).toBe(
         false,
       );
       expect((await tenantAccess(db, secondTenantId, alice.id)).ok).toBe(true);
-      expect((await edit(3, { emails: [] })).status).toBe(200);
+      expect((await edit(listedVersion + 2, { emails: [] })).status).toBe(200);
       expect((await tenantAccess(db, secondTenantId, friendId)).ok).toBe(false);
       expect((await tenantAccess(db, tenant.id, friendId)).ok).toBe(false);
 

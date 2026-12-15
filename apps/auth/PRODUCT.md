@@ -84,7 +84,7 @@ about who gets one and gentle with everyone else.
   client), "resource" (an OAuth resource server).
 - "app" in the UI is a tenant. Self-service sign-up exists only inside an
   app whose policy allows it; cloud accounts are still created by the owner.
-- The owner creates reusable sign-in audiences at `/audiences` and selects one on each app’s Access tab. An audience can admit any account or listed verified emails, and sets the two-factor rule across all assigned apps. For a new account the owner can copy a one-use, 24-hour setup link for a registered web destination.
+- The owner creates reusable sign-in audiences at `/audiences` and selects one on each app’s Access tab. An audience can admit any account or listed verified emails, and sets the two-factor rule across all assigned apps. Inviting an address adds it to the app's audience; a new address also gets a one-use, seven-day setup link at `/invite/<hex token>` (hex because messengers mangle `_`/`-`; opening or previewing it spends nothing, only setting a password does), landing on the root of a registered web origin, never a loopback one when a real origin exists. An address that already has an account gets access without a link.
 - Undecided: social sign-in, account
   deletion for public accounts.
 

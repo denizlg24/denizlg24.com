@@ -374,6 +374,8 @@ export function tenantRoutes(options: TenantRouteOptions) {
             .select({
               id: authAudienceInvite.id,
               email: authAudienceInvite.email,
+              clientId: authAudienceInvite.clientId,
+              destination: authAudienceInvite.destination,
               expiresAt: authAudienceInvite.expiresAt,
             })
             .from(authAudienceInvite)

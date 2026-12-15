@@ -138,6 +138,25 @@ export const inviteAudienceInputSchema = audienceEmailSchema.extend({
   clientId: z.string().min(1),
   destination: z.url().max(2048),
 });
+export const inviteAudienceResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("invited"),
+    token: z.string(),
+    expiresAt: cloudDateTimeSchema,
+    /** The audience the address was added to, when it was not listed yet. */
+    addedTo: z.string().nullable(),
+  }),
+  /** The address already has an account: listing it was all it needed. */
+  z.object({ status: z.literal("account"), addedTo: z.string().nullable() }),
+]);
+export type InviteAudienceResult = z.infer<typeof inviteAudienceResultSchema>;
+export const audiencePersonSchema = z.object({
+  email: z.string(),
+  name: z.string().nullable(),
+  account: z.boolean(),
+  audiences: z.array(z.string()),
+});
+export type AudiencePerson = z.infer<typeof audiencePersonSchema>;
 export const invitationInfoSchema = z.object({
   email: z.string(),
   appName: z.string(),
@@ -157,6 +176,8 @@ export const tenantDetailSchema = z.object({
       z.object({
         id: z.string(),
         email: z.string(),
+        clientId: z.string().default(""),
+        destination: z.string().default(""),
         expiresAt: cloudDateTimeSchema,
       }),
     )
