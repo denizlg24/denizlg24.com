@@ -41,6 +41,10 @@ const publicClientSchema = z.object({
   logo_uri: z.string().optional(),
 });
 export type PublicClient = z.infer<typeof publicClientSchema>;
+const clientInfoSchema = publicClientSchema.extend({
+  resources: z.array(z.object({ identifier: z.string(), name: z.string() })),
+});
+export type ClientInfo = z.infer<typeof clientInfoSchema>;
 
 const deviceRequestSchema = z.object({
   user_code: z.string(),
@@ -258,6 +262,11 @@ export const api = {
       await rawRequest("/api/auth/oauth2/public-client", {
         query: { client_id: clientId },
       }),
+    ),
+  /** The same fields without a session, plus the names of the APIs it may reach. */
+  clientInfo: async (clientId: string): Promise<ClientInfo> =>
+    clientInfoSchema.parse(
+      await rawRequest(`/api/public/clients/${encodeURIComponent(clientId)}`),
     ),
   clients: (): Promise<OAuthClientList> =>
     requestData(oauthClientListSchema, "/api/oauth/clients"),

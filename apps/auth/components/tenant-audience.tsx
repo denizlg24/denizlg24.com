@@ -1,5 +1,13 @@
 "use client";
-import type { OAuthClientSummary, TenantDetail } from "@repo/schemas/cloud";
+import { usePoll } from "@repo/cloud-ui/use-poll";
+import {
+  type Audience,
+  type AudiencePerson,
+  audienceEmail,
+  type OAuthClientSummary,
+  type TenantDetail,
+} from "@repo/schemas/cloud";
+import { Autocomplete, type AutocompleteOption } from "@repo/ui/autocomplete";
 import { Button } from "@repo/ui/button";
 import { ConfirmButton } from "@repo/ui/confirm-button";
 import { CopyButton } from "@repo/ui/copy-button";
@@ -12,60 +20,230 @@ import {
   DialogTitle,
 } from "@repo/ui/dialog";
 import { Input } from "@repo/ui/input";
-import { NativeSelect } from "@repo/ui/native-select";
+import { OptionSelect } from "@repo/ui/option-select";
 import Link from "next/link";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 import { errorMessage } from "@/lib/api";
-import { audiencesApi } from "@/lib/audiences-api";
-import { When } from "./account-parts";
+import { audiencesApi, invitationUrl } from "@/lib/audiences-api";
+import { hostOf, When } from "./account-parts";
 import { AudiencePicker } from "./audience-picker";
 import { PageSection, SectionEmpty } from "./shell-frame";
 import { FormField } from "./tenant-profile-fields";
 
-function defaultDestination(client?: OAuthClientSummary) {
-  const uri = client?.redirectUris.find((uri) => /^https?:\/\//.test(uri));
-  if (!uri) return "";
-  const callback = new URL(uri);
-  return new URL(
-    callback.pathname.endsWith("/auth/callback")
-      ? callback.pathname.replace(/callback$/, "login")
-      : "/",
-    callback.origin,
-  ).href;
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+
+interface Destination {
+  key: string;
+  clientId: string;
+  url: string;
+  label: string;
+}
+
+/**
+ * Where someone lands after setting up their account: the root of an origin
+ * the client registered. The app sends a signed-out visitor to its own
+ * sign-in, which finds the session the invitation just made. Loopback
+ * origins are development registrations and only offered when nothing else is.
+ */
+function destinationsOf(clients: OAuthClientSummary[]): Destination[] {
+  const all = clients.flatMap((client) => {
+    const origins = new Set<string>();
+    for (const uri of client.redirectUris) {
+      try {
+        const url = new URL(uri);
+        if (url.protocol === "https:" || LOOPBACK.test(url.hostname))
+          origins.add(url.origin);
+      } catch {}
+    }
+    return [...origins].map((origin) => ({
+      key: `${client.clientId} ${origin}`,
+      clientId: client.clientId,
+      url: `${origin}/`,
+      label:
+        clients.length > 1
+          ? `${client.name ?? client.clientId} · ${hostOf(origin)}`
+          : hostOf(origin),
+    }));
+  });
+  const live = all.filter((d) => !LOOPBACK.test(new URL(d.url).hostname));
+  return live.length ? live : all;
+}
+
+type Issued =
+  | { kind: "link"; email: string; url: string; expiresAt: string }
+  | { kind: "account"; email: string };
+
+function personOption(person: AudiencePerson): AutocompleteOption {
+  return {
+    value: person.email,
+    detail: person.name ?? undefined,
+    meta: person.account
+      ? "Has account"
+      : person.audiences.length
+        ? person.audiences.join(", ")
+        : undefined,
+  };
+}
+
+function IssuedView({
+  issued,
+  appName,
+  addedTo,
+  close,
+}: {
+  issued: Issued;
+  appName: string;
+  addedTo: string | null;
+  close: () => void;
+}) {
+  const added = addedTo ? ` Added to ${addedTo}.` : "";
+  if (issued.kind === "account")
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>{issued.email} can sign in</DialogTitle>
+          <DialogDescription>
+            This address already has an account, so no link is needed. They sign
+            in to {appName} with their existing password.{added}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button onClick={close}>Done</Button>
+        </DialogFooter>
+      </>
+    );
+  const canShare = typeof navigator !== "undefined" && "share" in navigator;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Invitation for {issued.email}</DialogTitle>
+        <DialogDescription>
+          Works once, until <When value={issued.expiresAt} />. Another link for
+          this address to the same app replaces this one.{added}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex items-center gap-2">
+        <Input
+          aria-label="Invitation link"
+          readOnly
+          value={issued.url}
+          onFocus={(e) => e.target.select()}
+          className="font-mono text-xs"
+        />
+        <CopyButton value={issued.url} label="Copy invitation link" />
+      </div>
+      <DialogFooter>
+        {canShare && (
+          <Button
+            variant="outline"
+            onClick={() =>
+              void navigator
+                .share({ title: `Join ${appName}`, url: issued.url })
+                .catch(() => undefined)
+            }
+          >
+            Share…
+          </Button>
+        )}
+        <Button onClick={close}>Done</Button>
+      </DialogFooter>
+    </>
+  );
 }
 
 function InviteDialog({
   detail,
-  clients,
+  audience,
+  destinations,
+  initial,
   close,
   reload,
 }: {
   detail: TenantDetail;
-  clients: OAuthClientSummary[];
+  audience: Audience | null;
+  destinations: Destination[];
+  initial?: { email: string; clientId: string; destination: string };
   close: () => void;
   reload: () => Promise<void>;
 }) {
-  const [email, setEmail] = useState("");
-  const [clientId, setClientId] = useState(clients[0]?.clientId ?? "");
-  const [destination, setDestination] = useState(
-    defaultDestination(clients[0]),
+  const people = usePoll(audiencesApi.people, null);
+  const [email, setEmail] = useState(initial?.email ?? "");
+  const [target, setTarget] = useState(
+    () =>
+      destinations.find(
+        (d) =>
+          d.clientId === initial?.clientId && d.url === initial.destination,
+      )?.key ??
+      destinations[0]?.key ??
+      "",
   );
-  const [link, setLink] = useState("");
+  const [issued, setIssued] = useState<Issued | null>(null);
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
+  const [addedTo, setAddedTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const parsed = audienceEmail.safeParse(email);
+  const normalized = parsed.success ? parsed.data : null;
+  const person = people.data?.find((p) => p.email === normalized);
+  const selectedClient = destinations.find((d) => d.key === target)?.clientId;
+  // Issuance replaces the link for this address on the same client only.
+  const pending = detail.invitations.some(
+    (i) => i.email === normalized && i.clientId === selectedClient,
+  );
+  const listed =
+    !audience ||
+    audience.access === "open" ||
+    (normalized !== null && audience.emails.includes(normalized));
+  const options = useMemo(() => {
+    const all = people.data ?? [];
+    // People already in this app's audience without an account first: they
+    // are the ones waiting for a link.
+    const rank = (p: AudiencePerson) =>
+      audience?.emails.includes(p.email) && !p.account ? 0 : p.account ? 2 : 1;
+    return [...all].sort((a, b) => rank(a) - rank(b)).map(personOption);
+  }, [people.data, audience]);
+
+  const note = !normalized
+    ? email && !email.includes("@")
+      ? null
+      : email
+        ? "Not a valid email address."
+        : null
+    : [
+        person?.account
+          ? "Already has an account — no link needed."
+          : pending
+            ? "Replaces the pending link."
+            : null,
+        listed ? null : `Will be added to ${audience?.name}.`,
+      ]
+        .filter(Boolean)
+        .join(" ") || null;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const destination = destinations.find((d) => d.key === target);
+    if (!normalized || !destination) return;
     setError("");
     setBusy(true);
     try {
-      const { token } = await audiencesApi.invite(detail.tenant.slug, {
-        email,
-        clientId,
-        destination,
+      const result = await audiencesApi.invite(detail.tenant.slug, {
+        email: normalized,
+        clientId: destination.clientId,
+        destination: destination.url,
       });
-      const url = new URL("/invite", window.location.origin);
-      url.hash = token;
-      setLink(url.href);
+      setAddedTo(result.addedTo);
+      setIssued(
+        result.status === "invited"
+          ? {
+              kind: "link",
+              email: normalized,
+              url: invitationUrl(result.token),
+              expiresAt: result.expiresAt,
+            }
+          : { kind: "account", email: normalized },
+      );
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -73,6 +251,7 @@ function InviteDialog({
       setBusy(false);
     }
   }
+
   return (
     <Dialog
       open
@@ -80,94 +259,85 @@ function InviteDialog({
         if (!open && !busy) close();
       }}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {link ? "Invitation ready" : "Create invitation"}
-          </DialogTitle>
-          <DialogDescription>
-            {link
-              ? `Send this link privately to ${email}. It works once and expires in 24 hours.`
-              : `Invite someone to set a password and sign in to ${detail.tenant.name}.`}
-          </DialogDescription>
-        </DialogHeader>
-        {link ? (
-          <>
-            <div className="flex items-center gap-2">
-              <Input
-                aria-label="Invitation link"
-                readOnly
-                value={link}
-                onFocus={(e) => e.target.select()}
-              />
-              <CopyButton value={link} label="Copy invitation link" />
-            </div>
-            <DialogFooter>
-              <Button onClick={close}>Done</Button>
-            </DialogFooter>
-          </>
+      <DialogContent ref={setLayer} className="sm:max-w-lg">
+        {issued ? (
+          <IssuedView
+            issued={issued}
+            appName={detail.tenant.name}
+            addedTo={addedTo}
+            close={close}
+          />
         ) : (
-          <form className="flex flex-col gap-5" onSubmit={submit}>
-            <FormField id="invite-email" label="Recipient email">
-              <Input
-                type="email"
-                id="invite-email"
-                required
-                autoFocus
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </FormField>
-            <FormField id="invite-client" label="Destination client">
-              <NativeSelect
-                id="invite-client"
-                value={clientId}
-                onChange={(e) => {
-                  setClientId(e.target.value);
-                  setDestination(
-                    defaultDestination(
-                      clients.find((c) => c.clientId === e.target.value),
-                    ),
-                  );
-                }}
-              >
-                {clients.map((c) => (
-                  <option key={c.clientId} value={c.clientId}>
-                    {c.name ?? c.clientId}
-                  </option>
-                ))}
-              </NativeSelect>
-            </FormField>
-            <FormField
-              id="invite-destination"
-              label="App sign-in URL"
-              hint="Where the app starts sign-in after account setup."
-            >
-              <Input
-                type="url"
-                required
-                id="invite-destination"
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-              />
-            </FormField>
-            {error && (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            <DialogFooter>
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={close}
-                disabled={busy}
-              >
-                Cancel
-              </Button>
-              <Button disabled={busy}>Create link</Button>
-            </DialogFooter>
-          </form>
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {initial ? "New invitation link" : "Invite someone"}
+              </DialogTitle>
+              <DialogDescription>
+                They choose a password and land in {detail.tenant.name}.
+              </DialogDescription>
+            </DialogHeader>
+            <form className="flex flex-col gap-5" onSubmit={submit}>
+              <FormField id="invite-email" label="Email" hint={note}>
+                <Autocomplete
+                  id="invite-email"
+                  type="email"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  autoFocus={!initial}
+                  placeholder="name@example.com"
+                  value={email}
+                  onValueChange={setEmail}
+                  options={options}
+                  container={layer}
+                />
+              </FormField>
+              {destinations.length > 1 ? (
+                <FormField id="invite-destination" label="Opens">
+                  <OptionSelect
+                    id="invite-destination"
+                    size="default"
+                    className="w-full text-sm"
+                    value={target || null}
+                    onValueChange={(next) => next && setTarget(next)}
+                    options={destinations.map((d) => ({
+                      value: d.key,
+                      label: d.label,
+                    }))}
+                  />
+                </FormField>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Opens{" "}
+                  <span className="text-foreground">
+                    {destinations[0]?.label}
+                  </span>{" "}
+                  after setup.
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              )}
+              <DialogFooter>
+                <Button
+                  variant="ghost"
+                  type="button"
+                  onClick={close}
+                  disabled={busy}
+                >
+                  Cancel
+                </Button>
+                <Button disabled={busy || !normalized || !target}>
+                  {person?.account ? "Give access" : "Create link"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </>
         )}
       </DialogContent>
     </Dialog>
@@ -182,21 +352,25 @@ export function TenantAudience({
   reload: () => Promise<void>;
 }) {
   const { tenant } = detail;
+  const audiences = usePoll(audiencesApi.list, null);
   const [selection, setSelection] = useState(tenant.audienceId ?? "");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [inviting, setInviting] = useState(false);
-  const clients = detail.clients.filter(
-    (c) => c.kind === "web" && !c.disabled && defaultDestination(c),
-  );
+  const [inviting, setInviting] = useState<
+    { email: string; clientId: string; destination: string } | null | undefined
+  >();
+  const clients = detail.clients.filter((c) => c.kind === "web" && !c.disabled);
+  const destinations = destinationsOf(clients);
+  const audience =
+    audiences.data?.find((a) => a.id === tenant.audienceId) ?? null;
   const setup = !tenant.audienceId
-    ? "Assign an audience to create invitations."
+    ? "Assign an audience to invite people."
     : tenant.disabled
       ? "Enable this app to invite people."
       : tenant.signup === "closed"
         ? "Choose Invite only or Open under New accounts to invite people."
-        : !clients.length
-          ? "Add an active web client under Connections to set a destination."
+        : !destinations.length
+          ? "Add an active web client under Connections to invite people."
           : null;
   const act = async (action: () => Promise<unknown>) => {
     setMessage("");
@@ -204,6 +378,7 @@ export function TenantAudience({
     try {
       await action();
       await reload();
+      await audiences.reload();
     } catch (e) {
       setMessage(errorMessage(e));
     } finally {
@@ -252,8 +427,8 @@ export function TenantAudience({
         count={detail.invitations.length}
         actions={
           !setup && (
-            <Button size="sm" onClick={() => setInviting(true)}>
-              Create invitation
+            <Button size="sm" onClick={() => setInviting(null)}>
+              Invite
             </Button>
           )
         }
@@ -269,22 +444,40 @@ export function TenantAudience({
                 <div className="min-w-0">
                   <p className="break-all text-sm">{invite.email}</p>
                   <p className="text-xs text-muted-foreground">
-                    Expires <When value={invite.expiresAt} />
+                    {invite.destination && `${hostOf(invite.destination)} · `}
+                    expires <When value={invite.expiresAt} />
                   </p>
                 </div>
-                <ConfirmButton
-                  trigger={
-                    <Button variant="ghost" size="sm">
-                      Cancel link
+                <div className="flex items-center gap-1">
+                  {!setup && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setInviting({
+                          email: invite.email,
+                          clientId: invite.clientId,
+                          destination: invite.destination,
+                        })
+                      }
+                    >
+                      New link
                     </Button>
-                  }
-                  title="Cancel this invitation?"
-                  description={`The link for ${invite.email} will stop working.`}
-                  actionLabel="Cancel invitation"
-                  onConfirm={() =>
-                    act(() => audiencesApi.cancel(tenant.slug, invite.id))
-                  }
-                />
+                  )}
+                  <ConfirmButton
+                    trigger={
+                      <Button variant="ghost" size="sm">
+                        Cancel
+                      </Button>
+                    }
+                    title="Cancel this invitation?"
+                    description={`The link for ${invite.email} will stop working.`}
+                    actionLabel="Cancel invitation"
+                    onConfirm={() =>
+                      act(() => audiencesApi.cancel(tenant.slug, invite.id))
+                    }
+                  />
+                </div>
               </li>
             ))}
           </ul>
@@ -292,11 +485,16 @@ export function TenantAudience({
           !setup && <SectionEmpty>No pending invitations.</SectionEmpty>
         )}
       </PageSection>
-      {inviting && (
+      {inviting !== undefined && (
         <InviteDialog
-          close={() => setInviting(false)}
+          close={() => {
+            setInviting(undefined);
+            void audiences.reload();
+          }}
           detail={detail}
-          clients={clients}
+          audience={audience}
+          destinations={destinations}
+          initial={inviting ?? undefined}
           reload={reload}
         />
       )}

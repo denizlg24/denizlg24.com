@@ -1,6 +1,6 @@
 "use client";
 import { usePoll } from "@repo/cloud-ui/use-poll";
-import { NativeSelect } from "@repo/ui/native-select";
+import { OptionSelect } from "@repo/ui/option-select";
 import { audiencesApi } from "@/lib/audiences-api";
 import { LoadError, SectionSkeleton } from "./account-parts";
 import { FormField } from "./tenant-profile-fields";
@@ -26,19 +26,16 @@ export function AudiencePicker({
   if (!data && loading) return <SectionSkeleton rows={1} />;
   return (
     <FormField id={id} label="Audience">
-      <NativeSelect
+      <OptionSelect
         id={id}
-        value={value}
+        size="default"
+        className="min-w-56 text-sm"
+        value={value || null}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value="">App’s own sign-in rules</option>
-        {data?.map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.name}
-          </option>
-        ))}
-      </NativeSelect>
+        onValueChange={(next) => onChange(next ?? "")}
+        emptyLabel="App’s own sign-in rules"
+        options={(data ?? []).map((a) => ({ value: a.id, label: a.name }))}
+      />
     </FormField>
   );
 }

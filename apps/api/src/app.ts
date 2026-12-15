@@ -62,10 +62,12 @@ import {
   isCloudAuthTrustedOrigin,
   type SecurityEvent,
 } from "./auth/better-auth";
+import { directoryRoutes } from "./auth/directory";
 import { type AuthMailer, AuthMailUnavailableError } from "./auth/email";
 import { type IdentityVariables, requireIdentity } from "./auth/identity";
 import { createOAuthBearerResolver } from "./auth/oauth-bearer";
 import { oauthClientRoutes } from "./auth/oauth-clients";
+import { publicClientRoutes } from "./auth/public-clients";
 import { publicSignUp, SignUpRefusedError } from "./auth/public-signup";
 import { withOAuthRequestState } from "./auth/remember-me";
 import {
@@ -804,6 +806,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
     trustedOrigins: options.trustedOrigins,
   };
   app.route("/api/audiences", audienceRoutes(audienceOptions));
+  app.route("/api/directory", directoryRoutes(audienceOptions));
   app.route("/api/public/invitations", publicInvitationRoutes(audienceOptions));
   app.route(
     "/api/tenants",
@@ -825,6 +828,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
     "/api/public/tenants",
     publicTenantRoutes({ auth: options.auth, db: options.db }),
   );
+  app.route("/api/public/clients", publicClientRoutes({ db: options.db }));
 
   const loginRateLimit = rateLimit({
     keyGenerator: (context) =>

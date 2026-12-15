@@ -14,10 +14,11 @@ import {
 } from "@repo/cloud-core/db/schema";
 import {
   type InvitationInfo,
+  type InviteAudienceResult,
   type inviteAudienceInputSchema,
   MIN_PASSWORD_LENGTH,
 } from "@repo/schemas/cloud";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { isCloudAuthTrustedOrigin } from "./better-auth";
@@ -27,7 +28,12 @@ import { parseClientMetadata, tenantOfClientMetadata } from "./tenancy";
 import type { TenantRouteOptions } from "./tenants";
 import { signupTokenHash } from "./users";
 
-const tokenInput = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+// New links carry hex: messengers linkify, italicise or trim around `_` and
+// `-`, which silently broke base64url tokens. Old 43-char links still parse.
+const tokenInput = z.object({
+  token: z.string().regex(/^(?:[0-9a-f]{64}|[A-Za-z0-9_-]{43})$/),
+});
+const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const acceptInput = tokenInput.extend({
   password: z.string().min(MIN_PASSWORD_LENGTH).max(128),
 });
@@ -35,7 +41,7 @@ const unavailable = {
   error: {
     code: "INVALID_INVITATION",
     message:
-      "This invitation has expired, was cancelled, or no longer gives access to this app.",
+      "This link is no longer valid. It expired, was replaced by a newer link, was cancelled, or was already used. Ask for a new one.",
   },
 };
 const existing = {
@@ -103,31 +109,31 @@ async function invitationContext(
   return { id: invite.id, info };
 }
 
-/** Only the service owner may hand out a link that vouches for a new identity. */
+/**
+ * Only the service owner may hand out a link that vouches for a new identity.
+ * Inviting is also how someone joins a listed audience, and an address that
+ * already has an account needs only that.
+ */
 export async function issueAudienceInvitation(
   db: Database,
   slug: string,
   input: z.infer<typeof inviteAudienceInputSchema>,
-) {
+): Promise<InviteAudienceResult | { error: string }> {
   return db.transaction(async (tx) => {
     const [row] = await tx
       .select({ tenant: authTenant, audience: authAudience })
       .from(authTenant)
       .innerJoin(authAudience, eq(authTenant.audienceId, authAudience.id))
       .where(eq(authTenant.slug, slug))
-      .for("share");
+      // Exclusive from the start: two invitations that both append to a
+      // shared audience would otherwise each hold a share lock and deadlock
+      // upgrading it.
+      .for("update");
     if (!row || row.tenant.disabled || row.tenant.signup === "closed")
       return {
         error:
           "Select an audience and enable invite-only or open sign-up for this app.",
-      } as const;
-    if (
-      row.audience.access === "emails" &&
-      !row.audience.emails.includes(input.email)
-    )
-      return {
-        error: "Add this address to the audience’s email list first.",
-      } as const;
+      };
     const client = await tx.query.authOauthClient.findFirst({
       where: eq(authOauthClient.clientId, input.clientId),
     });
@@ -145,24 +151,39 @@ export async function issueAudienceInvitation(
     )
       return {
         error: "Choose an active web client and its registered sign-in origin.",
-      } as const;
+      };
+    const { audience } = row;
+    const listed =
+      audience.access === "open" || audience.emails.includes(input.email);
+    if (!listed) {
+      if (audience.emails.length >= 2000)
+        return { error: `${audience.name} is full (2000 addresses).` };
+      await tx
+        .update(authAudience)
+        .set({
+          emails: [...audience.emails, input.email].sort(),
+          version: sql`${authAudience.version} + 1`,
+        })
+        .where(eq(authAudience.id, audience.id));
+    }
+    const added = listed ? null : audience.name;
     if (
       await tx.query.authUser.findFirst({
         columns: { id: true },
         where: eq(authUser.email, input.email),
       })
     )
-      return { error: existing.error.message } as const;
-    const token = randomBytes(32).toString("base64url");
+      return { status: "account", addedTo: added };
+    const token = randomBytes(32).toString("hex");
     const values = {
       id: crypto.randomUUID(),
-      audienceId: row.audience.id,
+      audienceId: audience.id,
       tenantId: row.tenant.id,
       clientId: client.clientId,
       email: input.email,
       destination,
       tokenHash: signupTokenHash(token),
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
     };
     await tx
       .insert(authAudienceInvite)
@@ -171,7 +192,12 @@ export async function issueAudienceInvitation(
         target: [authAudienceInvite.clientId, authAudienceInvite.email],
         set: values,
       });
-    return { token } as const;
+    return {
+      status: "invited",
+      token,
+      expiresAt: values.expiresAt.toISOString(),
+      addedTo: added,
+    };
   });
 }
 
