@@ -69,8 +69,7 @@ export function audienceRoutes(options: TenantRouteOptions) {
       db
         .select({ email: authUser.email, name: authUser.name })
         .from(authUser)
-        .orderBy(authUser.email)
-        .limit(5000),
+        .orderBy(authUser.email),
       db
         .select({ name: authAudience.name, emails: authAudience.emails })
         .from(authAudience),

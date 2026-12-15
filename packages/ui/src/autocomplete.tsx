@@ -22,6 +22,7 @@ export function Autocomplete({
   onValueChange,
   onPick,
   options,
+  container,
   className,
   ...inputProps
 }: Omit<React.ComponentProps<"input">, "value" | "onChange"> & {
@@ -30,6 +31,12 @@ export function Autocomplete({
   /** A suggestion was chosen, as opposed to typed. */
   onPick?: (value: string) => void;
   options: readonly AutocompleteOption[];
+  /**
+   * Where the list mounts. Inside a modal dialog pass its content node: a
+   * list portalled to the body sits outside the modal layer, so it can't be
+   * clicked and a click on it counts as outside the dialog.
+   */
+  container?: HTMLElement | null;
 }) {
   return (
     <AutocompletePrimitive.Root
@@ -45,7 +52,7 @@ export function Autocomplete({
       <AutocompletePrimitive.Input
         render={<Input className={className} {...inputProps} />}
       />
-      <AutocompletePrimitive.Portal>
+      <AutocompletePrimitive.Portal container={container}>
         <AutocompletePrimitive.Positioner
           sideOffset={6}
           align="start"

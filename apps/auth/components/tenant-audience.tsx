@@ -118,8 +118,8 @@ function IssuedView({
       <DialogHeader>
         <DialogTitle>Invitation for {issued.email}</DialogTitle>
         <DialogDescription>
-          Works once, until <When value={issued.expiresAt} />. Creating another
-          link for this address replaces this one.{added}
+          Works once, until <When value={issued.expiresAt} />. Another link for
+          this address to the same app replaces this one.{added}
         </DialogDescription>
       </DialogHeader>
       <div className="flex items-center gap-2">
@@ -178,6 +178,7 @@ function InviteDialog({
       "",
   );
   const [issued, setIssued] = useState<Issued | null>(null);
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
   const [addedTo, setAddedTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -185,7 +186,11 @@ function InviteDialog({
   const parsed = audienceEmail.safeParse(email);
   const normalized = parsed.success ? parsed.data : null;
   const person = people.data?.find((p) => p.email === normalized);
-  const pending = detail.invitations.some((i) => i.email === normalized);
+  const selectedClient = destinations.find((d) => d.key === target)?.clientId;
+  // Issuance replaces the link for this address on the same client only.
+  const pending = detail.invitations.some(
+    (i) => i.email === normalized && i.clientId === selectedClient,
+  );
   const listed =
     !audience ||
     audience.access === "open" ||
@@ -254,7 +259,7 @@ function InviteDialog({
         if (!open && !busy) close();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent ref={setLayer} className="sm:max-w-lg">
         {issued ? (
           <IssuedView
             issued={issued}
@@ -287,6 +292,7 @@ function InviteDialog({
                   value={email}
                   onValueChange={setEmail}
                   options={options}
+                  container={layer}
                 />
               </FormField>
               {destinations.length > 1 ? (

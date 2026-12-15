@@ -46,9 +46,11 @@ const accessOptions: SelectOption<AudiencePolicy["access"]>[] = [
 function PeopleField({
   emails,
   onChange,
+  layer,
 }: {
   emails: string[];
   onChange: (emails: string[]) => void;
+  layer: HTMLElement | null;
 }) {
   const people = usePoll(audiencesApi.people, null);
   const [draft, setDraft] = useState("");
@@ -91,6 +93,7 @@ function PeopleField({
             setError("");
           }}
           onPick={add}
+          container={layer}
           onKeyDown={(e) => {
             if (e.key === "Enter" && audienceEmail.safeParse(draft).success) {
               e.preventDefault();
@@ -174,6 +177,7 @@ function Editor({
   const [emails, setEmails] = useState<string[]>(audience?.emails ?? []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
   async function submit(event: FormEvent) {
     event.preventDefault();
     const policy = audiencePolicySchema.safeParse({
@@ -183,7 +187,11 @@ function Editor({
       emails,
     });
     if (!policy.success) {
-      setError("Enter a name.");
+      setError(
+        policy.error.issues.some((issue) => issue.path[0] === "emails")
+          ? "An audience holds at most 2000 addresses."
+          : "Enter a name.",
+      );
       return;
     }
     setBusy(true);
@@ -205,7 +213,10 @@ function Editor({
         if (!open && !busy) close();
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent
+        ref={setLayer}
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-xl"
+      >
         <DialogHeader>
           <DialogTitle>
             {audience ? "Edit audience" : "New audience"}
@@ -238,7 +249,7 @@ function Editor({
             />
           </FormField>
           {access === "emails" && (
-            <PeopleField emails={emails} onChange={setEmails} />
+            <PeopleField emails={emails} onChange={setEmails} layer={layer} />
           )}
           <FormField id="audience-mfa" label="Two-factor authentication">
             <OptionSelect

@@ -7,6 +7,7 @@ import {
   authSession,
   authTenant,
   authUser,
+  users as cloudUsers,
 } from "@repo/cloud-core/db/schema";
 import type { DirectoryUser } from "@repo/schemas/cloud";
 import { count, desc, isNull, max } from "drizzle-orm";
@@ -45,6 +46,7 @@ export function directoryRoutes(options: TenantRouteOptions) {
       clients,
       tenants,
       audiences,
+      legacy,
     ] = await Promise.all([
       db.select().from(authUser).orderBy(desc(authUser.createdAt)),
       db
@@ -82,6 +84,7 @@ export function directoryRoutes(options: TenantRouteOptions) {
       db
         .select({ name: authAudience.name, emails: authAudience.emails })
         .from(authAudience),
+      db.select({ id: cloudUsers.id, role: cloudUsers.role }).from(cloudUsers),
     ]);
     const tenantNames = new Map(tenants.map((t) => [t.id, t.name]));
     const appOf = new Map(
@@ -95,6 +98,9 @@ export function directoryRoutes(options: TenantRouteOptions) {
         ];
       }),
     );
+    // A cloud account's role lives on its `users` row; `auth_user.role` holds
+    // Better Auth's admin/user mapping of it.
+    const cloudRole = new Map(legacy.map((row) => [row.id, row.role]));
     const lastSeen = new Map(sessions.map((s) => [s.userId, s.last]));
     const passkeyCount = new Map(passkeys.map((p) => [p.userId, p.value]));
     const appsOf = new Map<string, Set<string>>();
@@ -112,7 +118,7 @@ export function directoryRoutes(options: TenantRouteOptions) {
       email: user.email,
       name: user.name,
       realm: user.realm,
-      role: user.role,
+      role: cloudRole.get(user.id) ?? user.role,
       status: user.status,
       banned: user.banned === true,
       emailVerified: user.emailVerified,

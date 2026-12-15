@@ -125,7 +125,10 @@ export async function issueAudienceInvitation(
       .from(authTenant)
       .innerJoin(authAudience, eq(authTenant.audienceId, authAudience.id))
       .where(eq(authTenant.slug, slug))
-      .for("share");
+      // Exclusive from the start: two invitations that both append to a
+      // shared audience would otherwise each hold a share lock and deadlock
+      // upgrading it.
+      .for("update");
     if (!row || row.tenant.disabled || row.tenant.signup === "closed")
       return {
         error:

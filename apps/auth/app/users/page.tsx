@@ -80,7 +80,7 @@ function UserRow({ user }: { user: DirectoryUser }) {
       </div>
       <div className="text-xs text-muted-foreground sm:text-right">
         <p>
-          {user.lastSeenAt ? <When value={user.lastSeenAt} /> : "never seen"}
+          {user.lastSeenAt ? <When value={user.lastSeenAt} /> : "no session"}
         </p>
         <p>
           joined <When value={user.createdAt} />

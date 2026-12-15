@@ -53,13 +53,15 @@ function hostAndPath(identifier: string): string {
 function resourceItems(
   identifiers: string[],
   known: OAuthClientList | null,
-  bound: ClientInfo["resources"],
+  bound: ClientInfo["resources"] | null,
 ): ConsentItem[] {
   return identifiers.map((identifier) => {
     const owned = known?.resources.find((r) => r.identifier === identifier);
     if (owned) return { label: owned.name, detail: hostAndPath(identifier) };
-    const name = bound.find((r) => r.identifier === identifier)?.name;
-    return { label: name ?? hostAndPath(identifier), detail: null };
+    const name = bound?.find((r) => r.identifier === identifier)?.name;
+    if (name) return { label: name, detail: null };
+    if (known) return { label: hostAndPath(identifier), detail: null };
+    return { label: bound ? "This app’s service" : "…", detail: null };
   });
 }
 
@@ -116,7 +118,8 @@ function ConsentFlow() {
   // whether the client registered itself. Consent already refuses anyone
   // else, so a failure here only costs the labels.
   const [known, setKnown] = useState<OAuthClientList | null>(null);
-  const [bound, setBound] = useState<ClientInfo["resources"]>([]);
+  // null until the client's API names arrive; [] when they cannot.
+  const [bound, setBound] = useState<ClientInfo["resources"] | null>(null);
   const [accountName, setAccountName] = useState<string | null>(null);
   const [tenant, setTenant] = useState<PublicTenant | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +189,9 @@ function ConsentFlow() {
       .then((info) => {
         if (active) setBound(info.resources);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setBound([]);
+      });
     return () => {
       active = false;
     };
