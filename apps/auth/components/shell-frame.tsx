@@ -44,6 +44,7 @@ function navItems(user: ShellUser): NavItem[] {
     ...(managesApps ? [{ href: "/apps", label: "Apps" }] : []),
     ...(owner
       ? [
+          { href: "/users", label: "Users" },
           { href: "/audiences", label: "Audiences" },
           { href: "/clients", label: "Clients" },
         ]

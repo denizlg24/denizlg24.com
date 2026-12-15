@@ -19,7 +19,7 @@ import {
 } from "@repo/ui/dialog";
 import { Input } from "@repo/ui/input";
 import { Label } from "@repo/ui/label";
-import { NativeSelect } from "@repo/ui/native-select";
+import { OptionSelect, type SelectOption } from "@repo/ui/option-select";
 import { XIcon } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useState } from "react";
@@ -31,11 +31,18 @@ import { FormField } from "@/components/tenant-profile-fields";
 import { errorMessage } from "@/lib/api";
 import { audiencesApi } from "@/lib/audiences-api";
 
-const mfaLabels = {
+const mfaLabels: Record<AudiencePolicy["mfa"], string> = {
   optional: "Optional 2FA",
   required: "2FA required",
   unenrolled: "Accounts without 2FA only",
 };
+const mfaOptions: SelectOption<AudiencePolicy["mfa"]>[] = (
+  ["optional", "required", "unenrolled"] as const
+).map((value) => ({ value, label: mfaLabels[value] }));
+const accessOptions: SelectOption<AudiencePolicy["access"]>[] = [
+  { value: "open", label: "Anyone with an account" },
+  { value: "emails", label: "Listed email addresses" },
+];
 function PeopleField({
   emails,
   onChange,
@@ -221,34 +228,27 @@ function Editor({
             />
           </FormField>
           <FormField id="audience-access" label="Who can sign in">
-            <NativeSelect
+            <OptionSelect
               id="audience-access"
+              size="default"
+              className="w-full text-sm"
               value={access}
-              onChange={(e) =>
-                setAccess(e.target.value === "open" ? "open" : "emails")
-              }
-            >
-              <option value="open">Anyone with an account</option>
-              <option value="emails">Listed email addresses</option>
-            </NativeSelect>
+              onValueChange={(next) => next && setAccess(next)}
+              options={accessOptions}
+            />
           </FormField>
           {access === "emails" && (
             <PeopleField emails={emails} onChange={setEmails} />
           )}
           <FormField id="audience-mfa" label="Two-factor authentication">
-            <NativeSelect
+            <OptionSelect
               id="audience-mfa"
+              size="default"
+              className="w-full text-sm"
               value={mfa}
-              onChange={(e) =>
-                setMfa(audiencePolicySchema.shape.mfa.parse(e.target.value))
-              }
-            >
-              {Object.entries(mfaLabels).map(([v, label]) => (
-                <option key={v} value={v}>
-                  {label}
-                </option>
-              ))}
-            </NativeSelect>
+              onValueChange={(next) => next && setMfa(next)}
+              options={mfaOptions}
+            />
           </FormField>
           {error && (
             <p role="alert" className="text-sm text-destructive">

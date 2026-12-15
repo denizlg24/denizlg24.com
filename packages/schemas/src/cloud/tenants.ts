@@ -308,3 +308,24 @@ export const publicSignUpResultSchema = z.object({
   verificationSent: z.literal(true),
 });
 export type PublicSignUpResult = z.infer<typeof publicSignUpResultSchema>;
+
+/** One row of the owner's view of every deniz account, cloud and public. */
+export const directoryUserSchema = z.object({
+  id: z.string(),
+  username: z.string().nullable(),
+  email: z.string(),
+  name: z.string(),
+  realm: authRealmSchema,
+  role: z.string().nullable(),
+  status: z.string().nullable(),
+  banned: z.boolean(),
+  emailVerified: z.boolean(),
+  twoFactorEnabled: z.boolean(),
+  passkeys: z.number().int().nonnegative(),
+  createdAt: cloudDateTimeSchema,
+  lastSeenAt: cloudDateTimeSchema.nullable(),
+  /** Apps (tenant names, or first-party client names) it holds a grant on. */
+  apps: z.array(z.string()),
+  audiences: z.array(z.string()),
+});
+export type DirectoryUser = z.infer<typeof directoryUserSchema>;

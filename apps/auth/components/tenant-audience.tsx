@@ -20,7 +20,7 @@ import {
   DialogTitle,
 } from "@repo/ui/dialog";
 import { Input } from "@repo/ui/input";
-import { NativeSelect } from "@repo/ui/native-select";
+import { OptionSelect } from "@repo/ui/option-select";
 import Link from "next/link";
 import { type FormEvent, useMemo, useState } from "react";
 import { errorMessage } from "@/lib/api";
@@ -291,17 +291,17 @@ function InviteDialog({
               </FormField>
               {destinations.length > 1 ? (
                 <FormField id="invite-destination" label="Opens">
-                  <NativeSelect
+                  <OptionSelect
                     id="invite-destination"
-                    value={target}
-                    onChange={(e) => setTarget(e.target.value)}
-                  >
-                    {destinations.map((d) => (
-                      <option key={d.key} value={d.key}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </NativeSelect>
+                    size="default"
+                    className="w-full text-sm"
+                    value={target || null}
+                    onValueChange={(next) => next && setTarget(next)}
+                    options={destinations.map((d) => ({
+                      value: d.key,
+                      label: d.label,
+                    }))}
+                  />
                 </FormField>
               ) : (
                 <p className="text-sm text-muted-foreground">
