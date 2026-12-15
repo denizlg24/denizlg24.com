@@ -54,6 +54,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import pkg from "../package.json";
 import { accountRoutes } from "./auth/account";
+import { publicInvitationRoutes } from "./auth/audience-invitations";
+import { audienceRoutes } from "./auth/audiences";
 import {
   type CloudAuth,
   isActiveSuperuser,
@@ -796,6 +798,13 @@ export function createCloudApiApp(options: CloudApiOptions) {
   // Every deniz account, cloud or public: the tenants it manages and the apps
   // it has let in. Cookie sessions only — `authenticate` would refuse public
   // accounts, which is exactly who most of this is for.
+  const audienceOptions = {
+    auth: options.auth,
+    db: options.db,
+    trustedOrigins: options.trustedOrigins,
+  };
+  app.route("/api/audiences", audienceRoutes(audienceOptions));
+  app.route("/api/public/invitations", publicInvitationRoutes(audienceOptions));
   app.route(
     "/api/tenants",
     tenantRoutes({

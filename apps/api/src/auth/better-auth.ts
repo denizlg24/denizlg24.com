@@ -11,6 +11,7 @@ import * as schema from "@repo/cloud-core/db/schema";
 import {
   AUTH_APP_URL,
   MIN_PASSWORD_LENGTH,
+  OAUTH_AUDIENCE_MEMBERSHIP_CLAIM,
   OAUTH_RESOURCES,
   OAUTH_SERVICE_SCOPE,
   OAUTH_SUPERUSER_CLAIM,
@@ -788,7 +789,12 @@ export function createCloudAuth(options: CloudAuthOptions) {
             if (!user) throw denied("account_inactive");
             const access = await tenantAccess(options.db, tenantId, user.id);
             if (!access.ok) throw denied(access.reason);
-            return { [OAUTH_TENANT_CLAIM]: tenantId };
+            return {
+              [OAUTH_TENANT_CLAIM]: tenantId,
+              ...(access.audienceId
+                ? { [OAUTH_AUDIENCE_MEMBERSHIP_CLAIM]: access.audienceId }
+                : {}),
+            };
           }
           if (user === undefined) {
             // client_credentials. The client acts as whoever created it, so the

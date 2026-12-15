@@ -1,6 +1,8 @@
 import type { Database } from "@repo/cloud-core";
 import {
   type AuthTenant,
+  authAudience,
+  authAudienceInvite,
   authOauthClient,
   authOauthConsent,
   authOauthRefreshToken,
@@ -25,11 +27,13 @@ import {
   updateOAuthClientInputSchema,
   updateTenantInputSchema,
 } from "@repo/schemas/cloud";
+import { STREAM_RESOURCE } from "@repo/schemas/stream";
 import {
   and,
   count,
   desc,
   eq,
+  gt,
   ilike,
   inArray,
   isNull,
@@ -38,7 +42,6 @@ import {
   or,
 } from "drizzle-orm";
 import { Hono } from "hono";
-
 import type { CloudAuth } from "./better-auth";
 import { type IdentityVariables, requireIdentity } from "./identity";
 import {
@@ -137,13 +140,16 @@ async function summarize(
     requireVerifiedEmail: tenant.requireVerifiedEmail,
     disabled: tenant.disabled,
     access,
+    audienceId: tenant.audienceId,
     clientCount: clientIds.length,
     userCount,
     createdAt: tenant.createdAt.toISOString(),
   };
 }
 
-export function publicTenant(tenant: AuthTenant): PublicTenant {
+function publicTenant(
+  tenant: AuthTenant & { audience: { mfa: PublicTenant["mfa"] } | null },
+): PublicTenant {
   return {
     slug: tenant.slug,
     name: tenant.name,
@@ -152,7 +158,7 @@ export function publicTenant(tenant: AuthTenant): PublicTenant {
     privacyUrl: tenant.privacyUrl,
     termsUrl: tenant.termsUrl,
     signup: tenant.signup,
-    mfa: tenant.mfa,
+    mfa: tenant.audience?.mfa ?? tenant.mfa,
   };
 }
 
@@ -197,6 +203,7 @@ export function publicTenantRoutes(options: TenantRouteOptions) {
     }
     const tenant = await options.db.query.authTenant.findFirst({
       where: eq(authTenant.id, tenancy.tenantId),
+      with: { audience: { columns: { mfa: true } } },
     });
     if (!tenant || tenant.disabled) return context.json(notFound(), 404);
     context.header("Cache-Control", "public, max-age=60");
@@ -217,6 +224,7 @@ export function publicTenantRoutes(options: TenantRouteOptions) {
     const [tenant, client] = await Promise.all([
       options.db.query.authTenant.findFirst({
         where: eq(authTenant.id, tenancy.tenantId),
+        with: { audience: { columns: { mfa: true } } },
       }),
       options.db.query.authOauthClient.findFirst({
         columns: { redirectUris: true },
@@ -279,6 +287,18 @@ export function tenantRoutes(options: TenantRouteOptions) {
     if (!parsed.success) {
       return context.json(fail("INVALID_INPUT", "Invalid app"), 400);
     }
+    if (
+      parsed.data.audienceId &&
+      !(await db.query.authAudience.findFirst({
+        columns: { id: true },
+        where: eq(authAudience.id, parsed.data.audienceId),
+      }))
+    ) {
+      return context.json(
+        fail("INVALID_INPUT", "Choose an existing audience."),
+        400,
+      );
+    }
     const now = new Date();
     const [created] = await db
       .insert(authTenant)
@@ -333,7 +353,7 @@ export function tenantRoutes(options: TenantRouteOptions) {
 
   app.get("/:slug", async (context) => {
     const tenant = context.get("tenant");
-    const [summary, list, members] = await Promise.all([
+    const [summary, list, members, invitations] = await Promise.all([
       summarize(db, tenant, context.get("access")),
       listOAuthClients(db, { tenantId: tenant.id }),
       db
@@ -349,9 +369,29 @@ export function tenantRoutes(options: TenantRouteOptions) {
         .innerJoin(authUser, eq(authUser.id, authTenantMember.userId))
         .where(eq(authTenantMember.tenantId, tenant.id))
         .orderBy(authTenantMember.createdAt),
+      context.get("access") === "superuser"
+        ? db
+            .select({
+              id: authAudienceInvite.id,
+              email: authAudienceInvite.email,
+              expiresAt: authAudienceInvite.expiresAt,
+            })
+            .from(authAudienceInvite)
+            .where(
+              and(
+                eq(authAudienceInvite.tenantId, tenant.id),
+                gt(authAudienceInvite.expiresAt, new Date()),
+              ),
+            )
+            .orderBy(authAudienceInvite.email)
+        : [],
     ]);
     const detail: TenantDetail = {
       tenant: summary,
+      invitations: invitations.map((invite) => ({
+        ...invite,
+        expiresAt: invite.expiresAt.toISOString(),
+      })),
       clients: list.clients,
       resources: list.resources,
       members: members.map((member) => ({
@@ -430,7 +470,13 @@ export function tenantRoutes(options: TenantRouteOptions) {
     // also outlive a first-party resource added later under the same
     // identifier, because the plugin seeds configured resources insert-only.
     const host = new URL(parsed.data.identifier).hostname.toLowerCase();
-    if (host === OWNER_DOMAIN || host.endsWith(`.${OWNER_DOMAIN}`)) {
+    const ownerStream =
+      context.get("access") === "superuser" &&
+      parsed.data.identifier === STREAM_RESOURCE;
+    if (
+      !ownerStream &&
+      (host === OWNER_DOMAIN || host.endsWith(`.${OWNER_DOMAIN}`))
+    ) {
       return context.json(
         fail("INVALID_INPUT", "That address belongs to deniz auth itself"),
         400,

@@ -10,18 +10,21 @@ import {
   users,
 } from "@repo/cloud-core";
 import {
+  authAudience,
+  authAudienceInvite,
   authJwks,
   authOauthClient,
   authOauthResource,
   authTenant,
   authVerification,
 } from "@repo/cloud-core/db/schema";
+import { audienceSchema, invitationInfoSchema } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
 import { createLocalJWKSet } from "jose";
 import { z } from "zod";
-
 import { createCloudApiApp } from "../app";
 import { createCloudAuth } from "./better-auth";
+import { tenantAccess } from "./tenancy";
 
 const integrationUrl = process.env.CLOUD_AUTH_FLOW_TEST_DATABASE_URL;
 const integrationTest = integrationUrl ? it : it.skip;
@@ -102,7 +105,7 @@ describe("deniz auth tenants", () => {
       const db = createDb(integrationUrl, { max: 1 });
       integrationDb = db;
       await db.execute(
-        sql`TRUNCATE TABLE ${authVerification}, ${authUser}, ${users}, ${authOauthClient}, ${authOauthResource}, ${authJwks}, ${authTenant} CASCADE`,
+        sql`TRUNCATE TABLE ${authAudience}, ${authVerification}, ${authUser}, ${users}, ${authOauthClient}, ${authOauthResource}, ${authJwks}, ${authTenant} CASCADE`,
       );
 
       const auth = createCloudAuth({
@@ -659,6 +662,178 @@ describe("deniz auth tenants", () => {
       expect(machineAccess?.machine).toBe(true);
       expect(machineAccess?.claims.tenant).toBe(tenant.id);
       expect(machineAccess?.claims.superuser).toBeUndefined();
+
+      // One audience controls two apps. Removing an email affects both on
+      // their next authorization, and stops an already-issued grant refreshing.
+      const listPolicy = {
+        name: "Friends",
+        access: "emails",
+        emails: [" Friend@Example.com "],
+        mfa: "optional",
+      };
+      expect(
+        (await json("POST", "/api/audiences", developer.cookie, listPolicy))
+          .status,
+      ).toBe(403);
+      const createdAudience = await json(
+        "POST",
+        "/api/audiences",
+        owner.cookie,
+        listPolicy,
+      );
+      expect(createdAudience.status).toBe(201);
+      const audience = z
+        .object({ data: audienceSchema })
+        .parse(await createdAudience.json()).data;
+      expect(audience.emails).toEqual(["friend@example.com"]);
+      const secondApp = await json("POST", "/api/tenants", owner.cookie, {
+        name: "Stream",
+        slug: "stream",
+        signup: "invite",
+        audienceId: audience.id,
+      });
+      expect(secondApp.status).toBe(201);
+      expect(
+        (
+          await json("POST", "/api/tenants/stream/resources", owner.cookie, {
+            identifier: "https://stream.denizlg24.com",
+            name: "Stream",
+          })
+        ).status,
+      ).toBe(201);
+      const secondTenantId = z
+        .object({ data: z.object({ id: z.string() }) })
+        .parse(await secondApp.json()).data.id;
+      const assign = (slug: string) =>
+        json("PUT", `/api/audiences/apps/${slug}`, owner.cookie, {
+          audienceId: audience.id,
+        });
+      expect((await assign("acme")).status).toBe(200);
+
+      const policies = z
+        .object({ data: z.array(audienceSchema) })
+        .parse(
+          await (await json("GET", "/api/audiences", owner.cookie)).json(),
+        );
+      expect(policies.data[0]?.apps.map((app) => app.slug)).toEqual([
+        "acme",
+        "stream",
+      ]);
+      expect(
+        refusal(
+          (await authorize(alice.cookie, acmeWeb.clientId, ACME_API)).response,
+        ),
+      ).toBe("TENANT_ACCESS_BLOCKED");
+      const invites = "/api/audiences/apps/acme/invitations";
+      const input = {
+        email: "friend@example.com",
+        clientId: acmeWeb.clientId,
+        destination: "https://app.acme.example/auth/login",
+      };
+      expect(
+        (
+          await json("POST", invites, owner.cookie, {
+            ...input,
+            destination: "https://other.example",
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await json("POST", invites, owner.cookie, {
+            ...input,
+            email: "outsider@example.com",
+          })
+        ).status,
+      ).toBe(400);
+      const issue = async () => {
+        const result = await json("POST", invites, owner.cookie, input);
+        expect(result.status).toBe(201);
+        return z
+          .object({ data: z.object({ token: z.string() }) })
+          .parse(await result.json()).data.token;
+      };
+      const preview = (token: string) =>
+        json("POST", "/api/public/invitations/preview", "", { token });
+      const expired = await issue();
+      await db
+        .update(authAudienceInvite)
+        .set({ expiresAt: new Date(0) })
+        .where(eq(authAudienceInvite.email, input.email));
+      expect((await preview(expired)).status).toBe(404);
+      const cancelled = await issue();
+      const pending = await db.query.authAudienceInvite.findFirst({
+        where: eq(authAudienceInvite.email, input.email),
+      });
+      expect(
+        (await json("DELETE", `${invites}/${pending?.id}`, owner.cookie))
+          .status,
+      ).toBe(200);
+      expect((await preview(cancelled)).status).toBe(404);
+      const token = await issue();
+      const info = z
+        .object({ data: invitationInfoSchema })
+        .parse(await (await preview(token)).json()).data;
+      expect(info).toMatchObject({
+        email: input.email,
+        destination: input.destination,
+        mfa: "optional",
+        appName: "Acme",
+      });
+      const password = "friend onboarding password";
+      const accept = () =>
+        json("POST", "/api/public/invitations/accept", "", { token, password });
+      expect(
+        (await Promise.all([accept(), accept()])).map((r) => r.status).sort(),
+      ).toEqual([200, 404]);
+      expect((await json("POST", invites, owner.cookie, input)).status).toBe(
+        400,
+      );
+      const signIn = await json("POST", "/api/auth/sign-in/email", "", {
+        email: input.email,
+        password,
+      });
+      expect(signIn.status).toBe(200);
+      const friendTokens = await signInToAcme(
+        cookieHeader(signIn.headers),
+        true,
+      );
+      const friendAccess = await verifyAcme(friendTokens.access_token);
+      expect(friendAccess?.claims.app_audience).toBe(audience.id);
+      expect(friendAccess?.claims.superuser).toBeUndefined();
+      const friendId = friendAccess?.subject ?? "";
+      expect(await tenantAccess(db, secondTenantId, friendId)).toEqual({
+        ok: true,
+        audienceId: audience.id,
+      });
+      const edit = (version: number, changes: Partial<typeof listPolicy>) =>
+        json("PATCH", `/api/audiences/${audience.id}`, owner.cookie, {
+          ...listPolicy,
+          version,
+          ...changes,
+        });
+      expect((await edit(1, { mfa: "required", access: "open" })).status).toBe(
+        200,
+      );
+      expect((await edit(1, { access: "open" })).status).toBe(409);
+      expect(await tenantAccess(db, secondTenantId, friendId)).toEqual({
+        ok: false,
+        reason: "mfa_required",
+      });
+      expect((await refresh(friendTokens.refresh_token ?? "")).ok).toBe(false);
+      expect((await tenantAccess(db, secondTenantId, developer.id)).ok).toBe(
+        true,
+      );
+      expect(
+        (await edit(2, { access: "open", mfa: "unenrolled" })).status,
+      ).toBe(200);
+      expect((await tenantAccess(db, secondTenantId, developer.id)).ok).toBe(
+        false,
+      );
+      expect((await tenantAccess(db, secondTenantId, alice.id)).ok).toBe(true);
+      expect((await edit(3, { emails: [] })).status).toBe(200);
+      expect((await tenantAccess(db, secondTenantId, friendId)).ok).toBe(false);
+      expect((await tenantAccess(db, tenant.id, friendId)).ok).toBe(false);
 
       // --- Self-registration cannot claim a tenant. ---------------------------
       const forged = await request("/api/auth/oauth2/register", {

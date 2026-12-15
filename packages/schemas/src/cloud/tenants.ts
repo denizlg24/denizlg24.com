@@ -43,9 +43,16 @@ const httpsUrlSchema = z
     message: "Must be an https URL",
   });
 
+// Uploaded logos are rasterized and bounded before being stored with the profile.
+// Existing apps can keep their HTTPS branding URL.
+export const uploadedLogoSchema = z
+  .string()
+  .max(180_000)
+  .regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/);
+
 const tenantProfileShape = {
   name: z.string().trim().min(1).max(80),
-  logoUrl: httpsUrlSchema.nullable().optional(),
+  logoUrl: z.union([uploadedLogoSchema, httpsUrlSchema]).nullable().optional(),
   homepageUrl: httpsUrlSchema.nullable().optional(),
   privacyUrl: httpsUrlSchema.nullable().optional(),
   termsUrl: httpsUrlSchema.nullable().optional(),
@@ -57,6 +64,7 @@ const tenantProfileShape = {
 export const createTenantInputSchema = z.object({
   slug: tenantSlugSchema,
   ...tenantProfileShape,
+  audienceId: z.string().min(1).nullable().optional(),
 });
 export type CreateTenantInput = z.infer<typeof createTenantInputSchema>;
 
@@ -85,6 +93,7 @@ export const tenantSummarySchema = z.object({
   disabled: z.boolean(),
   /** How the caller relates to it; the owner of the whole service sees every tenant. */
   access: z.enum(["owner", "admin", "superuser"]),
+  audienceId: z.string().nullable().default(null),
   clientCount: z.number().int().nonnegative(),
   userCount: z.number().int().nonnegative(),
   createdAt: cloudDateTimeSchema,
@@ -101,11 +110,57 @@ export const tenantMemberSchema = z.object({
 });
 export type TenantMember = z.infer<typeof tenantMemberSchema>;
 
+export const OAUTH_AUDIENCE_MEMBERSHIP_CLAIM = "app_audience";
+
+export const audienceEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.email().max(255));
+export const audiencePolicySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  access: z.enum(["open", "emails"]),
+  emails: z
+    .array(audienceEmail)
+    .max(2000)
+    .transform((emails) => [...new Set(emails)].sort()),
+  mfa: z.enum(["optional", "required", "unenrolled"]),
+});
+export type AudiencePolicy = z.infer<typeof audiencePolicySchema>;
+export const audienceSchema = audiencePolicySchema.extend({
+  id: z.string(),
+  version: z.number().int(),
+  apps: z.array(z.object({ slug: z.string(), name: z.string() })),
+});
+export type Audience = z.infer<typeof audienceSchema>;
+export const audienceEmailSchema = z.object({ email: audienceEmail });
+export const inviteAudienceInputSchema = audienceEmailSchema.extend({
+  clientId: z.string().min(1),
+  destination: z.url().max(2048),
+});
+export const invitationInfoSchema = z.object({
+  email: z.string(),
+  appName: z.string(),
+  logoUrl: z.string().nullable(),
+  destination: z.url(),
+  mfa: z.enum(["optional", "required", "unenrolled"]),
+});
+export type InvitationInfo = z.infer<typeof invitationInfoSchema>;
+
 export const tenantDetailSchema = z.object({
   tenant: tenantSummarySchema,
   clients: z.array(oauthClientSummarySchema),
   resources: z.array(oauthResourceSummarySchema),
   members: z.array(tenantMemberSchema),
+  invitations: z
+    .array(
+      z.object({
+        id: z.string(),
+        email: z.string(),
+        expiresAt: cloudDateTimeSchema,
+      }),
+    )
+    .default([]),
 });
 export type TenantDetail = z.infer<typeof tenantDetailSchema>;
 
@@ -159,7 +214,7 @@ export const publicTenantSchema = z.object({
   privacyUrl: z.string().nullable(),
   termsUrl: z.string().nullable(),
   signup: tenantSignupPolicySchema,
-  mfa: tenantMfaPolicySchema,
+  mfa: audiencePolicySchema.shape.mfa,
 });
 export type PublicTenant = z.infer<typeof publicTenantSchema>;
 

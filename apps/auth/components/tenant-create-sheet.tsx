@@ -19,6 +19,7 @@ import {
 import { Spinner } from "@repo/ui/spinner";
 import { type FormEvent, useState } from "react";
 import { tenantsApi } from "@/lib/tenants-api";
+import { AudiencePicker } from "./audience-picker";
 import {
   DEFAULT_TENANT_POLICY,
   type TenantPolicy,
@@ -57,17 +58,20 @@ export function TenantCreateSheet({
   onCreated: (tenant: TenantSummary) => void;
 }) {
   const [profile, setProfile] = useState<TenantProfileDraft>(EMPTY_PROFILE);
+  const [audience, setAudience] = useState("");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
   const [policy, setPolicy] = useState<TenantPolicy>(DEFAULT_TENANT_POLICY);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [readingLogo, setReadingLogo] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const effectiveSlug = slugEdited ? slug : slugFrom(profile.name);
 
   const reset = () => {
     setProfile(EMPTY_PROFILE);
+    setAudience("");
     setSlug("");
     setSlugEdited(false);
     setPolicy(DEFAULT_TENANT_POLICY);
@@ -80,6 +84,7 @@ export function TenantCreateSheet({
     setFormError(null);
     const parsed = createTenantInputSchema.safeParse({
       slug: effectiveSlug,
+      audienceId: audience || null,
       name: profile.name,
       homepageUrl: urlOrNull(profile.homepageUrl),
       logoUrl: urlOrNull(profile.logoUrl),
@@ -118,7 +123,12 @@ export function TenantCreateSheet({
       : undefined);
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!readingLogo) onOpenChange(next);
+      }}
+    >
       <SheetContent className="w-full sm:max-w-lg">
         <SheetHeader className="pr-10">
           <SheetTitle className="text-base">New app</SheetTitle>
@@ -134,10 +144,11 @@ export function TenantCreateSheet({
           className="flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-4 pb-4"
         >
           <TenantProfileFields
+            onReading={setReadingLogo}
             idPrefix="new-app"
             value={profile}
             errors={errors}
-            disabled={busy}
+            disabled={busy || readingLogo}
             onChange={setProfile}
             afterName={
               <FormField
@@ -153,7 +164,7 @@ export function TenantCreateSheet({
                   spellCheck={false}
                   maxLength={40}
                   className="font-mono md:text-xs"
-                  disabled={busy}
+                  disabled={busy || readingLogo}
                   value={effectiveSlug}
                   aria-invalid={slugError ? true : undefined}
                   aria-describedby={describedBy(slugId, slugError, true)}
@@ -169,10 +180,17 @@ export function TenantCreateSheet({
             <h3 className="text-sm font-semibold text-accent-strong">
               Sign-in rules
             </h3>
+            <AudiencePicker
+              id="new-app-audience"
+              value={audience}
+              onChange={setAudience}
+              disabled={busy || readingLogo}
+            />
             <TenantPolicyFields
+              sharedAudience={!!audience}
               idPrefix="new-app"
               value={policy}
-              disabled={busy}
+              disabled={busy || readingLogo}
               onChange={setPolicy}
             />
           </div>
@@ -187,7 +205,7 @@ export function TenantCreateSheet({
             type="submit"
             form="new-app-form"
             aria-busy={busy || undefined}
-            disabled={busy}
+            disabled={busy || readingLogo}
           >
             {busy ? <Spinner aria-hidden="true" /> : null}
             Create app

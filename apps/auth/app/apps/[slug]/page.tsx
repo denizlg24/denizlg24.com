@@ -15,21 +15,25 @@ import {
 import { AppLogo, hostOf, LoadError } from "@/components/account-parts";
 import { PageIntro, PageSkeleton } from "@/components/shell-frame";
 import { TenantApis } from "@/components/tenant-apis";
+import { TenantAudience } from "@/components/tenant-audience";
 import { TenantClients } from "@/components/tenant-clients";
 import { TenantMembers } from "@/components/tenant-members";
 import {
   ACCESS_LABELS,
+  canAdminister,
   TenantNotFound,
   TwoFactorRequired,
 } from "@/components/tenant-parts";
-import { TenantSettings } from "@/components/tenant-settings";
+import { PolicySection, TenantSettings } from "@/components/tenant-settings";
 import { TenantUsers } from "@/components/tenant-users";
 import { loadTenantRoute, tenantsApi } from "@/lib/tenants-api";
 
-const TABS = ["overview", "apis", "clients", "users", "members"] as const;
+const TABS = ["access", "connections", "users", "members", "settings"] as const;
 type Tab = (typeof TABS)[number];
 
 function tabFrom(value: string): Tab | null {
+  if (value === "overview") return "settings";
+  if (value === "apis" || value === "clients") return "connections";
   return TABS.find((tab) => tab === value) ?? null;
 }
 
@@ -37,8 +41,8 @@ function tabFrom(value: string): Tab | null {
 function useHashTab(): [Tab, (value: string) => void] {
   const [tab, setTab] = useState<Tab>(() =>
     typeof window === "undefined"
-      ? "overview"
-      : (tabFrom(window.location.hash.slice(1)) ?? "overview"),
+      ? "access"
+      : (tabFrom(window.location.hash.slice(1)) ?? "access"),
   );
   const select = useCallback((value: string) => {
     const next = tabFrom(value);
@@ -48,7 +52,7 @@ function useHashTab(): [Tab, (value: string) => void] {
     window.history.replaceState(
       window.history.state,
       "",
-      next === "overview" ? `${pathname}${search}` : `#${next}`,
+      next === "access" ? `${pathname}${search}` : `#${next}`,
     );
   }, []);
   return [tab, select];
@@ -117,44 +121,24 @@ function TenantTabs({
 
   const panels: { value: Tab; label: ReactNode; content: ReactNode }[] = [
     {
-      value: "overview",
-      label: <TabLabel label="Overview" />,
+      value: "access",
+      label: "Access",
       content: (
-        <TenantSettings
-          tenant={tenant}
-          onChanged={reload}
-          onDeleted={() => router.replace("/apps")}
-        />
-      ),
-    },
-    {
-      value: "apis",
-      label: <TabLabel label="APIs" count={detail.resources.length} />,
-      content: (
-        <TenantApis
-          slug={tenant.slug}
-          access={tenant.access}
-          resources={detail.resources}
-          clients={detail.clients}
-          onChanged={reload}
-        />
-      ),
-    },
-    {
-      value: "clients",
-      label: <TabLabel label="Clients" count={detail.clients.length} />,
-      content: (
-        <TenantClients
-          slug={tenant.slug}
-          clients={detail.clients}
-          resources={detail.resources}
-          onChanged={reload}
-        />
+        <div className="flex flex-col gap-8">
+          {account.superuser && (
+            <TenantAudience detail={detail} reload={reload} />
+          )}
+          <PolicySection
+            tenant={tenant}
+            editable={canAdminister(tenant.access)}
+            onSaved={reload}
+          />
+        </div>
       ),
     },
     {
       value: "users",
-      label: <TabLabel label="Users" count={tenant.userCount} />,
+      label: <TabLabel label="People" count={tenant.userCount} />,
       content: (
         <TenantUsers
           slug={tenant.slug}
@@ -165,7 +149,7 @@ function TenantTabs({
     },
     {
       value: "members",
-      label: <TabLabel label="Members" count={detail.members.length} />,
+      label: <TabLabel label="Team" count={detail.members.length} />,
       content: (
         <TenantMembers
           slug={tenant.slug}
@@ -181,11 +165,43 @@ function TenantTabs({
         />
       ),
     },
+    {
+      value: "connections",
+      label: "Connections",
+      content: (
+        <div className="flex flex-col gap-8">
+          <TenantClients
+            slug={tenant.slug}
+            clients={detail.clients}
+            resources={detail.resources}
+            onChanged={reload}
+          />
+          <TenantApis
+            slug={tenant.slug}
+            access={tenant.access}
+            resources={detail.resources}
+            clients={detail.clients}
+            onChanged={reload}
+          />
+        </div>
+      ),
+    },
+    {
+      value: "settings",
+      label: "Settings",
+      content: (
+        <TenantSettings
+          tenant={tenant}
+          onChanged={reload}
+          onDeleted={() => router.replace("/apps")}
+        />
+      ),
+    },
   ];
 
   return (
     <Tabs value={tab} onValueChange={setTab} className="gap-6">
-      <div className="border-b">
+      <div className="overflow-x-auto border-b">
         <TabsList variant="line" aria-label={`${tenant.name} sections`}>
           {panels.map((panel) => (
             <TabsTrigger key={panel.value} value={panel.value}>
