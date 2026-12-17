@@ -6,10 +6,12 @@
 @source "../../../packages/ui/src/**/*.{ts,tsx}";
 @source "../../../packages/cloud-ui/src/**/*.{ts,tsx}";
 @source "../../../packages/auth-ui/src/**/*.{ts,tsx}";
+@source "../../../packages/console/src/**/*.{ts,tsx}";
 
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-calistoga: var(--font-calistoga);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 

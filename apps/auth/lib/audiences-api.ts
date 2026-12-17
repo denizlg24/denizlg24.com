@@ -20,6 +20,10 @@ export const audiencesApi = {
       method: "PATCH",
       body: { ...policy, version },
     }),
+  remove: (id: string) =>
+    requestData(z.unknown(), `${root}/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   assign: (slug: string, audienceId: string | null) =>
     requestData(z.unknown(), appPath(slug), {
       method: "PUT",
