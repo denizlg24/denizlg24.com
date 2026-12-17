@@ -13,8 +13,10 @@ import {
   completeSignupResultSchema,
   type OAuthClientCredentials,
   type OAuthClientList,
+  type OAuthClientSummary,
   oauthClientCredentialsSchema,
   oauthClientListSchema,
+  oauthClientSummarySchema,
   type PublicSignUpInput,
   type PublicTenant,
   publicSignUpResultSchema,
@@ -25,6 +27,7 @@ import {
   type TrustedDevicesSummary,
   trustedDevicesRevokedSchema,
   trustedDevicesSummarySchema,
+  type UpdateOAuthClientInput,
 } from "@repo/schemas/cloud";
 import { z } from "zod";
 
@@ -52,11 +55,6 @@ const deviceRequestSchema = z.object({
   client_id: z.string().optional(),
 });
 export type DeviceRequest = z.infer<typeof deviceRequestSchema>;
-
-const clientUpdateSchema = z.object({
-  clientId: z.string(),
-  disabled: z.boolean(),
-});
 
 function clientPath(clientId: string, suffix = ""): string {
   return `/api/oauth/clients/${encodeURIComponent(clientId)}${suffix}`;
@@ -283,11 +281,17 @@ export const api = {
       clientPath(clientId, "/rotate-secret"),
       { method: "POST" },
     ),
-  setClientDisabled: (clientId: string, disabled: boolean) =>
-    requestData(clientUpdateSchema, clientPath(clientId), {
+  updateClient: (
+    clientId: string,
+    input: UpdateOAuthClientInput,
+  ): Promise<OAuthClientSummary> =>
+    requestData(oauthClientSummarySchema, clientPath(clientId), {
       method: "PATCH",
-      body: { disabled },
+      body: input,
     }),
+  deleteClient: async (clientId: string): Promise<void> => {
+    await requestData(z.unknown(), clientPath(clientId), { method: "DELETE" });
+  },
   trustedDevices: (): Promise<TrustedDevicesSummary> =>
     requestData(trustedDevicesSummarySchema, "/api/auth/trusted-devices"),
   revokeTrustedDevices: (): Promise<TrustedDevicesRevoked> =>

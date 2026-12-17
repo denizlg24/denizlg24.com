@@ -132,6 +132,11 @@ Packages:
   sprints, agent streams, changelog parser, …).
 - `packages/admin/` — every admin feature's UI, shared by web and desktop.
 - `packages/ui/` — the design system (`packages/ui/DESIGN.md`).
+- `packages/console/` — `@repo/console`, the cloud console's frame and controls
+  (sidebar shell with ⌘K, record titles, route tabs, URL filter bars, sortable
+  tables, inline edits, typed confirm). The auth console and the status admin
+  build on it; `apps/cloud` still carries its own copies until the console
+  stack merges and moves onto it.
 - `packages/cloud-core/` — Pi-side cloud logic: drizzle schema, storage/S3,
   projects, ops, sync, deploy, middleware.
 - `packages/cloud-ui/`, `packages/cloud-auth-client/` — shared cloud client

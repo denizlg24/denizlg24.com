@@ -25,6 +25,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@better-auth/core": "1.7.29",
     "@better-auth/drizzle-adapter": "1.7.29",
     "@better-auth/oauth-provider": "1.7.29",
     "@better-auth/passkey": "1.7.29",

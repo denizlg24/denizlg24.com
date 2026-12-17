@@ -61,9 +61,13 @@ about who gets one and gentle with everyone else.
   code step (unless the browser is a trusted device), then continues.
 - Consent only happens for dynamically registered clients (MCP); first-party
   clients skip it. The consent page is what Claude's users see.
-- Management: OAuth clients (create web/native/service, rotate, disable),
-  passkeys (add/rename/remove), trusted devices (count, forget), sessions,
-  password change, display name (`/account`).
+- Management is a console (plan 046). The owner sees every account (with
+  its sessions, passkeys, grants and memberships, and can end a session, all
+  sessions or an app's grant), the sign-in log, audiences, apps and
+  first-party OAuth clients (create web/native/service, edit name, redirect
+  URIs and resources, rotate, disable, delete — app clients the same). Everyone
+  manages their own profile, password, two-factor, passkeys, sessions, trusted
+  devices and connected apps.
 - An app can send someone to `/account` or `/security` with `client_id` and
   `returnTo`; the API confirms `returnTo` is on an origin that tenant client
   registered a redirect on, and the page then shows "Back to {app}" for the
