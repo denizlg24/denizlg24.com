@@ -133,9 +133,20 @@ export const desktopAuthConfigSchema = z.object({
 });
 export type DesktopAuthConfig = z.infer<typeof desktopAuthConfigSchema>;
 
-export const updateOAuthClientInputSchema = z.object({
-  disabled: z.boolean(),
-});
+/**
+ * Any non-empty subset. `redirectUris` applies to web and native clients,
+ * `resources` replaces the whole list; a dynamic client takes only `disabled`.
+ */
+export const updateOAuthClientInputSchema = z
+  .object({
+    name: clientNameSchema.optional(),
+    redirectUris: redirectUriListSchema.optional(),
+    resources: resourceListSchema.optional(),
+    disabled: z.boolean().optional(),
+  })
+  .refine((value) => Object.values(value).some((v) => v !== undefined), {
+    message: "Nothing to update",
+  });
 export type UpdateOAuthClientInput = z.infer<
   typeof updateOAuthClientInputSchema
 >;

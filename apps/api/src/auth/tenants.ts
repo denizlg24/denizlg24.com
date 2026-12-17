@@ -47,8 +47,11 @@ import { type IdentityVariables, requireIdentity } from "./identity";
 import {
   assignableResources,
   listOAuthClients,
+  readOAuthClientSummary,
   registrationBody,
+  rotateClientSecretDirect,
   setClientResources,
+  updateOAuthClient,
 } from "./oauth-clients";
 import { registeredReturnUrl } from "./return-link";
 import {
@@ -573,8 +576,9 @@ export function tenantRoutes(options: TenantRouteOptions) {
   }
 
   app.patch("/:slug/clients/:clientId", async (context) => {
+    const tenantId = context.get("tenant").id;
     const clientId = context.req.param("clientId");
-    if (!(await ownClient(context.get("tenant").id, clientId))) {
+    if (!(await ownClient(tenantId, clientId))) {
       return context.json(fail("NOT_FOUND", "Client not found"), 404);
     }
     const parsed = updateOAuthClientInputSchema.safeParse(
@@ -583,24 +587,39 @@ export function tenantRoutes(options: TenantRouteOptions) {
     if (!parsed.success) {
       return context.json(fail("INVALID_INPUT", "Invalid update"), 400);
     }
-    await db.transaction(async (tx) => {
-      await tx
-        .update(authOauthClient)
-        .set({ disabled: parsed.data.disabled, updatedAt: new Date() })
-        .where(eq(authOauthClient.clientId, clientId));
-      if (parsed.data.disabled) {
-        await tx
-          .update(authOauthRefreshToken)
-          .set({ revoked: new Date() })
-          .where(
-            and(
-              eq(authOauthRefreshToken.clientId, clientId),
-              isNull(authOauthRefreshToken.revoked),
-            ),
-          );
-      }
-    });
-    return context.json({ data: { clientId, disabled: parsed.data.disabled } });
+    const result = await updateOAuthClient(db, clientId, tenantId, parsed.data);
+    if (!result.ok) {
+      return context.json(
+        fail(
+          result.status === 404 ? "NOT_FOUND" : "INVALID_INPUT",
+          result.message,
+        ),
+        result.status,
+      );
+    }
+    const summary = await readOAuthClientSummary(db, clientId, tenantId);
+    if (!summary) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    return context.json({ data: summary });
+  });
+
+  app.post("/:slug/clients/:clientId/rotate-secret", async (context) => {
+    const clientId = context.req.param("clientId");
+    if (!(await ownClient(context.get("tenant").id, clientId))) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    const rotated = await rotateClientSecretDirect(db, clientId);
+    if (rotated === null) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    if (rotated === "public") {
+      return context.json(
+        fail("INVALID_INPUT", "A public client has no secret to rotate"),
+        400,
+      );
+    }
+    return context.json({ data: rotated });
   });
 
   app.delete("/:slug/clients/:clientId", async (context) => {

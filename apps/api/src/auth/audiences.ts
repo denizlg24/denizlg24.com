@@ -189,6 +189,47 @@ export function audienceRoutes(options: TenantRouteOptions) {
     return c.json({ data: updated });
   });
 
+  // Invitations cascade with their audience: they are bound to it and
+  // meaningless without it. An assigned app is refused instead, because
+  // dropping it would silently change who that app lets in.
+  app.delete("/:id", async (c) => {
+    const id = c.req.param("id");
+    const result = await db.transaction(async (tx) => {
+      const [audience] = await tx
+        .select({ id: authAudience.id })
+        .from(authAudience)
+        .where(eq(authAudience.id, id))
+        .for("update");
+      if (!audience) return { status: "missing" } as const;
+      const apps = await tx
+        .select({ name: authTenant.name })
+        .from(authTenant)
+        .where(eq(authTenant.audienceId, id))
+        .orderBy(authTenant.name);
+      if (apps.length > 0) {
+        return { status: "assigned", names: apps.map((a) => a.name) } as const;
+      }
+      await tx.delete(authAudience).where(eq(authAudience.id, id));
+      return { status: "deleted" } as const;
+    });
+    if (result.status === "missing")
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "Audience not found." } },
+        404,
+      );
+    if (result.status === "assigned")
+      return c.json(
+        {
+          error: {
+            code: "CONFLICT",
+            message: `Still used by ${result.names.join(", ")}. Move those apps to another audience first.`,
+          },
+        },
+        409,
+      );
+    return c.json({ data: { id, deleted: true } });
+  });
+
   app.put("/apps/:slug", async (c) => {
     const input = assignmentSchema.safeParse(
       await c.req.json().catch(() => null),
