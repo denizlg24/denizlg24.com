@@ -18,7 +18,7 @@
     "@repo/tts": "workspace:*",
     "@repo/utils": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
-    "expo": "~57.0.25",
+    "expo": "~58.1.2",
     "expo-asset": "~57.0.18",
     "expo-audio": "~57.0.5",
     "expo-build-properties": "~57.0.22",
