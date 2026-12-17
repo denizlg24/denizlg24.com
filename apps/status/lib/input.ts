@@ -88,3 +88,10 @@ export const backupCommandInput = z
         message: "iCloud schedule is an interval in seconds",
       });
   });
+export const incidentEditInput = statusIncidentCreateInputSchema
+  .pick({ title: true, serviceIds: true })
+  .extend({ cause: z.string().trim().min(1).max(4000).optional() });
+export const groupsInput = z
+  .array(z.string().trim().min(1).max(60))
+  .min(1)
+  .max(40);

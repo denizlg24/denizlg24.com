@@ -1,6 +1,6 @@
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
@@ -81,3 +81,26 @@ operator side: `docs/internal/runbooks/status-incident-agent.md`.
   status resource, else the cloud cookie) and go through `adminRoute`; every
   write is audited under the actor (`client:<id>` for the MCP server).
   Input contracts are `@repo/schemas/status`.
+
+## The admin console
+
+- **`/admin` is a `@repo/console` console, one route per section** (plan 046):
+  overview, services (`/[id]` with Overview · Metrics · Observations ·
+  Settings), incidents (`/new`, `/[id]`), maintenance (`/new`, `/[id]`),
+  backups (`/[id]`), sources, audit, settings (groups, integrations, danger).
+  The public pages live in the `app/(public)` route group with their own
+  header/footer layout, so the admin gets the shell and public URLs are
+  unchanged. `proxy.ts` 308s the old `/admin?view=…` links to the new routes.
+- **Server components read Mongo (`lib/admin-data.ts`) and hand plain rows
+  (`lib/admin-rows.ts`) to client views** that filter and sort in the URL.
+  Every write is a server action in `app/admin/actions.ts` that goes through
+  `lib/admin-ops.ts` and is audited, exactly like `app/api/admin/*`.
+- **A recovery job's schedule arrives as raw systemd output**; the editor
+  takes the `OnCalendar=` value out of it, and a pending schedule change shows
+  under the field until the host applies it.
+- **Local review without touching prod**: point `STATUS_MONGODB_URI` at the
+  dev Mongo (`just infra`), set `STATUS_CLOUD_API_URL`/`STATUS_AUTH_ISSUER` to
+  the local API and `DENIZ_AUTH_CLIENT_ID/SECRET` to a local confidential
+  client whose redirect is `http://localhost:3007/auth/callback` and whose
+  resource is the dev API audience (`http://localhost:3001`), then POST
+  `/api/collect` with `STATUS_CRON_SECRET` once a minute for fresh data.

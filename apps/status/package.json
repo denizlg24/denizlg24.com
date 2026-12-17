@@ -14,6 +14,7 @@
     "@ai-sdk/gateway": "^4.0.160",
     "@denizlg24/auth": "workspace:*",
     "@repo/cloud-auth-client": "workspace:*",
+    "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
     "ai": "^7.0.189",
@@ -24,6 +25,7 @@
     "react-dom": "19.3.0",
     "recharts": "^3.10.1",
     "server-only": "^0.0.1",
+    "sonner": "^2.0.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
