@@ -23,7 +23,7 @@
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
     "dotenv": "^18.0.10",
-    "hono": "^4.13.23",
+    "hono": "^5.0.0",
     "jose": "^6.2.19",
     "lucide-react": "^1.85.0",
     "next": "16.4.6",
