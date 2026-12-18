@@ -192,12 +192,6 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           keywords: ["audit", "log", "requests", "events"],
         },
         {
-          href: "/operations/alerts",
-          label: "Legacy alerts",
-          icon: BellRing,
-          keywords: ["rules", "notifications", "thresholds"],
-        },
-        {
           href: "/terminal",
           label: "Terminal",
           icon: SquareTerminal,

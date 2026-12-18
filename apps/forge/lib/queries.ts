@@ -1,12 +1,10 @@
 import type {
   ActivityFacets,
-  AlertRule,
   ContainerSnapshot,
   ForgeHardwareOverview,
   ForgeHealthSnapshotRead,
   ForgeOverview,
   LargestFile,
-  MetricCatalogEntry,
   MetricsResponse,
   MongoCollection,
   MongoDatabase,
@@ -24,7 +22,6 @@ import type {
   PgTableDetail,
   S3BucketUsage,
   SafeActivityEntry,
-  SafeNotificationEvent,
   SafeScheduledTask,
   SafeTaskRun,
   StorageStats,
@@ -159,16 +156,6 @@ export const activityQuery = createQuery<Paginated<SafeActivityEntry>>((key) =>
 /** Key: the facet window in days. */
 export const activityFacetsQuery = createQuery<ActivityFacets>((days) =>
   api.activity.facets(Number(days) || 7),
-);
-
-export const alertRulesQuery = createQuery<AlertRule[]>(() =>
-  api.alerts.rules(),
-);
-export const metricCatalogQuery = createQuery<MetricCatalogEntry[]>(() =>
-  api.alerts.catalog(),
-);
-export const notificationsQuery = createQuery<SafeNotificationEvent[]>(() =>
-  api.alerts.notifications(200),
 );
 
 export const terminalSessionsQuery = createQuery<TerminalSession[]>(() =>

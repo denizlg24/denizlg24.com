@@ -12,12 +12,7 @@ import {
   type ActivityExportQuery,
   type ActivityFacets,
   type ActivityQuery,
-  type AlertRule,
-  type AlertRuleCreate,
-  type AlertRuleUpdate,
   activityFacetsSchema,
-  alertRuleListResponseSchema,
-  alertRuleResponseSchema,
   type CompleteSignupInput,
   type CompleteSignupResult,
   type ContainerSnapshot,
@@ -32,18 +27,14 @@ import {
   forgeOverviewSchema,
   type LargestFile,
   largestFileSchema,
-  type MetricCatalogEntry,
   type MetricsResponse,
   type MongoCollection,
   type MongoDatabase,
   type MongoFindResult,
-  metricCatalogResponseSchema,
   metricsResponseSchema,
   mongoCollectionSchema,
   mongoDatabaseSchema,
   mongoFindResultSchema,
-  type NotificationTestResult,
-  notificationTestResultSchema,
   type ObservabilityAlertsResult,
   type ObservabilityInstantResult,
   type ObservabilityLogsResult,
@@ -78,7 +69,6 @@ import {
   pgTableSchema,
   type S3BucketUsage,
   type SafeActivityEntry,
-  type SafeNotificationEvent,
   type SafeScheduledTask,
   type SafeTaskRun,
   type SafeUser,
@@ -86,7 +76,6 @@ import {
   type StorageTypeBreakdown,
   s3BucketUsageSchema,
   safeActivityEntrySchema,
-  safeNotificationEventSchema,
   safeScheduledTaskSchema,
   safeTaskRunSchema,
   safeUserSchema,
@@ -408,47 +397,6 @@ export const api = {
     exportNdjson: (query: Partial<ActivityExportQuery>): Promise<void> =>
       requestDownload("/api/ops/activity/export", "activity.ndjson", {
         query: { limit: query.limit, ...activityFilterQuery(query) },
-        timeoutMs: SLOW_TIMEOUT_MS,
-      }),
-  },
-
-  alerts: {
-    rules: async (): Promise<AlertRule[]> =>
-      (await requestData(alertRuleListResponseSchema, "/api/ops/alert-rules"))
-        .rules,
-    catalog: async (): Promise<MetricCatalogEntry[]> =>
-      (
-        await requestData(
-          metricCatalogResponseSchema,
-          "/api/ops/alert-rules/catalog",
-        )
-      ).series,
-    create: async (input: AlertRuleCreate): Promise<AlertRule> =>
-      (
-        await requestData(alertRuleResponseSchema, "/api/ops/alert-rules", {
-          method: "POST",
-          body: input,
-        })
-      ).rule,
-    update: async (id: string, input: AlertRuleUpdate): Promise<AlertRule> =>
-      (
-        await requestData(
-          alertRuleResponseSchema,
-          `/api/ops/alert-rules/${path(id)}`,
-          { method: "PATCH", body: input },
-        )
-      ).rule,
-    remove: (id: string): Promise<unknown> =>
-      rawRequest(`/api/ops/alert-rules/${path(id)}`, { method: "DELETE" }),
-    notifications: (limit = 50): Promise<SafeNotificationEvent[]> =>
-      requestData(
-        z.array(safeNotificationEventSchema),
-        "/api/ops/notifications",
-        { query: { limit } },
-      ),
-    testNotification: (): Promise<NotificationTestResult> =>
-      requestData(notificationTestResultSchema, "/api/ops/notifications/test", {
-        method: "POST",
         timeoutMs: SLOW_TIMEOUT_MS,
       }),
   },
