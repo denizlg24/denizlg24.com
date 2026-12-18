@@ -90,7 +90,7 @@ export function logqlCompletions(
       ),
     ],
     word,
-    limit,
+    Math.max(limit, STAGES.length),
     true,
   );
 }

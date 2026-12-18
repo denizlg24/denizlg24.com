@@ -453,7 +453,7 @@ export function silencedAlerts(
 
 /** `<1m`, `12m`, `3h 5m`, `2d 4h`: a duration for "ends in" and "lasts". */
 export function formatSpan(ms: number): string {
-  const minutes = Math.max(0, Math.round(ms / 60_000));
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
   if (minutes < 1) return "<1m";
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);

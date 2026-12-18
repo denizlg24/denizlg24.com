@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   type ForgeHostSnapshot,
   forgeHostSnapshotSchema,
+  type ObservabilityAlert,
 } from "@repo/schemas/cloud";
 
 import { type AttentionItem, attentionItems } from "./attention";
@@ -531,5 +532,187 @@ describe("attentionItems: composition", () => {
 
   it("gives every item a title", () => {
     for (const item of busy()) expect(item.title.length).toBeGreaterThan(0);
+  });
+});
+
+let alertCounter = 0;
+
+function firing(
+  name: string,
+  overrides: Partial<ObservabilityAlert> & {
+    extraLabels?: Record<string, string>;
+  } = {},
+): ObservabilityAlert {
+  alertCounter += 1;
+  const { extraLabels, ...rest } = overrides;
+  return {
+    fingerprint: `fp-${alertCounter}`,
+    name,
+    severity: "warning",
+    state: "active",
+    startsAt: "2026-12-18T10:00:00Z",
+    endsAt: null,
+    summary: "",
+    labels: { alertname: name, ...extraLabels },
+    annotations: {},
+    silencedBy: [],
+    inhibitedBy: [],
+    ...rest,
+  };
+}
+
+function alertItems(alerts: readonly ObservabilityAlert[]): AttentionItem[] {
+  return attentionItems({
+    host: host(),
+    containers: [],
+    health: [],
+    alerts,
+  }).filter((item) => item.id.startsWith("alert:"));
+}
+
+describe("attentionItems: alerts", () => {
+  it("raises one item per firing alert name", () => {
+    const result = alertItems([
+      firing("DiskFull", { extraLabels: { instance: "a" } }),
+      firing("HighCPU", { extraLabels: { instance: "a" } }),
+      firing("DiskFull", { extraLabels: { instance: "b" } }),
+    ]);
+    expect(result.map((item) => item.id).sort()).toEqual([
+      "alert:DiskFull",
+      "alert:HighCPU",
+    ]);
+  });
+
+  it("is critical when the alert pages", () => {
+    const [item] = alertItems([firing("DiskFull", { severity: "page" })]);
+    expect(item?.severity).toBe("critical");
+  });
+
+  it("is a warning for any other severity, or none", () => {
+    for (const severity of ["warning", "critical", null]) {
+      const [item] = alertItems([firing("DiskFull", { severity })]);
+      expect(item?.severity).toBe("warning");
+    }
+  });
+
+  it("is critical when any alert in the group pages", () => {
+    const [item] = alertItems([
+      firing("DiskFull", { extraLabels: { instance: "a" } }),
+      firing("DiskFull", { severity: "page", extraLabels: { instance: "b" } }),
+    ]);
+    expect(item?.severity).toBe("critical");
+  });
+
+  it("titles a single alert with its summary", () => {
+    const [item] = alertItems([
+      firing("DiskFull", { summary: "Disk / is full" }),
+    ]);
+    expect(item?.title).toBe("DiskFull · Disk / is full");
+  });
+
+  it("titles an alert by name alone when the summary repeats the name", () => {
+    const [item] = alertItems([firing("DiskFull", { summary: "DiskFull" })]);
+    expect(item?.title).toBe("DiskFull");
+  });
+
+  it("titles a group with its shared summary and a count", () => {
+    const [item] = alertItems(
+      ["a", "b", "c"].map((instance) =>
+        firing("HighCPU", { summary: "CPU hot", extraLabels: { instance } }),
+      ),
+    );
+    expect(item?.title).toBe("HighCPU · CPU hot ×3");
+  });
+
+  it("titles a group by name and count when summaries differ", () => {
+    const [item] = alertItems([
+      firing("HighCPU", {
+        summary: "CPU hot on a",
+        extraLabels: { instance: "a" },
+      }),
+      firing("HighCPU", {
+        summary: "CPU hot on b",
+        extraLabels: { instance: "b" },
+      }),
+    ]);
+    expect(item?.title).toBe("HighCPU ×2");
+  });
+
+  it("details a single alert by instance, then mountpoint, then job", () => {
+    const detail = (extraLabels: Record<string, string>) =>
+      alertItems([firing("DiskFull", { extraLabels })])[0]?.detail;
+    expect(
+      detail({ instance: "forge:9100", mountpoint: "/", job: "node" }),
+    ).toBe("forge:9100");
+    expect(detail({ mountpoint: "/data", job: "node" })).toBe("/data");
+    expect(detail({ job: "node" })).toBe("node");
+    expect(detail({ device: "sda" })).toBeNull();
+  });
+
+  it("details a group by the values of the labels that differ", () => {
+    const [item] = alertItems(
+      ["a", "b", "c"].map((instance) =>
+        firing("HighCPU", { extraLabels: { instance, job: "node" } }),
+      ),
+    );
+    expect(item?.detail).toBe("a, b, c");
+  });
+
+  it("shows the first four differing values and counts the rest", () => {
+    const [item] = alertItems(
+      ["a", "b", "c", "d", "e", "f"].map((instance) =>
+        firing("HighCPU", { extraLabels: { instance, job: "node" } }),
+      ),
+    );
+    expect(item?.detail).toBe("a, b, c, d +2");
+  });
+
+  it("links to the alerts page searched by the alert name", () => {
+    const [item] = alertItems([firing("DiskFull")]);
+    const url = new URL(item?.href ?? "", "http://forge.local");
+    expect(url.pathname).toBe("/observability/alerts");
+    expect(url.searchParams.get("q")).toBe("DiskFull");
+  });
+
+  it("leaves out suppressed, unprocessed and heartbeat alerts", () => {
+    expect(
+      alertItems([
+        firing("DiskFull", { state: "suppressed" }),
+        firing("HighCPU", { state: "unprocessed" }),
+        firing("Watchdog", { extraLabels: { heartbeat: "true" } }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("counts only the firing alerts of a group", () => {
+    const [item] = alertItems([
+      firing("HighCPU", { summary: "CPU hot", extraLabels: { instance: "a" } }),
+      firing("HighCPU", { summary: "CPU hot", extraLabels: { instance: "b" } }),
+      firing("HighCPU", {
+        summary: "CPU hot",
+        state: "suppressed",
+        extraLabels: { instance: "c" },
+      }),
+    ]);
+    expect(item?.title).toBe("HighCPU · CPU hot ×2");
+    expect(item?.detail).toBe("a, b");
+  });
+
+  it("treats an empty alert list like no alerts at all", () => {
+    const health = [healthRow("postgres", "primary", "down")];
+    expect(
+      attentionItems({ host: host(), containers: [], health, alerts: [] }),
+    ).toEqual(attentionItems({ host: host(), containers: [], health }));
+  });
+
+  it("puts firing alerts before failing checks", () => {
+    const result = attentionItems({
+      host: host(),
+      containers: [],
+      health: [healthRow("postgres", "primary", "down")],
+      alerts: [firing("DiskFull", { severity: "page" })],
+    });
+    expect(result[0]?.id).toBe("alert:DiskFull");
+    expect(result).toHaveLength(2);
   });
 });
