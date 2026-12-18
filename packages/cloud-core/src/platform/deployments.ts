@@ -9,6 +9,7 @@ import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import type { Database } from "../db";
 import { rmResourceGroups, rmResources } from "../db/platform-schema";
 import { deployDeploymentScreenshots, deployments } from "../db/schema";
+import { NotFoundError } from "../errors";
 import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Page } from "./registry";
 
@@ -17,6 +18,76 @@ const SITE_BACKING = "deploy_target";
 
 // The cursor carries milliseconds; created_at has microseconds.
 const createdMillis = sql`date_trunc('milliseconds', ${deployments.createdAt})`;
+
+type FeedRow = Awaited<ReturnType<typeof selectFeedRows>>[number];
+
+function selectFeedRows(
+  db: Database,
+  conditions: (SQL | undefined)[],
+  limit: number,
+) {
+  return db
+    .select({
+      deployment: deployments,
+      screenshot: sql<boolean>`exists (select 1 from ${deployDeploymentScreenshots} where ${deployDeploymentScreenshots.deploymentId} = ${deployments.id})`,
+      site: rmResources.name,
+      group: rmResourceGroups.name,
+    })
+    .from(deployments)
+    .innerJoin(
+      rmResources,
+      and(
+        eq(rmResources.backingType, SITE_BACKING),
+        eq(rmResources.backingId, sql`${deployments.targetId}::text`),
+        eq(rmResources.type, SITE_TYPE),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .innerJoin(rmResourceGroups, eq(rmResourceGroups.id, rmResources.groupId))
+    .where(and(...conditions))
+    .orderBy(desc(createdMillis), desc(deployments.id))
+    .limit(limit);
+}
+
+function toFeedItem({
+  deployment,
+  screenshot,
+  site,
+  group,
+}: FeedRow): DeploymentFeedItem {
+  return deploymentFeedItemSchema.parse({
+    id: deployment.id,
+    siteId: formatResourceId({ group, type: SITE_TYPE, names: [site] }),
+    site,
+    group,
+    kind: deployment.kind,
+    status: deployment.status,
+    gitRef: deployment.gitRef,
+    gitSha: deployment.gitSha,
+    gitMessage: deployment.gitMessage,
+    hostname: deployment.hostname,
+    createdAt: deployment.createdAt.toISOString(),
+    startedAt: deployment.startedAt?.toISOString() ?? null,
+    readyAt: deployment.readyAt?.toISOString() ?? null,
+    buildDurationMs: deployment.buildDurationMs,
+    screenshot,
+  });
+}
+
+/** One feed item; not found when the deployment is unknown or its target has no site. */
+export async function getDeploymentFeedItem(
+  db: Database,
+  id: string,
+): Promise<DeploymentFeedItem> {
+  const [row] = await selectFeedRows(db, [eq(deployments.id, id)], 1);
+  if (!row) {
+    throw new NotFoundError(
+      `Deployment ${id} not found`,
+      "DEPLOYMENT_NOT_FOUND",
+    );
+  }
+  return toFeedItem(row);
+}
 
 /**
  * Deploy runs joined to the live site row backed by their target, newest
@@ -43,50 +114,12 @@ export async function listDeploymentFeed(
     );
   }
 
-  const rows = await db
-    .select({
-      deployment: deployments,
-      screenshot: sql<boolean>`exists (select 1 from ${deployDeploymentScreenshots} where ${deployDeploymentScreenshots.deploymentId} = ${deployments.id})`,
-      site: rmResources.name,
-      group: rmResourceGroups.name,
-    })
-    .from(deployments)
-    .innerJoin(
-      rmResources,
-      and(
-        eq(rmResources.backingType, SITE_BACKING),
-        eq(rmResources.backingId, sql`${deployments.targetId}::text`),
-        eq(rmResources.type, SITE_TYPE),
-        isNull(rmResources.deletedAt),
-      ),
-    )
-    .innerJoin(rmResourceGroups, eq(rmResourceGroups.id, rmResources.groupId))
-    .where(and(...conditions))
-    .orderBy(desc(createdMillis), desc(deployments.id))
-    .limit(query.limit + 1);
+  const rows = await selectFeedRows(db, conditions, query.limit + 1);
 
   const slice = rows.slice(0, query.limit);
   const last = slice.at(-1);
   return {
-    value: slice.map(({ deployment, screenshot, site, group }) =>
-      deploymentFeedItemSchema.parse({
-        id: deployment.id,
-        siteId: formatResourceId({ group, type: SITE_TYPE, names: [site] }),
-        site,
-        group,
-        kind: deployment.kind,
-        status: deployment.status,
-        gitRef: deployment.gitRef,
-        gitSha: deployment.gitSha,
-        gitMessage: deployment.gitMessage,
-        hostname: deployment.hostname,
-        createdAt: deployment.createdAt.toISOString(),
-        startedAt: deployment.startedAt?.toISOString() ?? null,
-        readyAt: deployment.readyAt?.toISOString() ?? null,
-        buildDurationMs: deployment.buildDurationMs,
-        screenshot,
-      }),
-    ),
+    value: slice.map(toFeedItem),
     nextCursor:
       rows.length > query.limit && last
         ? encodeTimeCursor(last.deployment.createdAt, last.deployment.id)
