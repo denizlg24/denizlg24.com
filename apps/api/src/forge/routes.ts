@@ -43,12 +43,14 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 
+import type { ForgeHardwareMonitor } from "./hardware";
 import type { ForgeMonitor } from "./monitor";
 import { generatePreviewShareToken } from "./preview-share";
 
 export interface ForgeManagementRouteOptions {
   db: Database;
   monitor: ForgeMonitor;
+  hardware?: ForgeHardwareMonitor;
   previewShareSecret: string;
 }
 
@@ -147,6 +149,13 @@ export function forgeManagementRoutes(options: ForgeManagementRouteOptions) {
   app.get("/overview", async (context) =>
     context.json({ data: await options.monitor.overview() }),
   );
+
+  if (options.hardware) {
+    const hardware = options.hardware;
+    app.get("/hardware", async (context) =>
+      context.json({ data: await hardware.overview() }),
+    );
+  }
 
   /**
    * Which host series actually exist, read back out of the samples table.

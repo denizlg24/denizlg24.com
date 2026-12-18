@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Collects raw hardware tool output for the unprivileged deploy agent.
+#
+# smartctl and dmidecode need root, the agent does not have it, and it must not
+# be given a way to run them. This writes their output, unparsed, into a
+# directory the agent can read; every bit of interpretation lives in the agent
+# (apps/deploy-agent/src/host/hardware.ts). A tool that is not installed, or
+# that fails, is recorded in collected.json and skipped — one broken disk or a
+# board with no SMBIOS must not cost the rest of the inventory.
+#
+# The directory is replaced atomically, so the agent never reads a half-written
+# set: it sees the previous complete collection or the new one.
+
+set -uo pipefail
+
+OUT_DIR="${FORGE_HARDWARE_DIR:-/var/lib/forge-hardware}"
+TIMEOUT=60
+
+umask 022
+work="$(mktemp -d "${OUT_DIR}.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+chmod 0755 "$work"
+
+tools_json=""
+
+# record <name> <present true|false> <exit code or null>
+record() {
+  local entry
+  entry="$(printf '"%s":{"present":%s,"exitCode":%s}' "$1" "$2" "$3")"
+  tools_json="${tools_json:+$tools_json,}$entry"
+}
+
+# run <name> <output file> <command...>
+run() {
+  local name="$1" file="$2" code=0
+  shift 2
+  if ! command -v "$1" >/dev/null 2>&1; then
+    record "$name" false null
+    return 1
+  fi
+  timeout "$TIMEOUT" "$@" >"$work/$file" 2>/dev/null || code=$?
+  record "$name" true "$code"
+  return 0
+}
+
+if run smartctl-scan smartctl-scan.json smartctl --scan -j; then
+  # The scan's text form is the device list: smartctl's own JSON would need jq.
+  while read -r dev _; do
+    [[ "$dev" == /dev/* ]] || continue
+    safe="${dev#/dev/}"
+    safe="${safe//\//_}"
+    run "smartctl-$safe" "smartctl-$safe.json" smartctl -x -j "$dev"
+  done < <(smartctl --scan 2>/dev/null)
+fi
+
+run dmidecode dmidecode.txt dmidecode -t bios -t baseboard -t processor -t memory
+
+if command -v upsc >/dev/null 2>&1; then
+  mapfile -t upses < <(timeout "$TIMEOUT" upsc -l 2>/dev/null)
+  record upsc-list true 0
+  for ups in "${upses[@]}"; do
+    [[ -n "$ups" ]] || continue
+    safe="${ups//[^A-Za-z0-9._-]/_}"
+    run "upsc-$safe" "upsc-$safe.txt" upsc "$ups"
+  done
+else
+  record upsc-list false null
+fi
+
+run lspci lspci.txt lspci -mm
+
+printf '{"collectedAt":"%s","host":"%s","tools":{%s}}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname)" "$tools_json" >"$work/collected.json"
+
+chmod 0644 "$work"/*
+old="${OUT_DIR}.old"
+rm -rf -- "$old"
+[[ -d "$OUT_DIR" ]] && mv -- "$OUT_DIR" "$old"
+mv -- "$work" "$OUT_DIR"
+rm -rf -- "$old"
+trap - EXIT

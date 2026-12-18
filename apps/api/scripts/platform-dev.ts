@@ -30,6 +30,9 @@
  * PLATFORM_DEV_MONGO_PORT (27099), PLATFORM_DEV_MEILI_PORT (7799),
  * PLATFORM_DEV_DOCKER_HOST (unset: the current docker context, never the
  * root .env's DOCKER_HOST), PLATFORM_DEV_SIGN_IN_PORT (3011),
+ * PLATFORM_DEV_HARDWARE_DIR (the agent's /hardware source; default the
+ * checked-in apps/deploy-agent/src/host/fixtures/hardware, and
+ * fixtures/hardware-upgraded is the same box after the RAM/NVMe/BIOS changes),
  * PLATFORM_DEV_CLOUD_PORT (3002, the console;
  * must be one of the API's trusted localhost origins).
  *
@@ -897,6 +900,9 @@ async function bootApi(
     token: AGENT_TOKEN,
     dockerSocket,
     dataDir,
+    hardwareDir:
+      process.env.PLATFORM_DEV_HARDWARE_DIR ??
+      join(ROOT, "apps/deploy-agent/src/host/fixtures/hardware"),
     log,
     lookupDeployment: async (id) => {
       if (!UUID.test(id)) return null;

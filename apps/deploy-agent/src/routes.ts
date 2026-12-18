@@ -6,6 +6,7 @@ import type {
   AgentRebootResult,
   AgentRecoveryPublishRequest,
   AgentRecoveryRequest,
+  ForgeHardwareSnapshot,
 } from "@repo/schemas/cloud";
 import {
   agentApplyEnvRequestSchema,
@@ -25,6 +26,7 @@ import type { CaddyRouteEntry } from "./caddy";
 import { SerialQueueDrainingError } from "./concurrency";
 import { ForgeContainerNotFoundError } from "./docker";
 import type { HealthService } from "./health";
+import { readHardware } from "./host/hardware";
 import { type DeploymentQueue, QueueAtCapacityError } from "./queue";
 import type { ApplyEnvResult, RestartResult, TeardownResult } from "./run";
 import type { ForgeTelemetry } from "./telemetry";
@@ -33,6 +35,8 @@ export interface AgentRouteOptions {
   token: string;
   health: HealthService;
   telemetry: ForgeTelemetry;
+  /** Defaults to the collector directory on this host. */
+  hardware?: () => Promise<ForgeHardwareSnapshot>;
   queue: DeploymentQueue;
   logs: BuildLogStore;
   routes: () => CaddyRouteEntry[];
@@ -173,6 +177,12 @@ export function createAgentApp(options: AgentRouteOptions): Hono {
 
   guarded.get("/telemetry", async (context) =>
     context.json({ snapshot: await options.telemetry.snapshot() }),
+  );
+
+  guarded.get("/hardware", async (context) =>
+    context.json({
+      snapshot: await (options.hardware ?? (() => readHardware()))(),
+    }),
   );
 
   guarded.get("/containers/:id/logs", async (context) => {

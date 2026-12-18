@@ -491,6 +491,13 @@
       "when": 1797359051736,
       "tag": "0069_platform_scheduler",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797600347275,
+      "tag": "0070_forge_hardware_inventory",
+      "breakpoints": true
     }
   ]
 }

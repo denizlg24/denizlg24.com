@@ -85,6 +85,7 @@ import {
   screenshotClientFromEnv,
 } from "./deploy/screenshots";
 import { SiteIcons } from "./deploy/site-icons";
+import { ForgeHardwareMonitor } from "./forge/hardware";
 import { ForgeMonitor } from "./forge/monitor";
 import { forgeManagementRoutes } from "./forge/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
@@ -531,6 +532,13 @@ export async function createRuntimeApp() {
     if (forgeMonitor) {
       cleanupActions.push(() => forgeMonitor.stop());
       await forgeMonitor.start();
+    }
+    const forgeHardware = deployAgent
+      ? new ForgeHardwareMonitor({ db, deployAgent })
+      : null;
+    if (forgeHardware) {
+      cleanupActions.push(() => forgeHardware.stop());
+      await forgeHardware.start();
     }
 
     const health = new OpsHealthService({
@@ -1092,13 +1100,15 @@ export async function createRuntimeApp() {
             }
           : undefined,
       deploy,
-      forge: forgeMonitor
-        ? forgeManagementRoutes({
-            db,
-            monitor: forgeMonitor,
-            previewShareSecret: sharedAuthSecret,
-          })
-        : undefined,
+      forge:
+        forgeMonitor && forgeHardware
+          ? forgeManagementRoutes({
+              db,
+              monitor: forgeMonitor,
+              hardware: forgeHardware,
+              previewShareSecret: sharedAuthSecret,
+            })
+          : undefined,
       resourceManager: resourceManagerRoutes({
         db,
         kms,

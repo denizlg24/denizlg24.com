@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect Forge hardware inventory and SMART health
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/forge-hardware-collect
+# smartctl -x on a spun-down disk waits for it; the script bounds each tool at a minute.
+TimeoutStartSec=15min
+Nice=10
+IOSchedulingClass=idle
