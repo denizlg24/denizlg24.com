@@ -1,0 +1,237 @@
+# promtool test rules for the WAL-G alerts in alerts.yml. Kept apart from
+# alerts.test.yml so the two files never conflict.
+#
+# Test time starts at the Unix epoch, so time() at eval_time T is T in seconds.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---- WalArchiveLag: lag > 900 s held for 15m, warn ----
+
+  - name: WalArchiveLag fires once lag above 900 s has held for 15m
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_lag_seconds{instance="pi-cloud"}'
+        values: '901x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WalArchiveLag
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WalArchiveLag
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "Postgres WAL archive is 15m 1s behind"
+
+  - name: WalArchiveLag stays quiet at a lag of 899 s
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_lag_seconds{instance="pi-cloud"}'
+        values: '899x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WalArchiveLag
+        exp_alerts: []
+
+  - name: WalArchiveLag stays quiet at a lag of exactly 900 s
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_lag_seconds{instance="pi-cloud"}'
+        values: '900x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WalArchiveLag
+        exp_alerts: []
+
+  # Above the threshold 0..13m (14 minutes), dips at 14m, above again from 15m.
+  - name: WalArchiveLag hold restarts when the lag dips, so 14m above never fires
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_lag_seconds{instance="pi-cloud"}'
+        values: '1000x13 100 1000x20'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: WalArchiveLag
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: WalArchiveLag
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WalArchiveLag
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "Postgres WAL archive is 16m 40s behind"
+
+  - name: WalArchiveLag resolves as soon as the archive catches up
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_lag_seconds{instance="pi-cloud"}'
+        values: '1000x20 0x10'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WalArchiveLag
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "Postgres WAL archive is 16m 40s behind"
+      - eval_time: 21m
+        alertname: WalArchiveLag
+        exp_alerts: []
+
+  # ---- WalBaseBackupStale: age > 8 d (691200 s) held for 30m, warn ----
+
+  # Backup at t=600 s. Age first exceeds 691200 s at 11531m (age 691260 s), so
+  # the alert fires at 11561m with age 693060 s = 8d 0h 31m 0s. At 11530m the
+  # age is exactly 8 d, so a >= threshold would fire one step early, at 11560m.
+  - name: WalBaseBackupStale fires once the newest backup is over 8 days old for 30m
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_last_base_backup_timestamp_seconds{instance="pi-cloud"}'
+        values: '600x11600'
+    alert_rule_test:
+      - eval_time: 11560m
+        alertname: WalBaseBackupStale
+        exp_alerts: []
+      - eval_time: 11561m
+        alertname: WalBaseBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "Newest Postgres base backup is 8d 0h 31m 0s old"
+
+  # Backup at t=600 s; 7.9 d = 682560 s, so age is 7.9 d at t=683160 s = 11386m.
+  - name: WalBaseBackupStale stays quiet at 7.9 days
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_last_base_backup_timestamp_seconds{instance="pi-cloud"}'
+        values: '600x11400'
+    alert_rule_test:
+      - eval_time: 11386m
+        alertname: WalBaseBackupStale
+        exp_alerts: []
+
+  # Timestamp 0: age is time() itself, over 8 d from 11521m, firing at 11551m.
+  - name: WalBaseBackupStale fires when the repository holds no base backup (timestamp 0)
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_last_base_backup_timestamp_seconds{instance="pi-cloud"}'
+        values: '0x11600'
+    alert_rule_test:
+      - eval_time: 11550m
+        alertname: WalBaseBackupStale
+        exp_alerts: []
+      - eval_time: 11551m
+        alertname: WalBaseBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "Newest Postgres base backup is 8d 0h 31m 0s old"
+
+  # ---- WalArchiveDisabled: archive_enabled == 0 held for 10m, page ----
+
+  - name: WalArchiveDisabled pages once archiving has been off for 10m
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_archive_enabled{instance="pi-cloud"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WalArchiveDisabled
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: WalArchiveDisabled
+        exp_alerts:
+          - exp_labels: { severity: page, instance: pi-cloud }
+            exp_annotations:
+              summary: "Postgres is running with WAL archiving off"
+
+  - name: WalArchiveDisabled never fires while archiving is on
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_archive_enabled{instance="pi-cloud"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WalArchiveDisabled
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: WalArchiveDisabled
+        exp_alerts: []
+
+  # Archiving on until 5m, off from 6m (a deploy dropped the walg overlay).
+  - name: WalArchiveDisabled pages 10m after a deploy turns archiving off
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_wal_archive_enabled{instance="pi-cloud"}'
+        values: '1x5 0x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: WalArchiveDisabled
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: WalArchiveDisabled
+        exp_alerts:
+          - exp_labels: { severity: page, instance: pi-cloud }
+            exp_annotations:
+              summary: "Postgres is running with WAL archiving off"
+
+  # ---- WalMetricsStale: age > 600 s held for 5m, warn ----
+  # A timestamp series of 60*i - A keeps the age constant at A seconds.
+
+  - name: WalMetricsStale fires once metrics are over 600 s old for 5m
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_metrics_timestamp_seconds{instance="pi-cloud"}'
+        values: '-601+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalMetricsStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WalMetricsStale
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "WAL-G metrics were last collected 10m 1s ago"
+
+  - name: WalMetricsStale stays quiet at 590 s old
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_metrics_timestamp_seconds{instance="pi-cloud"}'
+        values: '-590+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WalMetricsStale
+        exp_alerts: []
+
+  - name: WalMetricsStale stays quiet at exactly 600 s old
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_metrics_timestamp_seconds{instance="pi-cloud"}'
+        values: '-600+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WalMetricsStale
+        exp_alerts: []
+
+  # Collector runs every minute until 10m (timestamp 600), then freezes. Age is
+  # t - 600, over 600 from 21m, so it fires at 26m with age 960 s = 16m 0s.
+  - name: WalMetricsStale fires 5m after a frozen collector crosses 600 s
+    interval: 1m
+    input_series:
+      - series: 'deniz_dr_walg_metrics_timestamp_seconds{instance="pi-cloud"}'
+        values: '0+60x10 600x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: WalMetricsStale
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: WalMetricsStale
+        exp_alerts:
+          - exp_labels: { severity: warn, instance: pi-cloud }
+            exp_annotations:
+              summary: "WAL-G metrics were last collected 16m 0s ago"
