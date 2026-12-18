@@ -81,7 +81,7 @@ Historical: the rows below are what the seeded rules became.
 `MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
 alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 
-## Final alerts (21)
+## Final alerts (24)
 
 | Alert | Severity | Why |
 |---|---|---|
