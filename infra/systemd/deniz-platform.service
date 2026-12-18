@@ -1,0 +1,22 @@
+[Unit]
+Description=Deniz platform Compose project
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/ssd/db /mnt/ssd/deniz-cloud
+# Docker restarts the containers by its own policy when it starts, racing this
+# unit. `up` is idempotent and only returns once Postgres, Mongo, Redis and
+# Meilisearch report healthy, which is what everything After= this waits for.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/deniz-platform-ctl up
+# A clean stop: `compose stop` walks depends_on in reverse (api, mongot, then
+# the engines) and gives each the grace period to flush.
+ExecStop=/usr/local/sbin/deniz-platform-ctl down
+TimeoutStartSec=420
+TimeoutStopSec=300
+
+[Install]
+WantedBy=deniz-platform.target

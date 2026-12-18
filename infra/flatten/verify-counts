@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Compares the live side against the counts recorded at fencing (plan 039 7.0
+# step 7). Every engine must match exactly: it is the proof nothing was lost or
+# duplicated by the move. Read-only.
+#
+#   verify-counts [--on host] [--recorded FILE]
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+FLATTEN_READONLY=true
+
+side=host
+recorded="$STATE_DIR/counts.recorded.tsv"
+while (($#)); do
+  case "$1" in
+    --on) side="${2:?}"; shift 2 ;;
+    --recorded) recorded="${2:?}"; shift 2 ;;
+    *) die "usage: verify-counts [--on host] [--recorded FILE]" ;;
+  esac
+done
+side_check "$side"
+if [[ ! -f $recorded ]]; then
+  gate_fail "counts recorded" "none at $recorded; snapshot-counts runs at fencing"
+  finish
+fi
+
+live="$STATE_DIR/counts.verify.$side.tsv"
+collect_to_file() {
+  collect_counts "$side" > "$live"
+}
+timed "verify-counts" collect_to_file
+
+for engine in pg mongo redis meili files; do
+  expected="$(awk -F'\t' -v e="$engine" '$1 == e' "$recorded" | LC_ALL=C sort)"
+  actual="$(awk -F'\t' -v e="$engine" '$1 == e' "$live" | LC_ALL=C sort)"
+  if [[ $expected == "$actual" ]]; then
+    gate_pass "counts equal: $engine" "$(printf '%s\n' "$expected" | awk 'NF' | wc -l | tr -d ' ') entries"
+  else
+    gate_fail "counts equal: $engine" "differences follow"
+    diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") | head -20 || true
+  fi
+done
+finish

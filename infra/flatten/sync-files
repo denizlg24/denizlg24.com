@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Moves the file trees (plan 039 7.0 "What moves", window step 3).
+#
+#   sync-files [--execute]                      live pass of every tree (repeat until quick)
+#   sync-files --final [--force] [--execute]    under the fence: trees, Meilisearch
+#                                               data directory, state files; then
+#                                               proves each tree identical
+#   sync-files --state | --meili                just those, under the fence
+#            [--from guest] [--to host]
+#
+# rsync -aHAX --numeric-ids --delete, the trees from SYNC_TREES, SYNC_EXCLUDES
+# never copied. Dry-run mode still runs rsync, with -n, and prints what a real
+# pass would move.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+mode=live
+force=false
+from=guest
+to=host
+while (($#)); do
+  case "$1" in
+    --final) mode=final; shift ;;
+    --state) mode=state; shift ;;
+    --meili) mode=meili; shift ;;
+    --force) force=true; shift ;;
+    --from) from="${2:?}"; shift 2 ;;
+    --to) to="${2:?}"; shift 2 ;;
+    *) die "usage: sync-files [--final|--state|--meili] [--force] [--from guest] [--to host] [--execute]" ;;
+  esac
+done
+side_check "$from"
+side_check "$to"
+
+flags=(-aHAX --numeric-ids)
+dry_flag=()
+is_exec || dry_flag=(-n)
+load_excludes
+
+# column of a "name|guest path|host path" row belonging to a side
+pick() {
+  if [[ $1 == guest ]]; then printf '%s' "$2"; else printf '%s' "$3"; fi
+}
+
+copy_tree() {
+  local name="$1" source="$2" destination="$3" delete="$4"
+  local delete_flag=()
+  [[ $delete == yes ]] && delete_flag=(--delete)
+  say "rsync $name: $(path_on "$from" "$source") -> $(path_on "$to" "$destination")"
+  rsync_run "${flags[@]}" ${delete_flag[@]+"${delete_flag[@]}"} ${dry_flag[@]+"${dry_flag[@]}"} --stats \
+    ${RSYNC_EXCLUDE_ARGS[@]+"${RSYNC_EXCLUDE_ARGS[@]}"} "$(path_on "$from" "$source")" "$(path_on "$to" "$destination")" |
+    awk '/Number of (regular )?files|Number of created files|Number of deleted files|Total transferred file size/'
+}
+
+pass_trees() {
+  local name guest_path host_path
+  while IFS='|' read -r name guest_path host_path; do
+    [[ -n $name ]] || continue
+    timed "sync $name" copy_tree "$name" "$(pick "$from" "$guest_path" "$host_path")" "$(pick "$to" "$guest_path" "$host_path")" yes
+  done < <(sync_trees)
+}
+
+verify_trees() {
+  local name guest_path host_path differences
+  while IFS='|' read -r name guest_path host_path; do
+    [[ -n $name ]] || continue
+    differences="$(rsync_run -naiHAX --numeric-ids --delete ${RSYNC_EXCLUDE_ARGS[@]+"${RSYNC_EXCLUDE_ARGS[@]}"} \
+      "$(path_on "$from" "$(pick "$from" "$guest_path" "$host_path")")" \
+      "$(path_on "$to" "$(pick "$to" "$guest_path" "$host_path")")" | wc -l | tr -d ' ')"
+    gate_eq "tree $name identical" 0 "$differences"
+  done < <(sync_trees)
+}
+
+pass_state() {
+  local name guest_path host_path
+  if [[ -n ${GUEST_STATE_PREPARE:-} && $from == guest ]]; then
+    run sh_on guest "$GUEST_STATE_PREPARE"
+  fi
+  while IFS='|' read -r name guest_path host_path; do
+    [[ -n $name ]] || continue
+    timed "sync state $name" copy_tree "$name" "$(pick "$from" "$guest_path" "$host_path")" "$(pick "$to" "$guest_path" "$host_path")" no
+  done < <(printf '%s\n' "${SYNC_STATE:-}" | awk 'NF')
+}
+
+pass_meili() {
+  [[ ${MEILI_SYNC:-0} == 1 ]] || return 0
+  if [[ -n "$(compose_on "$from" ps -q --status running meilisearch 2>/dev/null)" ]]; then
+    gate_fail "meilisearch stopped on $from" "stop it (fence does) before copying its data directory"
+    return 0
+  fi
+  gate_pass "meilisearch stopped on $from"
+  run compose_on "$to" stop meilisearch
+  timed "sync meilisearch" copy_tree meilisearch "$(cfg_req "$from" MEILI_DATA_DIR)/" "$(cfg_req "$to" MEILI_DATA_DIR)/" yes
+}
+
+require_fence() {
+  if ! marker_has fence "$from" && [[ $force != true ]]; then
+    gate_fail "$from fenced" "no fence marker; the final pass must run under the fence (or --force)"
+    finish
+  fi
+}
+
+case "$mode" in
+  live) pass_trees ;;
+  state) require_fence; pass_state ;;
+  meili) require_fence; pass_meili ;;
+  final)
+    require_fence
+    pass_trees
+    pass_meili
+    pass_state
+    if is_exec; then
+      verify_trees
+      ((FLATTEN_FAILED > 0)) || marker_set sync-final "$to"
+    else
+      gate_skip "tree identical" "dry run"
+    fi
+    ;;
+esac
+finish

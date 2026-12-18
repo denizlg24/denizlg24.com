@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Generates the image pin file the host platform runs from (plan 039 7.0 step 3:
+# "the guest's exact image digests"): for each compose service on the guest, the
+# repo@sha256 digest of the image its running container was created from, as
+# the variables docker-compose.pi.yml reads. Pulls them onto the host.
+#
+#   pin-images [--out /etc/deniz-platform/images.env] [--execute]
+#
+# Services in PIN_REQUIRED (default: the four engines) must be running on the
+# guest with a registry digest; the rest are pinned when present.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# The pin file is this command's output, so it need not exist yet.
+FLATTEN_IMAGES_OPTIONAL=1
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+out=/etc/deniz-platform/images.env
+while (($#)); do
+  case "$1" in
+    --out) out="${2:?}"; shift 2 ;;
+    *) die "usage: pin-images [--out FILE] [--execute]" ;;
+  esac
+done
+required="${PIN_REQUIRED:-postgres mongodb redis meilisearch}"
+
+lines=()
+for pair in $IMAGE_VARIABLES; do
+  service="${pair%%:*}"
+  variable="${pair#*:}"
+  ref="$(guest_image_ref "$service")"
+  case " $required " in *" $service "*) is_required=yes ;; *) is_required=no ;; esac
+  if [[ -n $ref ]]; then
+    gate_pass "pinned $service" "$ref"
+    lines+=("$variable=$ref")
+  elif [[ $is_required == yes ]]; then
+    gate_fail "pinned $service" "not running on the guest, or no registry digest (locally built?)"
+  else
+    gate_skip "pinned $service" "not on the guest"
+  fi
+done
+
+if ((FLATTEN_FAILED == 0)); then
+  if is_exec; then
+    mkdir -p "$(dirname "$out")"
+    printf '%s\n' "${lines[@]}" > "$out.tmp"
+    chmod 0644 "$out.tmp"
+    mv "$out.tmp" "$out"
+    say "written $out"
+  else
+    say "DRY-RUN  would write $out:"
+    printf '  %s\n' "${lines[@]}"
+  fi
+  for line in "${lines[@]}"; do
+    run docker_on host pull --quiet "${line#*=}"
+  done
+fi
+finish

@@ -1,0 +1,12 @@
+[Unit]
+Description=Deniz platform (databases, search and control plane are up and healthy)
+Requires=deniz-platform.service
+After=deniz-platform.service
+# Ordering only, no Wants=: the edge and the agent never pull the platform in
+# on a restart. At boot the target is wanted by multi-user.target, and these
+# two are held back until it is reached. Installed by `forge-platform-install
+# activate`; nothing here exists on a host that has not been flattened.
+Before=forge-caddy.service forge-agent.service
+
+[Install]
+WantedBy=multi-user.target
