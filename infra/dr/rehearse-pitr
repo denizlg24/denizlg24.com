@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${script_dir}/lib/common.sh"
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: rehearse-pitr [--live] [--keep]
+
+Runs the repository's own Postgres + WAL-G stack (docker-compose.pi.yml with
+docker-compose.walg.yml) against a throwaway directory, takes base backups,
+writes timestamped rows, and restores to a chosen time, restore point and LSN
+and to the latest WAL, asserting exactly which rows each restore holds. Also
+covers retention, a wrong key, an unreachable target, archive-lag metrics and
+`pitr gate`. Touches only walg-rehearsal-* containers, volumes and networks.
+
+  --live   Afterwards run `pitr gate` against the live Postgres (on the host).
+  --keep   Leave the rehearsal stack and its directory in place.
+USAGE
+}
+
+run_live=false
+keep_stack=false
+while (($#)); do
+  case "$1" in
+    --live) run_live=true; shift ;;
+    --keep) keep_stack=true; shift ;;
+    *) usage; exit 2 ;;
+  esac
+done
+
+dr_require_commands docker jq openssl
+repo_root="$(cd "$script_dir/../.." && pwd)"
+compose_dir="$repo_root/infra/compose"
+pitr="$script_dir/pitr"
+walg="$script_dir/walg"
+
+project="walg-rehearsal"
+image="${project}-postgres:16"
+db_user=denizcloud
+db_name=denizcloud
+work="$(mktemp -d "${TMPDIR:-/tmp}/walg-rehearsal.XXXXXX")"
+checks=0
+
+compose() {
+  docker compose -p "$project" --env-file "$work/env" \
+    -f "$compose_dir/docker-compose.pi.yml" -f "$compose_dir/docker-compose.walg.yml" \
+    -f "$work/rehearsal.override.yml" "$@"
+}
+
+teardown() {
+  local stragglers
+  stragglers="$(docker ps -aq --filter "name=^${project}-")"
+  # shellcheck disable=SC2086
+  [[ -z "$stragglers" ]] || docker rm -f $stragglers >/dev/null 2>&1 || true
+  stragglers="$(docker volume ls -q --filter "name=^${project}-")"
+  # shellcheck disable=SC2086
+  [[ -z "$stragglers" ]] || docker volume rm -f $stragglers >/dev/null 2>&1 || true
+  if [[ -f "$work/env" && -f "$work/rehearsal.override.yml" ]]; then
+    compose down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
+  docker network rm "${project}_app" "${project}_docker-api" >/dev/null 2>&1 || true
+}
+
+cleanup() {
+  local status=$?
+  if ((status != 0)) && docker inspect "${project}-postgres-1" >/dev/null 2>&1; then
+    docker logs "${project}-postgres-1" 2>&1 | grep -Ev "connection (received|authorized)|disconnection" | tail -n 40 >&2 || true
+  fi
+  if [[ "$keep_stack" == true ]]; then
+    dr_note "kept: ${work}"
+    return
+  fi
+  docker exec -u root "${project}-postgres-1" chmod -R u+rwX /walg/repo >/dev/null 2>&1 || true
+  teardown
+  # The data directory is owned by the container's postgres uid.
+  docker run --rm -v "$work:/w" --entrypoint sh "$image" -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+pass() {
+  checks=$((checks + 1))
+  printf 'PASS  %s\n' "$1"
+}
+
+expect() {
+  local label="$1" expected="$2" actual="$3"
+  [[ "$expected" == "$actual" ]] || dr_die "${label}: expected '${expected}', got '${actual}'"
+  pass "$label"
+}
+
+expect_failure() {
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then dr_die "${label}: succeeded but must fail"; fi
+  pass "$label"
+}
+
+step() {
+  printf '\n== %s\n' "$1"
+}
+
+pg() {
+  docker exec -u postgres "$container" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$1"
+}
+
+restored_pg() {
+  docker exec -u postgres "$1" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$2"
+}
+
+counts_sql="SELECT concat_ws('|', count(*) FILTER (WHERE label = 'base'), count(*) FILTER (WHERE label = 'before'),
+  count(*) FILTER (WHERE label = 'mid'), count(*) FILTER (WHERE label = 'late')) FROM rehearsal"
+
+insert_rows() {
+  local label="$1" count="$2" batch
+  for ((batch = 0; batch < count; batch += 50)); do
+    pg "INSERT INTO rehearsal (label) SELECT '${label}' FROM generate_series(1, 50)" >/dev/null
+  done
+}
+
+wait_archived() {
+  local walfile deadline=$((SECONDS + 90))
+  walfile="$(pg 'SELECT pg_walfile_name(pg_current_wal_lsn())')"
+  pg 'SELECT pg_switch_wal()' >/dev/null
+  until [[ "$(pg "SELECT last_archived_wal >= '${walfile}' FROM pg_stat_archiver")" == t ]]; do
+    ((SECONDS < deadline)) || dr_die "WAL segment ${walfile} was not archived within 90s"
+    sleep 1
+  done
+}
+
+metric() {
+  awk -v name="$1" '$1 == name {print $2}' "$work/textfile/deniz_dr_walg.prom"
+}
+
+# restore NAME ARGS...: restore into a kept scratch container, leaving it for the caller to query.
+restore() {
+  local scratch="$1"
+  shift
+  "$pitr" restore --keep --name "$scratch" --repo "$work/repo" --key-file "$work/key" \
+    --image "$image" --db-user "$db_user" "$@" >"$work/${scratch}.json"
+}
+
+step "stack"
+mkdir -p "$work/pgdata" "$work/repo" "$work/tls" "$work/textfile" "$work/unused"
+openssl rand -hex 32 >"$work/key"
+chmod 0400 "$work/key"
+openssl rand -hex 32 >"$work/wrong-key"
+chmod 0400 "$work/wrong-key"
+
+{
+  while IFS= read -r name; do printf '%s=%s\n' "$name" "$work/unused"; done < <(
+    grep -oE '\$\{[A-Z0-9_]+:\?' "$compose_dir/docker-compose.pi.yml" | sed -e 's/^..//' -e 's/..$//' | sort -u
+  )
+  printf 'POSTGRES_DATA_DIR=%s\n' "$work/pgdata"
+  printf 'POSTGRES_TLS_DIR=%s\n' "$work/tls"
+  printf 'POSTGRES_WALG_IMAGE=%s\n' "$image"
+  printf 'WALG_REPO_DIR=%s\n' "$work/repo"
+  printf 'WALG_KEY_FILE=%s\n' "$work/key"
+  printf 'POSTGRES_WALG_ARCHIVE_TIMEOUT=60\n'
+} >"$work/env"
+
+# journald and the published port are properties of the Pi, not of the stack under test.
+cat >"$work/rehearsal.override.yml" <<'EOF'
+services:
+  postgres:
+    ports: !reset []
+    logging: !override
+      driver: json-file
+EOF
+
+teardown
+compose up -d --build --wait postgres >&2
+container="$(compose ps -q postgres)"
+export WALG_CONTAINER="$container"
+export DR_TEXTFILE_DIR="$work/textfile"
+expect "archive_mode is on" on "$(pg 'SHOW archive_mode')"
+expect "archive_command pushes with wal-g" "wal-g wal-push %p" "$(pg 'SHOW archive_command')"
+expect "image runs wal-g" "yes" "$(docker exec "$container" sh -c 'wal-g --version >/dev/null && echo yes')"
+
+step "data and base backup"
+pg 'CREATE TABLE rehearsal (id bigserial PRIMARY KEY, label text NOT NULL, at timestamptz NOT NULL DEFAULT clock_timestamp())' >/dev/null
+insert_rows base 100
+"$walg" backup >&2
+expect "one base backup listed" 1 "$("$walg" list | jq length)"
+expect "base backup metric" 1 "$(metric deniz_dr_walg_base_backups)"
+base_age=$(($(date +%s) - $(metric deniz_dr_walg_last_base_backup_timestamp_seconds)))
+[[ "$base_age" -ge 0 && "$base_age" -lt 600 ]] || dr_die "last base backup age is ${base_age}s"
+pass "last base backup is fresh"
+
+step "writes around the target"
+insert_rows before 200
+sleep 2
+target_time="$(pg 'SELECT clock_timestamp()')"
+sleep 2
+insert_rows mid 300
+point="rehearsal-point"
+point_lsn="$(pg "SELECT pg_create_restore_point('${point}')")"
+insert_rows late 400
+expect "live rows before restore" "100|200|300|400" "$(pg "$counts_sql")"
+wait_archived
+expect "archive lag is zero once archived" 0 "$("$walg" metrics >/dev/null && metric deniz_dr_wal_lag_seconds)"
+expect "archive_enabled metric" 1 "$(metric deniz_dr_wal_archive_enabled)"
+expect "metrics are stamped" yes "$([[ "$(metric deniz_dr_walg_metrics_timestamp_seconds)" -gt 0 ]] && echo yes)"
+
+step "restores"
+restore "${project}-time" --target-time "$target_time"
+expect "target time: rows up to T only" "100|200|0|0" "$(restored_pg "${project}-time" "$counts_sql")"
+expect "target time: promoted" f "$(restored_pg "${project}-time" 'SELECT pg_is_in_recovery()')"
+expect "target time: report verified" true "$(jq -r .verified "$work/${project}-time.json")"
+"$pitr" remove --name "${project}-time"
+
+restore "${project}-name" --target-name "$point"
+expect "restore point: rows before the point" "100|200|300|0" "$(restored_pg "${project}-name" "$counts_sql")"
+"$pitr" remove --name "${project}-name"
+
+restore "${project}-lsn" --target-lsn "$point_lsn"
+expect "target lsn: rows before the lsn" "100|200|300|0" "$(restored_pg "${project}-lsn" "$counts_sql")"
+"$pitr" remove --name "${project}-lsn"
+
+restore "${project}-latest" --latest
+expect "latest: every row" "100|200|300|400" "$(restored_pg "${project}-latest" "$counts_sql")"
+expect "latest: new timeline" 2 "$(jq -r .timeline "$work/${project}-latest.json")"
+"$pitr" remove --name "${project}-latest"
+
+expect_failure "wrong key cannot restore" \
+  "$pitr" restore --name "${project}-wrongkey" --repo "$work/repo" --key-file "$work/wrong-key" --image "$image" --db-user "$db_user"
+expect_failure "a target past the archive is refused" \
+  "$pitr" restore --name "${project}-future" --repo "$work/repo" --key-file "$work/key" --image "$image" --db-user "$db_user" \
+  --target-time "2099-01-01 00:00:00+00" --timeout 60
+expect_failure "unsafe target text is refused" \
+  "$pitr" restore --name "${project}-unsafe" --repo "$work/repo" --key-file "$work/key" --image "$image" --db-user "$db_user" \
+  --target-name "x'; DROP TABLE rehearsal; --"
+expect "failed restores leave no containers" "" "$(docker ps -aq --filter "name=^${project}-(wrongkey|future|unsafe)")"
+expect "the live cluster was not disturbed" "100|200|300|400" "$(pg "$counts_sql")"
+
+step "gate"
+gate_json="$("$pitr" gate)"
+expect "gate passed" passed "$(jq -r .gate <<<"$gate_json")"
+
+step "archive lag metrics"
+docker exec -u root "$container" chmod 0500 /walg/repo/wal_005
+insert_rows late 50
+pg 'SELECT pg_switch_wal()' >/dev/null
+sleep 8
+"$walg" metrics >/dev/null
+lag="$(metric deniz_dr_wal_lag_seconds)"
+[[ "$lag" -gt 0 ]] || dr_die "lag stayed ${lag} while the repository was unwritable"
+pass "lag grows while archiving fails (${lag}s)"
+[[ "$(metric deniz_dr_wal_archive_failed_total)" -gt 0 ]] || dr_die "failed archive attempts were not counted"
+pass "failed attempts are counted"
+docker exec -u root "$container" chmod 0700 /walg/repo/wal_005
+deadline=$((SECONDS + 120))
+until "$walg" metrics >/dev/null && [[ "$(metric deniz_dr_wal_lag_seconds)" == 0 ]]; do
+  ((SECONDS < deadline)) || dr_die "archiver did not catch up after the repository was writable again"
+  sleep 3
+done
+pass "lag returns to zero after the archive recovers"
+
+step "retention"
+"$walg" backup >&2
+expect "retention keeps backups inside the window" 2 "$("$walg" list | jq length)"
+insert_rows late 50
+live_total="$(pg 'SELECT count(*) FROM rehearsal')"
+WALG_RETAIN_DAYS=0 "$walg" backup >&2
+expect "retention leaves the newest base backup" 1 "$("$walg" list | jq length)"
+wait_archived
+restore "${project}-final" --latest
+expect "restore from the surviving base backup holds everything" "$live_total" "$(restored_pg "${project}-final" 'SELECT count(*) FROM rehearsal')"
+"$pitr" remove --name "${project}-final"
+
+if [[ "$run_live" == true ]]; then
+  step "live gate"
+  unset WALG_CONTAINER
+  "$pitr" gate
+  pass "live gate"
+fi
+
+printf '\nrehearse-pitr: %d checks passed\n' "$checks"

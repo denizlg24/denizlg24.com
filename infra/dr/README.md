@@ -31,6 +31,7 @@ a partial recovery never interrupts the surviving side.
 | `recover`, `remote/` | Preflight, target bootstrap and per-profile restore |
 | `cutover`, `rollback` | Public traffic and backup-ownership transfer, and its reverse |
 | `rehearse` | The two live rehearsal exercises and their signed evidence |
+| `walg`, `pitr`, `rehearse-pitr` | Postgres WAL archive: base backups, retention, metrics; point-in-time restore; the Docker rehearsal that gates it |
 | [`macos/`](macos/README.md) | The optional R2/SSH → iCloud bridge and on-demand encrypted download command |
 | `opentofu/` | Reviewed DNS, tailnet policy and monitoring contracts |
 | `schemas/` | JSON schemas for manifests, evidence and recovery reports |
@@ -356,3 +357,78 @@ require, and apply the `tag:ci` → `tag:dr` TCP 22 grant in the tailnet policy.
 The original Pi's Tailscale SSH deployment path continues to work when this
 secret is absent. Keep `PI_TAILNET_HOST=pi-cloud` when transferring that name to
 the replacement node.
+
+## Postgres point-in-time recovery (WAL-G)
+
+The nightly logical dump restores to a capture time. WAL-G adds recovery to any
+moment in the last 14 days: Postgres pushes each WAL segment (at least every
+five minutes) to a file repository on D5, and a weekly full base backup anchors
+replay. Nothing runs until it is enabled; without
+`infra/compose/docker-compose.walg.yml` the stack is unchanged.
+
+| Piece | Where |
+| --- | --- |
+| Image: `postgres:16-alpine` plus the pinned, checksummed WAL-G v3.0.10 binary | `infra/compose/postgres-walg/Dockerfile` |
+| Overlay: archive env, repository and key mounts | `infra/compose/docker-compose.walg.yml` |
+| `archive_mode`/`archive_command`/`archive_timeout` | appended by `infra/compose/scripts/postgres-entrypoint.sh` when `POSTGRES_WALG_ARCHIVE=on` |
+| Repository (zstd, libsodium-encrypted) | `WALG_REPO_DIR`, default `/mnt/disks/hdd8/system/wal` |
+| Key: 64 hex characters | `WALG_KEY_FILE`, default `/etc/deniz-cloud/walg/libsodium.key` |
+| Weekly base backup + retention, per-minute metrics | `deniz-dr-walg-backup.timer`, `deniz-dr-walg-metrics.timer` (`walg`) |
+| Restore and the live gate | `pitr` |
+
+The key lives under `/etc/deniz-cloud`, which the Pi capture already encrypts
+into restic; also put a copy in the break-glass bundle. Without it the archive
+is unreadable. The repository is bound with `create_host_path: false` and the
+units use `RequiresMountsFor=/mnt/disks/hdd8`, so an unmounted D5 stops
+Postgres archiving instead of filling the root disk.
+
+Retention keeps the newest base backup at or before `WALG_RETAIN_DAYS` and
+everything after it, then deletes older backups and their WAL.
+
+### Enabling on the Pi
+
+```sh
+sudo install -d -m 0700 /etc/deniz-cloud/walg /mnt/disks/hdd8/system/wal
+openssl rand -hex 32 | sudo tee /etc/deniz-cloud/walg/libsodium.key >/dev/null
+sudo chmod 0400 /etc/deniz-cloud/walg/libsodium.key
+printf 'WALG_ENABLED=on\n' | sudo tee -a /opt/deniz-cloud/infra/compose/.env.pi >/dev/null
+sudo install -m 0600 /opt/deniz-cloud/infra/dr/walg.example.env /etc/deniz-dr/walg.env
+cd /opt/deniz-cloud/infra/compose
+docker compose -p deniz-cloud --env-file .env.pi -f docker-compose.pi.yml -f docker-compose.walg.yml up -d --build postgres
+sudo /opt/deniz-cloud/infra/dr/install-host --profile pi --ssh-user denizlg24 --execute
+sudo /opt/deniz-cloud/infra/dr/walg backup
+```
+
+`WALG_ENABLED=on` makes the Pi release workflow deploy with the overlay too.
+Add `WALG_REPO_DIR`/`WALG_KEY_FILE` to `.env.pi` only to move them.
+
+### The gate
+
+```sh
+sudo /opt/deniz-cloud/infra/dr/rehearse-pitr --live
+```
+
+First it runs the repository's own stack in throwaway `walg-rehearsal-*`
+containers: base backups, timestamped writes, restores to a time, a restore
+point, an LSN and the latest WAL with the exact rows each must hold, then
+retention, a wrong key, an unreachable target and archive-lag metrics. Then
+`pitr gate` writes a restore point on the live Postgres, waits for it to be
+archived, restores to it in a scratch container and runs `pg_amcheck` over
+every database. The restores never write to the repository.
+
+### Restoring
+
+```sh
+# Look first: scratch container, verified, removed afterwards.
+infra/dr/pitr restore --target-time '2026-12-18 10:30:00+00' --keep --name walg-look
+infra/dr/pitr remove --name walg-look
+# For real: fetch into an empty data directory, then start Postgres on it
+# (with the overlay) and it replays to the target and promotes.
+infra/dr/pitr restore --target-time '2026-12-18 10:30:00+00' --prepare-only --data-dir /srv/pg-restore
+```
+
+`--target-lsn`, `--target-name` and `--latest` work the same way; add
+`--db-user` if the bootstrap superuser is not `postgres` (the live stack uses
+`POSTGRES_USER`). `postgres-wal-archive` in `inventory.yaml` classifies the
+repository as derived: losing it ends PITR until the next base backup, it
+does not lose data.

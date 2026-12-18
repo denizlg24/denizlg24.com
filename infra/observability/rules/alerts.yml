@@ -234,6 +234,34 @@ groups:
         annotations:
           summary: "Postgres WAL archive is {{ $value | humanizeDuration }} behind"
 
+      - alert: WalBaseBackupStale
+        # Weekly base backup (Sat 04:11 UTC) plus a day of slack. The series is
+        # 0 when the repository holds none, so a fresh enable fires until the
+        # first `walg backup`.
+        expr: time() - deniz_dr_walg_last_base_backup_timestamp_seconds > 8 * 86400
+        for: 30m
+        labels: { severity: warn }
+        annotations:
+          summary: "Newest Postgres base backup is {{ $value | humanizeDuration }} old"
+
+      - alert: WalArchiveDisabled
+        # A deploy that drops docker-compose.walg.yml recreates Postgres with
+        # archive_mode off and every metric above still looks healthy.
+        expr: deniz_dr_wal_archive_enabled == 0
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "Postgres is running with WAL archiving off"
+
+      - alert: WalMetricsStale
+        # The collector runs every minute; stale means Postgres or the repository
+        # was unreachable, in which case the lag series is a frozen value.
+        expr: time() - deniz_dr_walg_metrics_timestamp_seconds > 600
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "WAL-G metrics were last collected {{ $value | humanizeDuration }} ago"
+
   # Always firing; Alertmanager forwards it to the Better Stack heartbeat so a
   # dead Prometheus or Alertmanager pages from outside the box.
   - name: meta

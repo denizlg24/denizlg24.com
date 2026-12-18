@@ -1,0 +1,17 @@
+[Unit]
+Description=Deniz Postgres WAL archive metrics
+After=docker.service
+ConditionPathExists=/etc/deniz-dr/walg.env
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/deniz-dr/walg.env
+ExecStart=/opt/deniz-cloud/infra/dr/walg metrics
+PrivateTmp=yes
+ProtectHome=yes
+RuntimeDirectory=deniz-dr-walg-metrics
+Environment=DOCKER_CONFIG=/run/deniz-dr-walg-metrics/docker
+UMask=0022
+TimeoutStartSec=2min
