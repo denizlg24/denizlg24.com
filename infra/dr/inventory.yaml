@@ -73,6 +73,7 @@ hosts:
       - {id: proc-sys-rootfs-views, paths: [/proc, /sys, /]}
       - {id: mongot-secrets-volume, paths: [deniz-cloud_mongot-secrets], recreate: mongo-init}
       - {id: partial-uploads, paths: [/mnt/ssd/deniz-cloud/internal/.s3-v2-temp, /mnt/ssd/deniz-cloud/internal/.tus-partial], recreate: empty}
+      - {id: s3-read-cache, paths: [/mnt/ssd/cache/s3], recreate: empty}
       - {id: generated-archives, paths: [/mnt/ssd/deniz-cloud/internal/.archives], recreate: empty}
   forge:
     profile: forge

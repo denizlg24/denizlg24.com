@@ -29,6 +29,13 @@
   slug, and that bucket is not created at provisioning time — the first
   `CreateBucket` makes it. Wrong bucket reads as `AccessDenied`, missing bucket as
   `NoSuchBucket`.
+- **The S3 read cache is app-level and disposable** (`s3/read-cache.ts`, plan 040
+  §4). `S3_READ_CACHE_DIR` turns it on (unset = off, behaviour unchanged);
+  `S3_READ_CACHE_MAX_BYTES` is the high-water mark (default 50 GiB, evicts to
+  80%). Entries are keyed `bucket/key@etag`, admitted on the second whole-object
+  GET within 24 h for objects up to 64 MiB, filled in the background and verified
+  against the etag. Any cache failure serves from the pool; deleting the
+  directory loses nothing. Series are `s3_read_cache_*` on the API's `/metrics`.
 - **Nightly tiering is two tasks, and only one is right for a deployment.**
   `tiering_pass` is the legacy mover (SSD tree ↔ flat UUID store on the HDD);
   `namespace_tiering` is the broker one (same relative path on both branches,

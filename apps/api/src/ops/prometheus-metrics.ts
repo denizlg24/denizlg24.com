@@ -195,8 +195,21 @@ function processMetrics(): string[] {
   return lines;
 }
 
+const metricSources: Array<() => string[]> = [];
+
+/** Lets a subsystem append its own series without this module knowing it. */
+export function registerMetricsSource(source: () => string[]): void {
+  metricSources.push(source);
+}
+
 export function renderMetrics(): string {
-  return `${[...processMetrics(), ...authMetrics(), ...httpMetrics.render()].join("\n")}\n`;
+  const lines = [
+    ...processMetrics(),
+    ...authMetrics(),
+    ...httpMetrics.render(),
+    ...metricSources.flatMap((source) => source()),
+  ];
+  return `${lines.join("\n")}\n`;
 }
 
 /**
