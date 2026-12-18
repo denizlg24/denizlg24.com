@@ -4,28 +4,12 @@ export {
   type ActivityRecorderOptions,
   type ActivitySink,
   activityFacets,
-  countActivity,
   databaseActivitySink,
   pruneActivity,
   queryActivity,
-  requestOutcomeCounts,
   streamActivity,
 } from "./activity";
-export {
-  type AlertRuleEvaluation,
-  type AlertRuleTransition,
-  aggregateSeries,
-  createAlertRule,
-  deleteAlertRule,
-  describeCondition,
-  formatMetricValue,
-  listAlertRules,
-  metricCatalog,
-  nextRuleState,
-  persistRuleState,
-  seedDefaultAlertRules,
-  updateAlertRule,
-} from "./alert-rules";
+export { metricCatalog } from "./metric-catalog";
 export {
   compareMetricGroups,
   describeMetricSeries,

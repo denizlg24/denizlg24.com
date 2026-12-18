@@ -124,6 +124,30 @@ export const httpMetricsMiddleware: MiddlewareHandler = async (
   }
 };
 
+let signInFailures = 0;
+
+/**
+ * Failed sign-ins as seen from outside better-auth: a 400 or 401 from a
+ * sign-in path. Rendered from the first scrape at 0 so `increase()` has a
+ * baseline when the first failure arrives.
+ */
+export const signInFailureMetricsMiddleware: MiddlewareHandler = async (
+  context,
+  next,
+) => {
+  await next();
+  const status = context.res.status;
+  if (status === 400 || status === 401) signInFailures += 1;
+};
+
+function authMetrics(): string[] {
+  return [
+    "# HELP auth_sign_in_failures_total Sign-in attempts answered 400 or 401.",
+    "# TYPE auth_sign_in_failures_total counter",
+    `auth_sign_in_failures_total ${signInFailures}`,
+  ];
+}
+
 function openFileDescriptors(): number | null {
   try {
     return readdirSync("/proc/self/fd").length;
@@ -172,7 +196,7 @@ function processMetrics(): string[] {
 }
 
 export function renderMetrics(): string {
-  return `${[...processMetrics(), ...httpMetrics.render()].join("\n")}\n`;
+  return `${[...processMetrics(), ...authMetrics(), ...httpMetrics.render()].join("\n")}\n`;
 }
 
 /**

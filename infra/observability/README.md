@@ -27,9 +27,13 @@ old per-rule cooldowns collapse into those two repeat intervals.
 Alerts must be actionable, symptom-based, quiet during the Sunday 02:00 UTC
 reboot, deploys, DR jobs and builds, and not duplicate Better Stack. CPU, load,
 memory used, swap, reboots and PSI memory pressure are deliberately not
-alerted. 18 alerts including `Watchdog`.
+alerted. 21 alerts including `Watchdog`. The API's alert engine (the
+`alert_rules` table and the `alert_evaluation` task) was removed on 2026-12-18;
+Prometheus and Alertmanager are the only alerting.
 
 ## Decision table (old `alert_rules` seeds, 19 not 17)
+
+Historical: the rows below are what the seeded rules became.
 
 | Old rule | Decision | New | Reason |
 |---|---|---|---|
@@ -53,10 +57,31 @@ alerted. 18 alerts including `Watchdog`.
 | forge memory high | drop | none | Page cache; `OomKilled` is the symptom |
 | swap in use (forge) | drop | none | Duplicate |
 
+## Decision table (the engine's built-in checks)
+
+`alert_evaluation` also emitted these without any `alert_rules` row.
+
+| Old signal | Decision | New | Reason |
+|---|---|---|---|
+| `memory_high` (usage >= 90 %) | drop | none | Page cache; `OomKilled` is the symptom |
+| `temperature_high` (>= 80 C) | merge | `CpuTemperatureHigh` | See above |
+| `disk_usage_high` / `disk_critical` | change | `FilesystemFillThreshold`, `DiskFillsWithin24h` | Per-volume thresholds |
+| disk offline | change | `MountMissing` | Required mounts, by path |
+| `service_down` postgres, mongodb, redis | keep | `EngineDown` | Exporter `*_up` |
+| `service_down` meilisearch | keep | `EngineDown` (`up{job="meilisearch"}`) | Meilisearch is scraped directly |
+| `service_down` forge | change | `DeployAgentDown` | See above |
+| `service_down` mongot | drop | none | No exporter or probe; `mongodb_up` is the engine, and search degrading is not page-worthy |
+| `service_down` tunnel | drop | none | Better Stack watches the public API from outside |
+| `service_recovered` | keep | Alertmanager `send_resolved` | Resolved alerts reach the feed |
+| `container_oom` | keep | `OomKilled` | Kernel OOM counter covers cgroup kills too |
+| `container_crash_loop` | add | `ContainerCrashLoop` page | cAdvisor start time changed >= 3 times in 15 m |
+| `api_error_rate` | add | `ApiErrorRateHigh` page | >= 10 % 5xx of >= 20 requests, 15 m, held 10 m; from `http_requests_total` |
+| `auth_failure_burst` | add | `AuthFailureBurst` warn | >= 10 failed sign-ins in 1 h; `auth_sign_in_failures_total` |
+
 `MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
 alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 
-## Final alerts (18)
+## Final alerts (21)
 
 | Alert | Severity | Why |
 |---|---|---|
@@ -67,7 +92,10 @@ alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 | `FileDescriptorsHigh` | warn | Host or API descriptors leaking |
 | `CpuTemperatureHigh` | warn | Sustained thermal risk |
 | `OomKilled` | page | Memory exhaustion killed a process |
-| `EngineDown` | page | Postgres, Mongo or Redis not answering |
+| `EngineDown` | page | Postgres, Mongo, Redis or Meilisearch not answering |
+| `ContainerCrashLoop` | page | A container restarted 3 times in 15 m |
+| `ApiErrorRateHigh` | page | API answering 5xx to 10 % or more of requests |
+| `AuthFailureBurst` | warn | 10 or more failed sign-ins in an hour |
 | `DiskFillsWithin24h` | warn | Projected full |
 | `FilesystemFillThreshold` | page | Per-volume fill per plan 040 |
 | `MountMissing` | page | Required storage mount absent |
@@ -92,7 +120,7 @@ database exporter metric names are from memory: check them against live
 
 | Endpoint | Secret (API env / file) | Notes |
 |---|---|---|
-| `GET /metrics` on the API port (3001) | `API_METRICS_TOKEN` / `prometheus/api-metrics-token` | Bearer. Refused (401) when the request carries `cf-connecting-ip` or `cf-ray`, i.e. came through the Cloudflare tunnel, and 503 when the token is unset. Series: `process_*` (cpu, resident memory, heap, start time, `process_open_fds`, `process_max_fds` on Linux), `http_requests_total` and `http_request_duration_seconds` by `method`, `route` (pattern), `status_class` |
+| `GET /metrics` on the API port (3001) | `API_METRICS_TOKEN` / `prometheus/api-metrics-token` | Bearer. Refused (401) when the request carries `cf-connecting-ip` or `cf-ray`, i.e. came through the Cloudflare tunnel, and 503 when the token is unset. Series: `process_*` (cpu, resident memory, heap, start time, `process_open_fds`, `process_max_fds` on Linux), `http_requests_total` and `http_request_duration_seconds` by `method`, `route` (pattern), `status_class`; `auth_sign_in_failures_total` (400/401 from a sign-in path, counted from 0 at process start) |
 | `POST /api/ops/alertmanager/webhook` | `ALERTMANAGER_WEBHOOK_TOKEN` / `alertmanager/api-webhook-token` | Bearer, v4 payload, 512 KiB cap. `api-webhook-url` is `http://<api>:3001/api/ops/alertmanager/webhook`. Every alert goes to the notification history; only `severity="page"` (firing and resolved) pushes to the iPhone. Email stays with Alertmanager. Deduplicated per (fingerprint, status, startsAt) for 6 h |
 
 Both variables are in `docker-compose.pi.yml` and `.env.example`.
@@ -112,13 +140,11 @@ Both variables are in `docker-compose.pi.yml` and `.env.example`.
    `metrics` option; add Grafana to Caddy (`grafana.denizlg24.com` to 127.0.0.1:3300).
 5. Ship the API (`/metrics` and webhook, tokens above), the agent `/metrics`, and the DR
    textfile exporter. Create the Better Stack heartbeat (OpenTofu).
-6. Run in parallel with the old engine. Forge's Observability pages stay on the
-   old store until the parallel run passes.
-7. Gate: 30 days. Each kept, changed or merged rule (every row above with a new
-   PromQL rule) is fired once on purpose and agrees
-   with the old engine. New rules are fired once on purpose; there is nothing
-   to compare. Dropped and merged rules are not gated. Then drop
-   `metrics_samples` and `alert_rules` and retire the API alert engine.
+6. The API's alert engine is already gone (migration 0070 drops `alert_rules`
+   and the `alert_evaluation` tasks). Forge's Observability pages read
+   Prometheus; the `metrics_samples` store and sampler stay for the Overview
+   history and `/api/forge/metrics`.
+7. Fire each rule once on purpose; the old comparison no longer exists.
 
 Validate locally: `promtool check rules rules/*.yml`, `promtool check config`,
 `amtool check-config` (render the two `__..__` addresses first), `docker compose config`.

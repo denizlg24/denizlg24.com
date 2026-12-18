@@ -90,18 +90,6 @@ export async function seedDefaultOpsTasks(
       createdBy: creator.id,
     });
   }
-  // Without this the alert rules exist but nothing evaluates them. Five
-  // minutes matches the metrics rollup and is short enough that a rule with a
-  // sustained-for window measured in minutes still fires promptly.
-  if (!existingTypes.has("alert_evaluation")) {
-    await createTask(db, {
-      name: "Alert evaluation",
-      type: "alert_evaluation",
-      cronExpression: "*/5 * * * *",
-      config: validatedTaskConfig("alert_evaluation", {}),
-      createdBy: creator.id,
-    });
-  }
   // Files arriving over SMB reach PostgreSQL only through this scan, so it is
   // seeded enabled rather than left for someone to notice. Five minutes is the
   // recovery interval, not the target latency: the plan's low-latency path is

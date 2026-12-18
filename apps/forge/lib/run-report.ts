@@ -92,22 +92,6 @@ export function runReport(metadata: TaskRunMetadata | null): RunReport {
   for (const [label, value] of samples) {
     if (value !== undefined) facts.push({ label, value: count(value) });
   }
-  if (metadata.alerts !== undefined) {
-    facts.push({
-      label: "Alerts",
-      value: count(metadata.alerts.length),
-      tone: metadata.alerts.length > 0 ? "warning" : "muted",
-    });
-    tables.push(
-      ...table(
-        "Alerts",
-        ["Alert"],
-        metadata.alerts.map((alert) => [alert]),
-        "warning",
-      ),
-    );
-  }
-
   const tiering = metadata.tieringReport;
   if (tiering) {
     const movedBytes = tiering.moved.reduce(

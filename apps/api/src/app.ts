@@ -102,7 +102,10 @@ import type { deployRoutes } from "./deploy/routes";
 import { authorizePreviewRequest } from "./forge/preview-auth";
 import type { forgeManagementRoutes } from "./forge/routes";
 import type { alertmanagerRoutes } from "./ops/alertmanager";
-import { httpMetricsMiddleware } from "./ops/prometheus-metrics";
+import {
+  httpMetricsMiddleware,
+  signInFailureMetricsMiddleware,
+} from "./ops/prometheus-metrics";
 import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
@@ -449,6 +452,9 @@ export const platformCorsHeaders = [
 export function createCloudApiApp(options: CloudApiOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
   app.use("*", httpMetricsMiddleware);
+  for (const path of SIGN_IN_PATHS) {
+    app.use(path, signInFailureMetricsMiddleware);
+  }
   const resolveOAuthBearer = options.oauth
     ? createOAuthBearerResolver({
         auth: options.auth,
@@ -631,8 +637,8 @@ export function createCloudApiApp(options: CloudApiOptions) {
     app.use("/v2", capture);
     app.use("/v2/*", capture);
     // better-auth owns the sign-in handler, so a failure is only visible from
-    // the outside as a 401. Recording it under its own action is what lets the
-    // auth_failure_burst alert count without scanning paths.
+    // the outside as a 401. Recording it under its own action keeps failed
+    // sign-ins queryable in the activity log without scanning paths.
     for (const path of SIGN_IN_PATHS) {
       app.use(path, async (context, next) => {
         await next();

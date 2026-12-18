@@ -25,7 +25,6 @@ import {
   S3CredentialResolver,
   StorageService,
   SyncWorker,
-  seedDefaultAlertRules,
   storageConfigFromEnv,
   syncRedisProjectAclUsers,
   ThumbnailService,
@@ -436,11 +435,6 @@ export async function createRuntimeApp() {
         error,
       );
     });
-    // No-ops once any rule exists, so a deleted or retuned default stays that
-    // way across restarts.
-    await seedDefaultAlertRules(db).catch((error) => {
-      console.error("[alerts] Seeding default rules failed", error);
-    });
     // The deploy surface is optional: a host with no agent to reach mounts
     // nothing rather than answering every route with a 503 nobody can act on.
     // Built here rather than beside the routes because the health check and the
@@ -826,9 +820,7 @@ export async function createRuntimeApp() {
         db,
         meili,
         docker,
-        health,
         notifications,
-        sampler,
         storageConfig,
         storageService,
         metadataClient,
@@ -844,8 +836,6 @@ export async function createRuntimeApp() {
           1,
           365,
         ),
-        containerRestartCounts: new Map(),
-        downServices: new Set(),
       },
     });
     cleanupActions.push(async () => scheduler.stop());
