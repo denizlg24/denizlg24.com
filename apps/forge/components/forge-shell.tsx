@@ -4,23 +4,31 @@ import { ThemeToggle } from "@repo/cloud-ui/theme";
 import type { NavSection, PaletteCommand } from "@repo/console/nav";
 import { ConsoleShell } from "@repo/console/shell";
 import {
+  Activity,
   ArrowUpRight,
+  BellRing,
   Boxes,
+  CalendarClock,
   Container,
   Database,
   Gauge,
   HardDrive,
   HeartPulse,
+  Play,
+  SquareTerminal,
+  Users,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { useSession } from "@/components/session-provider";
+import { api, errorMessage } from "@/lib/api";
 import {
   containerCondition,
   mergeContainers,
   needsAttention,
 } from "@/lib/containers";
 import { ENGINES } from "@/lib/engines";
-import { CLOUD_URL } from "@/lib/env";
+import { AUTH_APP_URL, CLOUD_URL } from "@/lib/env";
 import {
   areaLabel,
   healthRowsFromChecks,
@@ -32,10 +40,13 @@ import {
   checksQuery,
   LIVE_MS,
   platformContainersQuery,
+  SLOW_MS,
   snapshotQuery,
+  tasksQuery,
 } from "@/lib/queries";
 import { useQuery } from "@/lib/query";
-import { CHECK_TONE, CONDITION_TONE, Dot } from "./marks";
+import { latestRunByTask, TASK_TYPE_META } from "@/lib/tasks";
+import { CHECK_TONE, CONDITION_TONE, Dot, RUN_TONE } from "./marks";
 
 function Badge({ count }: { count: number }) {
   if (count === 0) return null;
@@ -85,6 +96,11 @@ export function ForgeShell({ children }: { children: ReactNode }) {
   });
   const snapshot = useQuery(snapshotQuery, ALL, { intervalMs: LIVE_MS });
   const checks = useQuery(checksQuery, ALL, { intervalMs: 30_000 });
+  const tasks = useQuery(tasksQuery, ALL, { intervalMs: SLOW_MS });
+  const latestRuns = latestRunByTask(tasks.data?.latestRuns ?? []);
+  const failedTasks = (tasks.data?.tasks ?? []).filter(
+    (task) => task.enabled && latestRuns.get(task.id)?.status === "failed",
+  ).length;
 
   const containers = mergeContainers(
     agent.data?.agent?.containers ?? null,
@@ -136,7 +152,48 @@ export function ForgeShell({ children }: { children: ReactNode }) {
         },
       ],
     },
+    {
+      label: "Operations",
+      items: [
+        {
+          href: "/operations",
+          label: "Tasks",
+          icon: CalendarClock,
+          match: "exact",
+          badge: <Badge count={failedTasks} />,
+          keywords: ["scheduled", "cron", "backups", "runs", "jobs"],
+        },
+        {
+          href: "/operations/activity",
+          label: "Activity",
+          icon: Activity,
+          keywords: ["audit", "log", "requests", "events"],
+        },
+        {
+          href: "/operations/alerts",
+          label: "Alerts",
+          icon: BellRing,
+          keywords: ["rules", "notifications", "thresholds"],
+        },
+        {
+          href: "/terminal",
+          label: "Terminal",
+          icon: SquareTerminal,
+          keywords: ["shell", "tmux", "ssh"],
+        },
+      ],
+    },
   ];
+
+  const runTask = async (id: string, name: string) => {
+    try {
+      await api.tasks.run(id);
+      toast.success(`Running ${name}`);
+      tasksQuery.invalidate();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
 
   const commands: PaletteCommand[] = [
     {
@@ -169,6 +226,29 @@ export function ForgeShell({ children }: { children: ReactNode }) {
       ],
       href: `/containers/${encodeURIComponent(container.id)}`,
     })),
+    ...(tasks.data?.tasks ?? []).flatMap((task) => {
+      const run = latestRuns.get(task.id);
+      const keywords = [task.name, task.type, TASK_TYPE_META[task.type].label];
+      return [
+        {
+          id: `task:${task.id}`,
+          label: task.name,
+          group: "Tasks",
+          icon: run ? <Dot tone={RUN_TONE[run.status]} /> : <CalendarClock />,
+          hint: TASK_TYPE_META[task.type].label,
+          keywords,
+          href: `/operations/${task.id}`,
+        },
+        {
+          id: `task-run:${task.id}`,
+          label: `Run ${task.name}`,
+          group: "Run now",
+          icon: <Play />,
+          keywords: ["run", ...keywords],
+          onSelect: () => void runTask(task.id, task.name),
+        },
+      ];
+    }),
     ...healthRows
       .filter((row) => row.status !== "ok")
       .map((row) => ({
@@ -200,6 +280,12 @@ export function ForgeShell({ children }: { children: ReactNode }) {
       }}
       nav={nav}
       footerNav={[
+        {
+          href: `${AUTH_APP_URL}/users`,
+          label: "Users",
+          icon: Users,
+          keywords: ["accounts", "family", "auth", "directory"],
+        },
         {
           href: CLOUD_URL,
           label: "Resource console",

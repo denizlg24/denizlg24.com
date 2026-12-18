@@ -1,14 +1,27 @@
 import {
   API_BASE_URL,
+  type Paginated,
   rawRequest,
   requestData,
+  requestDownload,
+  requestPaginated,
   SLOW_TIMEOUT_MS,
 } from "@repo/cloud-ui/api-client";
 import { toApiError, toTransportError } from "@repo/cloud-ui/api-error";
 import {
+  type ActivityExportQuery,
+  type ActivityFacets,
+  type ActivityQuery,
+  type AlertRule,
+  type AlertRuleCreate,
+  type AlertRuleUpdate,
+  activityFacetsSchema,
+  alertRuleListResponseSchema,
+  alertRuleResponseSchema,
   type CompleteSignupInput,
   type CompleteSignupResult,
   type ContainerSnapshot,
+  type CreateTaskInput,
   completeSignupResultSchema,
   containerSnapshotSchema,
   type ForgeHealthSnapshotRead,
@@ -17,14 +30,18 @@ import {
   forgeOverviewSchema,
   type LargestFile,
   largestFileSchema,
+  type MetricCatalogEntry,
   type MetricsResponse,
   type MongoCollection,
   type MongoDatabase,
   type MongoFindResult,
+  metricCatalogResponseSchema,
   metricsResponseSchema,
   mongoCollectionSchema,
   mongoDatabaseSchema,
   mongoFindResultSchema,
+  type NotificationTestResult,
+  notificationTestResultSchema,
   type OpsHealth,
   type OpsOverview,
   opsHealthSchema,
@@ -33,21 +50,33 @@ import {
   type PgQueryResult,
   type PgTable,
   type PgTableDetail,
+  paginationSchema,
   pgDatabaseSchema,
   pgQueryResultSchema,
   pgTableDetailSchema,
   pgTableSchema,
   type S3BucketUsage,
+  type SafeActivityEntry,
+  type SafeNotificationEvent,
+  type SafeScheduledTask,
+  type SafeTaskRun,
   type SafeUser,
   type StorageStats,
   type StorageTypeBreakdown,
   s3BucketUsageSchema,
+  safeActivityEntrySchema,
+  safeNotificationEventSchema,
+  safeScheduledTaskSchema,
+  safeTaskRunSchema,
   safeUserSchema,
   storageStatsSchema,
   storageTypeBreakdownSchema,
+  type TerminalSession,
   type TieringConfigPatch,
   type TieringSettings,
+  terminalSessionSchema,
   tieringSettingsSchema,
+  type UpdateTaskInput,
   type UserStorageStat,
   userStorageStatSchema,
 } from "@repo/schemas/cloud";
@@ -57,6 +86,7 @@ import {
 } from "@repo/schemas/platform";
 import { z } from "zod";
 
+export type { Paginated } from "@repo/cloud-ui/api-client";
 export {
   ApiError,
   errorMessage,
@@ -115,6 +145,49 @@ export async function streamLog(
 
 const path = (...segments: string[]) =>
   segments.map((segment) => encodeURIComponent(segment)).join("/");
+
+export type ActivityFilters = Omit<ActivityQuery, "page" | "limit">;
+
+function activityFilterQuery(filters: Partial<ActivityFilters>) {
+  return {
+    category: filters.category,
+    severity: filters.severity,
+    actorType: filters.actorType,
+    method: filters.method,
+    statusClass: filters.statusClass,
+    action: filters.action,
+    actorId: filters.actorId,
+    pathPrefix: filters.pathPrefix,
+    ip: filters.ip,
+    minDurationMs: filters.minDurationMs,
+    from: filters.from,
+    to: filters.to,
+    q: filters.q,
+  };
+}
+
+const successSchema = z.object({ success: z.boolean() });
+
+const taskListSchema = z.object({
+  data: z.object({
+    tasks: z.array(safeScheduledTaskSchema),
+    latestRuns: z.array(safeTaskRunSchema),
+  }),
+  pagination: paginationSchema,
+});
+
+const terminalTicketSchema = z.object({
+  ticket: z.string(),
+  sessionId: z.string(),
+  expiresAt: z.string(),
+});
+
+/** The API's websocket origin for a path on it. */
+export function apiWsUrl(route: string): string {
+  const url = new URL(route, API_BASE_URL);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
 
 export const api = {
   me: (): Promise<SafeUser> => requestData(safeUserSchema, "/api/me"),
@@ -241,6 +314,134 @@ export const api = {
       requestData(tieringSettingsSchema, "/api/ops/storage/tiering", {
         method: "PATCH",
         body: patch,
+      }),
+  },
+
+  tasks: {
+    /** Every task (the API caps a page at 100) and each one's latest run. */
+    list: async (): Promise<{
+      tasks: SafeScheduledTask[];
+      latestRuns: SafeTaskRun[];
+    }> => {
+      const first = taskListSchema.parse(
+        await rawRequest("/api/ops/tasks", { query: { page: 1, limit: 100 } }),
+      );
+      const tasks = [...first.data.tasks];
+      for (let page = 2; page <= first.pagination.totalPages; page++) {
+        const next = taskListSchema.parse(
+          await rawRequest("/api/ops/tasks", { query: { page, limit: 100 } }),
+        );
+        tasks.push(...next.data.tasks);
+      }
+      return { tasks, latestRuns: first.data.latestRuns };
+    },
+    get: (id: string): Promise<SafeScheduledTask> =>
+      requestData(safeScheduledTaskSchema, `/api/ops/tasks/${path(id)}`),
+    create: (input: CreateTaskInput): Promise<SafeScheduledTask> =>
+      requestData(safeScheduledTaskSchema, "/api/ops/tasks", {
+        method: "POST",
+        body: input,
+      }),
+    update: (id: string, input: UpdateTaskInput): Promise<SafeScheduledTask> =>
+      requestData(safeScheduledTaskSchema, `/api/ops/tasks/${path(id)}`, {
+        method: "PATCH",
+        body: input,
+      }),
+    remove: (id: string): Promise<{ success: boolean }> =>
+      requestData(successSchema, `/api/ops/tasks/${path(id)}`, {
+        method: "DELETE",
+      }),
+    run: (id: string): Promise<SafeTaskRun> =>
+      requestData(safeTaskRunSchema, `/api/ops/tasks/${path(id)}/run`, {
+        method: "POST",
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+    runs: (
+      id: string,
+      query: { page: number; limit: number },
+    ): Promise<Paginated<SafeTaskRun>> =>
+      requestPaginated(safeTaskRunSchema, `/api/ops/tasks/${path(id)}/runs`, {
+        query,
+      }),
+  },
+
+  activity: {
+    list: (
+      query: Partial<ActivityQuery>,
+    ): Promise<Paginated<SafeActivityEntry>> =>
+      requestPaginated(safeActivityEntrySchema, "/api/ops/activity", {
+        query: {
+          page: query.page,
+          limit: query.limit,
+          ...activityFilterQuery(query),
+        },
+      }),
+    facets: (days: number): Promise<ActivityFacets> =>
+      requestData(activityFacetsSchema, "/api/ops/activity/facets", {
+        query: { days },
+      }),
+    exportNdjson: (query: Partial<ActivityExportQuery>): Promise<void> =>
+      requestDownload("/api/ops/activity/export", "activity.ndjson", {
+        query: { limit: query.limit, ...activityFilterQuery(query) },
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+  },
+
+  alerts: {
+    rules: async (): Promise<AlertRule[]> =>
+      (await requestData(alertRuleListResponseSchema, "/api/ops/alert-rules"))
+        .rules,
+    catalog: async (): Promise<MetricCatalogEntry[]> =>
+      (
+        await requestData(
+          metricCatalogResponseSchema,
+          "/api/ops/alert-rules/catalog",
+        )
+      ).series,
+    create: async (input: AlertRuleCreate): Promise<AlertRule> =>
+      (
+        await requestData(alertRuleResponseSchema, "/api/ops/alert-rules", {
+          method: "POST",
+          body: input,
+        })
+      ).rule,
+    update: async (id: string, input: AlertRuleUpdate): Promise<AlertRule> =>
+      (
+        await requestData(
+          alertRuleResponseSchema,
+          `/api/ops/alert-rules/${path(id)}`,
+          { method: "PATCH", body: input },
+        )
+      ).rule,
+    remove: (id: string): Promise<unknown> =>
+      rawRequest(`/api/ops/alert-rules/${path(id)}`, { method: "DELETE" }),
+    notifications: (limit = 50): Promise<SafeNotificationEvent[]> =>
+      requestData(
+        z.array(safeNotificationEventSchema),
+        "/api/ops/notifications",
+        { query: { limit } },
+      ),
+    testNotification: (): Promise<NotificationTestResult> =>
+      requestData(notificationTestResultSchema, "/api/ops/notifications/test", {
+        method: "POST",
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+  },
+
+  terminal: {
+    /** Without an id the API mints a new session; with one it reattaches. */
+    ticket: (
+      sessionId?: string,
+    ): Promise<z.infer<typeof terminalTicketSchema>> =>
+      requestData(terminalTicketSchema, "/api/ops/terminal", {
+        method: "POST",
+        body: sessionId ? { sessionId } : {},
+      }),
+    sessions: (): Promise<TerminalSession[]> =>
+      requestData(z.array(terminalSessionSchema), "/api/ops/terminal/sessions"),
+    kill: (id: string): Promise<{ success: boolean }> =>
+      requestData(successSchema, `/api/ops/terminal/sessions/${path(id)}`, {
+        method: "DELETE",
       }),
   },
 

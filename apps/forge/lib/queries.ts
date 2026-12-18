@@ -1,8 +1,11 @@
 import type {
+  ActivityFacets,
+  AlertRule,
   ContainerSnapshot,
   ForgeHealthSnapshotRead,
   ForgeOverview,
   LargestFile,
+  MetricCatalogEntry,
   MetricsResponse,
   MongoCollection,
   MongoDatabase,
@@ -12,12 +15,18 @@ import type {
   PgTable,
   PgTableDetail,
   S3BucketUsage,
+  SafeActivityEntry,
+  SafeNotificationEvent,
+  SafeScheduledTask,
+  SafeTaskRun,
   StorageStats,
   StorageTypeBreakdown,
+  TerminalSession,
   TieringSettings,
   UserStorageStat,
 } from "@repo/schemas/cloud";
-import { api } from "./api";
+import { activityQueryFromKey } from "./activity";
+import { api, type Paginated } from "./api";
 import { createQuery } from "./query";
 
 /** Every single-answer read is keyed `ALL`. */
@@ -101,3 +110,50 @@ export const hostHistoryQuery = createQuery<MetricsResponse>((hours) => {
     step: Math.max(60, Math.round((span * 3_600) / 120)),
   });
 });
+
+export const tasksQuery = createQuery<{
+  tasks: SafeScheduledTask[];
+  latestRuns: SafeTaskRun[];
+}>(() => api.tasks.list());
+/** Key: the task id. */
+export const taskQuery = createQuery<SafeScheduledTask>((id) =>
+  api.tasks.get(id),
+);
+
+export const RUNS_PAGE_SIZE = 20;
+
+export function runsKey(taskId: string, page: number): string {
+  return `${taskId}\u0000${page}`;
+}
+
+/** Key: `runsKey`. One page of a task's runs, newest first. */
+export const taskRunsQuery = createQuery<Paginated<SafeTaskRun>>((key) => {
+  const [taskId = "", page = "1"] = key.split("\u0000");
+  return api.tasks.runs(taskId, {
+    page: Number(page),
+    limit: RUNS_PAGE_SIZE,
+  });
+});
+
+/** Key: a serialized activity query (`URLSearchParams` of it). */
+export const activityQuery = createQuery<Paginated<SafeActivityEntry>>((key) =>
+  api.activity.list(activityQueryFromKey(key)),
+);
+/** Key: the facet window in days. */
+export const activityFacetsQuery = createQuery<ActivityFacets>((days) =>
+  api.activity.facets(Number(days) || 7),
+);
+
+export const alertRulesQuery = createQuery<AlertRule[]>(() =>
+  api.alerts.rules(),
+);
+export const metricCatalogQuery = createQuery<MetricCatalogEntry[]>(() =>
+  api.alerts.catalog(),
+);
+export const notificationsQuery = createQuery<SafeNotificationEvent[]>(() =>
+  api.alerts.notifications(200),
+);
+
+export const terminalSessionsQuery = createQuery<TerminalSession[]>(() =>
+  api.terminal.sessions(),
+);

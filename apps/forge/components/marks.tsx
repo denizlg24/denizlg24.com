@@ -1,6 +1,7 @@
 "use client";
 
 import { useNow } from "@repo/console/use-now";
+import type { TaskRunStatus } from "@repo/schemas/cloud";
 import { cn } from "@repo/ui/utils";
 import { Fragment, type ReactNode } from "react";
 import type { ContainerCondition } from "@/lib/containers";
@@ -30,6 +31,13 @@ export const CHECK_TONE: Record<CheckStatus, Tone> = {
   degraded: "warning",
   down: "critical",
   unknown: "muted",
+};
+
+export const RUN_TONE: Record<TaskRunStatus, Tone> = {
+  completed: "good",
+  running: "info",
+  pending: "info",
+  failed: "critical",
 };
 
 export const CONDITION_TONE: Record<ContainerCondition, Tone> = {

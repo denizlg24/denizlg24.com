@@ -15,6 +15,8 @@
     "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "lucide-react": "^1.85.0",
     "next": "16.4.6",
     "react": "19.3.0",
