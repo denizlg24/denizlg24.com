@@ -15,6 +15,7 @@ export * from "./forge-hardware";
 export * from "./forge-health";
 export * from "./notifications";
 export * from "./oauth";
+export * from "./observability";
 export * from "./operations";
 export * from "./ops";
 export * from "./projects";

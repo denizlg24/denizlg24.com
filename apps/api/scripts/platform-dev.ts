@@ -43,6 +43,13 @@
  * service client persists in the database and its secret is rotated on every
  * start.
  *
+ * Prometheus, Loki and Alertmanager run as throwaway containers named
+ * ${NAME}-prometheus, -loki and -alertmanager on free loopback ports
+ * (PLATFORM_DEV_PROMETHEUS_PORT, _LOKI_PORT, _ALERTMANAGER_PORT), with the
+ * repo's real alert rules, scraping the dev API and sentinel; see
+ * lib/platform-dev-observability.ts. Skipped with a message when the images
+ * cannot be pulled; the API's observability routes then answer 503.
+ *
  * The forge-health sentinel (apps/forge-health) runs for real beside the API,
  * probing the dev Postgres, Mongo, Redis, Meilisearch, agent, docker and
  * picron, on a free port or PLATFORM_DEV_SENTINEL_PORT. The API reads its
@@ -88,6 +95,10 @@ import { z } from "zod";
 
 import { startDevAgent } from "./lib/platform-dev-agent";
 import { seedEstate } from "./lib/platform-dev-estate";
+import {
+  type Observability,
+  startObservability,
+} from "./lib/platform-dev-observability";
 import { seedRegistry } from "./lib/platform-dev-registry";
 import { seedRuntime } from "./lib/platform-dev-runtime";
 
@@ -755,6 +766,10 @@ interface ApiHandle {
 /** Extra API environment; the scheduler's once picron is up. */
 let schedulerEnv: Record<string, string> = {};
 
+/** Metrics token, webhook token and stack URLs once the observability stack is up. */
+let observabilityEnv: Record<string, string> = {};
+let observability: Observability | null = null;
+
 interface Sentinel {
   url: string;
   env: Record<string, string>;
@@ -967,6 +982,7 @@ async function bootApi(
         ...sentinel.env,
         ...terminalEnv,
         ...schedulerEnv,
+        ...observabilityEnv,
         ...githubAppEnv(),
         ...(browserUrl
           ? { BROWSER_URL: browserUrl, BROWSER_SCREENSHOT_TOKEN: BROWSER_TOKEN }
@@ -1178,6 +1194,25 @@ async function main(): Promise<void> {
     log("estate already seeded (--reset to start over)");
   }
 
+  observability = await startObservability({
+    name: NAME,
+    composeFile: resolve(
+      ROOT,
+      "infra/compose/docker-compose.observability.yml",
+    ),
+    rulesDir: resolve(ROOT, "infra/observability/rules"),
+    dir: work,
+    apiPort: API_PORT,
+    exec: (cmd) => exec(cmd),
+    must: (cmd) => must(cmd),
+    until,
+    freePort,
+    portInUse,
+    onCleanup: (cleanup) => cleanups.push(cleanup),
+    log,
+  });
+  observabilityEnv = observability?.apiEnv ?? {};
+
   const dockerSocket = await dockerSocketPath();
   const browserUrl = await startDevBrowser();
   const picronBuild = await buildPicron();
@@ -1199,6 +1234,16 @@ async function main(): Promise<void> {
     picronBuild?.port ?? null,
   );
   const { apiUrl } = api;
+  if (observability) {
+    if (sentinelHandle) {
+      observability.setSentinelPort(Number(new URL(sentinelHandle.url).port));
+    }
+    observability.shipLogs(() => [
+      { job: "api", path: join(work, "api.log") },
+      { job: "forge-health", path: join(work, "sentinel", "sentinel.log") },
+      { job: "picron", path: join(work, "picron", "picron.log") },
+    ]);
+  }
   const { cookie } = await signIn(apiUrl);
   if (picronBuild) {
     const client = await ensureSchedulerClient(apiUrl, cookie);
@@ -1263,6 +1308,9 @@ platform-dev is up
   Postgres    ${databaseUrl()}${picronLine}
   sentinel    ${sentinelHandle?.url ?? "not started"}   (GET /v1/snapshot, bearer in the API's FORGE_HEALTH_READ_TOKEN)
   terminal    ${terminalUrl ?? "not started (no tmux)"}
+  prometheus  ${observability?.prometheusUrl ?? "not started"}
+  loki        ${observability?.lokiUrl ?? "not started"}
+  alertmanager ${observability?.alertmanagerUrl ?? "not started"}   (API: /api/forge/observability/*)
   console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
@@ -1281,7 +1329,7 @@ runtime (sites with a running container: ${runtime.containers.map((c) => c.site)
   runtime log /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/runtimeLogs
   console     POST …/sites/<site>/console/tickets, then the returned wsUrl
 
-Ctrl-C stops the API, sentinel, terminal, picron and the containers; the volume keeps the data.`);
+Ctrl-C stops the API, sentinel, terminal, picron, the observability stack and the containers; the volume keeps the data.`);
 
   await new Promise<never>(() => undefined);
 }

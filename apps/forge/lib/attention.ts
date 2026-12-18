@@ -1,4 +1,7 @@
-import type { ForgeHostSnapshot } from "@repo/schemas/cloud";
+import type {
+  ForgeHostSnapshot,
+  ObservabilityAlert,
+} from "@repo/schemas/cloud";
 import {
   CONDITION_LABELS,
   containerCondition,
@@ -6,6 +9,7 @@ import {
   needsAttention,
 } from "./containers";
 import { areaLabel, CHECK_STATUS_LABELS, type HealthRow } from "./health";
+import { alertSeverity, isFiring } from "./observability";
 
 export type AttentionSeverity = "critical" | "warning";
 
@@ -17,6 +21,27 @@ export interface AttentionItem {
   href: string;
 }
 
+/**
+ * What tells a group of same-named alerts apart: the values of the labels
+ * that differ between them (or the one alert's instance or mountpoint), at
+ * most four, joined with commas.
+ */
+function alertSubjects(group: readonly ObservabilityAlert[]): string | null {
+  if (group.length === 1) {
+    const labels = group[0]?.labels ?? {};
+    return labels.instance ?? labels.mountpoint ?? labels.job ?? null;
+  }
+  const names = new Set(group.flatMap((alert) => Object.keys(alert.labels)));
+  const differing = [...names].filter(
+    (name) => new Set(group.map((alert) => alert.labels[name] ?? "")).size > 1,
+  );
+  const values = group.map((alert) =>
+    differing.map((name) => alert.labels[name] ?? "").join(" "),
+  );
+  const shown = values.slice(0, 4).join(", ");
+  return values.length > 4 ? `${shown} +${values.length - 4}` : shown || null;
+}
+
 export const FILESYSTEM_WARN_PERCENT = 85;
 export const FILESYSTEM_CRITICAL_PERCENT = 95;
 /** PSI `some` avg10: share of the last ten seconds some task stalled on memory. */
@@ -24,15 +49,42 @@ export const MEMORY_PRESSURE_WARN = 10;
 export const IO_PRESSURE_WARN = 25;
 
 /**
- * What on the host wants a look now, worst first: failing checks, filling
- * filesystems, broken containers, sustained stalls and hot sensors.
+ * What on the host wants a look now, worst first: firing alerts, failing
+ * checks, filling filesystems, broken containers, sustained stalls and hot
+ * sensors.
  */
 export function attentionItems(input: {
   host: ForgeHostSnapshot | null;
   containers: readonly HostContainer[];
   health: readonly HealthRow[];
+  /** Alertmanager's alerts; empty when it is not configured. */
+  alerts?: readonly ObservabilityAlert[];
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
+
+  const firing = new Map<string, ObservabilityAlert[]>();
+  for (const alert of input.alerts ?? []) {
+    if (!isFiring(alert)) continue;
+    firing.set(alert.name, [...(firing.get(alert.name) ?? []), alert]);
+  }
+  for (const [name, group] of firing) {
+    const first = group[0];
+    if (!first) continue;
+    const summaries = new Set(group.map((alert) => alert.summary));
+    const subject =
+      summaries.size === 1 && first.summary !== name
+        ? `${name} · ${first.summary}`
+        : name;
+    items.push({
+      id: `alert:${name}`,
+      severity: group.some((alert) => alertSeverity(alert) === "critical")
+        ? "critical"
+        : "warning",
+      title: group.length > 1 ? `${subject} ×${group.length}` : subject,
+      detail: alertSubjects(group),
+      href: `/observability/alerts?q=${encodeURIComponent(name)}`,
+    });
+  }
 
   for (const row of input.health) {
     if (row.status !== "down" && row.status !== "degraded") continue;

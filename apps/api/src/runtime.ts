@@ -1107,6 +1107,11 @@ export async function createRuntimeApp() {
               monitor: forgeMonitor,
               hardware: forgeHardware,
               previewShareSecret: sharedAuthSecret,
+              observability: {
+                prometheusUrl: process.env.PROMETHEUS_URL || undefined,
+                lokiUrl: process.env.LOKI_URL || undefined,
+                alertmanagerUrl: process.env.ALERTMANAGER_URL || undefined,
+              },
             })
           : undefined,
       resourceManager: resourceManagerRoutes({

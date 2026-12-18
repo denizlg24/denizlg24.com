@@ -45,6 +45,10 @@ import { z } from "zod";
 
 import type { ForgeHardwareMonitor } from "./hardware";
 import type { ForgeMonitor } from "./monitor";
+import {
+  type ObservabilityRoutesOptions,
+  observabilityRoutes,
+} from "./observability";
 import { generatePreviewShareToken } from "./preview-share";
 
 export interface ForgeManagementRouteOptions {
@@ -52,6 +56,8 @@ export interface ForgeManagementRouteOptions {
   monitor: ForgeMonitor;
   hardware?: ForgeHardwareMonitor;
   previewShareSecret: string;
+  /** Unset leaves every observability route answering 503. */
+  observability?: ObservabilityRoutesOptions;
 }
 
 const DEPLOYMENT_COLUMNS = {
@@ -587,6 +593,17 @@ export function forgeManagementRoutes(options: ForgeManagementRouteOptions) {
     }
     return context.json({ data: body });
   });
+
+  app.route(
+    "/observability",
+    observabilityRoutes(
+      options.observability ?? {
+        prometheusUrl: undefined,
+        lokiUrl: undefined,
+        alertmanagerUrl: undefined,
+      },
+    ),
+  );
 
   return app;
 }

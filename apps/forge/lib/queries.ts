@@ -10,6 +10,13 @@ import type {
   MetricsResponse,
   MongoCollection,
   MongoDatabase,
+  ObservabilityAlertsResult,
+  ObservabilityInstantResult,
+  ObservabilityNamesResult,
+  ObservabilityRangeResult,
+  ObservabilityRulesResult,
+  ObservabilitySilencesResult,
+  ObservabilityTargetsResult,
   OpsHealth,
   OpsOverview,
   PgDatabase,
@@ -28,6 +35,12 @@ import type {
 } from "@repo/schemas/cloud";
 import { activityQueryFromKey } from "./activity";
 import { api, type Paginated } from "./api";
+import {
+  formatStep,
+  metricRange,
+  rangeSeconds,
+  stepFor,
+} from "./observability";
 import { createQuery } from "./query";
 
 /** Every single-answer read is keyed `ALL`. */
@@ -160,4 +173,81 @@ export const notificationsQuery = createQuery<SafeNotificationEvent[]>(() =>
 
 export const terminalSessionsQuery = createQuery<TerminalSession[]>(() =>
   api.terminal.sessions(),
+);
+
+export const alertsQuery = createQuery<ObservabilityAlertsResult>(() =>
+  api.observability.alerts(),
+);
+export const silencesQuery = createQuery<ObservabilitySilencesResult>(() =>
+  api.observability.silences(),
+);
+export const rulesQuery = createQuery<ObservabilityRulesResult>(() =>
+  api.observability.rules(),
+);
+export const targetsQuery = createQuery<ObservabilityTargetsResult>(() =>
+  api.observability.targets(),
+);
+
+/** Every metric name Prometheus knows. */
+export const metricNamesQuery = createQuery<ObservabilityNamesResult>(() =>
+  api.observability.labelValues("__name__"),
+);
+/** Key: a series selector, or `ALL` for every label name. */
+export const promLabelsQuery = createQuery<ObservabilityNamesResult>((match) =>
+  api.observability.labels(match === ALL ? undefined : match),
+);
+
+export function labelValuesKey(name: string, match: string | null): string {
+  return `${name}\u0000${match ?? ""}`;
+}
+
+/** Key: `labelValuesKey`. */
+export const promLabelValuesQuery = createQuery<ObservabilityNamesResult>(
+  (key) => {
+    const [name = "", match = ""] = key.split("\u0000");
+    return api.observability.labelValues(name, match || undefined);
+  },
+);
+
+export function rangeQueryKey(query: string, range: string): string {
+  return `${range}\u0000${query}`;
+}
+
+/** Key: `rangeQueryKey`. The window ends at fetch time, so a refresh slides it. */
+export const metricRangeQuery = createQuery<ObservabilityRangeResult>((key) => {
+  const split = key.indexOf("\u0000");
+  const range = metricRange(key.slice(0, split));
+  const query = key.slice(split + 1);
+  const seconds = rangeSeconds(range);
+  const end = Date.now() / 1_000;
+  return api.observability.queryRange({
+    query,
+    start: (end - seconds).toFixed(3),
+    end: end.toFixed(3),
+    step: formatStep(stepFor(seconds)),
+  });
+});
+
+/** Key: the query. */
+export const metricInstantQuery = createQuery<ObservabilityInstantResult>(
+  (query) => api.observability.query(query),
+);
+
+const LOG_LABEL_WINDOW_S = 86_400;
+
+/** Label names Loki saw in the last day. */
+export const logLabelsQuery = createQuery<ObservabilityNamesResult>(() =>
+  api.observability.logLabels(
+    (Date.now() / 1_000 - LOG_LABEL_WINDOW_S).toFixed(0),
+  ),
+);
+/** Key: `labelValuesKey` with the stream selector as the match. */
+export const logLabelValuesQuery = createQuery<ObservabilityNamesResult>(
+  (key) => {
+    const [name = "", query = ""] = key.split("\u0000");
+    return api.observability.logLabelValues(name, {
+      query: query || undefined,
+      start: (Date.now() / 1_000 - LOG_LABEL_WINDOW_S).toFixed(0),
+    });
+  },
 );

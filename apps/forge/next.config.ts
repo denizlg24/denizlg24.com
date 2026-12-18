@@ -33,7 +33,6 @@ const nextConfig: NextConfig = {
         destination: `${CLOUD_URL}/new`,
         permanent: false,
       },
-      { source: "/observability", destination: "/", permanent: false },
     ];
   },
 };
