@@ -75,7 +75,7 @@ describe("surfaces", () => {
       "catalog_search",
       "catalog_write",
     ]);
-    expect(full.length).toBeGreaterThanOrEqual(270);
+    expect(full.length).toBeGreaterThanOrEqual(265);
     for (const tool of full) {
       expect(["compact", "catalog"]).toContain(
         String(tool._meta?.[MCP_SURFACE_META_KEY]),

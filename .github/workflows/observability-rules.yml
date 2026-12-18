@@ -1,0 +1,40 @@
+name: Observability rules
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/observability-rules.yml"
+      - "infra/observability/**"
+  pull_request:
+    paths:
+      - ".github/workflows/observability-rules.yml"
+      - "infra/observability/**"
+      - "!**/*.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: observability-rules-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  promtool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The same Prometheus release the observability compose file runs.
+      - name: Check rules
+        run: >-
+          docker run --rm -v "$PWD/infra/observability:/w:ro"
+          --entrypoint promtool prom/prometheus:v3.16.0
+          check rules /w/rules/alerts.yml /w/rules/recording.yml
+      - name: Test rules
+        run: >-
+          docker run --rm -v "$PWD/infra/observability:/w:ro"
+          --entrypoint promtool prom/prometheus:v3.16.0
+          test rules /w/rules/alerts.test.yml
