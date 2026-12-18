@@ -12,9 +12,10 @@
   "dependencies": {
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/cloud-ui": "workspace:*",
+    "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
-    "lucide-react": "^1.71.0",
+    "lucide-react": "^1.85.0",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",

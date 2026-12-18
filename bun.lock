@@ -399,9 +399,10 @@
       "dependencies": {
         "@repo/cloud-auth-client": "workspace:*",
         "@repo/cloud-ui": "workspace:*",
+        "@repo/console": "workspace:*",
         "@repo/schemas": "workspace:*",
         "@repo/ui": "workspace:*",
-        "lucide-react": "^1.71.0",
+        "lucide-react": "^1.85.0",
         "next": "16.4.6",
         "react": "19.3.0",
         "react-dom": "19.3.0",
@@ -1325,6 +1326,27 @@
         "next": "16.2.11",
         "react": "19.2.4",
         "react-dom": "19.2.4",
+      },
+    },
+    "packages/console": {
+      "name": "@repo/console",
+      "version": "0.0.0",
+      "dependencies": {
+        "@repo/ui": "workspace:*",
+        "lucide-react": "^1.85.0",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/react": "^19.3.0",
+        "@types/react-dom": "^19.3.0",
+        "next": "16.4.6",
+        "react": "19.3.0",
+        "typescript": "^5.9.3",
+      },
+      "peerDependencies": {
+        "next": "16.4.6",
+        "react": "19.3.0",
+        "react-dom": "19.3.0",
       },
     },
     "packages/expo-ios-targets": {
@@ -2597,6 +2619,8 @@
     "@repo/cloud-core": ["@repo/cloud-core@workspace:packages/cloud-core"],
 
     "@repo/cloud-ui": ["@repo/cloud-ui@workspace:packages/cloud-ui"],
+
+    "@repo/console": ["@repo/console@workspace:packages/console"],
 
     "@repo/expo-ios-targets": ["@repo/expo-ios-targets@workspace:packages/expo-ios-targets"],
 
@@ -4150,7 +4174,7 @@
 
     "lru.min": ["lru.min@1.1.4", "", {}, "sha512-DqC6n3QQ77zdFpCMASA1a3Jlb64Hv2N2DciFGkO/4L9+q/IpIAuRlKOvCXabtRW6cQf8usbmM6BE/TOPysCdIA=="],
 
-    "lucide-react": ["lucide-react@1.76.0", "", { "peerDependencies": { "@types/react": "*", "react": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0" }, "optionalPeers": ["@types/react"] }, "sha512-wRVHt2Xf64GXndB4rQOY9+3Wy9oJ59HDMYv6vwhT0hpSwUxQhG/RM9YijnOmvmIQ+VI/n+1V/FKd6gP4XL2aBQ=="],
+    "lucide-react": ["lucide-react@1.94.0", "", { "peerDependencies": { "@types/react": "*", "react": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0" }, "optionalPeers": ["@types/react"] }, "sha512-24k8ZpNKUwjFWDVjNwywaE6Do7tWZNidqAk2oRWxvRd8u6xVOnmrcqUHpnwAJey76Kv3HHGZb0F/doLvuunJSQ=="],
 
     "lucide-react-native": ["lucide-react-native@1.76.0", "", { "peerDependencies": { "@types/react": "*", "react": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0", "react-native": "*", "react-native-svg": "^12.0.0 || ^13.0.0 || ^14.0.0 || ^15.0.0" }, "optionalPeers": ["@types/react"] }, "sha512-HgRz7fcN3v6M0OYCGaGLS9KNrrTLZ+TUwU8mZaLuarC0CaCxuZT0xJJpRgK6bVb21fA5dynmxP/G57algd3nUg=="],
 
