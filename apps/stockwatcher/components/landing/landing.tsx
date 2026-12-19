@@ -2,6 +2,7 @@ import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { AnimatedMark } from "@/components/marketing/animated-mark";
 import { CountUp } from "@/components/marketing/count-up";
+import { Rift } from "@/components/marketing/rift";
 import {
   MarketingFooter,
   MarketingNav,
@@ -170,9 +171,7 @@ export async function Landing({
       <TerminalDemo />
       <AskDemo />
 
-      <Turn
-        from="night"
-        to="paper"
+      <Rift
         id="sources"
         className="mk-section sources-section"
         labelledBy="sources-title"
@@ -195,7 +194,7 @@ export async function Landing({
           </header>
           <WireList />
         </div>
-      </Turn>
+      </Rift>
 
       <section
         className="mk-section"

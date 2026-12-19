@@ -1,5 +1,6 @@
 import type { Database } from "@repo/cloud-core";
 import {
+  authAudience,
   authOauthClient,
   authOauthConsent,
   authOauthRefreshToken,
@@ -7,7 +8,7 @@ import {
   authTenantMember,
   authUser,
 } from "@repo/cloud-core/db/schema";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 
 import { parseClientMetadata, tenantOfClientMetadata } from "./tenancy";
 
@@ -89,10 +90,14 @@ export async function twoFactorDisableRefusal(
   const strict = await db
     .select({ name: authTenant.name })
     .from(authTenant)
+    .leftJoin(authAudience, eq(authAudience.id, authTenant.audienceId))
     .where(
       and(
         inArray(authTenant.id, tenantIds),
-        eq(authTenant.mfa, "required"),
+        or(
+          eq(authAudience.mfa, "required"),
+          and(isNull(authTenant.audienceId), eq(authTenant.mfa, "required")),
+        ),
         eq(authTenant.disabled, false),
       ),
     );
