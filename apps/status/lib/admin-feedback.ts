@@ -1,4 +1,4 @@
-export type AdminResult = { ok: boolean; message: string };
+export type AdminResult = { ok: boolean; message: string; id?: string };
 export type AdminChange = {
   operation: string;
   id: string;

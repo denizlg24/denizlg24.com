@@ -6,11 +6,17 @@ import type {
   StatusIncidentUpdateInput,
   StatusMaintenanceInput,
 } from "@repo/schemas/status";
-import { AccessError } from "./auth";
+import { z } from "zod";
+import { AccessError, cloudRequest } from "./auth";
 import { backupHealth, backupRunSummary } from "./backups";
-import { betterRequest } from "./better-stack";
-import { catalog, drJobs } from "./catalog";
-import { resolveServices } from "./config";
+import { betterList, betterRequest, textAttribute } from "./better-stack";
+import { catalog, groups as catalogGroups, drJobs } from "./catalog";
+import {
+  resolveServices,
+  type ServiceOverride,
+  type SourceBinding,
+  type SourceKind,
+} from "./config";
 import { collections, statusConfig } from "./db";
 import { createIssue, ESCALATION_LABELS, githubConfig } from "./github";
 import {
@@ -20,7 +26,7 @@ import {
   overallHealth,
 } from "./health";
 import { describeEvidence, isProblem } from "./incidents";
-import type { Incident, Maintenance, Service } from "./model";
+import type { Command, Incident, Maintenance, Service } from "./model";
 import { fireRoutine, routineConfig, routineFireText } from "./routine";
 
 /**
@@ -494,4 +500,270 @@ export async function backupsOverview(now = Date.now()) {
     detail: backup.detail?.slice(-1500) ?? null,
   }));
   return { backups };
+}
+
+/** Writes behind the admin console's settings, sources and backups pages. */
+
+export async function editIncident(
+  _actor: Actor,
+  id: string,
+  input: { title: string; serviceIds: string[]; cause?: string },
+): Promise<Incident> {
+  await loadIncident(id);
+  await validateServices(input.serviceIds);
+  const c = await collections();
+  await c.incidents.updateOne(
+    { _id: id },
+    {
+      $set: {
+        title: input.title,
+        serviceIds: input.serviceIds,
+        ...(input.cause ? { cause: input.cause } : {}),
+      },
+    },
+  );
+  return loadIncident(id);
+}
+
+export async function saveServiceConfig(
+  actor: Actor,
+  id: string,
+  override: Required<Omit<ServiceOverride, "order">>,
+): Promise<void> {
+  const c = await collections();
+  const config = await statusConfig();
+  const order = config.services[id]?.order;
+  await c.config.updateOne(
+    { _id: "config" },
+    {
+      $set: {
+        [`services.${id}`]:
+          order === undefined ? override : { ...override, order },
+        updatedAt: stamp(),
+        updatedBy: actor.username,
+      },
+    },
+    { upsert: true },
+  );
+}
+
+export async function moveService(
+  actor: Actor,
+  id: string,
+  direction: "up" | "down",
+): Promise<string> {
+  const c = await collections();
+  const config = await statusConfig();
+  const snapshot = await c.snapshots.findOne({ _id: "latest" });
+  // Hidden tiles keep their place in the order, so rank them with the rest.
+  const services = resolveServices(snapshot?.services ?? catalog, {
+    ...config,
+    services: Object.fromEntries(
+      (snapshot?.services ?? catalog).map((service) => [
+        service.id,
+        { ...config.services[service.id], visible: true },
+      ]),
+    ),
+  });
+  const target = services.find((service) => service.id === id);
+  if (!target) throw new AccessError(404, "Service not found.");
+  // Writing explicit ranks for the whole group is what makes the next move
+  // deterministic: an implicit catalog rank cannot be swapped against a stored one.
+  const peers = services.filter((service) => service.group === target.group);
+  const from = peers.findIndex((service) => service.id === id);
+  const to = from + (direction === "up" ? -1 : 1);
+  if (to < 0 || to >= peers.length)
+    throw new AccessError(400, "Already at that end.");
+  const reordered = [...peers];
+  const moved = reordered[from];
+  const swapped = reordered[to];
+  if (!moved || !swapped) throw new AccessError(400, "Already at that end.");
+  reordered[from] = swapped;
+  reordered[to] = moved;
+  await c.config.updateOne(
+    { _id: "config" },
+    {
+      $set: {
+        ...Object.fromEntries(
+          reordered.map((service, index) => [
+            `services.${service.id}`,
+            { ...config.services[service.id], order: index },
+          ]),
+        ),
+        updatedAt: stamp(),
+        updatedBy: actor.username,
+      },
+    },
+    { upsert: true },
+  );
+  return target.name;
+}
+
+export async function saveGroups(
+  actor: Actor,
+  groups: string[],
+): Promise<void> {
+  const unique = Array.from(
+    new Set(groups.map((group) => group.trim()).filter(Boolean)),
+  );
+  for (const group of catalogGroups)
+    if (!unique.includes(group)) unique.push(group);
+  const c = await collections();
+  await c.config.updateOne(
+    { _id: "config" },
+    { $set: { groups: unique, updatedAt: stamp(), updatedBy: actor.username } },
+    { upsert: true },
+  );
+}
+
+export async function saveBinding(
+  actor: Actor,
+  id: string,
+  binding: SourceBinding,
+): Promise<void> {
+  if (binding.kind === "service") {
+    const services = await visibleServices();
+    if (!services.some((service) => service.id === binding.serviceId))
+      throw new AccessError(400, "Choose a service that is on the page.");
+  }
+  const c = await collections();
+  await c.config.updateOne(
+    { _id: "config" },
+    {
+      $set: {
+        [`bindings.${id}`]: binding,
+        updatedAt: stamp(),
+        updatedBy: actor.username,
+      },
+    },
+    { upsert: true },
+  );
+}
+
+export async function forgetSource(actor: Actor, id: string): Promise<void> {
+  const c = await collections();
+  await c.sources.deleteOne({ _id: id });
+  await c.config.updateOne(
+    { _id: "config" },
+    {
+      $unset: { [`bindings.${id}`]: "", [`services.${id}`]: "" },
+      $set: { updatedAt: stamp(), updatedBy: actor.username },
+    },
+  );
+}
+
+export async function refreshSources(_actor: Actor): Promise<number> {
+  const c = await collections();
+  const seenAt = stamp();
+  const found: string[] = [];
+  for (const [kind, path] of [
+    ["monitor", "/api/v2/monitors?per_page=50"],
+    ["heartbeat", "/api/v2/heartbeats?per_page=50"],
+  ] as const satisfies readonly (readonly [SourceKind, string])[]) {
+    for (const item of await betterList(path)) {
+      if (!/^\d+$/.test(item.id)) continue;
+      const _id = `${kind}:${item.id}`;
+      found.push(_id);
+      await c.sources.updateOne(
+        { _id },
+        {
+          $set: {
+            kind,
+            externalId: item.id,
+            name:
+              textAttribute(item, "pronounceable_name") ??
+              textAttribute(item, "name") ??
+              _id,
+            url: textAttribute(item, "url"),
+            monitorType: textAttribute(item, "monitor_type"),
+            upstreamStatus: textAttribute(item, "status"),
+            lastCheckedAt:
+              textAttribute(item, "last_checked_at") ??
+              textAttribute(item, "last_ping_at"),
+            lastSeenAt: seenAt,
+            missingSince: null,
+          },
+        },
+        { upsert: true },
+      );
+    }
+  }
+  await c.sources.updateMany(
+    { _id: { $nin: found }, missingSince: null },
+    { $set: { missingSince: seenAt } },
+  );
+  return found.length;
+}
+
+export async function resetHistory(
+  _actor: Actor,
+  scope: "history" | "history-and-incidents",
+): Promise<number> {
+  const c = await collections();
+  // Uptime is derived from these three and nothing else, so clearing them is
+  // what makes the published percentages start from now.
+  const cleared = await Promise.all([
+    c.samples.deleteMany({}),
+    c.daily.deleteMany({}),
+    c.timings.deleteMany({}),
+  ]);
+  let removed = cleared.reduce((sum, result) => sum + result.deletedCount, 0);
+  if (scope === "history-and-incidents") {
+    const incidents = await c.incidents.deleteMany({});
+    const maintenance = await c.maintenance.deleteMany({});
+    removed += incidents.deletedCount + maintenance.deletedCount;
+  }
+  // The snapshot stays: it is the current reading, not history, and dropping
+  // it would blank the page until the next collection.
+  return removed;
+}
+
+export async function queueHostCommand(
+  actor: Actor,
+  input: Pick<Command, "profile" | "job" | "action" | "schedule" | "enabled">,
+): Promise<void> {
+  const c = await collections();
+  await c.commands.insertOne({
+    _id: randomUUID(),
+    ...input,
+    state: "queued",
+    createdAt: new Date(),
+    claimedAt: null,
+    completedAt: null,
+    actor: actor.username,
+    detail: null,
+  });
+}
+
+const BACKUP_TASK_TYPES = new Set([
+  "backup_postgres",
+  "backup_mongodb",
+  "backup_files",
+  "backup_all",
+]);
+
+async function backupTask(id: string) {
+  const task = z
+    .object({ data: z.object({ type: z.string() }) })
+    .parse(await cloudRequest(`/api/ops/tasks/${id}`));
+  if (!BACKUP_TASK_TYPES.has(task.data.type))
+    throw new AccessError(403, "Only backup tasks can be changed here.");
+}
+
+export async function runCloudBackup(_actor: Actor, id: string): Promise<void> {
+  await backupTask(id);
+  await cloudRequest(`/api/ops/tasks/${id}/run`, { method: "POST" });
+}
+
+export async function scheduleCloudBackup(
+  _actor: Actor,
+  id: string,
+  cronExpression: string,
+  enabled: boolean,
+): Promise<void> {
+  await backupTask(id);
+  await cloudRequest(`/api/ops/tasks/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ cronExpression, enabled }),
+  });
 }

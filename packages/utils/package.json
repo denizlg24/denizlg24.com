@@ -21,9 +21,11 @@
     "./workspace-triggers": "./src/workspace-triggers.ts",
     "./workspace-gen.test-util": "./src/workspace-gen.test-util.ts",
     "./sprints": "./src/sprints.ts",
+    "./claude-session": "./src/claude-session.ts",
     "./claude-stream": "./src/claude-stream.ts",
     "./knowledge-chunk": "./src/knowledge-chunk.ts",
-    "./study": "./src/study.ts"
+    "./study": "./src/study.ts",
+    "./brokerage-pricing": "./src/brokerage-pricing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -34,11 +36,11 @@
     "remark": "^15.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "ts-fsrs": "^6.0.0"
+    "ts-fsrs": "^6.0.1"
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
-    "@types/bun": "^1.4.3",
+    "@types/bun": "^1.4.5",
     "typescript": "^5.9.3"
   }
 }
