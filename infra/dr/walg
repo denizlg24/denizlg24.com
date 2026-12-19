@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${script_dir}/lib/common.sh"
+# shellcheck source=lib/telemetry.sh
+source "${script_dir}/lib/telemetry.sh"
+# shellcheck source=lib/walg.sh
+source "${script_dir}/lib/walg.sh"
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: walg backup|metrics|list|status
+
+  backup   Take a full base backup, apply retention, then refresh metrics.
+  metrics  Write the node_exporter textfile (archive lag, base backup age, size).
+  list     Print the base backups in the repository as JSON.
+  status   Print one JSON document describing the archive and the repository.
+
+Runs on the host against the platform Postgres container. Environment:
+  WALG_CONTAINER          Container name; default is the compose service
+                          "postgres" of project WALG_COMPOSE_PROJECT (deniz-cloud).
+  WALG_RETAIN_DAYS        PITR window kept by retention (default 14).
+  DR_WALG_HEARTBEAT_URL   Better Stack heartbeat pinged after a backup; /fail on error.
+USAGE
+}
+
+[[ $# -eq 1 ]] || { usage; exit 2; }
+command_name="$1"
+case "$command_name" in backup | metrics | list | status) ;; *) usage; exit 2 ;; esac
+
+dr_require_commands docker jq
+retain_days="${WALG_RETAIN_DAYS:-14}"
+[[ "$retain_days" =~ ^[0-9]+$ ]] || dr_die "WALG_RETAIN_DAYS must be a whole number of days"
+
+container="$(walg_find_container)"
+
+backups_json() {
+  in_postgres wal-g backup-list --detail --json
+}
+
+heartbeat() {
+  local url="${DR_WALG_HEARTBEAT_URL:-}" suffix="${1:-}"
+  [[ -n "$url" ]] || return 0
+  [[ "$url" == https://uptime.betterstack.com/* && "$url" != *[$'\r\n"\\']* ]] || return 1
+  printf 'url = "%s%s"\nfail\nsilent\nshow-error\nmax-time = 15\n' "$url" "$suffix" \
+    | curl --config - >/dev/null || true
+}
+
+archive_mode() {
+  sql 'SHOW archive_mode'
+}
+
+epoch_to_iso() {
+  date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Everything the metrics and status views need, as one JSON document.
+collect() {
+  local archiver backups repo_kib
+  archiver="$(sql "SELECT
+      coalesce(extract(epoch FROM last_archived_time), 0)::bigint,
+      failed_count,
+      coalesce(extract(epoch FROM last_failed_time), 0)::bigint,
+      coalesce((SELECT extract(epoch FROM now() - min(modification))
+                  FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'), 0)::bigint
+    FROM pg_stat_archiver")"
+  backups="$(backups_json)"
+  # shellcheck disable=SC2016 # expanded inside the container
+  repo_kib="$(in_postgres sh -c 'du -sk "$WALG_FILE_PREFIX" | cut -f1')"
+  jq -n --arg mode "$(archive_mode)" --arg archiver "$archiver" \
+    --argjson backups "$backups" --arg repoKib "$repo_kib" --argjson now "$(date +%s)" '
+    ($archiver | split("|") | map(tonumber)) as $a
+    | ($backups | map(.time | sub("\\.[0-9]+"; "") | fromdateiso8601)) as $times
+    | {
+        archiveMode: $mode,
+        lastArchivedAt: $a[0],
+        failedCount: $a[1],
+        lastFailedAt: $a[2],
+        lagSeconds: $a[3],
+        baseBackups: ($backups | length),
+        lastBaseBackupAt: ($times | max // 0),
+        repositoryBytes: (($repoKib | tonumber) * 1024),
+        collectedAt: $now
+      }'
+}
+
+write_metrics() {
+  local state
+  state="$(collect)"
+  jq -r '
+    "# HELP deniz_dr_walg_metrics_timestamp_seconds When the WAL-G metrics were last collected.",
+    "# TYPE deniz_dr_walg_metrics_timestamp_seconds gauge",
+    "deniz_dr_walg_metrics_timestamp_seconds \(.collectedAt)",
+    "# HELP deniz_dr_wal_archive_enabled 1 when Postgres archive_mode is on.",
+    "# TYPE deniz_dr_wal_archive_enabled gauge",
+    "deniz_dr_wal_archive_enabled \(if .archiveMode == "on" then 1 else 0 end)",
+    "# HELP deniz_dr_wal_lag_seconds Age of the oldest WAL segment still waiting to be archived; 0 when none is waiting.",
+    "# TYPE deniz_dr_wal_lag_seconds gauge",
+    "deniz_dr_wal_lag_seconds \(.lagSeconds)",
+    "# HELP deniz_dr_wal_last_archived_timestamp_seconds Last WAL segment archived successfully.",
+    "# TYPE deniz_dr_wal_last_archived_timestamp_seconds gauge",
+    "deniz_dr_wal_last_archived_timestamp_seconds \(.lastArchivedAt)",
+    "# HELP deniz_dr_wal_archive_failed_total Failed archive attempts since the archiver statistics were last reset.",
+    "# TYPE deniz_dr_wal_archive_failed_total counter",
+    "deniz_dr_wal_archive_failed_total \(.failedCount)",
+    "# HELP deniz_dr_walg_last_base_backup_timestamp_seconds Newest base backup in the repository; 0 when there is none.",
+    "# TYPE deniz_dr_walg_last_base_backup_timestamp_seconds gauge",
+    "deniz_dr_walg_last_base_backup_timestamp_seconds \(.lastBaseBackupAt)",
+    "# HELP deniz_dr_walg_base_backups Base backups held in the repository.",
+    "# TYPE deniz_dr_walg_base_backups gauge",
+    "deniz_dr_walg_base_backups \(.baseBackups)",
+    "# HELP deniz_dr_walg_repository_bytes Size of the WAL-G repository.",
+    "# TYPE deniz_dr_walg_repository_bytes gauge",
+    "deniz_dr_walg_repository_bytes \(.repositoryBytes)"' <<<"$state" | dr_textfile deniz_dr_walg
+}
+
+# A base backup older than the cutoff is only deletable when a newer one exists
+# to take over: keep the newest backup at or before the cutoff so a restore to
+# the cutoff itself still has a base, and delete everything older.
+apply_retention() {
+  local cutoff keep
+  cutoff="$(epoch_to_iso "$(($(date +%s) - retain_days * 86400))")"
+  keep="$(backups_json | jq -r --arg cutoff "$cutoff" '
+    map(select((.time | sub("\\.[0-9]+"; "") | fromdateiso8601) <= ($cutoff | fromdateiso8601)))
+    | sort_by(.time) | last | .backup_name // empty')"
+  if [[ -z "$keep" ]]; then
+    dr_note "retention: no base backup is older than ${retain_days} days; nothing deleted"
+    return 0
+  fi
+  in_postgres wal-g delete before FIND_FULL "$keep" --confirm
+}
+
+run_backup() {
+  [[ "$(archive_mode)" == on ]] || dr_die "archive_mode is off; start postgres with docker-compose.walg.yml first"
+  # shellcheck disable=SC2016 # expanded inside the container
+  in_postgres sh -c 'wal-g backup-push "$PGDATA"'
+  apply_retention
+  write_metrics
+}
+
+on_backup_exit() {
+  local status=$?
+  if ((status == 0)); then heartbeat ""; else heartbeat "/fail"; fi
+  return "$status"
+}
+
+case "$command_name" in
+  backup)
+    trap on_backup_exit EXIT
+    run_backup
+    ;;
+  metrics) write_metrics ;;
+  list) backups_json ;;
+  status) collect ;;
+esac

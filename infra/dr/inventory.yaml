@@ -68,6 +68,7 @@ hosts:
     derived:
       - {id: meilisearch, paths: ["${MEILI_DATA_DIR}"], rebuild: deep-health-reindex}
       - {id: mongot, paths: ["${MONGOT_DATA_DIR}"], rebuild: mongodb-search-index-sync}
+      - {id: postgres-wal-archive, paths: ["${WALG_REPO_DIR}"], rebuild: "walg backup; a lost archive only ends point-in-time recovery until the next base backup"}
     disposable:
       - {id: docker-socket, paths: [/var/run/docker.sock]}
       - {id: proc-sys-rootfs-views, paths: [/proc, /sys, /]}
@@ -109,6 +110,7 @@ writableMountContract:
   composeFiles:
     - infra/compose/docker-compose.pi.yml
     - infra/compose/docker-compose.posix.yml
+    - infra/compose/docker-compose.walg.yml
     - infra/compose/docker-compose.markets.yml
   namedVolumes:
     deniz-cloud_mongot-secrets: disposable
@@ -122,6 +124,7 @@ writableMountContract:
     HDD_STORAGE_PATH: authoritative
     STORAGE_BROKER_MOUNT_PATH: disposable-view
     BACKUP_DIR: disposable-working-copy
+    WALG_REPO_DIR: derived
     HOST_CONTROL_DIR: authoritative
 reconciledStorageUsage:
   contract: physical-branches-not-merged-view

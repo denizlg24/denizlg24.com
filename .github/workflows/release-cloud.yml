@@ -11,6 +11,8 @@ on:
       - "packages/schemas/**"
       - "infra/compose/docker-compose.pi.yml"
       - "infra/compose/docker-compose.posix.yml"
+      - "infra/compose/docker-compose.walg.yml"
+      - "infra/compose/postgres-walg/**"
       - "infra/compose/scripts/**"
       - "infra/dr/**"
       - "infra/fail2ban/**"
@@ -217,6 +219,9 @@ jobs:
 
       # Renders the compose file against the real .env.pi on the Pi. Proves the
       # env file is present, complete and readable without starting anything.
+      # WAL archiving is a third: WALG_ENABLED=on in .env.pi adds
+      # docker-compose.walg.yml, and deploying without it would recreate
+      # Postgres with archive_mode off, silently ending point-in-time recovery.
       # The storage boundary adds a second compose file. Deploying with only the
       # base file recreates the API without the metadata socket and the
       # internal path overrides, so it starts in broker mode with no way to
@@ -226,10 +231,13 @@ jobs:
         run: |
           files=$(ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
             "cd /opt/deniz-cloud/infra/compose \
+             && files='-f docker-compose.pi.yml' \
              && mode=\$(grep -E '^STORAGE_NAMESPACE_MODE=' .env.pi | cut -d= -f2- || true) \
              && if [ \"\$mode\" = broker-mounted ] && [ -f docker-compose.posix.yml ]; then \
-                  echo '-f docker-compose.pi.yml -f docker-compose.posix.yml'; \
-                else echo '-f docker-compose.pi.yml'; fi")
+                  files=\"\$files -f docker-compose.posix.yml\"; fi \
+             && if grep -qx 'WALG_ENABLED=on' .env.pi && [ -f docker-compose.walg.yml ]; then \
+                  files=\"\$files -f docker-compose.walg.yml\"; fi \
+             && echo \"\$files\"")
           echo "COMPOSE_FILES=$files" >> "$GITHUB_ENV"
           echo "Using: $files"
 
@@ -246,7 +254,13 @@ jobs:
       - name: Pull images
         run: |
           ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
-            "cd /opt/deniz-cloud/infra/compose && API_IMAGE='${API_IMAGE}:${IMAGE_TAG}' API_VERSION='${IMAGE_TAG}' docker compose --env-file .env.pi ${COMPOSE_FILES} pull"
+            "cd /opt/deniz-cloud/infra/compose && API_IMAGE='${API_IMAGE}:${IMAGE_TAG}' API_VERSION='${IMAGE_TAG}' docker compose --env-file .env.pi ${COMPOSE_FILES} pull --ignore-buildable"
+
+      - name: Build the WAL-G postgres image
+        if: env.DEPLOY_MODE == 'deploy' && contains(env.COMPOSE_FILES, 'docker-compose.walg.yml')
+        run: |
+          ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+            "cd /opt/deniz-cloud/infra/compose && API_IMAGE='${API_IMAGE}:${IMAGE_TAG}' API_VERSION='${IMAGE_TAG}' docker compose --env-file .env.pi ${COMPOSE_FILES} build postgres"
 
       # Runs in both modes: a validate run should surface a migration that is
       # about to fail, and a dry run never writes. `compose run` reuses the api

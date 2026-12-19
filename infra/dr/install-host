@@ -112,10 +112,15 @@ if [[ "$profile" == pi ]]; then
   install -m 0644 "$installed_dr/systemd/deniz-dr-external-export.service" /etc/systemd/system/
   install -m 0644 "$installed_dr/systemd/deniz-dr-external-export.timer" /etc/systemd/system/
 fi
+if [[ "$profile" == pi ]]; then
+  for unit in deniz-dr-walg-backup.service deniz-dr-walg-backup.timer deniz-dr-walg-metrics.service deniz-dr-walg-metrics.timer; do
+    install -m 0644 "$installed_dr/systemd/$unit" /etc/systemd/system/
+  done
+fi
 systemctl daemon-reload
 if [[ "$defer_timers" == true ]]; then
   systemctl disable --now "deniz-dr-r2-sync@${profile}.timer" "deniz-dr-r2-retention@${profile}.timer" "deniz-dr-backup@${profile}.timer" "deniz-dr-heartbeat@${profile}.timer" "deniz-dr-offsite@${profile}.timer" 2>/dev/null || true
-  [[ "$profile" != pi ]] || systemctl disable --now deniz-dr-external-export.timer 2>/dev/null || true
+  [[ "$profile" != pi ]] || systemctl disable --now deniz-dr-external-export.timer deniz-dr-walg-backup.timer deniz-dr-walg-metrics.timer 2>/dev/null || true
 else
   systemctl enable --now "deniz-dr-backup@${profile}.timer"
   systemctl enable --now "deniz-dr-heartbeat@${profile}.timer"
@@ -126,6 +131,9 @@ else
     systemctl enable --now "deniz-dr-offsite@${profile}.timer"
   fi
   if [[ "$profile" == pi ]]; then systemctl enable --now deniz-dr-external-export.timer; fi
+  if [[ "$profile" == pi && -f /etc/deniz-dr/walg.env ]]; then
+    systemctl enable --now deniz-dr-walg-backup.timer deniz-dr-walg-metrics.timer
+  fi
 fi
 jq -n --arg profile "$profile" --argjson timerEnabled "$([[ "$defer_timers" == false ]] && printf true || printf false)" \
   '{installed:true,profile:$profile,timerEnabled:$timerEnabled,secretsCreated:false,next:(if $timerEnabled then "observe the first signed backup and heartbeat" else "complete the Forge image backfill, then rerun without --defer-timers" end)}'

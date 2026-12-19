@@ -27,7 +27,7 @@ old per-rule cooldowns collapse into those two repeat intervals.
 Alerts must be actionable, symptom-based, quiet during the Sunday 02:00 UTC
 reboot, deploys, DR jobs and builds, and not duplicate Better Stack. CPU, load,
 memory used, swap, reboots and PSI memory pressure are deliberately not
-alerted. 21 alerts including `Watchdog`. The API's alert engine (the
+alerted. 24 alerts including `Watchdog`. The API's alert engine (the
 `alert_rules` table and the `alert_evaluation` task) was removed on 2026-12-18;
 Prometheus and Alertmanager are the only alerting.
 
@@ -81,7 +81,7 @@ Historical: the rows below are what the seeded rules became.
 `MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
 alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 
-## Final alerts (21)
+## Final alerts (24)
 
 | Alert | Severity | Why |
 |---|---|---|
@@ -105,6 +105,9 @@ alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 | `OffsiteDriveLowSpace` | warn | Drive under 20 % free |
 | `LocalCaptureStale` | page | Pi capture over 26 h or Forge over 8 h |
 | `WalArchiveLag` | warn | WAL archive over 15 min behind |
+| `WalBaseBackupStale` | warn | Newest Postgres base backup over 8 d old |
+| `WalArchiveDisabled` | page | Postgres running with `archive_mode` off |
+| `WalMetricsStale` | warn | WAL-G collector silent for 10 min |
 | `Watchdog` | none | Heartbeat to Better Stack |
 
 Series that do not exist yet, so their rules cannot fire until supplied: the
@@ -112,7 +115,7 @@ agent's
 `/metrics` (job `deploy-agent`), Caddy's `metrics` option, and the DR tooling's
 `deniz_dr_offsite_last_push_timestamp_seconds`, `deniz_dr_offsite_free_ratio`,
 `deniz_dr_capture_last_success_timestamp_seconds{profile}`,
-`deniz_dr_wal_lag_seconds` (textfile collector). smartctl and
+`deniz_dr_wal_lag_seconds` and the other `deniz_dr_wal*` series written by `infra/dr/walg metrics` (textfile collector). smartctl and
 database exporter metric names are from memory: check them against live
 `/metrics` at rollout.
 

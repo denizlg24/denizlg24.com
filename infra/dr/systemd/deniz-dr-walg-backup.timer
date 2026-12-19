@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly Postgres WAL-G base backup
+
+[Timer]
+# Saturday, clear of the 02:00 reboot, namespace checksum and tiering passes
+# and the Pi capture at 05:17.
+OnCalendar=Sat *-*-* 04:11:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+Unit=deniz-dr-walg-backup.service
+
+[Install]
+WantedBy=timers.target
