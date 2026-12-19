@@ -1,11 +1,10 @@
 # name	kind	target	expect_current	expect_new	expect_rollback	note
 api	https	https://api.denizlg24.com/healthz	200	200	200	tunnel hostname
 api-dns	dns	api.denizlg24.com	-	-	-	filled in per stage from the private sheet
-pg	pg	search.denizlg24.com:5433	up	up	up	direct Postgres
-mongo	mongo	search.denizlg24.com:27018	up	up	up	direct Mongo
-redis	redis	search.denizlg24.com:6380	up	up	up	direct Redis
-redis-tls	tls	search.denizlg24.com:6380	-	-	-	TLS name; fill in once the endpoint is TLS
-smb	tcp	search.denizlg24.com:445	open	open	open	SMB
+pg	pg	postgres.denizlg24.com:5433	up	up	up	direct Postgres
+mongo	mongo	mongodb.denizlg24.com:27018	up	up	up	direct Mongo
+redis	redis	redis.denizlg24.com:6380	up	up	up	direct Redis
+redis-tls	tls	redis.denizlg24.com:6380	-	-	-	TLS name; fill in once the endpoint is TLS
 active-site	txt	_active-site-forge.denizlg24.com	home	forge	home	DR active-site TXT
 forge	https	https://forge.denizlg24.com/	200	200	200	Forge app hostname
 forge-cert	tls	forge.denizlg24.com:443	forge.denizlg24.com	forge.denizlg24.com	forge.denizlg24.com	certificate SAN and expiry
