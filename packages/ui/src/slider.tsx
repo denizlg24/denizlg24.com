@@ -9,6 +9,7 @@ function Slider({
   className,
   thumbClassName,
   thumbSize,
+  thumbProps,
   defaultValue,
   value,
   min = 0,
@@ -17,6 +18,11 @@ function Slider({
 }: React.ComponentProps<typeof SliderPrimitive.Root> & {
   thumbClassName?: string;
   thumbSize?: number;
+  /** Spread on every thumb: its accessible name and `aria-valuetext`. */
+  thumbProps?: Omit<
+    React.ComponentProps<typeof SliderPrimitive.Thumb>,
+    "className" | "style"
+  >;
 }) {
   const _values = React.useMemo(
     () =>
@@ -56,6 +62,7 @@ function Slider({
       </SliderPrimitive.Track>
       {Array.from({ length: _values.length }, (_, index) => (
         <SliderPrimitive.Thumb
+          {...thumbProps}
           data-slot="slider-thumb"
           key={index}
           style={{ width: thumbSize, height: thumbSize }}

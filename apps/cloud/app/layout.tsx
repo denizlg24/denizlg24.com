@@ -3,6 +3,7 @@ import { themeScript } from "@repo/cloud-ui/theme-script";
 import { Toaster } from "@repo/ui/sonner";
 import type { Metadata } from "next";
 import { Calistoga, Geist, Geist_Mono } from "next/font/google";
+import { appearanceScript } from "@/lib/console/appearance";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -42,6 +43,7 @@ export default function RootLayout({
     >
       <body className="flex min-h-full flex-col">
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: appearanceScript }} />
         <ThemeProvider>{children}</ThemeProvider>
         <Toaster position="bottom-right" />
       </body>

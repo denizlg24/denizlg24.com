@@ -9,21 +9,24 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import { useSession } from "@/components/session-provider";
+import { readAppearance } from "@/components/settings/use-appearance";
 import { api } from "@/lib/api";
+import {
+  initialSidebarCollapsed,
+  SIDEBAR_COLLAPSED_KEY,
+} from "@/lib/console/appearance";
 import { PLATFORM_TABS, scopeOf } from "@/lib/console/routes";
 import { CommandPalette } from "./command-palette";
 import { Crumbs } from "./crumbs";
 import { LogoMark } from "./glyphs";
 import { SidebarContent } from "./sidebar";
 
-const COLLAPSED_KEY = "cloud:sidebar-collapsed";
-
 function readCollapsed(): boolean {
+  let last: string | null = null;
   try {
-    return window.localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
+    last = window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+  } catch {}
+  return initialSidebarCollapsed(readAppearance(), last);
 }
 
 /** Platform pages have no title of their own; the nav label is it. */
@@ -52,7 +55,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
     } catch {}
   }, [collapsed]);
 
