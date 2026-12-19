@@ -20,8 +20,8 @@ empty states. Owner-only detail lives on `/profiles` behind `role = owner`.
   fall back to IMDb metadata when TMDB is unavailable.
 - **A tenant, not a first-party client.** deniz auth gives first-party
   tokens to superusers only, so Stream is the owner's `family` tenant
-  (`STREAM_TENANT_ID`). `isFamilyToken` is the admission test: the owner
-  plus `STREAM_FAMILY_SUBJECTS` (comma-separated deniz auth user ids). A tenant
+  (`STREAM_TENANT_ID`). `isFamilyToken` is the admission test: the assigned deniz auth audience,
+  or the owner and `STREAM_FAMILY_SUBJECTS` for installations without one. A tenant
   token alone never grants access to the shared household. Tokens never
   carry `superuser`, the owner's included. `STREAM_OWNER_SUBJECT` makes the
   owner's member row `owner`.
