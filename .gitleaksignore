@@ -79,3 +79,5 @@ e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:packages/schemas/src/speech.test.ts:gen
 e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/speech/tests/test_auth.py:generic-api-key:90
 e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/web/lib/jarvis/voice-token.test.ts:generic-api-key:13
 5a3cd4d8c7011af3c3972a304574e5fbdf737b12:apps/picron/internal/scheduler/runner_test.go:generic-api-key:690
+08c27547f377e564897bf79e9ca329661e384376:apps/api/src/platform/site-console.integration.test.ts:generic-api-key:605
+08c27547f377e564897bf79e9ca329661e384376:apps/deploy-agent/src/exec-socket.test.ts:generic-api-key:470
