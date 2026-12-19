@@ -36,6 +36,10 @@ const sourceMeta = z.object({
   fiftyTwoWeekLow: num,
   marketCap: num,
   gmtoffset: num,
+  currentTradingPeriod: z
+    .object({ regular: z.object({ start: num, end: num }).optional() })
+    .optional()
+    .catch(undefined),
 });
 const sourceBars = z.object({
   timestamp: z.array(z.number()).optional().catch(undefined),
@@ -191,6 +195,17 @@ function makeQuote(
       ? asNumber(bars.indicators?.quote?.[0]?.open?.[openIndex])
       : null;
   const change = previous != null ? meta.regularMarketPrice - previous : null;
+  const regular = meta.currentTradingPeriod?.regular;
+  const market =
+    finite(regular?.start) &&
+    finite(regular?.end) &&
+    regular.end > regular.start
+      ? {
+          open: regular.start,
+          close: regular.end,
+          session: localDate(regular.start),
+        }
+      : undefined;
   return {
     symbol,
     name: meta.longName ?? meta.shortName ?? index.get(symbol)?.name ?? symbol,
@@ -202,6 +217,7 @@ function makeQuote(
     percent: change != null && previous ? (change / previous) * 100 : null,
     time: meta.regularMarketTime,
     session: dateKey,
+    market,
     open,
     high: asNumber(meta.regularMarketDayHigh),
     low: asNumber(meta.regularMarketDayLow),

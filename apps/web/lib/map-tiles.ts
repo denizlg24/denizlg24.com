@@ -1,6 +1,6 @@
 import { VectorTile } from "@mapbox/vector-tile";
 import type { MapTile, MapTileLayer } from "@repo/schemas";
-import Pbf from "pbf";
+import { PbfReader } from "pbf";
 
 /**
  * Street-level basemap for the explored map: OpenFreeMap's OpenStreetMap
@@ -95,7 +95,7 @@ function pathData(rings: { x: number; y: number }[][], close: boolean) {
 }
 
 export function decodeMapTile(bytes: Uint8Array): MapTile {
-  const tile = new VectorTile(new Pbf(bytes));
+  const tile = new VectorTile(new PbfReader(bytes));
   const layers: Partial<Record<MapTileLayer, string>> = {};
   let extent = 4_096;
   for (const [source, layer] of Object.entries(tile.layers)) {

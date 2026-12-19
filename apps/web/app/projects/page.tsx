@@ -4,6 +4,7 @@ import { Input } from "@repo/ui/input";
 import { ChevronsUpDown, Loader2 } from "lucide-react";
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { SimpleRedirect } from "@/components/simple/simple-redirect";
 import { Button } from "@/components/ui/button";
 import { getActiveProjects } from "@/lib/projects";
 import { FilterWrapper } from "./components/filter-wrapper";
@@ -35,8 +36,9 @@ export const metadata: Metadata = {
 export default async function Page() {
   const projects = await getActiveProjects();
   return (
-    <main className="flex flex-col items-center min-h-screen">
-      <section className="w-full max-w-5xl mx-auto px-4 text-center items-center">
+    <main className="flex flex-col items-center min-h-screen look-simple:invisible">
+      <SimpleRedirect to="/#projects" />
+      <section className="w-full max-w-6xl mx-auto px-4 text-center items-center look-simple:max-w-[70ch]">
         <h1 className="sm:text-5xl text-4xl text-balance font-calistoga text-center">
           projects.
         </h1>
@@ -59,7 +61,7 @@ export default async function Page() {
         >
           <FilterWrapper />
         </Suspense>
-        <div className="grid md:grid-cols-3 xs:grid-cols-2 grid-cols-1 gap-4 mt-4 pt-4 border-t">
+        <div className="mt-4 pt-4 border-t">
           <Suspense
             fallback={
               <div className="w-fit h-[150px] flex items-center justify-center mx-auto col-span-full">
