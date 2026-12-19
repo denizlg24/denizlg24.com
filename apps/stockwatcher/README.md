@@ -22,7 +22,7 @@ Stockwatcher lives at `apps/stockwatcher` in the denizlg24.com monorepo. Put loc
 
 ```sh
 bun install
-bun run dev:stockwatcher
+just stockwatcher
 ```
 
 Open [localhost:3013](http://localhost:3013) and select **Open preview**. Preview creates a separate workspace in a local SQLite database. The app uses real upstream market data in preview mode.
