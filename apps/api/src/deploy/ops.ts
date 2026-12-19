@@ -38,7 +38,7 @@ import {
   type ForgeRecoveryPublishReport,
   type ForgeRecoveryPublishTaskConfig,
 } from "@repo/schemas/cloud";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull, notInArray } from "drizzle-orm";
 
 import { invalidatePreviewDeploymentCache } from "../forge/preview-auth";
 import { revokePreviewShareGrants } from "../forge/preview-share";
@@ -655,6 +655,13 @@ export class ForgeOps {
       where: and(
         eq(deployments.kind, "production"),
         eq(deployments.status, "ready"),
+        notInArray(
+          deployments.targetId,
+          this.db
+            .select({ id: deployTargets.id })
+            .from(deployTargets)
+            .where(isNotNull(deployTargets.pausedAt)),
+        ),
       ),
     });
     const pending = recoveryPublishCandidates(live, now());

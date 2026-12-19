@@ -1,10 +1,10 @@
 import "server-only";
 
-import { knowledgeSourceKey } from "@repo/schemas";
+import { knowledgeSourceKey, LOCAL_TRANSCRIPTION_MODEL } from "@repo/schemas";
 import mongoose from "mongoose";
 import { enqueueKnowledgeReindex } from "@/lib/knowledge/reindex";
 import { LlmTransportError } from "@/lib/llm-errors";
-import { transcribeAudio } from "@/lib/llm-service";
+import { localSpeechAvailable, transcribeAudio } from "@/lib/llm-service";
 import { connectDB } from "@/lib/mongodb";
 import { downloadBytesFromStorage } from "@/lib/storage-api";
 import { emitDomainEvent } from "@/lib/workflows/events";
@@ -20,7 +20,8 @@ import { observeVoiceNoteTranscript } from "./memory";
 import { TRANSCRIPT_PIECE_SEPARATOR } from "./search";
 import { generateVoiceNoteTitle } from "./title";
 
-const DEFAULT_TRANSCRIPTION_MODEL = "gpt-transcribe";
+/** OpenAI's, until the self-hosted service is switched on (`SPEECH_URL`). */
+const PROVIDER_TRANSCRIPTION_MODEL = "gpt-transcribe";
 const MAX_TRANSCRIPTION_BYTES = 25 * 1024 * 1024;
 const NIGHTLY_BATCH_SIZE = 100;
 const PIECE_ATTEMPTS = 3;
@@ -37,7 +38,10 @@ const MAX_UNATTENDED_TRANSCRIPTION_ATTEMPTS = 3;
 
 export function getVoiceTranscriptionModel() {
   return (
-    process.env.VOICE_TRANSCRIPTION_MODEL?.trim() || DEFAULT_TRANSCRIPTION_MODEL
+    process.env.VOICE_TRANSCRIPTION_MODEL?.trim() ||
+    (localSpeechAvailable()
+      ? LOCAL_TRANSCRIPTION_MODEL
+      : PROVIDER_TRANSCRIPTION_MODEL)
   );
 }
 
