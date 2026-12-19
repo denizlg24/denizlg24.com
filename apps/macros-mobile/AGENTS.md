@@ -570,9 +570,9 @@ version replaces the day's previous total.
   (`/register/verified`, `/register/reset-password`). The server ignores the
   verification callback anyway: every verification email lands on
   `/register/verified`, which also renders Better Auth's `?error=` outcome.
-- **`bun run dev:macros:ios` talks to a local API.** It builds and runs the app
+- **`just macros app` talks to a local API.** It builds and runs the app
   in the simulator (`expo run:ios`) against `http://<en0>:3000`, so run
-  `bun run dev:macros` beside it — whose `.env.macros` is the production DB.
+  `just macros web` beside it — whose `.env.macros` is the production DB.
   Expo Go works only against `next dev` at all: `@better-auth/expo` trusts its
   `exp://` origin only under `NODE_ENV=development`.
 - **The iOS project is generated, never committed** (`expo prebuild`; `ios/` is

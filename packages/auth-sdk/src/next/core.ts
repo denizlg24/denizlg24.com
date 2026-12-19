@@ -36,7 +36,7 @@ export interface DenizAuthConfig {
   afterSignOutPath?: string;
   /** A failed sign-in lands here with `?auth_error=<reason>`. Default `/`. */
   errorPath?: string;
-  /** Refuse a sign-in the token alone does not justify (a required scope, an allow-list). */
+  /** Admission rule applied at sign-in and when reading a session, including refreshed tokens. */
   authorize?: (token: AccessToken) => boolean | Promise<boolean>;
   fetch?: FetchLike;
   /** For tests: verify against these keys instead of the issuer's JWKS. */
@@ -179,7 +179,8 @@ export async function sessionFromCookie(
   const sealed = await openSession(r.config.secret, value);
   if (!sealed) return null;
   const token = await r.verifier.verify(sealed.at);
-  if (!token) return null;
+  if (!token || (r.config.authorize && !(await r.config.authorize(token))))
+    return null;
   return {
     user: { id: token.userId, tenant: token.tenant },
     accessToken: sealed.at,

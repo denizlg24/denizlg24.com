@@ -43,17 +43,17 @@ export interface ClaudeStreamMapperOptions {
   maxToolOutputChars: number;
 }
 
-type JsonRecord = Record<string, unknown>;
+export type JsonRecord = Record<string, unknown>;
 
-function isRecord(value: unknown): value is JsonRecord {
+export function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asString(value: unknown): string {
+export function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function asNumber(value: unknown): number {
+export function asNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
@@ -78,10 +78,10 @@ export function truncateToolOutput(text: string, max: number): string {
 }
 
 export class ClaudeStreamMapper {
-  private readonly messages: AgentUIMessage[] = [];
-  private readonly indexById = new Map<string, number>();
-  private readonly toolOwner = new Map<string, string>();
-  private readonly dirty = new Set<string>();
+  protected readonly messages: AgentUIMessage[] = [];
+  protected readonly indexById = new Map<string, number>();
+  protected readonly toolOwner = new Map<string, string>();
+  protected readonly dirty = new Set<string>();
   private buffer = "";
   private noticeCount = 0;
   private finalResult: ClaudeStreamResult | null = null;
@@ -176,7 +176,7 @@ export class ClaudeStreamMapper {
     });
   }
 
-  private apply(event: JsonRecord): void {
+  protected apply(event: JsonRecord): void {
     switch (event.type) {
       case "system":
         if (event.subtype === "init") this.applyInit(event);
@@ -214,11 +214,21 @@ export class ClaudeStreamMapper {
    * the Gateway) spends minutes there before any result. One notice, rewritten
    * per attempt, so the transcript says why it is quiet.
    */
-  private applyRetry(event: JsonRecord): void {
-    const status = asNumber(event.error_status);
-    const error = asString(event.error) || "error";
-    const attempt = asNumber(event.attempt);
-    const max = asNumber(event.max_retries);
+  protected applyRetry(event: JsonRecord): void {
+    this.retryNotice(
+      asNumber(event.error_status),
+      asString(event.error) || "error",
+      asNumber(event.attempt),
+      asNumber(event.max_retries),
+    );
+  }
+
+  protected retryNotice(
+    status: number,
+    error: string,
+    attempt: number,
+    max: number,
+  ): void {
     this.retryState = { status, error, attempt };
     this.upsert({
       id: "api-retry",
@@ -269,7 +279,7 @@ export class ClaudeStreamMapper {
     });
   }
 
-  private ensureStep(id: string, model: string): AgentUIMessage {
+  protected ensureStep(id: string, model: string): AgentUIMessage {
     const index = this.indexById.get(id);
     const existing = index === undefined ? undefined : this.messages[index];
     if (existing) return existing;
@@ -283,7 +293,7 @@ export class ClaudeStreamMapper {
     return message;
   }
 
-  private applyAssistant(event: JsonRecord): void {
+  protected applyAssistant(event: JsonRecord): void {
     const message = isRecord(event.message) ? event.message : null;
     if (!message) return;
     const content = Array.isArray(message.content) ? message.content : [];
@@ -316,7 +326,7 @@ export class ClaudeStreamMapper {
     this.dirty.add(step.id);
   }
 
-  private applyUser(event: JsonRecord): void {
+  protected applyUser(event: JsonRecord): void {
     const message = isRecord(event.message) ? event.message : null;
     if (!message || !Array.isArray(message.content)) return;
     for (const block of message.content) {
@@ -381,7 +391,7 @@ export class ClaudeStreamMapper {
     }
   }
 
-  private upsert(message: AgentUIMessage): void {
+  protected upsert(message: AgentUIMessage): void {
     const index = this.indexById.get(message.id);
     if (index === undefined) {
       this.indexById.set(message.id, this.messages.length);

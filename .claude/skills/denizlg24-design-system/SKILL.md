@@ -89,6 +89,10 @@ import { Page, PageHeader, PageToolbar, PageBody, PageTitle } from "@repo/ui/pag
 - Split list/detail views use `SplitView` + `SplitList` (`@repo/ui/split-view`).
 - Admin routes come from the `AdminRoutes` context, never `routeBasePath` props. Desktop is a static export and needs `KNOWN_ROUTES`.
 
+## Consoles (`@repo/console/<file>`)
+
+The cloud console's language as a package: auth's management side and the status admin use it, and `apps/cloud` should move onto it when its stack merges. A console is `ConsoleShell` (collapsible sidebar, drawer on phones, ⌘K palette, ⌘B), then per page `ConsolePage` → `ConsoleTitle` (crumbs, optional mark, Calistoga title, at most one filled action, mono meta row) → `ConsoleTabs` (tabs are routes) → `ConsoleSection`s. Lists are a shared grid template for the header (`SortHeader`) and rows (`TABLE_ROW`, the name cell's `ROW_LINK` covers the row), a `FilterBar` above with search and facets in the URL (`useUrlState`), and "Show N more" paging. Records edit in place (`InlineEdit`, `SettingRow`); create is a page, never a modal; the only dialog is `TypedConfirm` for destructive actions. Settings use `SectionNavFrame`. Apps add `@source "../../../packages/console/src/**/*.{ts,tsx}"` and the Calistoga font.
+
 ## Components (`@repo/ui/<file>`)
 
 | Need | Use |
@@ -127,7 +131,7 @@ import { Page, PageHeader, PageToolbar, PageBody, PageTitle } from "@repo/ui/pag
 | App | Rule |
 |---|---|
 | `apps/storage` | Family-facing: explanatory copy, step-by-step guidance, friendly empty states and plain language are **required**; comfortable density; owner-only detail (tier, checksum, ids) behind a superuser pane. Plan `docs/internal/plans/021-storage-app-overhaul.md` |
-| `apps/auth` | Product copy allowed: each flow screen asks one question with plain guidance. `apps/auth/PRODUCT.md`, `apps/auth/DESIGN.md`; flow components in `packages/auth-ui` |
+| `apps/auth` | Product copy allowed: each flow screen asks one question with plain guidance. The management side is a `@repo/console` console (short product copy allowed, no clutter). `apps/auth/PRODUCT.md`, `apps/auth/DESIGN.md`; flow components in `packages/auth-ui` |
 | `apps/stockwatcher` | Multi-user, its own visual system and no workspace deps: `apps/stockwatcher/DESIGN.md`, `PRODUCT.md` |
 | `apps/agent-canvas` | `apps/agent-canvas/DESIGN.md` |
 | `apps/macros*`, mobile apps | Their own copies of primitives; follow the app's AGENTS.md |

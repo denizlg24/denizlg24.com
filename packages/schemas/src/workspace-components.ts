@@ -1,3 +1,4 @@
+import { tickerSchema } from "@repo/markets/schemas";
 import { z } from "zod";
 import { iconColorSchema, iconValueSchema } from "./workspace-appearance";
 import { entityRefSchema, RECORD_REFS_MAX } from "./workspace-entities";
@@ -107,6 +108,7 @@ export const dataFilterSchema = z.object({
 export type DataFilter = z.infer<typeof dataFilterSchema>;
 
 export const DATA_ROWS_MAX = 200;
+export const QUOTE_TICKERS_MAX = 20;
 
 export const dataQuerySchema = z.object({
   collection: dataCollectionSchema,
@@ -153,6 +155,21 @@ export const componentBindingSchema = z.discriminatedUnion("kind", [
     kind: z.literal("json"),
     /** Constant data written into the component. */
     value: z.unknown(),
+  }),
+  z.object({
+    name: bindingName,
+    kind: z.literal("brokerage"),
+    /**
+     * The Interactive Brokers account as `GET /brokerage` returns it: totals,
+     * holdings priced from live quotes when the markets relay has them, cash,
+     * the daily NAV series and recent activity.
+     */
+  }),
+  z.object({
+    name: bindingName,
+    kind: z.literal("quotes"),
+    /** Latest quotes from the markets relay: `{ quotes, stale }`. */
+    tickers: z.array(tickerSchema).min(1).max(QUOTE_TICKERS_MAX),
   }),
 ]);
 export type ComponentBinding = z.infer<typeof componentBindingSchema>;
