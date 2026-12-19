@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import {
   type ChartSpec,
   MetricSection,
-} from "@/app/(app)/_components/metric-section";
+} from "@/app/(app)/infra/_components/metric-section";
 import { diskLabel, diskSeriesKey } from "@/lib/disk-identity";
 
 /**

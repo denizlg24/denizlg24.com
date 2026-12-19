@@ -11,8 +11,8 @@ import { Section } from "@repo/ui/section";
 import { StatusDot } from "@repo/ui/status-dot";
 import { useState } from "react";
 import { toast } from "sonner";
-import { NamespaceTieringReportView } from "@/app/(app)/tasks/_components/namespace-tiering-report";
-import { TieringReportView } from "@/app/(app)/tasks/_components/tiering-report";
+import { NamespaceTieringReportView } from "@/app/(app)/infra/tasks/_components/namespace-tiering-report";
+import { TieringReportView } from "@/app/(app)/infra/tasks/_components/tiering-report";
 import { api, errorMessage } from "@/lib/api";
 
 const MEBIBYTE = 1024 * 1024;
