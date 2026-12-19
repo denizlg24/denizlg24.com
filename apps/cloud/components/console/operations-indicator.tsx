@@ -1,7 +1,6 @@
 "use client";
 
 import { type Operation, parseResourceId } from "@repo/schemas/platform";
-import { Button } from "@repo/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@repo/ui/popover";
 import { cn } from "@repo/ui/utils";
 import { ArrowRight, ListChecks } from "lucide-react";
@@ -12,6 +11,7 @@ import { TYPE_LABEL } from "@/lib/console/kinds";
 import { resourceHref } from "@/lib/console/routes";
 import { ALL, operationsQuery } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
+import { ErrorBlock } from "./code-block";
 import { OperationDot } from "./glyphs";
 import { useNow } from "./use-now";
 
@@ -66,15 +66,23 @@ function OperationRow({
         </span>
       </div>
       {operation.error ? (
-        <p className="pl-3.5 text-xs break-words text-status-critical">
-          {operation.error.message}
-        </p>
+        <ErrorBlock error={operation.error} className="mt-1 ml-3.5" />
       ) : null}
     </li>
   );
 }
 
-export function OperationsIndicator() {
+/**
+ * The sidebar's operations row: a spinner and the running count while
+ * anything runs, a red dot when something failed today.
+ */
+export function OperationsIndicator({
+  className,
+  collapsed = false,
+}: {
+  className?: string;
+  collapsed?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const { data, reload } = useQuery(operationsQuery, ALL);
   const running = data?.running ?? [];
@@ -95,43 +103,53 @@ export function OperationsIndicator() {
       operation.status === "Failed" &&
       now - Date.parse(operation.startedAt) < DAY_MS,
   ).length;
+  const label = busy ? `${running.length} operations running` : "Operations";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={
-            running.length > 0
-              ? `${running.length} operations running`
-              : "Operations"
-          }
-          className="relative gap-1.5 px-2 text-muted-foreground"
+        <button
+          type="button"
+          aria-label={label}
+          title={collapsed ? label : undefined}
+          className={className}
         >
-          {running.length > 0 ? (
-            <span className="relative flex size-3.5 items-center justify-center">
-              <span className="absolute size-3.5 animate-spin rounded-full border-[1.5px] border-status-warning/30 border-t-status-warning" />
-            </span>
-          ) : (
-            <ListChecks />
+          <span className="relative flex size-4 shrink-0 items-center justify-center">
+            {busy ? (
+              <span className="size-3.5 animate-spin rounded-full border-[1.5px] border-status-warning/30 border-t-status-warning motion-reduce:animate-none" />
+            ) : (
+              <ListChecks className="size-4" />
+            )}
+            {failedToday > 0 && !busy ? (
+              <span
+                aria-hidden
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-status-critical"
+              />
+            ) : null}
+          </span>
+          {collapsed ? null : (
+            <>
+              <span className="min-w-0 flex-1 truncate text-left">
+                Operations
+              </span>
+              {busy ? (
+                <span className="shrink-0 text-xs tabular-nums text-status-warning">
+                  {running.length} running
+                </span>
+              ) : failedToday > 0 ? (
+                <span className="shrink-0 text-xs tabular-nums text-status-critical">
+                  {failedToday} failed
+                </span>
+              ) : null}
+            </>
           )}
-          {running.length > 0 ? (
-            <span className="tabular-nums text-accent-strong">
-              {running.length}
-              <span className="hidden sm:inline"> running</span>
-            </span>
-          ) : null}
-          {failedToday > 0 && running.length === 0 ? (
-            <span
-              aria-hidden
-              className="absolute top-1 right-1 size-1.5 rounded-full bg-status-critical"
-            />
-          ) : null}
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent
+        side="right"
         align="end"
+        sideOffset={8}
+        collisionPadding={8}
         className="w-[min(24rem,calc(100vw-1rem))] p-0"
       >
         <div className="flex max-h-[min(28rem,70vh)] flex-col gap-3 overflow-y-auto px-3 py-3">

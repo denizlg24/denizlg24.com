@@ -3,6 +3,7 @@
 import type { PropertyDiff } from "@repo/schemas/platform";
 import { cn } from "@repo/ui/utils";
 import { Loader2 } from "lucide-react";
+import { ErrorBlock } from "@/components/console/code-block";
 import { diffText, shortPath } from "@/lib/console/diff";
 import type { PlanState } from "./edit-context";
 
@@ -105,12 +106,7 @@ export function PlanView({
           </>
         ) : null}
       </p>
-      {plan.blockedBy ? (
-        <p className="text-xs break-words text-status-critical">
-          <span className="font-mono">{plan.blockedBy.code}</span>{" "}
-          {plan.blockedBy.message}
-        </p>
-      ) : null}
+      {plan.blockedBy ? <ErrorBlock error={plan.blockedBy} /> : null}
     </div>
   );
 }

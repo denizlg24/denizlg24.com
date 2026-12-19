@@ -47,7 +47,7 @@ function Cell({ summary }: { summary: GroupSummary }) {
       href={groupHref(summary.group.name)}
       title={summary.group.name}
       aria-label={describe(summary)}
-      className="-mx-2 flex h-8 min-w-0 items-center gap-2 rounded-md px-2 transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none"
+      className="-mx-2 flex h-8 min-w-0 items-center gap-2 px-2 transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none"
     >
       <HealthDot health={summary.health} />
       <Composition summary={summary} />
@@ -132,7 +132,7 @@ export function GroupMatrix({ matrix }: { matrix: Matrix }) {
                   key={summary.group.name}
                   href={groupHref(summary.group.name)}
                   aria-label={describe(summary)}
-                  className="-mx-2 grid h-8 grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2 rounded-md px-2 hover:bg-surface"
+                  className="-mx-2 grid h-8 grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-2 px-2 hover:bg-surface/70"
                 >
                   <span className="text-xs text-muted-foreground">{stage}</span>
                   <span className="flex min-w-0 items-center gap-2">
