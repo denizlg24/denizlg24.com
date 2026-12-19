@@ -15,6 +15,7 @@ def select(paths: list[str]) -> dict[str, bool]:
         "sandbox_runtime": False,
         "envoy_cli": False,
         "ssh_server": False,
+        "picron": False,
         "workflow_lint": False,
         "docker_prune": False,
     }
@@ -33,7 +34,7 @@ def select(paths: list[str]) -> dict[str, bool]:
         if path == ".github/workflows/ci.yml":
             for name in (
                 "build", "macros_db", "macros_vision", "speech", "email_classifier",
-                "sandbox_runtime", "envoy_cli", "ssh_server", "docker_prune",
+                "sandbox_runtime", "envoy_cli", "ssh_server", "picron", "docker_prune",
             ):
                 checks[name] = True
             checks["full_js"] = True
@@ -59,6 +60,8 @@ def select(paths: list[str]) -> dict[str, bool]:
             checks["email_classifier"] = True
         elif path.startswith("apps/ssh-server/"):
             checks["ssh_server"] = True
+        elif path.startswith("apps/picron/"):
+            checks["picron"] = True
         elif path.startswith("apps/sandbox/runtime/") or path == "apps/sandbox/runtime.Dockerfile":
             checks["sandbox_runtime"] = True
         elif path.startswith("apps/envoy-cli/"):

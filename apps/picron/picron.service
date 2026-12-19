@@ -1,0 +1,25 @@
+# Installed as /etc/systemd/system/picron.service. Matches the unit running on
+# pi-cloud since the 2026-11-19 rebuild; on the single server it moves into
+# platform.slice (plan 038) and gains the scheduler env (plan 045).
+[Unit]
+Description=PiCron job scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=picron
+Group=picron
+EnvironmentFile=/etc/picron/picron.env
+ExecStart=/usr/local/bin/picron
+WorkingDirectory=/var/lib/picron
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/picron
+
+[Install]
+WantedBy=multi-user.target
