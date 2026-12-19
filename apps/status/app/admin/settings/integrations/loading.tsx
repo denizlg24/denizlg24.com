@@ -1,0 +1,5 @@
+import { FactsSkeleton } from "@/components/admin/skeletons";
+
+export default function Loading() {
+  return <FactsSkeleton rows={8} />;
+}

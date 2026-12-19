@@ -61,9 +61,13 @@ about who gets one and gentle with everyone else.
   code step (unless the browser is a trusted device), then continues.
 - Consent only happens for dynamically registered clients (MCP); first-party
   clients skip it. The consent page is what Claude's users see.
-- Management: OAuth clients (create web/native/service, rotate, disable),
-  passkeys (add/rename/remove), trusted devices (count, forget), sessions,
-  password change, display name (`/account`).
+- Management is a console (plan 046). The owner sees every account (with
+  its sessions, passkeys, grants and memberships, and can end a session, all
+  sessions or an app's grant), the sign-in log, audiences, apps and
+  first-party OAuth clients (create web/native/service, edit name, redirect
+  URIs and resources, rotate, disable, delete — app clients the same). Everyone
+  manages their own profile, password, two-factor, passkeys, sessions, trusted
+  devices and connected apps.
 - An app can send someone to `/account` or `/security` with `client_id` and
   `returnTo`; the API confirms `returnTo` is on an origin that tenant client
   registered a redirect on, and the page then shows "Back to {app}" for the
@@ -84,7 +88,8 @@ about who gets one and gentle with everyone else.
   client), "resource" (an OAuth resource server).
 - "app" in the UI is a tenant. Self-service sign-up exists only inside an
   app whose policy allows it; cloud accounts are still created by the owner.
-- Undecided: invitations for invite-only apps, social sign-in, account
+- The owner creates reusable sign-in audiences at `/audiences` and selects one on each app’s Access tab. An audience can admit any account or listed verified emails, and sets the two-factor rule across all assigned apps. Inviting an address adds it to the app's audience; a new address also gets a one-use, seven-day setup link at `/invite/<hex token>` (hex because messengers mangle `_`/`-`; opening or previewing it spends nothing, only setting a password does), landing on the root of a registered web origin, never a loopback one when a real origin exists. An address that already has an account gets access without a link.
+- Undecided: social sign-in, account
   deletion for public accounts.
 
 ## Brand Commitments
