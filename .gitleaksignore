@@ -74,3 +74,6 @@ a35651b3cc1ed4103f9d699bf2777926b11ed2e7:infra/compose/.env.pi.example:generic-a
 061063cb20160066bdc96c3a5dc9f18bff7c5e66:apps/nutrition/config/food-icons/originals.json:generic-api-key:3639
 a428ea9ed4a46d57efcaca7206da5411e714eb5d:packages/admin/src/workspace/appearance/store.ts:generic-api-key:23
 2f58a180e52bd0d72ff0925cae05d8d066709544:apps/stockwatcher/lib/redact.test.ts:stripe-access-token:15
+e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:packages/schemas/src/speech.test.ts:generic-api-key:170
+e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/speech/tests/test_auth.py:generic-api-key:90
+e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/web/lib/jarvis/voice-token.test.ts:generic-api-key:13

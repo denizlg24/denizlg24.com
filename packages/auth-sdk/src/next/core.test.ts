@@ -207,6 +207,18 @@ describe("refreshFromCookie", () => {
     expect(session?.expiresAt).toBeGreaterThan(Date.now() + 800_000);
   });
 
+  test("a renewed token still has to satisfy the app's admission rule", async () => {
+    issuer.accessTtl = 30;
+    let admitted = true;
+    const r = resolver({ authorize: () => admitted });
+    const { cookies } = await signIn(r);
+    admitted = false;
+    const outcome = await refreshFromCookie(r, cookies["__Host-deniz-auth"]);
+    expect(outcome.kind).toBe("refreshed");
+    if (outcome.kind === "refreshed")
+      expect(await sessionFromCookie(r, outcome.cookie)).toBeNull();
+  });
+
   test("an outage or a refused refresh keeps the cookie", async () => {
     issuer.accessTtl = 30;
     const r = resolver();
