@@ -1,11 +1,14 @@
 "use client";
 
+import { BrandMark } from "@repo/auth-ui/brand";
 import { FlowFrame } from "@repo/auth-ui/flow-frame";
 import { FlowMessage } from "@repo/auth-ui/status-step";
 import { errorMessage, isApiError } from "@repo/cloud-ui/api-error";
 import { ThemeToggle } from "@repo/cloud-ui/theme";
+import { ConsolePage, LoadFailure } from "@repo/console/page";
 import type { AccountSummary } from "@repo/schemas/cloud";
 import { Button } from "@repo/ui/button";
+import { Skeleton } from "@repo/ui/skeleton";
 import {
   createContext,
   type ReactNode,
@@ -15,9 +18,8 @@ import {
   useState,
 } from "react";
 import { accountApi } from "@/lib/tenants-api";
-import { ReturnLinkLine } from "./return-link";
+import { TitleSkeleton } from "./parts";
 import { loginHref } from "./session-gate";
-import { PageIntro, PageSkeleton, ShellFrame } from "./shell-frame";
 
 interface AccountContextValue {
   account: AccountSummary;
@@ -41,16 +43,50 @@ export function useRefreshAccount(): () => Promise<void> {
   return useAccountContext().refresh;
 }
 
+/** Whether the account manages apps: the owner sees all, a member sees theirs. */
+export function managesApps(account: AccountSummary): boolean {
+  return account.superuser || account.tenants.length > 0;
+}
+
+export function homeOf(account: AccountSummary): string {
+  if (account.superuser) return "/";
+  return account.tenants.length > 0 ? "/apps" : "/account";
+}
+
 type GateState =
   | { status: "checking" }
   | { status: "ready"; account: AccountSummary }
   | { status: "inactive"; message: string }
   | { status: "failed"; message: string };
 
+/** The console's outline while the account is still unknown. */
+function ConsoleSkeleton({ children }: { children?: ReactNode }) {
+  return (
+    <div className="flex min-h-dvh w-full">
+      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r bg-surface/40 md:flex dark:bg-surface/30">
+        <div className="flex h-14 items-center gap-2 px-4">
+          <BrandMark className="size-[18px]" />
+          <span className="font-calistoga text-[17px] leading-none text-accent-strong">
+            deniz <span className="text-accent">auth</span>
+          </span>
+        </div>
+        <div className="flex flex-col gap-3 px-4 pt-2">
+          {[64, 56, 72, 48, 60].map((width) => (
+            <Skeleton key={width} className="h-3" style={{ width }} />
+          ))}
+        </div>
+      </aside>
+      <main className="flex min-w-0 flex-1 flex-col">
+        <ConsolePage>{children ?? <TitleSkeleton />}</ConsolePage>
+      </main>
+    </div>
+  );
+}
+
 /**
- * Lets in every deniz account — the owner, family and anyone who signed up
- * through an app — where `SessionGate` lets in only the owner. Signed out, the
- * browser goes to sign-in and comes back here.
+ * Lets in every deniz account — the owner, app developers and anyone who
+ * signed up through an app. Signed out, the browser goes to sign-in and comes
+ * back here.
  */
 export function AccountGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>({ status: "checking" });
@@ -99,63 +135,21 @@ export function AccountGate({ children }: { children: ReactNode }) {
   }
   if (state.status === "failed") {
     return (
-      <ShellFrame user={null}>
-        <PageIntro
-          title="Couldn't load your account"
-          description="Nothing has changed. Try again in a moment."
+      <ConsoleSkeleton>
+        <LoadFailure
+          error={state.message}
+          onRetry={() => {
+            setState({ status: "checking" });
+            void load();
+          }}
         />
-        <p className="text-sm text-destructive" role="alert">
-          {state.message}
-        </p>
-        <div>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setState({ status: "checking" });
-              void load();
-            }}
-          >
-            Try again
-          </Button>
-        </div>
-      </ShellFrame>
+      </ConsoleSkeleton>
     );
   }
-  if (state.status === "checking") {
-    return (
-      <ShellFrame user={null}>
-        <PageSkeleton />
-      </ShellFrame>
-    );
-  }
+  if (state.status === "checking") return <ConsoleSkeleton />;
   return (
     <AccountContext.Provider value={{ account: state.account, refresh }}>
       {children}
     </AccountContext.Provider>
-  );
-}
-
-function SignedInAccountShell({ children }: { children: ReactNode }) {
-  const account = useAccount();
-  // The sections render after the account loads, too late for the browser's
-  // own jump to `#password` or `#two-factor` when an app links straight there.
-  useEffect(() => {
-    const id = decodeURIComponent(window.location.hash.slice(1));
-    if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
-  }, []);
-  return (
-    <ShellFrame user={account}>
-      <ReturnLinkLine />
-      {children}
-    </ShellFrame>
-  );
-}
-
-/** The management shell for pages every account may open. */
-export function AccountShell({ children }: { children: ReactNode }) {
-  return (
-    <AccountGate>
-      <SignedInAccountShell>{children}</SignedInAccountShell>
-    </AccountGate>
   );
 }

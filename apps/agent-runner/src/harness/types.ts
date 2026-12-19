@@ -2,6 +2,8 @@ import type { AgentUIMessage, ClaimedRun, RunHarness } from "@repo/schemas";
 
 /** Where things are, as the container sees them. */
 export interface HarnessPaths {
+  /** The worktree, mounted at its host path. */
+  worktree: string;
   out: string;
   context: string;
   findings: string;
@@ -35,13 +37,24 @@ export interface HarnessOutcome {
   totalCostUsd: number;
 }
 
-/** Turns a harness's stdout into transcript messages, incrementally. */
+/** One line per finished agent turn; the runner counts them from the host. */
+export const TURNS_FILE = ".turns";
+/** The CLI's latest status JSON, rewritten as it changes. */
+export const STATUS_FILE = ".status.json";
+
+export interface HarnessSession {
+  id: string;
+  /** Shell glob of the session file, as the container sees it. */
+  glob: string;
+}
+
+/** Turns a harness's session transcript into messages, incrementally. */
 export interface HarnessStream {
   push(chunk: string): void;
   end(): void;
   takeDirty(): AgentUIMessage[];
   notice(level: "info" | "warning", text: string): void;
-  outcome(): HarnessOutcome | null;
+  outcome(totalCostUsd: number): HarnessOutcome | null;
 }
 
 /**
@@ -53,6 +66,10 @@ export interface HarnessAdapter {
   /** The CLI version baked into the runtime image. */
   readonly version: string;
   command(launch: HarnessLaunch): HarnessCommand;
+  /** Derived from the run id alone, so a re-attached supervisor finds it. */
+  session(runId: string): HarnessSession;
+  /** Total cost from the contents of `STATUS_FILE`; 0 when unreadable. */
+  costFrom(status: string): number;
   stream(): HarnessStream;
 }
 
