@@ -7,8 +7,11 @@ import {
   type RunnerMergeResult,
   type RunnerPrState,
   type RunnerStartRequest,
+  type RunnerTerminalInputResponse,
+  type RunnerTerminalRequest,
   runnerClaimResponseSchema,
   runnerHeartbeatResponseSchema,
+  runnerTerminalInputResponseSchema,
 } from "@repo/schemas";
 import type { RunnerConfig } from "./config";
 import { errorFrom, type FetchLike } from "./http";
@@ -21,6 +24,12 @@ export interface RunnerWebApi {
   heartbeat(runId: string): Promise<RunnerHeartbeatResponse>;
   events(runId: string, request: RunnerEventsRequest): Promise<void>;
   complete(runId: string, request: RunnerCompleteRequestInput): Promise<void>;
+  terminal(runId: string, request: RunnerTerminalRequest): Promise<void>;
+  /** Long-polls for what the owner typed; delivered once, in order. */
+  terminalInput(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<RunnerTerminalInputResponse>;
   mergeResult(sprintId: string, result: RunnerMergeResult): Promise<void>;
   prState(sprintId: string, state: RunnerPrState): Promise<void>;
 }
@@ -92,6 +101,36 @@ export class WebClient implements RunnerWebApi {
       `runs/${encodeURIComponent(runId)}/complete`,
       request,
       "Complete",
+    );
+  }
+
+  async terminal(runId: string, request: RunnerTerminalRequest): Promise<void> {
+    await this.#post(
+      `runs/${encodeURIComponent(runId)}/terminal`,
+      request,
+      "Terminal",
+    );
+  }
+
+  async terminalInput(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<RunnerTerminalInputResponse> {
+    const response = await authorizedFetch(
+      this.tokens,
+      this.web.resource,
+      `${this.web.url}/api/admin/sprints/runner/runs/${encodeURIComponent(runId)}/terminal/input`,
+      {
+        method: "GET",
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+          : AbortSignal.timeout(45_000),
+      },
+      this.fetchImpl,
+    );
+    if (!response.ok) throw await errorFrom(response, "Terminal input");
+    return runnerTerminalInputResponseSchema.parse(
+      unwrapData(await response.json()),
     );
   }
 
