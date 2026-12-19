@@ -180,6 +180,7 @@ export function registerWebContent(server: McpServer, api: Api) {
     subtitle: z.string(),
     images: z.array(z.string()),
     media: z.array(z.string()).optional(),
+    modelUrl: z.string().optional(),
     links: z.array(link),
     markdown: z.string(),
     tags: z.array(z.string()).optional(),

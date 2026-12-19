@@ -2,13 +2,25 @@ import { type InferSelectModel, relations } from "drizzle-orm";
 import {
   boolean,
   index,
+  integer,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  unique,
 } from "drizzle-orm/pg-core";
 
-import { authUser } from "./auth-schema";
+import { authOauthClient, authUser } from "./auth-schema";
+
+/** A sign-in policy shared by all apps that select it. */
+export const authAudience = pgTable("auth_audience", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  access: text("access", { enum: ["open", "emails"] }).notNull(),
+  emails: text("emails").array().notNull(),
+  mfa: text("mfa", { enum: ["optional", "required", "unenrolled"] }).notNull(),
+  version: integer("version").default(1).notNull(),
+});
 
 /**
  * Someone else's app that signs people in with deniz auth. Its clients carry
@@ -17,6 +29,9 @@ import { authUser } from "./auth-schema";
  */
 export const authTenant = pgTable("auth_tenant", {
   id: text("id").primaryKey(),
+  audienceId: text("audience_id").references(() => authAudience.id, {
+    onDelete: "restrict",
+  }),
   slug: text("slug").notNull().unique(),
   name: text("name").notNull(),
   logoUrl: text("logo_url"),
@@ -88,7 +103,32 @@ export const authTenantBlock = pgTable(
   (table) => [primaryKey({ columns: [table.tenantId, table.userId] })],
 );
 
-export const authTenantRelations = relations(authTenant, ({ many }) => ({
+export const authAudienceInvite = pgTable(
+  "auth_audience_invite",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => authTenant.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    audienceId: text("audience_id")
+      .notNull()
+      .references(() => authAudience.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => authOauthClient.clientId, { onDelete: "cascade" }),
+    destination: text("destination").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [unique().on(table.clientId, table.email)],
+);
+
+export const authTenantRelations = relations(authTenant, ({ one, many }) => ({
+  audience: one(authAudience, {
+    fields: [authTenant.audienceId],
+    references: [authAudience.id],
+  }),
   members: many(authTenantMember),
   blocks: many(authTenantBlock),
 }));

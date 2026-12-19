@@ -39,6 +39,12 @@ export interface ICodingRun extends Document {
   workspacePath?: string;
   runnerVersion?: string;
   harnessVersion?: string;
+  /** Terminal output has been accepted for this run. */
+  terminal?: boolean;
+  /** Length of the output web holds; the next chunk is appended here. */
+  terminalEnd: number;
+  /** Last input sequence handed out. */
+  terminalInputSeq: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -86,6 +92,9 @@ const CodingRunSchema = new Schema<ICodingRun>(
     workspacePath: { type: String },
     runnerVersion: { type: String },
     harnessVersion: { type: String },
+    terminal: { type: Boolean },
+    terminalEnd: { type: Number, default: 0 },
+    terminalInputSeq: { type: Number, default: 0 },
   },
   { collection: "coding_runs", timestamps: true, minimize: false },
 );

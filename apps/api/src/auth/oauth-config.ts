@@ -33,6 +33,7 @@ export function oauthConfigFromEnv(
       mcp: env.OAUTH_RESOURCE_MCP ?? resources.mcp,
       status: env.OAUTH_RESOURCE_STATUS ?? resources.status,
       macros: env.OAUTH_RESOURCE_MACROS ?? resources.macros,
+      speech: env.OAUTH_RESOURCE_SPEECH ?? resources.speech,
     },
   };
 }

@@ -87,8 +87,8 @@ export function parseMigrationOptions(args: string[]): MigrationOptions {
       console.log(`Agent-memory full migration
 
 Usage:
-  bun run agent-memory:migrate
-  bun run agent-memory:migrate --execute [--max-jobs=N]
+  just migrate agent-memory
+  just migrate agent-memory --execute [--max-jobs=N]
 
 Options:
   --execute                 Perform writes and LLM/embedding calls (default is dry-run)
@@ -458,7 +458,7 @@ async function runMigration(options: MigrationOptions) {
   );
   if (!options.execute) {
     console.log(
-      "Dry-run only. Run `bun run agent-memory:migrate --execute` to perform the migration.",
+      "Dry-run only. Run `just migrate agent-memory --execute` to perform the migration.",
     );
     return;
   }
