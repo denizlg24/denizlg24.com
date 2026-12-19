@@ -191,19 +191,19 @@ export class S3ReadCache {
     const entry = this.entries.get(id);
     if (!entry) return null;
     if (entry.size !== size) {
-      this.drop(entry);
+      void this.drop(entry);
       return null;
     }
     try {
       const info = await stat(entry.path);
       if (info.size !== entry.size) {
         this.errors.verify += 1;
-        this.drop(entry);
+        void this.drop(entry);
         return null;
       }
     } catch (error) {
       if (!isMissing(error)) this.recordError("read", error);
-      this.drop(entry);
+      void this.drop(entry);
       return null;
     }
     if (this.entries.get(id) !== entry) return null;
@@ -281,7 +281,7 @@ export class S3ReadCache {
     if (!ids) return;
     for (const id of [...ids]) {
       const entry = this.entries.get(id);
-      if (entry) this.drop(entry);
+      if (entry) void this.drop(entry);
     }
   }
 
@@ -404,7 +404,7 @@ export class S3ReadCache {
     });
     this.counters.fills += 1;
     this.counters.filledBytes += source.size;
-    this.evictIfOverBudget();
+    void this.evictIfOverBudget();
   }
 
   private pathFor(objectHash: string, etag: string, size: number): string {
@@ -427,27 +427,29 @@ export class S3ReadCache {
     this.currentBytes += entry.size;
   }
 
-  private drop(entry: Entry): void {
-    if (this.entries.get(entry.id) !== entry) return;
+  private drop(entry: Entry): Promise<void> {
+    if (this.entries.get(entry.id) !== entry) return Promise.resolve();
     this.entries.delete(entry.id);
     const ids = this.byObject.get(entry.objectHash);
     ids?.delete(entry.id);
     if (ids?.size === 0) this.byObject.delete(entry.objectHash);
     this.currentBytes -= entry.size;
-    void rm(entry.path, { force: true }).catch((error: unknown) =>
+    return rm(entry.path, { force: true }).catch((error: unknown) =>
       this.recordError("evict", error),
     );
   }
 
-  private evictIfOverBudget(): void {
-    if (this.currentBytes <= this.config.maxBytes) return;
+  private evictIfOverBudget(): Promise<void> {
+    if (this.currentBytes <= this.config.maxBytes) return Promise.resolve();
     const target = Math.floor(this.config.maxBytes * EVICT_TARGET_RATIO);
+    const removals: Promise<void>[] = [];
     for (const entry of [...this.entries.values()]) {
       if (this.currentBytes <= target) break;
       this.counters.evictions += 1;
       this.counters.evictedBytes += entry.size;
-      this.drop(entry);
+      removals.push(this.drop(entry));
     }
+    return Promise.all(removals).then(() => undefined);
   }
 
   private touchOnDisk(entry: Entry): void {
@@ -500,7 +502,7 @@ export class S3ReadCache {
     found.sort((left, right) => left.mtimeMs - right.mtimeMs);
     for (const { entry } of found) this.add(entry);
     if (this.currentBytes > this.config.maxBytes) {
-      this.evictIfOverBudget();
+      await this.evictIfOverBudget();
     }
   }
 
