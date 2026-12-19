@@ -8,7 +8,7 @@ deployments live in the resource console (apps/cloud).
 ## Local development
 
 ```sh
-bun run dev:forge
+just forge up
 ```
 
 The app listens on `http://localhost:3006` and defaults to the API at

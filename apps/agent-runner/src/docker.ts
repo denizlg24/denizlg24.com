@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EngineClient, type StdinAttach } from "./engine";
 import {
   type CommandRunner,
   type ExecResult,
@@ -41,6 +42,7 @@ export interface ContainerSpec {
   detach?: boolean;
   remove?: boolean;
   interactive?: boolean;
+  tty?: boolean;
 }
 
 /** `docker run` argv for a spec. Every container drops every capability first. */
@@ -49,6 +51,7 @@ export function runArgs(spec: ContainerSpec): string[] {
   if (spec.detach) args.push("--detach");
   if (spec.remove) args.push("--rm");
   if (spec.interactive) args.push("--interactive");
+  if (spec.tty) args.push("--tty");
   if (spec.name) args.push("--name", spec.name);
   for (const [key, value] of Object.entries(spec.labels ?? {})) {
     args.push("--label", `${key}=${value}`);
@@ -144,6 +147,10 @@ export class Docker {
     private readonly exec: CommandRunner = runCommand,
     private readonly spawn: StreamSpawner = spawnStream,
     private readonly binary = "docker",
+    private readonly engine: Pick<
+      EngineClient,
+      "resize" | "attachStdin"
+    > = new EngineClient(),
   ) {}
 
   async #run(
@@ -230,6 +237,19 @@ export class Docker {
   /** Every line the container has written, then everything it writes next. */
   logs(name: string): StreamingProcess {
     return this.spawn([this.binary, "logs", "--follow", name]);
+  }
+
+  /** Stdout of `sh -c script` inside the running container, as it arrives. */
+  execStream(name: string, script: string): StreamingProcess {
+    return this.spawn([this.binary, "exec", name, "sh", "-c", script]);
+  }
+
+  resize(name: string, cols: number, rows: number): Promise<void> {
+    return this.engine.resize(name, cols, rows);
+  }
+
+  attachStdin(name: string): StdinAttach {
+    return this.engine.attachStdin(name);
   }
 
   async listRuns(): Promise<RunContainer[]> {

@@ -2,6 +2,7 @@
 
 import {
   type Quote,
+  quotesResponseSchema,
   RELAY_HEARTBEAT_MS,
   RELAY_IDLE_TIMEOUT_MS,
   type RelayTokenResponse,
@@ -79,8 +80,8 @@ async function pollQuotes(
   client: AdminClient,
   tickers: string[],
 ): Promise<Quote[]> {
-  const { quotes } = await client.get<{ quotes: Quote[] }>(
-    `/markets/quotes?tickers=${tickers.join(",")}`,
+  const { quotes } = quotesResponseSchema.parse(
+    await client.get<unknown>(`/markets/quotes?tickers=${tickers.join(",")}`),
   );
   return quotes;
 }
@@ -90,7 +91,10 @@ async function pollQuotes(
  * quotes route covers both an unconfigured relay and a socket that is down, so
  * the dashboard never depends on the socket being up.
  */
-export function useQuotes(tickers: string[]): QuotesState {
+export function useQuotes(
+  tickers: string[],
+  { enabled = true }: { enabled?: boolean } = {},
+): QuotesState {
   const { client } = useAdmin();
   const [quotes, setQuotes] = useState<Map<string, Quote>>(new Map());
   const [transport, setTransport] = useState<QuoteTransport>("poll");
@@ -123,6 +127,7 @@ export function useQuotes(tickers: string[]): QuotesState {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
     let attempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,7 +282,7 @@ export function useQuotes(tickers: string[]): QuotesState {
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [client, apply]);
+  }, [client, apply, enabled]);
 
   // Resubscribe in place. The socket outlives a ticker change.
   useEffect(() => {
@@ -307,7 +312,7 @@ export function useQuotes(tickers: string[]): QuotesState {
   // than a dependency so a flapping socket cannot turn this into one provider
   // request per flip.
   useEffect(() => {
-    if (wanted.length === 0) return;
+    if (!enabled || wanted.length === 0) return;
     let cancelled = false;
 
     const run = () => {
@@ -354,7 +359,7 @@ export function useQuotes(tickers: string[]): QuotesState {
       document.removeEventListener("visibilitychange", sync);
       window.removeEventListener("focus", sync);
     };
-  }, [client, wanted, apply]);
+  }, [client, wanted, apply, enabled]);
 
   return { quotes, transport, upstream };
 }
