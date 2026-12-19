@@ -98,6 +98,8 @@ import type {
 import type { deployRoutes } from "./deploy/routes";
 import { authorizePreviewRequest } from "./forge/preview-auth";
 import type { forgeManagementRoutes } from "./forge/routes";
+import type { alertmanagerRoutes } from "./ops/alertmanager";
+import { httpMetricsMiddleware } from "./ops/prometheus-metrics";
 import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
@@ -208,6 +210,7 @@ export interface CloudApiOptions {
     mongodb: ReturnType<typeof mongoDbAdminRoutes>;
   };
   ops?: ReturnType<typeof opsRoutes>;
+  alertmanager?: ReturnType<typeof alertmanagerRoutes>;
   statusMonitoring?: ReturnType<typeof statusMonitoringRoutes>;
   deepHealth?: {
     token: string;
@@ -426,6 +429,7 @@ export const apiCorsHeaders = [
 
 export function createCloudApiApp(options: CloudApiOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
+  app.use("*", httpMetricsMiddleware);
   const resolveOAuthBearer = options.oauth
     ? createOAuthBearerResolver({
         auth: options.auth,
@@ -1437,6 +1441,11 @@ export function createCloudApiApp(options: CloudApiOptions) {
     guardSuperuser("/api/db");
     app.route("/api/db/postgres", options.platform.postgres);
     app.route("/api/db/mongodb", options.platform.mongodb);
+  }
+
+  if (options.alertmanager) {
+    // Authenticates by its own bearer token; must precede the superuser guard.
+    app.route("/api/ops/alertmanager", options.alertmanager);
   }
 
   if (options.ops) {

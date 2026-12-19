@@ -63,6 +63,7 @@ import { DeployAgentProxy } from "./deploy/proxy";
 import { deployRoutes } from "./deploy/routes";
 import { ForgeMonitor } from "./forge/monitor";
 import { forgeManagementRoutes } from "./forge/routes";
+import { alertmanagerRoutes } from "./ops/alertmanager";
 import { OpsHealthService } from "./ops/health";
 import type { DiskDevice } from "./ops/host";
 import {
@@ -907,6 +908,10 @@ export async function createRuntimeApp() {
           60_000,
         ),
       },
+      alertmanager: alertmanagerRoutes({
+        token: process.env.ALERTMANAGER_WEBHOOK_TOKEN || undefined,
+        notifications,
+      }),
       ops: opsRoutes({
         db,
         docker,

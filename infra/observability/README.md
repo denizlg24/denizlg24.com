@@ -1,0 +1,125 @@
+# infra/observability
+
+Plan 038 phase 7: Prometheus, Loki, Alloy, Alertmanager, Grafana and exporters.
+Compose file: `infra/compose/docker-compose.observability.yml` (host network,
+loopback only, `observability.slice`). Nothing here is deployed.
+
+| Path | What |
+|---|---|
+| `prometheus/prometheus.yml` | scrape jobs, 90 d / 40 GB retention flags are in the compose file |
+| `rules/recording.yml`, `rules/alerts.yml` | recording rules, alert rules |
+| `alertmanager/alertmanager.yml` | page / warn routes, Better Stack heartbeat |
+| `loki/loki.yml`, `alloy/config.alloy` | logs, 30 d retention |
+| `grafana/` | provisioned datasources; dashboards as code in `grafana/dashboards` |
+| `../systemd/observability.slice` | `CPUWeight=200`, `MemoryMax=4G` |
+
+Data: Prometheus on LV `metrics` (`/mnt/ssd/prometheus`, 40 GiB cap), Loki on
+`/mnt/disks/hdd8/system/loki`, Grafana/Alertmanager/Alloy state and the
+textfile dir under `/var/lib/observability`. Config is the only thing in DR.
+
+## Alert policy
+
+Two severities: `page` (API webhook for feed + iPhone push, and email;
+repeats 4 h) and `warn` (API feed + email; repeats 24 h). No Slack channel:
+the iPhone push replaced it. The
+old per-rule cooldowns collapse into those two repeat intervals.
+
+Alerts must be actionable, symptom-based, quiet during the Sunday 02:00 UTC
+reboot, deploys, DR jobs and builds, and not duplicate Better Stack. CPU, load,
+memory used, swap, reboots and PSI memory pressure are deliberately not
+alerted. 18 alerts including `Watchdog`.
+
+## Decision table (old `alert_rules` seeds, 19 not 17)
+
+| Old rule | Decision | New | Reason |
+|---|---|---|---|
+| swap in use | drop | none | Swap resident is not actionable; `OomKilled` is the symptom |
+| swap thrashing | drop | none | Cause-noise; `OomKilled` covers real memory exhaustion |
+| file descriptors high | merge | `FileDescriptorsHigh` warn, 80 %, 10 m | One rule for host and API |
+| api process fds high | merge | `FileDescriptorsHigh` (75 % of RLIMIT_NOFILE) | Needs API `/metrics` |
+| postgres connections high | keep | `PostgresConnectionsHigh` page | Refusals are imminent |
+| postgres idle in transaction | change | `PostgresIdleInTransaction` warn, 30 m | Deploys hold sessions briefly |
+| mongodb connections high | keep | `MongodbConnectionsHigh` page | The 2026-07-28 outage |
+| mongodb queue backing up | drop | none | Connections rule is the page |
+| redis clients high | drop | none (`EngineDown`) | 400 clients is far below maxclients |
+| load per core high | drop | none | Builds spike it |
+| inbound connections spike | drop | none | Nothing to do; no exporter equivalent |
+| forge host unreachable | change | `DeployAgentDown` page | Prometheus dies with the box; Better Stack covers reachability |
+| forge host rebooted | drop | none | Not actionable; `EngineDown`/`DeployAgentDown` cover a bad boot |
+| forge cpu temperature high | merge | `CpuTemperatureHigh` warn, > 90 C, 10 m | One rule instead of two |
+| forge cpu temperature critical | merge | (above) | Same |
+| forge runtime disk low | change | `FilesystemFillThreshold` page (040 per-volume), `DiskFillsWithin24h` warn | Threshold for imminent, projection for early |
+| forge build disk low | merge | (above; D2 is `/`) | Same |
+| forge memory high | drop | none | Page cache; `OomKilled` is the symptom |
+| swap in use (forge) | drop | none | Duplicate |
+
+`MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
+alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
+
+## Final alerts (18)
+
+| Alert | Severity | Why |
+|---|---|---|
+| `PostgresConnectionsHigh` | page | Clients about to be refused |
+| `MongodbConnectionsHigh` | page | Same, Mongo |
+| `PostgresIdleInTransaction` | warn | Sessions pinning slots |
+| `DeployAgentDown` | page | No builds, Caddy or DR |
+| `FileDescriptorsHigh` | warn | Host or API descriptors leaking |
+| `CpuTemperatureHigh` | warn | Sustained thermal risk |
+| `OomKilled` | page | Memory exhaustion killed a process |
+| `EngineDown` | page | Postgres, Mongo or Redis not answering |
+| `DiskFillsWithin24h` | warn | Projected full |
+| `FilesystemFillThreshold` | page | Per-volume fill per plan 040 |
+| `MountMissing` | page | Required storage mount absent |
+| `SmartFailing` | page | SMART failed or media/bad-sector errors rising |
+| `NvmeWearHigh` | warn | Wear above 80 % |
+| `OffsiteCopyStale` | warn | Recovery drive copy older than 7 d |
+| `OffsiteDriveLowSpace` | warn | Drive under 20 % free |
+| `LocalCaptureStale` | page | Pi capture over 26 h or Forge over 8 h |
+| `WalArchiveLag` | warn | WAL archive over 15 min behind |
+| `Watchdog` | none | Heartbeat to Better Stack |
+
+Series that do not exist yet, so their rules cannot fire until supplied: the
+agent's
+`/metrics` (job `deploy-agent`), Caddy's `metrics` option, and the DR tooling's
+`deniz_dr_offsite_last_push_timestamp_seconds`, `deniz_dr_offsite_free_ratio`,
+`deniz_dr_capture_last_success_timestamp_seconds{profile}`,
+`deniz_dr_wal_lag_seconds` (textfile collector). smartctl and
+database exporter metric names are from memory: check them against live
+`/metrics` at rollout.
+
+## API endpoints
+
+| Endpoint | Secret (API env / file) | Notes |
+|---|---|---|
+| `GET /metrics` on the API port (3001) | `API_METRICS_TOKEN` / `prometheus/api-metrics-token` | Bearer. Refused (401) when the request carries `cf-connecting-ip` or `cf-ray`, i.e. came through the Cloudflare tunnel, and 503 when the token is unset. Series: `process_*` (cpu, resident memory, heap, start time, `process_open_fds`, `process_max_fds` on Linux), `http_requests_total` and `http_request_duration_seconds` by `method`, `route` (pattern), `status_class` |
+| `POST /api/ops/alertmanager/webhook` | `ALERTMANAGER_WEBHOOK_TOKEN` / `alertmanager/api-webhook-token` | Bearer, v4 payload, 512 KiB cap. `api-webhook-url` is `http://<api>:3001/api/ops/alertmanager/webhook`. Every alert goes to the notification history; only `severity="page"` (firing and resolved) pushes to the iPhone. Email stays with Alertmanager. Deduplicated per (fingerprint, status, startsAt) for 6 h |
+
+Both variables are in `docker-compose.pi.yml` and `.env.example`.
+
+## Rollout (phase 7; starts after the 0b flatten)
+
+1. Host prep: install `observability.slice`; create the `metrics` LV mount, the
+   Loki dir and `/var/lib/observability/{alertmanager,grafana,alloy,textfile}`;
+   chown them to 65534, 10001 (loki), 472 (grafana).
+2. Secrets under `/etc/forge/observability/{prometheus,alertmanager}/` (file
+   names are in the two configs), plus `.env.observability`: `OPS_ALERT_EMAIL_*`,
+   `GRAFANA_OAUTH_CLIENT_*`, `POSTGRES_EXPORTER_DSN`, `MONGODB_EXPORTER_URI`,
+   `REDIS_EXPORTER_*`. Create the grafana client on auth.denizlg24.com.
+3. Refresh every image digest in the compose file, then
+   `docker compose -f docker-compose.observability.yml --env-file .env.observability up -d`.
+4. Point the `deploy-agent` target at `AGENT_BIND_ADDRESS`; add the Caddy
+   `metrics` option; add Grafana to Caddy (`grafana.denizlg24.com` to 127.0.0.1:3300).
+5. Ship the API (`/metrics` and webhook, tokens above), the agent `/metrics`, and the DR
+   textfile exporter. Create the Better Stack heartbeat (OpenTofu).
+6. Run in parallel with the old engine. Forge's Observability pages stay on the
+   old store until the parallel run passes.
+7. Gate: 30 days. Each kept, changed or merged rule (every row above with a new
+   PromQL rule) is fired once on purpose and agrees
+   with the old engine. New rules are fired once on purpose; there is nothing
+   to compare. Dropped and merged rules are not gated. Then drop
+   `metrics_samples` and `alert_rules` and retire the API alert engine.
+
+Validate locally: `promtool check rules rules/*.yml`, `promtool check config`,
+`amtool check-config` (render the two `__..__` addresses first), `docker compose config`.
+`promtool test rules` cases belong in CI with the rollout.
