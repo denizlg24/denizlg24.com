@@ -11,6 +11,8 @@ import {
   type CreatePgTableInput,
   completeSignupResultSchema,
   type FindMongoDocumentsInput,
+  type ForgePreviewShare,
+  forgePreviewShareSchema,
   type LargestFile,
   largestFileSchema,
   type MongoCollection,
@@ -33,6 +35,7 @@ import {
   pgTableSchema,
   type S3BucketUsage,
   type SafeUser,
+  type ShareExpiresIn,
   type StorageStats,
   type StorageTypeBreakdown,
   s3BucketUsageSchema,
@@ -60,6 +63,19 @@ const healthzSchema = z.object({ status: z.string(), version: z.string() });
 
 export const api = {
   me: (): Promise<SafeUser> => requestData(safeUserSchema, "/api/me"),
+
+  previews: {
+    /** A token that lets anyone browse a ready preview until it expires. */
+    share: (
+      deploymentId: string,
+      expiresIn: ShareExpiresIn,
+    ): Promise<ForgePreviewShare> =>
+      requestData(
+        forgePreviewShareSchema,
+        `/api/forge/deployments/${encodeURIComponent(deploymentId)}/share`,
+        { method: "POST", body: { expiresIn } },
+      ),
+  },
 
   completeSignup: (input: CompleteSignupInput): Promise<CompleteSignupResult> =>
     requestData(completeSignupResultSchema, "/api/auth/complete-signup", {

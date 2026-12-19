@@ -52,6 +52,7 @@ import {
 } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { buildLogSource, runtimeLogSource } from "@/lib/runtime";
+import { PreviewShare } from "./preview-share";
 
 const ACTION_ICON: Record<DeploymentAction, ReactNode> = {
   redeploy: <RotateCcw />,
@@ -283,7 +284,10 @@ function Header({
           {message || `Deployment ${shortSha(deployment.gitSha)}`}
         </h1>
         <div className="order-3 -ml-2.5 md:order-none md:col-start-2 md:row-span-2 md:row-start-1 md:ml-0">
-          <Actions deployment={deployment} siteId={siteId} site={site} />
+          <div className="flex flex-col gap-1 md:items-end">
+            <Actions deployment={deployment} siteId={siteId} site={site} />
+            <PreviewShare deployment={deployment} />
+          </div>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:col-start-1">
