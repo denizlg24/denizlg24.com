@@ -2,6 +2,7 @@ export const revalidate = 15552000; // Revalidate every 6 months
 
 import { Mail, MapPin, Phone } from "lucide-react";
 import type { Metadata } from "next";
+import { SimpleRedirect } from "@/components/simple/simple-redirect";
 import { ContactForm } from "./components/contact-form";
 
 export const metadata: Metadata = {
@@ -27,62 +28,65 @@ export const metadata: Metadata = {
   },
 };
 
+const channels = [
+  {
+    label: "Email",
+    value: "denizgunes@oceaninformatix.com",
+    href: "mailto:denizgunes@oceaninformatix.com",
+    icon: Mail,
+  },
+  {
+    label: "Phone",
+    value: "+351 926316228",
+    href: "tel:+351926316228",
+    icon: Phone,
+  },
+  {
+    label: "Based in",
+    value: "Copenhagen, Denmark",
+    href: "https://maps.google.com/?q=Copenhagen,Denmark",
+    icon: MapPin,
+  },
+];
+
 export default async function Page() {
   return (
-    <main className="flex flex-col items-center">
-      <section className="w-full max-w-5xl mx-auto px-4 text-center items-center">
-        <h1 className="sm:text-5xl text-4xl text-balance font-calistoga text-center">
-          contact me.
-        </h1>
-
-        <ContactForm />
-
-        <div className="flex flex-col items-center gap-6 mt-12">
-          <div className="flex sm:flex-row flex-col flex-wrap items-center text-center justify-center gap-x-8 gap-y-4 text-sm w-full">
-            <div className="flex flex-col items-center gap-1 flex-1">
-              <span className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-                Email
-              </span>
-              <a
-                href="mailto:denizgunes@oceaninformatix.com"
-                className="inline-flex items-center gap-2 text-accent hover:text-foreground transition-colors"
-                target="_blank"
-                rel="noopener"
-              >
-                <Mail className="w-4 h-4" />
-                denizgunes@oceaninformatix.com
-              </a>
-            </div>
-            <div className="flex flex-col items-center gap-1 flex-1">
-              <span className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-                Phone
-              </span>
-              <a
-                href="tel:+351926316228"
-                className="inline-flex items-center gap-2 text-accent hover:text-foreground transition-colors"
-                target="_blank"
-                rel="noopener"
-              >
-                <Phone className="w-4 h-4" />
-                +351 926316228
-              </a>
-            </div>
-            <div className="flex flex-col items-center gap-1 flex-1">
-              <span className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-                Location
-              </span>
-              <a
-                href="https://maps.app.goo.gl/FSaCHY8Kub2kamaVA"
-                className="inline-flex items-center gap-2 text-accent hover:text-foreground transition-colors"
-                target="_blank"
-                rel="noopener"
-              >
-                <MapPin className="w-4 h-4" />
-                Porto, Portugal
-              </a>
-            </div>
-          </div>
+    <main className="look-simple:invisible">
+      <SimpleRedirect to="/#contact" />
+      <section className="mx-auto grid w-full max-w-6xl gap-14 px-4 pt-6 pb-10 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+        <div className="flex flex-col">
+          <h1 className="font-calistoga text-4xl text-balance text-accent-strong sm:text-6xl">
+            contact me.
+          </h1>
+          <p className="mt-5 max-w-md text-base leading-relaxed text-muted-foreground">
+            Career opportunities, a project you want built, feedback on the
+            site, or just to say hello. I read everything and usually answer
+            within a couple of days.
+          </p>
+          <ul className="mt-10 flex flex-col divide-y divide-border border-y border-border">
+            {channels.map((channel) => (
+              <li key={channel.label}>
+                <a
+                  href={channel.href}
+                  target="_blank"
+                  rel="noopener"
+                  className="group flex items-center gap-4 py-4"
+                >
+                  <channel.icon className="size-4 text-accent" aria-hidden />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+                      {channel.label}
+                    </span>
+                    <span className="truncate text-accent-strong underline decoration-transparent underline-offset-4 transition-colors group-hover:decoration-accent">
+                      {channel.value}
+                    </span>
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
         </div>
+        <ContactForm />
       </section>
     </main>
   );

@@ -7,6 +7,25 @@ under `### Added`, `### Changed`, `### Fixed`; inside a release only bullets,
 paragraphs, **bold**, `code` and links are understood. `bun run bump:desktop
 <patch|minor|major>` opens the entry for the next version.
 
+## 3.10.0 — 2026-12-08
+
+### Added
+- Components can bind the Interactive Brokers account (`brokerage`: value, P&L, holdings priced live from the markets relay, daily NAV series) and live quotes (`quotes`, up to 20 tickers).
+- Both stream from the markets relay websocket: quotes, and the account's holdings, value and day P&L, update tick by tick.
+
+### Fixed
+- A malformed quotes response no longer crashes the markets views; it is dropped and the next poll retries.
+
+## 3.9.0 — 2026-12-08
+
+### Added
+- Read-aloud can use Kokoro on the self-hosted speech service (`deniz/kokoro`), now the default text-to-speech model, with its own voice list (`bm_george` by default).
+- Settings → Models picks the Jarvis views and Jarvis voice models.
+- Projects take a 3D model URL.
+
+### Changed
+- Dependency updates across the app and its shared packages.
+
 ## 3.8.3 — 2026-11-30
 
 ### Changed

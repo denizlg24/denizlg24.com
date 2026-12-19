@@ -18,7 +18,7 @@ nutrition data API. `.env.example` lists the full set.
 
 ```sh
 bun install
-bun run dev:macros
+just macros web
 ```
 
 Per-app tasks run through turbo with a `--filter=macros` scope: `typecheck`,
