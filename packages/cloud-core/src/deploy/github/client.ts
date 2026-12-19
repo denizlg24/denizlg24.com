@@ -74,6 +74,7 @@ export interface GithubRepository {
   private: boolean;
   defaultBranch: string;
   pushedAt: string | null;
+  description: string | null;
 }
 
 export interface GithubInstallation {
@@ -208,6 +209,10 @@ function readRepository(value: unknown): GithubRepository | null {
         : "main",
     pushedAt:
       typeof repository.pushed_at === "string" ? repository.pushed_at : null,
+    description:
+      typeof repository.description === "string"
+        ? repository.description
+        : null,
   };
 }
 

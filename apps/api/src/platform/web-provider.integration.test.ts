@@ -683,6 +683,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       "web-set",
       "web-plat",
       "web-ro",
+      "web-cmd",
     ]) {
       await seedProject(slug);
     }
@@ -756,6 +757,10 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         builder: "auto",
         runtime: null,
         runtimeVersion: null,
+        installCommand: null,
+        buildCommand: null,
+        startCommand: null,
+        dockerfilePath: null,
         healthPath: "/",
         memoryReservationMb: 256,
         memoryLimitMb: null,
@@ -895,7 +900,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
             properties: {
               projectSlug: "web-alpha",
               repository: { owner: "denizlg24", name: "x" },
-              startCommand: "bun run start",
+              preDeployHook: "bun run migrate",
             },
           },
         }),
@@ -1163,7 +1168,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       await expectError(
         await call(siteId(NAME), {
           method: "PUT",
-          body: { properties: { buildCommand: "bun run build" } },
+          body: { properties: { preDeployHook: "bun run migrate" } },
         }),
         400,
         "UNKNOWN_PROPERTY",
@@ -1179,6 +1184,182 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         400,
         "INVALID_PROPERTIES",
       );
+    });
+  });
+
+  describe("sites: build commands", () => {
+    const NAME = "cmd-web";
+    const DOCKER = "cmd-docker";
+
+    beforeAll(async () => {
+      await createSite(NAME, {
+        projectSlug: "web-cmd",
+        repository: { owner: "denizlg24", name: "cmd" },
+        installCommand: "bun install --frozen-lockfile",
+        buildCommand: "bun run build",
+      });
+    });
+
+    test("a create with install and build commands reads them back", async () => {
+      const site = await readSite(NAME);
+      expect(site.properties.installCommand).toBe(
+        "bun install --frozen-lockfile",
+      );
+      expect(site.properties.buildCommand).toBe("bun run build");
+      expect(site.properties.startCommand).toBeNull();
+      expect(site.properties.dockerfilePath).toBeNull();
+    });
+
+    test("the backing target carries the commands the create set", async () => {
+      const target = await requireTarget("web-cmd", NAME);
+      expect(target.installCommand).toBe("bun install --frozen-lockfile");
+      expect(target.buildCommand).toBe("bun run build");
+      expect(target.startCommand).toBeNull();
+      expect(target.dockerfilePath).toBeNull();
+    });
+
+    test("a PUT of a start command reads it back", async () => {
+      const response = await call(siteId(NAME), {
+        method: "PUT",
+        body: { properties: { startCommand: "bun run start" } },
+      });
+      expect(response.status).toBe(200);
+      expect((await readSite(NAME)).properties.startCommand).toBe(
+        "bun run start",
+      );
+      expect((await requireTarget("web-cmd", NAME)).startCommand).toBe(
+        "bun run start",
+      );
+    });
+
+    test("a PUT of a null build command clears it", async () => {
+      const response = await call(siteId(NAME), {
+        method: "PUT",
+        body: { properties: { buildCommand: null } },
+      });
+      expect(response.status).toBe(200);
+      const site = await readSite(NAME);
+      expect(site.properties.buildCommand).toBeNull();
+      expect(site.properties.installCommand).toBe(
+        "bun install --frozen-lockfile",
+      );
+      expect((await requireTarget("web-cmd", NAME)).buildCommand).toBeNull();
+    });
+
+    test("a PATCH of a null install command clears it", async () => {
+      const before = await readSite(NAME);
+      const response = await call(siteId(NAME), {
+        method: "PATCH",
+        body: { properties: { installCommand: null } },
+        headers: { "if-match": before.etag },
+      });
+      expect(response.status).toBe(200);
+      expect((await readSite(NAME)).properties.installCommand).toBeNull();
+      expect((await requireTarget("web-cmd", NAME)).installCommand).toBeNull();
+    });
+
+    const refused: [string, Record<string, unknown>][] = [
+      ["an absolute dockerfilePath", { dockerfilePath: "/Dockerfile" }],
+      [
+        "a dockerfilePath that climbs out with ..",
+        { dockerfilePath: "../Dockerfile" },
+      ],
+      [
+        "a dockerfilePath with .. in the middle",
+        { dockerfilePath: "apps/../../Dockerfile" },
+      ],
+      ["an empty install command", { installCommand: "" }],
+      ["an empty build command", { buildCommand: "" }],
+      ["an empty start command", { startCommand: "" }],
+    ];
+
+    for (const [label, properties] of refused) {
+      test(`an update with ${label} is 400 INVALID_PROPERTIES and changes nothing`, async () => {
+        const before = await readSite(NAME);
+        const targetBefore = await requireTarget("web-cmd", NAME);
+        await expectError(
+          await call(siteId(NAME), { method: "PUT", body: { properties } }),
+          400,
+          "INVALID_PROPERTIES",
+        );
+        const after = await readSite(NAME);
+        expect(after.etag).toBe(before.etag);
+        expect(after.properties).toEqual(before.properties);
+        expect(targetConfig(await requireTarget("web-cmd", NAME))).toEqual(
+          targetConfig(targetBefore),
+        );
+      });
+
+      test(`a create with ${label} is 400 INVALID_PROPERTIES and creates nothing`, async () => {
+        const name = "cmd-refused";
+        await expectError(
+          await call(siteId(name), {
+            method: "PUT",
+            body: {
+              properties: {
+                projectSlug: "web-cmd",
+                repository: { owner: "denizlg24", name: "cmd-refused" },
+                ...properties,
+              },
+            },
+          }),
+          400,
+          "INVALID_PROPERTIES",
+        );
+        expect(pending).toHaveLength(0);
+        await expectError(await call(siteId(name)), 404, "RESOURCE_NOT_FOUND");
+        expect(await targetNamed("web-cmd", name)).toBeUndefined();
+      });
+    }
+
+    test("a relative dockerfilePath is accepted and read back", async () => {
+      await createSite(DOCKER, {
+        projectSlug: "web-cmd",
+        repository: { owner: "denizlg24", name: "cmd-docker" },
+        builder: "dockerfile",
+        dockerfilePath: "apps/site/Dockerfile",
+      });
+      expect((await readSite(DOCKER)).properties.dockerfilePath).toBe(
+        "apps/site/Dockerfile",
+      );
+      expect((await requireTarget("web-cmd", DOCKER)).dockerfilePath).toBe(
+        "apps/site/Dockerfile",
+      );
+    });
+
+    test("a site row stored before the build commands existed reads them as null", async () => {
+      const [row] = await db
+        .select({ id: rmResources.id, properties: rmResources.properties })
+        .from(rmResources)
+        .where(and(eq(rmResources.type, SITE), eq(rmResources.name, DOCKER)));
+      if (row === undefined) throw new Error("no site row");
+      const legacy = Object.fromEntries(
+        Object.entries(row.properties).filter(
+          ([key]) =>
+            ![
+              "installCommand",
+              "buildCommand",
+              "startCommand",
+              "dockerfilePath",
+            ].includes(key),
+        ),
+      );
+      await db
+        .update(rmResources)
+        .set({ properties: legacy })
+        .where(eq(rmResources.id, row.id));
+      await db
+        .update(deployTargets)
+        .set({ dockerfilePath: null })
+        .where(
+          eq(deployTargets.id, (await requireTarget("web-cmd", DOCKER)).id),
+        );
+
+      const site = await readSite(DOCKER);
+      expect(site.properties.installCommand).toBeNull();
+      expect(site.properties.buildCommand).toBeNull();
+      expect(site.properties.startCommand).toBeNull();
+      expect(site.properties.dockerfilePath).toBeNull();
     });
   });
 

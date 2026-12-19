@@ -320,6 +320,7 @@ export function writeRoutes(options: WriteRouteOptions) {
           ifNoneMatch: request.ifNoneMatch,
           properties: body.properties,
           tags: body.tags,
+          settings: body.settings,
         }),
       );
     });
@@ -338,6 +339,7 @@ export function writeRoutes(options: WriteRouteOptions) {
           ifMatch: request.ifMatch,
           properties: body.properties,
           tags: body.tags,
+          settings: body.settings,
         }),
       );
     });

@@ -44,6 +44,10 @@ export interface LegacyTarget {
   builder: DeployBuilder;
   runtime: DeployRuntime | null;
   runtimeVersion: string | null;
+  installCommand?: string | null;
+  buildCommand?: string | null;
+  startCommand?: string | null;
+  dockerfilePath?: string | null;
   healthPath: string;
   memoryReservationMb: number;
   memoryLimitMb: number | null;
@@ -168,6 +172,10 @@ export function legacySiteProperties(
     builder: target.builder,
     runtime: target.runtime,
     runtimeVersion: target.runtimeVersion,
+    installCommand: target.installCommand ?? null,
+    buildCommand: target.buildCommand ?? null,
+    startCommand: target.startCommand ?? null,
+    dockerfilePath: target.dockerfilePath ?? null,
     healthPath: target.healthPath,
     memoryReservationMb: target.memoryReservationMb,
     memoryLimitMb: target.memoryLimitMb,
