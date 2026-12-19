@@ -6,10 +6,14 @@
 
 set -euo pipefail
 
-COMPOSE_DIR=/opt/deniz-cloud/infra/compose
+COMPOSE_DIR="${PLATFORM_COMPOSE_DIR:-/opt/deniz-cloud/infra/compose}"
+CONFIG_DIR="${PLATFORM_CONFIG_DIR:-/etc/deniz-platform}"
 PROJECT="${PLATFORM_PROJECT:-deniz-cloud}"
-ENV_FILES=("$COMPOSE_DIR/.env.pi" /etc/deniz-platform/platform.env /etc/deniz-platform/images.env)
-STATE_DIR=/var/lib/deniz-platform
+ENV_FILES=("$COMPOSE_DIR/.env.pi" "$CONFIG_DIR/platform.env" "$CONFIG_DIR/images.env")
+# WAL-G binds D5's system area with create_host_path off, so it is opt-in:
+# enabling it before D5 is mounted would stop Postgres at the next start.
+WALG_MARKER="$CONFIG_DIR/walg.enabled"
+STATE_DIR="${PLATFORM_STATE_DIR:-/var/lib/deniz-platform}"
 DRAINED="$STATE_DIR/drained-apps"
 SERVICES=(postgres mongodb mongo-init mongot redis redis-acl-audit meilisearch docker-proxy api)
 HEALTHY=(postgres mongodb redis meilisearch)
@@ -24,6 +28,7 @@ compose() {
   args+=(-f "$COMPOSE_DIR/docker-compose.pi.yml")
   # The storage boundary layer the guest runs; the platform layer goes last.
   [[ ! -f "$COMPOSE_DIR/docker-compose.posix.yml" ]] || args+=(-f "$COMPOSE_DIR/docker-compose.posix.yml")
+  [[ ! -f "$WALG_MARKER" ]] || args+=(-f "$COMPOSE_DIR/docker-compose.walg.yml")
   args+=(-f "$COMPOSE_DIR/docker-compose.platform.yml")
   docker compose "${args[@]}" "$@"
 }
