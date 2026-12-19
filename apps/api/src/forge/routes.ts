@@ -45,6 +45,7 @@ import { z } from "zod";
 
 import type { ForgeHardwareMonitor } from "./hardware";
 import type { ForgeMonitor } from "./monitor";
+import type { ForgeNetworkService } from "./network";
 import {
   type ObservabilityRoutesOptions,
   observabilityRoutes,
@@ -55,6 +56,7 @@ export interface ForgeManagementRouteOptions {
   db: Database;
   monitor: ForgeMonitor;
   hardware?: ForgeHardwareMonitor;
+  network?: ForgeNetworkService;
   previewShareSecret: string;
   /** Unset leaves every observability route answering 503. */
   observability?: ObservabilityRoutesOptions;
@@ -160,6 +162,13 @@ export function forgeManagementRoutes(options: ForgeManagementRouteOptions) {
     const hardware = options.hardware;
     app.get("/hardware", async (context) =>
       context.json({ data: await hardware.overview() }),
+    );
+  }
+
+  if (options.network) {
+    const network = options.network;
+    app.get("/network", async (context) =>
+      context.json({ data: await network.overview() }),
     );
   }
 

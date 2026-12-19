@@ -451,6 +451,18 @@ install_staged forge-hardware-collect /usr/local/sbin/forge-hardware-collect 075
 install_staged forge-hardware-collect.service /etc/systemd/system/forge-hardware-collect.service 0644 || true
 install_staged forge-hardware-collect.timer /etc/systemd/system/forge-hardware-collect.timer 0644 || true
 
+# The network collector, same contract: raw `ip`, `ss`, `tailscale`, `upnpc`,
+# `dig` and tunnel-unit output in /var/lib/forge-network for the agent's /network.
+for tool in ss:iproute2 upnpc:miniupnpc dig:dnsutils curl:curl; do
+  if ! command -v "${tool%%:*}" >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${tool##*:}" ||
+      echo "could not install ${tool##*:}; the Network page will lack ${tool%%:*}" >&2
+  fi
+done
+install_staged forge-network-collect /usr/local/sbin/forge-network-collect 0755 || true
+install_staged forge-network-collect.service /etc/systemd/system/forge-network-collect.service 0644 || true
+install_staged forge-network-collect.timer /etc/systemd/system/forge-network-collect.timer 0644 || true
+
 # The reboot watchdog: this board halts instead of resetting after a clean
 # shutdown. forge-watchdog.conf explains why it takes all three pieces. None of
 # them does anything until the next boot, and the first reboot after this lands
@@ -493,6 +505,10 @@ if [ -f /etc/systemd/system/forge-hardware-collect.timer ]; then
   systemctl enable --now forge-hardware-collect.timer >/dev/null
   # No waiting for the first tick: the Hardware page is empty until a run lands.
   systemctl start --no-block forge-hardware-collect.service || true
+fi
+if [ -f /etc/systemd/system/forge-network-collect.timer ]; then
+  systemctl enable --now forge-network-collect.timer >/dev/null
+  systemctl start --no-block forge-network-collect.service || true
 fi
 if [ "$buildkit_changed" = "1" ]; then
   systemctl restart forge-buildkit.service

@@ -1,0 +1,12 @@
+postgres.denizlg24.com	A	203.0.113.42
+mongodb.denizlg24.com	A	203.0.113.42
+redis.denizlg24.com	A	198.51.100.7
+me.denizlg24.com	A	203.0.113.42
+api.denizlg24.com	A	104.21.48.12
+api.denizlg24.com	A	172.67.161.30
+forge.denizlg24.com	A	104.21.48.12
+forge.denizlg24.com	A	172.67.161.30
+cloud.denizlg24.com	A	104.21.48.12
+cloud.denizlg24.com	A	172.67.161.30
+_active-site-forge.denizlg24.com	TXT	"home"
+_active-site-pi.denizlg24.com	TXT	

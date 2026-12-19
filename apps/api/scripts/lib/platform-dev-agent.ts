@@ -1,7 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 
-import type { DeploymentStatus, ForgeFilesystem } from "@repo/schemas/cloud";
+import type {
+  DeploymentKind,
+  DeploymentStatus,
+  ForgeFilesystem,
+} from "@repo/schemas/cloud";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 
@@ -17,6 +21,7 @@ import {
 import { HealthService } from "../../../deploy-agent/src/health";
 import { HostCollector } from "../../../deploy-agent/src/host";
 import { readHardware } from "../../../deploy-agent/src/host/hardware";
+import { readNetwork } from "../../../deploy-agent/src/host/network";
 import { ForgeTelemetry } from "../../../deploy-agent/src/telemetry";
 import {
   type BuildLogSpec,
@@ -27,6 +32,14 @@ import {
 
 export interface DevDeployment extends BuildLogSpec {
   status: DeploymentStatus;
+}
+
+export interface DevRoute {
+  deploymentId: string;
+  projectSlug: string;
+  kind: DeploymentKind;
+  hostnames: string[];
+  upstream: string;
 }
 
 export interface DevAgentOptions {
@@ -42,6 +55,13 @@ export interface DevAgentOptions {
    * a checked-in fixture never reads as a dead collector.
    */
   hardwareDir: string;
+  /**
+   * Shaped like the network collector's `/var/lib/forge-network`; served as
+   * `/network` with `collected.json` stamped now, as `hardwareDir` is.
+   */
+  networkDir: string;
+  /** Caddy's routing table as the real agent would hold it for the live rows. */
+  listRoutes: () => Promise<DevRoute[]>;
   lookupDeployment: (id: string) => Promise<DevDeployment | null>;
   log: (message: string) => void;
 }
@@ -166,6 +186,26 @@ export function startDevAgent(options: DevAgentOptions) {
         },
       }),
     }),
+  );
+
+  app.get("/network", async (context) =>
+    context.json({
+      snapshot: await readNetwork({
+        dir: options.networkDir,
+        readText: async (path) => {
+          const body = await readFile(path, "utf8");
+          if (!path.endsWith("/collected.json")) return body;
+          return JSON.stringify({
+            ...JSON.parse(body),
+            collectedAt: new Date().toISOString(),
+          });
+        },
+      }),
+    }),
+  );
+
+  app.get("/routes", async (context) =>
+    context.json({ routes: await options.listRoutes() }),
   );
 
   app.get("/deployments/:id/logs", async (context) => {
