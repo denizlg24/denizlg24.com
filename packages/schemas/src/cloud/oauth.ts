@@ -16,6 +16,7 @@ export const OAUTH_RESOURCES = {
   mcp: "https://mcp.denizlg24.com/mcp",
   status: "https://status.denizlg24.com",
   macros: "https://macros.denizlg24.com",
+  speech: "https://speech.denizlg24.com",
 } as const;
 export type OAuthResourceKey = keyof typeof OAUTH_RESOURCES;
 
@@ -28,6 +29,7 @@ export const DEV_OAUTH_RESOURCES: Record<OAuthResourceKey, string> = {
   mcp: "http://localhost:3009/mcp",
   status: "http://localhost:3007",
   macros: "http://localhost:3000",
+  speech: "http://localhost:3013",
 };
 
 /**
@@ -131,9 +133,20 @@ export const desktopAuthConfigSchema = z.object({
 });
 export type DesktopAuthConfig = z.infer<typeof desktopAuthConfigSchema>;
 
-export const updateOAuthClientInputSchema = z.object({
-  disabled: z.boolean(),
-});
+/**
+ * Any non-empty subset. `redirectUris` applies to web and native clients,
+ * `resources` replaces the whole list; a dynamic client takes only `disabled`.
+ */
+export const updateOAuthClientInputSchema = z
+  .object({
+    name: clientNameSchema.optional(),
+    redirectUris: redirectUriListSchema.optional(),
+    resources: resourceListSchema.optional(),
+    disabled: z.boolean().optional(),
+  })
+  .refine((value) => Object.values(value).some((v) => v !== undefined), {
+    message: "Nothing to update",
+  });
 export type UpdateOAuthClientInput = z.infer<
   typeof updateOAuthClientInputSchema
 >;

@@ -3,7 +3,12 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
-  transpilePackages: ["@repo/ui", "@repo/cloud-ui", "@repo/auth-ui"],
+  transpilePackages: [
+    "@repo/ui",
+    "@repo/cloud-ui",
+    "@repo/auth-ui",
+    "@repo/console",
+  ],
   async headers() {
     return [
       {

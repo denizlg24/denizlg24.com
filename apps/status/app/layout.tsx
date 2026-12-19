@@ -1,7 +1,6 @@
 import { TooltipProvider } from "@repo/ui/tooltip";
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { Footer, Header } from "@/components/shell";
+import { Calistoga, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
 const geist = Geist({
@@ -13,6 +12,12 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-geist-mono",
+});
+const calistoga = Calistoga({
+  subsets: ["latin"],
+  weight: "400",
+  display: "swap",
+  variable: "--font-calistoga",
 });
 const origin = process.env.STATUS_PUBLIC_URL ?? "https://status.denizlg24.com";
 export const metadata: Metadata = {
@@ -59,23 +64,12 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geist.variable} ${geistMono.variable} h-full`}
+      className={`${geist.variable} ${geistMono.variable} ${calistoga.variable} h-full`}
       suppressHydrationWarning
     >
       <body className="flex min-h-full flex-col">
         <script dangerouslySetInnerHTML={{ __html: theme }} />
-        <a className="skip-link" href="#main">
-          Skip to content
-        </a>
-        <TooltipProvider delayDuration={120}>
-          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-5 sm:px-8">
-            <Header />
-            <main id="main" className="flex-1 pb-16">
-              {children}
-            </main>
-            <Footer />
-          </div>
-        </TooltipProvider>
+        <TooltipProvider delayDuration={120}>{children}</TooltipProvider>
       </body>
     </html>
   );
