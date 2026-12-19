@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   type ClaimedRun,
   CODING_RUN_MAX_TOOL_OUTPUT_CHARS,
   type SprintSlotKind,
 } from "@repo/schemas";
-import { ClaudeStreamMapper } from "@repo/utils/claude-stream";
+import { ClaudeSessionMapper } from "@repo/utils/claude-session";
+import { z } from "zod";
 import type { RunnerConfig } from "../config";
 import customPrompt from "../prompts/custom.md" with { type: "text" };
 import fixReviewPrompt from "../prompts/fix-review.md" with { type: "text" };
@@ -15,7 +17,10 @@ import {
   type HarnessCommand,
   HarnessConfigError,
   type HarnessLaunch,
+  type HarnessSession,
   type HarnessStream,
+  STATUS_FILE,
+  TURNS_FILE,
 } from "./types";
 
 /** Must equal the runtime image's `CLAUDE_CODE_VERSION`. */
@@ -53,6 +58,69 @@ export function buildPrompt(launch: HarnessLaunch): string {
   lines.push(`Write your result to ${paths.result} before you finish.`);
   return lines.join("\n");
 }
+
+/** A v4-shaped UUID that is a pure function of the run id. */
+export function sessionIdFor(runId: string): string {
+  const bytes = createHash("sha256").update(runId).digest().subarray(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+const HOME = "/tmp/home";
+
+const STATUS_LINE = `input=$(cat); printf %s "$input" > "$SPRINT_OUT/${STATUS_FILE}.tmp" && mv "$SPRINT_OUT/${STATUS_FILE}.tmp" "$SPRINT_OUT/${STATUS_FILE}"; printf %s "$input" | jq -r '"\\(.model.display_name // "claude") $\\(.cost.total_cost_usd // 0)"'`;
+
+/** The turn log, the statusLine and the dialogs flag: how the runner sees the CLI. */
+export function buildSettings(): string {
+  const log = (event: string) => [
+    {
+      hooks: [
+        {
+          type: "command",
+          command: `echo ${event} >> "$SPRINT_OUT/${TURNS_FILE}"`,
+        },
+      ],
+    },
+  ];
+  return JSON.stringify({
+    hooks: { UserPromptSubmit: log("prompt"), Stop: log("stop") },
+    statusLine: { type: "command", command: STATUS_LINE },
+    skipDangerousModePermissionPrompt: true,
+  });
+}
+
+/**
+ * Pre-accepts onboarding, the bypass-permissions warning and the worktree's
+ * trust dialog, none of which anyone is there to click through.
+ */
+export function buildSeed(worktree: string): string {
+  return JSON.stringify({
+    hasCompletedOnboarding: true,
+    bypassPermissionsModeAccepted: true,
+    theme: "dark",
+    projects: {
+      [worktree]: {
+        hasTrustDialogAccepted: true,
+        hasCompletedProjectOnboarding: true,
+      },
+    },
+  });
+}
+
+const ENTRY_SCRIPT =
+  'mkdir -p "$HOME" && printf %s "$CLAUDE_SEED" > "$HOME/.claude.json" && unset CLAUDE_SEED && exec claude "$@"';
+
+const statusSchema = z.object({
+  cost: z.object({ total_cost_usd: z.number().finite().nonnegative() }),
+});
 
 export function buildSystemPrompt(run: ClaimedRun): string {
   const preamble = KIND_PREAMBLES[run.slot.kind].trim();
@@ -99,13 +167,16 @@ export class ClaudeCodeHarness implements HarnessAdapter {
   command(launch: HarnessLaunch): HarnessCommand {
     const { run, paths, git, identity } = launch;
     return {
-      entrypoint: "claude",
+      entrypoint: "/bin/sh",
       args: [
-        "-p",
+        "-c",
+        ENTRY_SCRIPT,
+        "claude",
         buildPrompt(launch),
-        "--output-format",
-        "stream-json",
-        "--verbose",
+        "--session-id",
+        sessionIdFor(run.runId),
+        "--settings",
+        buildSettings(),
         "--model",
         run.config.model,
         "--effort",
@@ -116,7 +187,8 @@ export class ClaudeCodeHarness implements HarnessAdapter {
         buildSystemPrompt(run),
       ],
       env: {
-        HOME: "/tmp/home",
+        HOME,
+        CLAUDE_SEED: buildSeed(paths.worktree),
         SPRINT_OUT: paths.out,
         SPRINT_MERGE_BASE: git.mergeBase,
         SPRINT_BASE_SHA: git.head,
@@ -138,8 +210,24 @@ export class ClaudeCodeHarness implements HarnessAdapter {
     };
   }
 
+  session(runId: string): HarnessSession {
+    const id = sessionIdFor(runId);
+    return { id, glob: `${HOME}/.claude/projects/*/${id}.jsonl` };
+  }
+
+  costFrom(status: string): number {
+    let json: unknown;
+    try {
+      json = JSON.parse(status);
+    } catch {
+      return 0;
+    }
+    const parsed = statusSchema.safeParse(json);
+    return parsed.success ? parsed.data.cost.total_cost_usd : 0;
+  }
+
   stream(): HarnessStream {
-    const mapper = new ClaudeStreamMapper({
+    const mapper = new ClaudeSessionMapper({
       maxToolOutputChars: CODING_RUN_MAX_TOOL_OUTPUT_CHARS,
     });
     return {
@@ -147,17 +235,7 @@ export class ClaudeCodeHarness implements HarnessAdapter {
       end: () => mapper.end(),
       takeDirty: () => mapper.takeDirty(),
       notice: (level, text) => mapper.notice(level, text),
-      outcome: () => {
-        const result = mapper.result();
-        if (!result) return null;
-        return {
-          isError: result.isError,
-          subtype: result.subtype,
-          text: result.text,
-          usage: result.usage,
-          totalCostUsd: result.totalCostUsd,
-        };
-      },
+      outcome: (totalCostUsd) => mapper.outcome(totalCostUsd),
     };
   }
 }

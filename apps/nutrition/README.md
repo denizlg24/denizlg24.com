@@ -50,7 +50,7 @@ AI_GATEWAY_API_KEY=…             # icons:classify only
 ## Local Development
 
 ```bash
-bun run dev:nutrition        # from the monorepo root
+just nutrition              # from the monorepo root
 bun run --cwd apps/nutrition/frontend dev   # the query UI, proxied to :3000
 ```
 
