@@ -15,6 +15,7 @@ import {
 import { usePoll } from "@repo/cloud-ui/use-poll";
 import {
   type ConnectableProject,
+  DEFAULT_HEALTH_TIMEOUT_MS,
   projectSlugSchema,
 } from "@repo/schemas/cloud";
 import { Badge } from "@repo/ui/badge";
@@ -212,6 +213,7 @@ export default function ConfigureImportPage() {
         framework: source.form.framework,
         productionBranch: source.branch,
         healthPath: source.form.healthPath,
+        healthTimeoutMs: DEFAULT_HEALTH_TIMEOUT_MS,
         memoryReservationMb: Number(source.form.memoryReservationMb),
         cpuLimit: Number(source.form.cpuLimit),
         builder: source.form.builder ?? "auto",

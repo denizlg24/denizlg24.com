@@ -1,0 +1,14 @@
+[Unit]
+Description=Forge builds
+Before=slices.target
+
+[Slice]
+# The slice the agent derives its build capacity from (memory.max and cpu.max):
+# capacity = max(1, min(floor(MemoryMax / BUILD_MEMORY_LIMIT_MB), floor(cores / 2))).
+# Builds are the workload that gives way, so they sit at a tenth of the default
+# weight. These are the single-server figures from plan 038; one concurrent
+# build until a measured peak says otherwise.
+CPUWeight=10
+CPUQuota=400%
+MemoryMax=10G
+IOWeight=100

@@ -1,13 +1,16 @@
 import {
   type AgentDeploymentRequest,
+  DEFAULT_HEALTH_TIMEOUT_MS,
   type DeploymentBuildSpec,
   type DeploymentKind,
   type DeploymentStatus,
   type DeploymentStatusUpdate,
   isDeployRuntimeVersion,
   isTerminalDeploymentStatus,
+  MAX_HEALTH_TIMEOUT_MS,
+  MIN_HEALTH_TIMEOUT_MS,
 } from "@repo/schemas/cloud";
-import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import {
@@ -31,6 +34,12 @@ import {
  * the loser's image untagged the moment it is written; and the BuildKit cache
  * mounts are `id=<targetId>-…`, so the two contend for the same store.
  *
+ * "Active" is any in-flight phase, not only the two statuses: a row that says
+ * `ready` while it is still starting or routing is not finished, and letting the
+ * next build claim past it is how two runs ended up reaping each other's
+ * containers. `backing-up` is the one phase that does not block — the container
+ * is serving and the push behind it touches nothing the next build uses.
+ *
  * Different targets still run in parallel, which is the case the extra slots
  * exist for — a monorepo push queues one deployment per project.
  */
@@ -44,7 +53,14 @@ export async function claimQueuedDeployment(
         AND NOT EXISTS (
           SELECT 1 FROM ${deployments} AS active
           WHERE active.target_id = queued.target_id
-            AND active.status IN ('building', 'deploying')
+            AND (
+              active.status IN ('building', 'deploying')
+              OR (
+                active.status = 'ready'
+                AND active.phase IN
+                  ('cloning', 'building', 'starting', 'health-check', 'routing')
+              )
+            )
         )
       ORDER BY queued.created_at
       FOR UPDATE OF queued SKIP LOCKED
@@ -93,6 +109,29 @@ export function buildSpecFromTarget(
   };
 }
 
+/**
+ * A column outside the schema's range would make the agent refuse the whole
+ * request, so a bad row degrades to the nearest valid deadline instead of a
+ * deployment that can never be claimed.
+ */
+export function healthTimeoutFor(target: DeployTargetRow): number {
+  const value = target.healthTimeoutMs;
+  if (!Number.isFinite(value)) return DEFAULT_HEALTH_TIMEOUT_MS;
+  return Math.min(
+    MAX_HEALTH_TIMEOUT_MS,
+    Math.max(MIN_HEALTH_TIMEOUT_MS, Math.trunc(value)),
+  );
+}
+
+/**
+ * How long the control plane waits on the agent to recreate a container: the
+ * agent stops the old one, starts the new one and gates it on the health
+ * deadline, and may then have to bring the old one back.
+ */
+export function applyEnvTimeoutMs(healthTimeoutMs: number): number {
+  return healthTimeoutMs + 60_000;
+}
+
 export function toAgentRequest(input: {
   deployment: DeploymentRow;
   target: DeployTargetRow;
@@ -122,56 +161,123 @@ export function toAgentRequest(input: {
       memoryReservationMb: deployment.memoryReservationMb,
       cpuLimit: Number(target.cpuLimit),
     },
-    timeouts: { healthMs: 90_000 },
+    timeouts: { healthMs: healthTimeoutFor(target) },
+    buildMemoryMb: target.buildMemoryMb ?? null,
   };
+}
+
+export interface DeploymentStatusWrite {
+  row: DeploymentRow;
+  /** What the row said before this write; the transition is `previousStatus` → `row.status`. */
+  previousStatus: DeploymentStatus;
+  /**
+   * False when the write was a stale report for a row that already finished
+   * (a heartbeat or a late `ready` landing after the row was superseded,
+   * cancelled or interrupted). Nothing was changed and no side effect is owed.
+   */
+  applied: boolean;
+}
+
+/**
+ * A report that would pull a finished row back to life. The agent heartbeats
+ * its in-memory status every 30 s and a recovery push reports `ready` minutes
+ * after the run ended, so either can arrive after the control plane retired the
+ * row; honouring it resurrected superseded releases as a second live one.
+ * A terminal report on a terminal row is still honoured — `failed` after
+ * `ready` is how a container that cannot be kept gets torn down.
+ */
+function revivesFinishedRow(
+  previous: DeploymentStatus,
+  next: DeploymentStatus,
+): boolean {
+  return (
+    previous !== next &&
+    isTerminalDeploymentStatus(previous) &&
+    (next === "ready" || !isTerminalDeploymentStatus(next))
+  );
 }
 
 /**
  * Every status write refreshes `heartbeatAt`, which is what keeps the
  * interrupted sweep off a build that is simply slow. A terminal status also
- * closes the run out; `ready` is the only one that sets `readyAt`.
+ * closes the run out; `ready` is the only one that sets `readyAt`, and only on
+ * the write that moves the row into it — the agent repeats `ready` as a
+ * heartbeat and again when the recovery digest lands, and neither is a new
+ * release.
+ *
+ * The previous status is read under a row lock so concurrent writes for one
+ * deployment (heartbeat against terminal report) agree on which of them made
+ * the transition.
  */
+export async function recordDeploymentStatusWrite(
+  db: Database,
+  deploymentId: string,
+  update: DeploymentStatusUpdate,
+): Promise<DeploymentStatusWrite | null> {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(deployments)
+      .where(eq(deployments.id, deploymentId))
+      .for("update");
+    if (!current) return null;
+    if (revivesFinishedRow(current.status, update.status)) {
+      return { row: current, previousStatus: current.status, applied: false };
+    }
+    const now = new Date();
+    const terminal = isTerminalDeploymentStatus(update.status);
+    const [row] = await tx
+      .update(deployments)
+      .set({
+        status: update.status,
+        phase: update.phase ?? null,
+        heartbeatAt: now,
+        ...(update.port === undefined ? {} : { port: update.port }),
+        ...(update.imageTag === undefined ? {} : { imageTag: update.imageTag }),
+        ...(update.imageDigest === undefined
+          ? {}
+          : { imageDigest: update.imageDigest }),
+        ...(update.resolvedBuilder === undefined
+          ? {}
+          : { resolvedBuilder: update.resolvedBuilder }),
+        ...(update.containerId === undefined
+          ? {}
+          : { containerId: update.containerId }),
+        ...(update.imageSizeBytes === undefined
+          ? {}
+          : { imageSizeBytes: update.imageSizeBytes }),
+        ...(update.buildDurationMs === undefined
+          ? {}
+          : { buildDurationMs: update.buildDurationMs }),
+        ...(update.error === undefined ? {} : { error: update.error }),
+        ...(update.status === "ready" && current.status !== "ready"
+          ? { readyAt: now }
+          : {}),
+        ...(terminal && update.status !== "ready" ? { stoppedAt: now } : {}),
+      })
+      .where(eq(deployments.id, deploymentId))
+      .returning();
+    if (!row) return null;
+    return { row, previousStatus: current.status, applied: true };
+  });
+}
+
 export async function recordDeploymentStatus(
   db: Database,
   deploymentId: string,
   update: DeploymentStatusUpdate,
 ): Promise<DeploymentRow | null> {
-  const now = new Date();
-  const terminal = isTerminalDeploymentStatus(update.status);
-  const [row] = await db
-    .update(deployments)
-    .set({
-      status: update.status,
-      phase: update.phase ?? null,
-      heartbeatAt: now,
-      ...(update.port === undefined ? {} : { port: update.port }),
-      ...(update.imageTag === undefined ? {} : { imageTag: update.imageTag }),
-      ...(update.imageDigest === undefined
-        ? {}
-        : { imageDigest: update.imageDigest }),
-      ...(update.resolvedBuilder === undefined
-        ? {}
-        : { resolvedBuilder: update.resolvedBuilder }),
-      ...(update.containerId === undefined
-        ? {}
-        : { containerId: update.containerId }),
-      ...(update.imageSizeBytes === undefined
-        ? {}
-        : { imageSizeBytes: update.imageSizeBytes }),
-      ...(update.buildDurationMs === undefined
-        ? {}
-        : { buildDurationMs: update.buildDurationMs }),
-      ...(update.error === undefined ? {} : { error: update.error }),
-      ...(update.status === "ready" ? { readyAt: now } : {}),
-      ...(terminal && update.status !== "ready" ? { stoppedAt: now } : {}),
-    })
-    .where(eq(deployments.id, deploymentId))
-    .returning();
-  return row ?? null;
+  return (
+    (await recordDeploymentStatusWrite(db, deploymentId, update))?.row ?? null
+  );
 }
 
-const LIVE_STATUSES: readonly DeploymentStatus[] = [
-  "queued",
+/**
+ * What a newer release can retire. `queued` is deliberately absent: a queued
+ * row is a commit that has not run yet, and a release going ready is not a
+ * reason to discard it — it is the next one to build.
+ */
+const SUPERSEDABLE_STATUSES: readonly DeploymentStatus[] = [
   "building",
   "deploying",
   "ready",
@@ -341,6 +447,14 @@ export async function backfillPullRequestNumber(
  * containers those rows named; this is the database catching up, and it is
  * what stops the UI showing two live production deployments.
  *
+ * Only rows created strictly before the keeper are retired. Claims are per
+ * target and ordered by `created_at`, so a newer row is a commit pushed after
+ * this one began — retiring it threw away work (seven newer commits were lost
+ * to this in production) and left the target on an older release. A promote
+ * passes `onlyOlder: false` because it makes an arbitrary, possibly older, ready
+ * deployment the live one; it then retires only other `ready` rows, never one
+ * that is still building and will supersede the promoted one when it lands.
+ *
  * The environment is part of the slot, not decoration. Without it every custom
  * environment shares one `kind`, so staging going ready would supersede the live
  * `qa` deployment and mark a container that is still serving as replaced.
@@ -352,9 +466,14 @@ export async function supersedeOlderDeployments(
     kind: DeploymentKind;
     environmentId?: string | null;
     keepDeploymentId: string;
+    onlyOlder?: boolean;
   },
 ): Promise<DeploymentRow[]> {
   const environmentId = input.environmentId ?? null;
+  const onlyOlder = input.onlyOlder ?? true;
+  const statuses: DeploymentStatus[] = onlyOlder
+    ? [...SUPERSEDABLE_STATUSES]
+    : ["ready"];
   return db
     .update(deployments)
     .set({ status: "superseded", stoppedAt: new Date(), phase: null })
@@ -366,7 +485,15 @@ export async function supersedeOlderDeployments(
           ? isNull(deployments.environmentId)
           : eq(deployments.environmentId, environmentId),
         ne(deployments.id, input.keepDeploymentId),
-        inArray(deployments.status, [...LIVE_STATUSES]),
+        inArray(deployments.status, statuses),
+        ...(onlyOlder
+          ? [
+              lt(
+                deployments.createdAt,
+                sql`(SELECT created_at FROM ${deployments} AS keeper WHERE keeper.id = ${input.keepDeploymentId})`,
+              ),
+            ]
+          : []),
       ),
     )
     .returning();

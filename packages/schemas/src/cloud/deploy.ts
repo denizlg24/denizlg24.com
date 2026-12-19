@@ -450,8 +450,28 @@ export const deploymentRuntimeSpecSchema = z
   });
 export type DeploymentRuntimeSpec = z.infer<typeof deploymentRuntimeSpecSchema>;
 
+export const MIN_HEALTH_TIMEOUT_MS = 5_000;
+export const MAX_HEALTH_TIMEOUT_MS = 600_000;
+export const DEFAULT_HEALTH_TIMEOUT_MS = 90_000;
+
+const healthTimeoutMsSchema = z
+  .number()
+  .int()
+  .min(MIN_HEALTH_TIMEOUT_MS)
+  .max(MAX_HEALTH_TIMEOUT_MS);
+
+/** The ceiling one build may take from the build slice, in MB. */
+export const MIN_BUILD_MEMORY_MB = 512;
+export const MAX_BUILD_MEMORY_MB = 131_072;
+
+const buildMemoryMbSchema = z
+  .number()
+  .int()
+  .min(MIN_BUILD_MEMORY_MB)
+  .max(MAX_BUILD_MEMORY_MB);
+
 export const deploymentTimeoutsSchema = z.object({
-  healthMs: z.number().int().min(5_000).max(600_000).default(90_000),
+  healthMs: healthTimeoutMsSchema.default(DEFAULT_HEALTH_TIMEOUT_MS),
 });
 export type DeploymentTimeouts = z.infer<typeof deploymentTimeoutsSchema>;
 
@@ -475,6 +495,12 @@ export const agentDeploymentRequestSchema = z.object({
   build: deploymentBuildSpecSchema,
   runtime: deploymentRuntimeSpecSchema,
   timeouts: deploymentTimeoutsSchema,
+  /**
+   * What this target's builds may use, overriding the agent's default. Null
+   * or absent means the agent's `BUILD_MEMORY_LIMIT_MB`; it also counts for
+   * more than one slot's worth of the build slice when the capacity is derived.
+   */
+  buildMemoryMb: buildMemoryMbSchema.nullish(),
 });
 export type AgentDeploymentRequest = z.infer<
   typeof agentDeploymentRequestSchema
@@ -1134,6 +1160,9 @@ export const createDeployTargetInputSchema = z.object({
   buildCommand: commandSchema.nullish(),
   startCommand: commandSchema.nullish(),
   healthPath: z.string().min(1).max(1_024).default("/"),
+  /** How long a new container has to answer before the deploy fails. */
+  healthTimeoutMs: healthTimeoutMsSchema.default(DEFAULT_HEALTH_TIMEOUT_MS),
+  buildMemoryMb: buildMemoryMbSchema.nullish(),
   /** The planned working set, and the only figure counted against the host. */
   memoryReservationMb: memoryMbSchema.default(256),
   /**
@@ -1165,6 +1194,7 @@ export const updateDeployTargetInputSchema = createDeployTargetInputSchema
     productionBranch: branchSchema.optional(),
     builder: deployBuilderSchema.optional(),
     healthPath: z.string().min(1).max(1_024).optional(),
+    healthTimeoutMs: healthTimeoutMsSchema.optional(),
     memoryReservationMb: memoryMbSchema.optional(),
     cpuLimit: z.number().min(0.1).max(32).optional(),
     autoDeploy: z.boolean().optional(),
@@ -1222,6 +1252,8 @@ export const deployTargetSchema = z.object({
   buildCommand: z.string().nullable(),
   startCommand: z.string().nullable(),
   healthPath: z.string(),
+  healthTimeoutMs: z.number().int(),
+  buildMemoryMb: z.number().int().nullable(),
   memoryReservationMb: z.number().int(),
   /** Null means derived; `memoryCeilingMb` is what will actually be applied. */
   memoryLimitMb: z.number().int().nullable(),

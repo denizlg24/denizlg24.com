@@ -74,6 +74,11 @@ const FIELDS: Partial<Record<ResourceType, readonly FieldSpec[]>> = {
     },
     { path: ["healthPath"], input: text(), schema: site.healthPath },
     {
+      path: ["healthTimeoutMs"],
+      input: number(),
+      schema: site.healthTimeoutMs,
+    },
+    {
       path: ["memoryReservationMb"],
       input: number(),
       schema: site.memoryReservationMb,

@@ -37,6 +37,7 @@ var siteSpec = &resourceSpec{
 		{name: "start_command", json: "startCommand", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Start command override; detected when unset."},
 		{name: "dockerfile_path", json: "dockerfilePath", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Dockerfile path relative to the root directory."},
 		{name: "health_path", json: "healthPath", codec: stringCodec{}, mode: modeOptionalComputed, desc: "Health check path; / when unset."},
+		{name: "health_timeout_ms", json: "healthTimeoutMs", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Milliseconds a new container has to answer the health check (5000 to 600000); 90000 when unset."},
 		{name: "memory_reservation_mb", json: "memoryReservationMb", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Memory reservation in MB; 256 when unset."},
 		{name: "memory_limit_mb", json: "memoryLimitMb", codec: int64Codec{}, mode: modeOptionalComputed, desc: "Memory ceiling in MB."},
 		{name: "cpu_limit", json: "cpuLimit", codec: float64Codec{}, mode: modeOptionalComputed, desc: "CPU weight."},

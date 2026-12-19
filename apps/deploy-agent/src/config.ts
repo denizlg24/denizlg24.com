@@ -1,15 +1,47 @@
+import { relative } from "node:path";
+
 import { requiredEnv } from "@repo/cloud-core";
 import { DEFAULT_ACCESS_LOG_ROOT, DEFAULT_LISTEN } from "./caddy";
+import {
+  type BuildCapacity,
+  buildkitMaxParallelism,
+  capacityCeiling,
+  readCgroupLimits,
+  resolveBuildCapacity,
+} from "./capacity";
+import { DEFAULT_MIRROR_KEEP_SHAS } from "./git-mirror";
+import {
+  DEFAULT_REGISTRY_PULL_ADDRESS,
+  DEFAULT_REGISTRY_PUSH_ADDRESS,
+  type ImageHandoffConfig,
+} from "./image-handoff";
 
 export interface AgentConfig {
   bindAddress: string;
   port: number;
   token: string;
   controlPlaneUrl: string;
+  /** Concurrent builds: `MAX_CONCURRENT_BUILDS`, else derived from the build slice, else 1. */
   maxConcurrentBuilds: number;
+  buildCapacity: BuildCapacity;
+  /** Matching worker-wide BuildKit solve-step cap; `forge-agent-install` renders the same figure. */
+  buildkitMaxParallelism: number;
+  /** Ceiling on runs in flight, build slot or not. Null leaves the queue's default of four per slot. */
+  maxInFlight: number | null;
+  /** The cgroup the build capacity is read from. */
+  buildCgroupPath: string;
   claimPollMs: number;
   heartbeatMs: number;
   buildRoot: string;
+  /** Shared bare repositories builds check out of. Null clones afresh per build. */
+  gitMirrorRoot: string | null;
+  gitMirrorKeepShas: number;
+  imageHandoff: ImageHandoffConfig;
+  /** The container `registry garbage-collect` runs in, for `registry` hand-off. */
+  imageRegistryContainer: string;
+  controlPlaneTimeoutMs: number;
+  /** Terminal reports carry the work of a whole run; they are worth waiting longer for. */
+  controlPlaneTerminalTimeoutMs: number;
   logRoot: string;
   accessLogRoot: string;
   cacheRoot: string;
@@ -96,6 +128,63 @@ function booleanEnv(name: string, fallback: boolean): boolean {
   throw new Error(`${name} must be true or false`);
 }
 
+function optionalIntegerEnv(
+  name: string,
+  minimum: number,
+  maximum: number,
+): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
+  }
+  return value;
+}
+
+function registryAddressEnv(name: string, fallback: string): string {
+  const value = process.env[name]?.trim() || fallback;
+  if (!/^[A-Za-z0-9.-]+:[1-9][0-9]{0,4}$/.test(value)) {
+    throw new Error(`${name} must be host:port`);
+  }
+  return value;
+}
+
+function imageHandoffFromEnv(): ImageHandoffConfig {
+  const mode = process.env.IMAGE_HANDOFF?.trim() || "docker-load";
+  if (mode !== "docker-load" && mode !== "registry") {
+    throw new Error("IMAGE_HANDOFF must be docker-load or registry");
+  }
+  return {
+    mode,
+    registryPushAddress: registryAddressEnv(
+      "IMAGE_REGISTRY_PUSH_ADDRESS",
+      DEFAULT_REGISTRY_PUSH_ADDRESS,
+    ),
+    registryPullAddress: registryAddressEnv(
+      "IMAGE_REGISTRY_PULL_ADDRESS",
+      DEFAULT_REGISTRY_PULL_ADDRESS,
+    ),
+  };
+}
+
+/** `off` disables the mirror; anything else must be an absolute path. */
+function gitMirrorRootEnv(buildRoot: string): string | null {
+  const raw = process.env.GIT_MIRROR_ROOT?.trim();
+  if (raw === "off") return null;
+  const root = absolutePathEnv("GIT_MIRROR_ROOT", "/srv/forge/git-mirrors");
+  // The GC pass deletes whatever it finds under BUILD_ROOT that is older than a
+  // build can be, which would be every mirror.
+  const fromBuild = relative(buildRoot, root);
+  if (
+    fromBuild === "" ||
+    (!fromBuild.startsWith("..") && !fromBuild.startsWith("/"))
+  ) {
+    throw new Error("GIT_MIRROR_ROOT must not be inside BUILD_ROOT");
+  }
+  return root;
+}
+
 function dockerNetworkEnv(): string {
   const value = process.env.DOCKER_NETWORK ?? "forge-apps";
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(value)) {
@@ -178,15 +267,75 @@ export function agentConfigFromEnv(): AgentConfig {
     throw new Error("AGENT_TOKEN must be at least 32 characters");
   }
 
+  const buildMemoryLimitMb = integerEnv(
+    "BUILD_MEMORY_LIMIT_MB",
+    6_144,
+    512,
+    131_072,
+  );
+  const buildCgroupPath = absolutePathEnv(
+    "BUILD_CGROUP_PATH",
+    "/sys/fs/cgroup/forge-build.slice",
+  );
+  const limits = readCgroupLimits(buildCgroupPath);
+  const derivedCapacity = resolveBuildCapacity({
+    explicit: null,
+    limits,
+    buildMemoryLimitMb,
+  }).derived;
+  const buildCapacity = resolveBuildCapacity({
+    explicit: optionalIntegerEnv(
+      "MAX_CONCURRENT_BUILDS",
+      1,
+      capacityCeiling(derivedCapacity),
+    ),
+    limits,
+    buildMemoryLimitMb,
+  });
+  const buildRoot = absolutePathEnv("BUILD_ROOT", "/srv/forge/builds");
+  const maxInFlight = optionalIntegerEnv("MAX_IN_FLIGHT", 1, 256);
+  if (maxInFlight !== null && maxInFlight < buildCapacity.capacity) {
+    throw new Error("MAX_IN_FLIGHT must be at least the build capacity");
+  }
+
   return {
     bindAddress,
     port: integerEnv("AGENT_PORT", 4_010, 1, 65_535),
     token,
     controlPlaneUrl: controlPlaneUrlEnv(),
-    maxConcurrentBuilds: integerEnv("MAX_CONCURRENT_BUILDS", 1, 1, 4),
+    maxConcurrentBuilds: buildCapacity.capacity,
+    buildCapacity,
+    buildkitMaxParallelism: buildkitMaxParallelism(
+      buildCapacity.capacity,
+      limits,
+    ),
+    maxInFlight,
+    buildCgroupPath,
+    controlPlaneTimeoutMs: integerEnv(
+      "CONTROL_PLANE_TIMEOUT_MS",
+      10_000,
+      1_000,
+      120_000,
+    ),
+    controlPlaneTerminalTimeoutMs: integerEnv(
+      "CONTROL_PLANE_TERMINAL_TIMEOUT_MS",
+      30_000,
+      1_000,
+      300_000,
+    ),
+    gitMirrorRoot: gitMirrorRootEnv(buildRoot),
+    gitMirrorKeepShas: integerEnv(
+      "GIT_MIRROR_KEEP_SHAS",
+      DEFAULT_MIRROR_KEEP_SHAS,
+      1,
+      1_000,
+    ),
+    imageHandoff: imageHandoffFromEnv(),
+    imageRegistryContainer:
+      process.env.IMAGE_REGISTRY_CONTAINER?.trim() || "forge-registry",
     claimPollMs: integerEnv("CLAIM_POLL_MS", 3_000, 250, 60_000),
     heartbeatMs: integerEnv("HEARTBEAT_MS", 30_000, 1_000, 300_000),
-    buildRoot: absolutePathEnv("BUILD_ROOT", "/srv/forge/builds"),
+    buildRoot,
     logRoot: absolutePathEnv("LOG_ROOT", "/srv/forge/logs"),
     // Written by Caddy, read by this agent. Both run as `forge`, and the path
     // has to be in the Caddy unit's ReadWritePaths or every write fails.
@@ -212,12 +361,7 @@ export function agentConfigFromEnv(): AgentConfig {
       "CADDY_STATE_PATH",
       "/srv/forge/caddy/config.json",
     ),
-    buildMemoryLimitMb: integerEnv(
-      "BUILD_MEMORY_LIMIT_MB",
-      6_144,
-      512,
-      131_072,
-    ),
+    buildMemoryLimitMb,
     // Deliberately generous. Under-reserving here does not show up as a tidy
     // rejection — it shows up as the kernel picking something to kill while
     // every container is inside its own limit.

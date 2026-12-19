@@ -18,6 +18,14 @@ import type { BuildLog } from "./build-log";
 import { DEFAULT_BUILDER_NAME, ensureBuildxBuilder } from "./buildx";
 import { loadDockerignore } from "./dockerignore";
 import { type Exec, execOrThrow } from "./exec";
+import { GIT_ENV, GIT_FLAGS, type GitMirror } from "./git-mirror";
+import {
+  completeHandoff,
+  DOCKER_LOAD_HANDOFF,
+  handoffOutputFlags,
+  handoffTagFlags,
+  type ImageHandoffConfig,
+} from "./image-handoff";
 
 export type ResolvedBuilder = "dockerfile" | "nixpacks";
 
@@ -47,6 +55,14 @@ export interface BuildOptions {
   /** Passed to `docker run`-style flags, e.g. `6144m`. */
   buildMemoryLimit: string;
   cloneToken?: string | null;
+  /**
+   * Shared object store the checkout is taken from. Null or absent clones the
+   * repository afresh into the workspace, which is what every test and a host
+   * with `GIT_MIRROR_ROOT=off` does.
+   */
+  gitMirror?: GitMirror | null;
+  /** How a BuildKit-built image reaches dockerd. Defaults to `docker-load`. */
+  handoff?: ImageHandoffConfig;
   /**
    * The deployment's environment. Passed as `--build-arg`, so every value here
    * is recoverable from the image's layer history — the platform makes no
@@ -78,19 +94,6 @@ export class BuildConfigError extends Error {
     this.name = "BuildConfigError";
   }
 }
-
-/**
- * Git will happily block on a credential prompt for a private repo, and a clone
- * that hangs until its own deadline looks nothing like "no access".
- */
-const GIT_ENV: Record<string, string> = {
-  GIT_TERMINAL_PROMPT: "0",
-  GIT_ASKPASS: "",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GCM_INTERACTIVE: "never",
-};
-
-const GIT_FLAGS = ["-c", "credential.helper=", "-c", "init.defaultBranch=main"];
 
 const BUN_CACHE_MOUNT_TARGET = "target=/root/.bun";
 const BUN_INSTALL_LOCK_MOUNT =
@@ -595,47 +598,38 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
 
   await rm(workspace, { recursive: true, force: true });
   await mkdir(source, { recursive: true });
+  let releaseMirror: (() => void) | null = null;
 
   try {
     log.note(
       `cloning ${request.repository.owner}/${request.repository.name} at ${shortSha(request.repository.sha)}`,
     );
-    await execOrThrow(exec, "git init", {
-      command: ["git", ...GIT_FLAGS, "init", "--quiet"],
-      cwd: source,
-      env: GIT_ENV,
-      signal,
-      timeoutMs: 60_000,
-    });
-
-    // Fetching the SHA rather than the branch, because the branch may have
-    // moved between the webhook and this build — and a deployment that claims
-    // one commit while running another is the worst kind of wrong. No remote is
-    // added, so the token never lands in .git/config.
-    const fetchSha = await exec({
-      command: [
-        "git",
-        ...GIT_FLAGS,
-        "fetch",
-        "--depth",
-        "1",
+    if (options.gitMirror) {
+      releaseMirror = await options.gitMirror.checkout({
+        owner: request.repository.owner,
+        name: request.repository.name,
+        sha: request.repository.sha,
+        ref: request.repository.ref,
         cloneUrl,
-        request.repository.sha,
-      ],
-      cwd: source,
-      env: GIT_ENV,
-      signal,
-      timeoutMs: 600_000,
-      onOutput: (chunk) => log.write(chunk),
-    });
-    if (fetchSha.exitCode !== 0) {
-      if (fetchSha.aborted) throw new Error("git fetch cancelled");
-      if (fetchSha.timedOut) throw new Error("git fetch timed out");
-      // Some servers refuse a bare-SHA want. Falling back to the ref still
-      // checks out the requested SHA, and fails loudly if the shallow fetch
-      // does not contain it.
-      log.note("fetching by ref; the server refused a fetch by commit");
-      await execOrThrow(exec, "git fetch", {
+        destination: source,
+        signal,
+        onOutput: (chunk) => log.write(chunk),
+        note: (message) => log.note(message),
+      });
+    } else {
+      await execOrThrow(exec, "git init", {
+        command: ["git", ...GIT_FLAGS, "init", "--quiet"],
+        cwd: source,
+        env: GIT_ENV,
+        signal,
+        timeoutMs: 60_000,
+      });
+
+      // Fetching the SHA rather than the branch, because the branch may have
+      // moved between the webhook and this build — and a deployment that claims
+      // one commit while running another is the worst kind of wrong. No remote is
+      // added, so the token never lands in .git/config.
+      const fetchSha = await exec({
         command: [
           "git",
           ...GIT_FLAGS,
@@ -643,7 +637,7 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
           "--depth",
           "1",
           cloneUrl,
-          branchFor(request.repository.ref),
+          request.repository.sha,
         ],
         cwd: source,
         env: GIT_ENV,
@@ -651,22 +645,46 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
         timeoutMs: 600_000,
         onOutput: (chunk) => log.write(chunk),
       });
-    }
+      if (fetchSha.exitCode !== 0) {
+        if (fetchSha.aborted) throw new Error("git fetch cancelled");
+        if (fetchSha.timedOut) throw new Error("git fetch timed out");
+        // Some servers refuse a bare-SHA want. Falling back to the ref still
+        // checks out the requested SHA, and fails loudly if the shallow fetch
+        // does not contain it.
+        log.note("fetching by ref; the server refused a fetch by commit");
+        await execOrThrow(exec, "git fetch", {
+          command: [
+            "git",
+            ...GIT_FLAGS,
+            "fetch",
+            "--depth",
+            "1",
+            cloneUrl,
+            branchFor(request.repository.ref),
+          ],
+          cwd: source,
+          env: GIT_ENV,
+          signal,
+          timeoutMs: 600_000,
+          onOutput: (chunk) => log.write(chunk),
+        });
+      }
 
-    await execOrThrow(exec, "git checkout", {
-      command: [
-        "git",
-        ...GIT_FLAGS,
-        "checkout",
-        "--detach",
-        fetchSha.exitCode === 0 ? "FETCH_HEAD" : request.repository.sha,
-      ],
-      cwd: source,
-      env: GIT_ENV,
-      signal,
-      timeoutMs: 120_000,
-      onOutput: (chunk) => log.write(chunk),
-    });
+      await execOrThrow(exec, "git checkout", {
+        command: [
+          "git",
+          ...GIT_FLAGS,
+          "checkout",
+          "--detach",
+          fetchSha.exitCode === 0 ? "FETCH_HEAD" : request.repository.sha,
+        ],
+        cwd: source,
+        env: GIT_ENV,
+        signal,
+        timeoutMs: 120_000,
+        onOutput: (chunk) => log.write(chunk),
+      });
+    }
 
     await options.onCheckout?.(source).catch((error: unknown) => {
       log.note(
@@ -697,6 +715,17 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
     const imageTag = imageTagFor(request);
     const latestTag = latestTagFor(request);
     const buildEnv = options.env ?? {};
+    const handoff = options.handoff ?? DOCKER_LOAD_HANDOFF;
+    const finishHandoff = () =>
+      completeHandoff({
+        config: handoff,
+        exec,
+        log,
+        request,
+        imageTag,
+        latestTag,
+        signal,
+      });
     // The clone is seconds and the image build is minutes. Leaving the reported
     // phase on "cloning" for all of it is the stalled-spinner the phase field
     // exists to avoid.
@@ -747,10 +776,7 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
               builderName,
               "--file",
               dockerfile ?? join(contextDirectory, "Dockerfile"),
-              "--tag",
-              imageTag,
-              "--tag",
-              latestTag,
+              ...handoffTagFlags(handoff, { imageTag, latestTag }),
               // Both, deliberately. The build args keep a Dockerfile that
               // declares `ARG NEXT_PUBLIC_…` working unchanged; the secret is
               // what a build needing the whole environment mounts. An arg no
@@ -776,8 +802,7 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
               // CPU and makes the HDD-backed worker spend minutes in
               // "exporting layers" just to hand them to the local SSD. Docker
               // can load an uncompressed exporter stream directly.
-              "--output",
-              "type=docker,compression=uncompressed",
+              ...handoffOutputFlags(handoff, request),
               "--progress",
               "plain",
               ".",
@@ -821,6 +846,7 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
         signal,
         onOutput: (chunk) => log.write(chunk),
       });
+      if (exportsCache) await finishHandoff();
     } else {
       const { installCommand, buildCommand, startCommand, runtime } =
         request.build;
@@ -972,17 +998,15 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
                 : ["build"]),
               "--file",
               join(".nixpacks", "Dockerfile"),
-              "--tag",
-              imageTag,
-              "--tag",
-              latestTag,
-              ...envFlags("--build-arg", nixpacksEnv),
-              // See the Dockerfile path above: this is a local hand-off, not a
-              // registry transfer, so compression only adds export latency.
-              // Only buildx takes an exporter; plain `docker build` loads the
-              // image into the daemon it already built in.
               ...(usesExternalBuildkit
-                ? ["--output", "type=docker,compression=uncompressed"]
+                ? handoffTagFlags(handoff, { imageTag, latestTag })
+                : ["--tag", imageTag, "--tag", latestTag]),
+              ...envFlags("--build-arg", nixpacksEnv),
+              // See the Dockerfile path above: only buildx takes an exporter;
+              // plain `docker build` loads the image into the daemon it already
+              // built in.
+              ...(usesExternalBuildkit
+                ? handoffOutputFlags(handoff, request)
                 : []),
               "--progress",
               "plain",
@@ -994,6 +1018,7 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
             onOutput: (chunk) => log.write(chunk),
           },
         );
+        if (usesExternalBuildkit) await finishHandoff();
       } else {
         // Nixpacks tags one name; the moving tag is what makes the next build's
         // layer cache hit, so it is applied here rather than left to the builder.
@@ -1023,5 +1048,6 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
     // The checkout is worth nothing once the image exists, and 140 GB of disk
     // is shared with every image on the box.
     await rm(workspace, { recursive: true, force: true }).catch(() => {});
+    releaseMirror?.();
   }
 }

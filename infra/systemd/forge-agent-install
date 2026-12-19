@@ -112,6 +112,50 @@ install_staged() {
   [ "$changed" = "1" ]
 }
 
+
+# BuildKit's worker-wide solve-step cap, rendered from the build slice so it
+# follows the same quota the agent derives its build capacity from. Same
+# figures as buildkitMaxParallelism/deriveBuildCapacity in
+# apps/deploy-agent/src/capacity.ts; change them together. Does nothing without
+# forge-build.slice, so a host that has not adopted it keeps its hand-set value.
+# Prints 1 when it modified the file.
+render_buildkit_config() {
+  local file="$1" slice=/sys/fs/cgroup/forge-build.slice env=/etc/forge/agent.env
+  local mem cpu quota period build_mb explicit cap cores_cap mem_cap wanted n before
+  [ -f "$file" ] && [ -f "$slice/memory.max" ] || return 0
+  before="$(cksum < "$file")"
+  mem="$(cat "$slice/memory.max" 2>/dev/null || echo max)"
+  read -r quota period < "$slice/cpu.max" 2>/dev/null || { quota=max; period=100000; }
+  build_mb="$(awk -F= '$1 == "BUILD_MEMORY_LIMIT_MB" { print $2; exit }' "$env")"
+  build_mb="${build_mb:-6144}"
+  explicit="$(awk -F= '$1 == "MAX_CONCURRENT_BUILDS" { print $2; exit }' "$env")"
+  cap=""
+  if [[ "$mem" =~ ^[0-9]+$ ]]; then cap=$(( mem / 1048576 / build_mb )); fi
+  if [[ "$quota" =~ ^[0-9]+$ ]]; then
+    cores_cap=$(( quota / period / 2 ))
+    if [ -z "$cap" ] || [ "$cores_cap" -lt "$cap" ]; then cap="$cores_cap"; fi
+  fi
+  [ -n "$cap" ] || cap=1
+  [ "$cap" -ge 1 ] || cap=1
+  [ -z "$explicit" ] || cap="$explicit"
+  n=$(( cap * 3 ))
+  [ "$n" -ge 2 ] || n=2
+  if [[ "$quota" =~ ^[0-9]+$ ]]; then
+    wanted=$(( quota * 3 / period / 2 ))
+    if [ "$wanted" -lt "$n" ]; then n="$wanted"; fi
+    [ "$n" -ge 2 ] || n=2
+  fi
+  sed -i "s/^\( *max-parallelism *=\).*/\1 $n/" "$file"
+  if grep -q '^IMAGE_HANDOFF=registry' "$env" 2>/dev/null; then
+    local addr
+    addr="$(awk -F= '$1 == "IMAGE_REGISTRY_PUSH_ADDRESS" { print $2; exit }' "$env")"
+    addr="${addr:-172.17.0.1:5001}"
+    grep -qF "[registry.\"$addr\"]" "$file" \
+      || printf '\n[registry."%s"]\n  http = true\n  insecure = true\n' "$addr" >> "$file"
+  fi
+  [ "$before" = "$(cksum < "$file")" ] || echo 1
+}
+
 # The sprint agent runner: a separate service sharing this script's staging
 # directory and sudoers rule. It runs as sandbox-runner against that user's
 # rootless daemon, and a restart leaves every run's container running, so
@@ -185,6 +229,14 @@ fi
 [ -s "$STAGED" ] || { echo "staged binary is empty" >&2; exit 1; }
 
 buildkit_changed=0
+# Rendered before the comparisons below so the staged file is compared in the
+# form it would be installed in, not restarted over on every release.
+[ ! -f "$STAGING_DIR/forge-buildkitd.toml" ] \
+  || render_buildkit_config "$STAGING_DIR/forge-buildkitd.toml" >/dev/null
+# The SSD profile is installed by its migration script, not staged here.
+if [ "$(render_buildkit_config /etc/forge/buildkitd-ssd.toml)" = "1" ]; then
+  buildkit_changed=1
+fi
 if [ -f "$STAGING_DIR/forge-buildkit.service" ] \
   && ! cmp -s "$STAGING_DIR/forge-buildkit.service" \
     /etc/systemd/system/forge-buildkit.service; then
@@ -278,6 +330,9 @@ install -d -m 0750 -o forge -g forge /srv/forge/access
 # Without the unit systemd still creates the slice on demand, just uncapped, so
 # an older host only loses the cap, never a deployment.
 install_staged forge-apps.slice /etc/systemd/system/forge-apps.slice 0644 || true
+# The slice the agent reads its build capacity from. Installing it caps nothing
+# until BUILDKIT_CGROUP_ARGS in buildkit-storage.env places BuildKit in it.
+install_staged forge-build.slice /etc/systemd/system/forge-build.slice 0644 || true
 
 # The reboot path. The unprivileged agent drains its queue and creates the
 # sentinel in host-control; forge-reboot.path hands that to root. It travels
