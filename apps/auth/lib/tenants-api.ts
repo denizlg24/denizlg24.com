@@ -11,8 +11,10 @@ import {
   type CreateTenantResourceInput,
   connectedAppSchema,
   type OAuthClientCredentials,
+  type OAuthClientSummary,
   type OAuthResourceSummary,
   oauthClientCredentialsSchema,
+  oauthClientSummarySchema,
   oauthResourceSummarySchema,
   type TenantDetail,
   type TenantReturnLink,
@@ -22,6 +24,7 @@ import {
   tenantReturnLinkSchema,
   tenantSummarySchema,
   tenantUserListSchema,
+  type UpdateOAuthClientInput,
   type UpdateTenantInput,
 } from "@repo/schemas/cloud";
 import { z } from "zod";
@@ -112,17 +115,28 @@ export const tenantsApi = {
       method: "POST",
       body: input,
     }),
-  setClientDisabled: async (
+  updateClient: (
     slug: string,
     clientId: string,
-    disabled: boolean,
-  ): Promise<void> => {
-    await requestData(
-      acknowledgement,
+    input: UpdateOAuthClientInput,
+  ): Promise<OAuthClientSummary> =>
+    requestData(
+      oauthClientSummarySchema,
       tenantPath(slug, `/clients/${encodeURIComponent(clientId)}`),
-      { method: "PATCH", body: { disabled } },
-    );
-  },
+      { method: "PATCH", body: input },
+    ),
+  rotateClientSecret: (
+    slug: string,
+    clientId: string,
+  ): Promise<OAuthClientCredentials> =>
+    requestData(
+      oauthClientCredentialsSchema,
+      tenantPath(
+        slug,
+        `/clients/${encodeURIComponent(clientId)}/rotate-secret`,
+      ),
+      { method: "POST" },
+    ),
   deleteClient: async (slug: string, clientId: string): Promise<void> => {
     await requestData(
       acknowledgement,
