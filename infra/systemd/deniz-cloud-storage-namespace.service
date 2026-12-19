@@ -2,7 +2,9 @@
 Description=Validate and mount the Deniz Cloud authoritative namespace
 RequiresMountsFor=/mnt/ssd /mnt/hdd
 After=mnt-ssd.mount mnt-hdd.mount
-Before=deniz-cloud-storage-firewall.service deniz-cloud-storage-smb.service deniz-cloud-storage-api-broker.service deniz-cloud-storage-watchdog.service
+# Before docker.service so the API container never starts against an unmounted
+# namespace and bind-mounts the empty directory underneath it.
+Before=docker.service deniz-cloud-storage-watchdog.service
 PartOf=deniz-cloud-storage.target
 
 [Service]

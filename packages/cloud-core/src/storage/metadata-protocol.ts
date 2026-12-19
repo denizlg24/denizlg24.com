@@ -28,23 +28,6 @@ export type MetadataRequest =
   // Assigns identity to an entry that has none. Only the privileged service can
   // do this, and only it can read an unstamped entry's timestamps at all.
   | { op: "adopt"; relativePath: string; ownerId?: string }
-  // Who the SMB audit stream says last wrote a path. Read-only, and a miss is
-  // "unknown" rather than "nobody": the stream is a log with a retention window.
-  | { op: "audit-writer"; relativePath: string }
-  // SMB account provisioning. Samba's passdb lives on the host, so the
-  // unprivileged API can only ask; the privileged agent performs it. The
-  // secret crosses this socket once and is never stored on the API side.
-  | {
-      op: "smb-provision";
-      accountId: string;
-      principal: string;
-      secret: string;
-    }
-  | { op: "smb-revoke"; principal: string }
-  // Who has signed in over SMB, and when. The audit stream and `smbstatus`
-  // both live on the host; this is how `last_authenticated_at` gets written
-  // at all. Best-effort and pathless.
-  | { op: "smb-sessions" }
   // Branch mount proof for the projector. Names no path: the branch roots are
   // the host's own configuration, and the API is never told where they are.
   | { op: "branch-markers" }
@@ -105,13 +88,6 @@ export interface MetadataListingPayload {
   problems: { code: MetadataFailure; relativePath: string }[];
 }
 
-export interface SmbSessionsPayload {
-  /** Most recent successful sign-in per principal since the host service started. */
-  connections: { at: number; from: string; principal: string; share: string }[];
-  /** Sessions open right now, per `smbstatus`. */
-  open: { from: string; principal: string }[];
-}
-
 export type MetadataResponse =
   | { ok: true; entry: MetadataEntryPayload }
   | {
@@ -123,9 +99,6 @@ export type MetadataResponse =
       };
       entry: MetadataEntryPayload;
     }
-  | { ok: true; writer: { at: number; principal: string } | null }
-  | { ok: true; provisioned: true }
-  | { ok: true; smbSessions: SmbSessionsPayload }
   | { ok: true; listing: MetadataListingPayload }
   | { ok: true; branchMarkers: Record<string, string> }
   | { ok: true; branchUsage: BranchUsagePayload[] }

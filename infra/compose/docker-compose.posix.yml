@@ -1,6 +1,7 @@
-# Production-only broker boundary. Apply after docker-compose.pi.yml once the
-# host pilot has mounted /srv/deniz-cloud/api-storage. Compose's !override tag
-# is intentional: retaining even one base storage bind would bypass Samba.
+# Production-only storage boundary. Apply after docker-compose.pi.yml once the
+# host has mounted the merged namespace at /srv/deniz-cloud/storage. Compose's
+# !override tag is intentional: retaining even one base storage bind would
+# bypass the namespace boundary.
 services:
   api:
     environment:
@@ -53,8 +54,8 @@ services:
       # One mount, so the temp and final S3 paths share a filesystem and the
       # publish rename works; see S3_ROOT_PATH above.
       - /mnt/ssd/deniz-cloud/internal:/data/internal
-      # This source is the encrypted loopback CIFS mount, not mergerfs.
-      - /srv/deniz-cloud/api-storage:/data/storage
+      # The merged mergerfs namespace, never either private branch.
+      - /srv/deniz-cloud/storage:/data/storage
       # The runtime directory, not the socket file. Bind-mounting a socket pins
       # its inode, so restarting the metadata service leaves the container
       # holding a deleted socket and every download fails closed while the

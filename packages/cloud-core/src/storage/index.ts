@@ -67,7 +67,6 @@ export {
 export {
   handleMetadataRequest,
   isSupportedProtocolVersion,
-  type SmbProvisioningAgent,
   TIER_LOCATE_MAX_PATHS,
   tokenMatches,
 } from "./metadata-handler";
@@ -78,7 +77,6 @@ export {
   type MetadataListingPayload,
   type MetadataRequest,
   type MetadataResponse,
-  type SmbSessionsPayload,
   type TierMoveOutcome,
   type TierMovePayload,
   type TierPlacementPayload,
@@ -240,42 +238,6 @@ export {
   unlockCookieMaxAgeSeconds,
   verifyShareCookie,
 } from "./shares";
-export {
-  type OpenSmbSession,
-  type ParsedAuditEvent,
-  type ParsedConnectEvent,
-  parseSmbAuditLine,
-  parseSmbConnectLine,
-  parseSmbstatusBrief,
-  type RecentConnection,
-  RecentConnectionIndex,
-  type RecentWriter,
-  RecentWriterIndex,
-} from "./smb-audit";
-export {
-  type IssuedSmbCredential,
-  issueSmbCredential,
-  listAllSmbCredentials,
-  listSmbCredentials,
-  revokeSmbCredential,
-  type SafeSmbCredential,
-  SMB_MAX_CREDENTIALS_PER_USER,
-  type SmbProvisioner,
-  type SmbSessionsReader,
-} from "./smb-credential-service";
-export {
-  type AccountState,
-  deriveSmbPrincipal,
-  evaluateSmbAuth,
-  generateSmbSecret,
-  PROVISION_ORDER,
-  REVOKE_ORDER,
-  type SmbAuthDecision,
-  SmbCredentialError,
-  type SmbCredentialRecord,
-  smbAuthThrottled,
-  type ThrottleInput,
-} from "./smb-credentials";
 export {
   isThumbnailWidth,
   posterSeekSeconds,

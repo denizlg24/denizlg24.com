@@ -105,6 +105,47 @@ for (const schemaFile of schemaFiles) {
       );
     }
 
+    const sambaEra = structuredClone(document);
+    sambaEra.restoreFootprint.push({
+      component: "samba",
+      method: "restored-files",
+      bytes: 10,
+    });
+    sambaEra.totals.restoredBytes += 10;
+    if (validate(sambaEra)) {
+      throw new Error(
+        `${basename(schemaFile)} accepted a Pi restore footprint that still restores Samba`,
+      );
+    }
+
+    const sambaInPlace = structuredClone(document);
+    sambaInPlace.restoreFootprint[5] = {
+      component: "samba",
+      method: "restored-files",
+      bytes: 20,
+    };
+    if (validate(sambaInPlace)) {
+      throw new Error(
+        `${basename(schemaFile)} accepted a six-entry Pi restore footprint with Samba in place of Redis`,
+      );
+    }
+
+    const shortFootprint = structuredClone(document);
+    shortFootprint.restoreFootprint.pop();
+    if (validate(shortFootprint)) {
+      throw new Error(
+        `${basename(schemaFile)} accepted a Pi restore footprint missing its Redis entry`,
+      );
+    }
+
+    const reordered = structuredClone(document);
+    reordered.restoreFootprint.reverse();
+    if (validate(reordered)) {
+      throw new Error(
+        `${basename(schemaFile)} accepted a Pi restore footprint out of its fixed order`,
+      );
+    }
+
     const forge = structuredClone(document);
     forge.host = "forge";
     forge.profile = "forge";

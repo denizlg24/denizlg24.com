@@ -12,8 +12,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { PROTECTED_XATTR_KEYS } from "@repo/cloud-core";
-import { POSIX_GATE1_SUPPORTED } from "./posix-gate1-platform";
 import { protectedHash } from "./posix-manifest-verify";
+import { POSIX_GATE1_SUPPORTED } from "./posix-platform";
 
 const script = resolve(
   import.meta.dir,
