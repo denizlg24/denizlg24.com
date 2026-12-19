@@ -21,6 +21,8 @@ import {
 import { Types } from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import { CodingRunModel, type ICodingRun } from "@/models/CodingRun";
+import { CodingRunTerminalChunkModel } from "@/models/CodingRunTerminalChunk";
+import { CodingRunTerminalInputModel } from "@/models/CodingRunTerminalInput";
 import { type ISprint, SprintModel } from "@/models/Sprint";
 import { type ISprintSlot, SprintSlotModel } from "@/models/SprintSlot";
 import {
@@ -267,7 +269,12 @@ export async function deleteSprint(id: string) {
   if (live) {
     throw new SprintError(409, "RUN_LIVE", "A run is queued or running");
   }
+  const runIds = await CodingRunModel.distinct("_id", {
+    sprintId: sprint._id,
+  });
   await Promise.all([
+    CodingRunTerminalChunkModel.deleteMany({ runId: { $in: runIds } }),
+    CodingRunTerminalInputModel.deleteMany({ runId: { $in: runIds } }),
     SprintSlotModel.deleteMany({ sprintId: sprint._id }),
     CodingRunModel.deleteMany({ sprintId: sprint._id }),
   ]);

@@ -229,6 +229,7 @@ export interface ProjectWriteInput {
   tags?: string[];
   topicGroups?: unknown;
   images?: string[];
+  modelUrl?: string;
   links?: SerializableLink[];
   isActive?: boolean;
   isFeatured?: boolean;
@@ -244,6 +245,7 @@ function projectUpdatePayload(input: ProjectWriteInput) {
     payload.topicGroups = sanitizeProjectTopicGroups(input.topicGroups);
   }
   if (input.images !== undefined) payload.images = input.images;
+  if (input.modelUrl !== undefined) payload.modelUrl = input.modelUrl;
   if (input.links !== undefined) payload.links = input.links;
   if (input.isActive !== undefined) payload.isActive = input.isActive;
   if (input.isFeatured !== undefined) payload.isFeatured = input.isFeatured;
@@ -257,6 +259,7 @@ export async function createProject(input: ProjectWriteInput) {
     subtitle: input.subtitle ?? "",
     images: input.images ?? [],
     media: [],
+    modelUrl: input.modelUrl,
     links: input.links ?? [],
     markdown: input.markdown ?? "",
     tags: sanitizeTags(input.tags ?? []),

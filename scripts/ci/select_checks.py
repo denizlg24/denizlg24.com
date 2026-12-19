@@ -10,6 +10,7 @@ def select(paths: list[str]) -> dict[str, bool]:
         "full_js": False,
         "macros_db": False,
         "macros_vision": False,
+        "speech": False,
         "email_classifier": False,
         "sandbox_runtime": False,
         "envoy_cli": False,
@@ -31,7 +32,7 @@ def select(paths: list[str]) -> dict[str, bool]:
             checks["docker_prune"] = True
         if path == ".github/workflows/ci.yml":
             for name in (
-                "build", "macros_db", "macros_vision", "email_classifier",
+                "build", "macros_db", "macros_vision", "speech", "email_classifier",
                 "sandbox_runtime", "envoy_cli", "ssh_server", "docker_prune",
             ):
                 checks[name] = True
@@ -52,6 +53,8 @@ def select(paths: list[str]) -> dict[str, bool]:
             continue
         if path.startswith("apps/macros-vision/"):
             checks["macros_vision"] = True
+        elif path.startswith("apps/speech/"):
+            checks["speech"] = True
         elif path.startswith("apps/email-classifier/"):
             checks["email_classifier"] = True
         elif path.startswith("apps/ssh-server/"):
