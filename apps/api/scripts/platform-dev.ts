@@ -39,8 +39,14 @@
  * throwaway state directory, so jobs vanish with the run; the scheduler
  * service client persists in the database and its secret is rotated on every
  * start.
+ *
+ * The forge-health sentinel (apps/forge-health) runs for real beside the API,
+ * probing the dev Postgres, Mongo, Redis, Meilisearch, agent, docker and
+ * picron, on a free port or PLATFORM_DEV_SENTINEL_PORT. The API reads its
+ * snapshot exactly as it does on Forge. The deploy agent's `/telemetry` is the
+ * real collector, so the console's host and container views carry real numbers.
  */
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -113,6 +119,8 @@ const API_PORT = Number(process.env.PLATFORM_DEV_API_PORT ?? 3001);
 const SIGN_IN_PORT = Number(process.env.PLATFORM_DEV_SIGN_IN_PORT ?? 3011);
 const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
 const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
+const SENTINEL_DIR = resolve(ROOT, "apps/forge-health");
+const SENTINEL_PORT = Number(process.env.PLATFORM_DEV_SENTINEL_PORT ?? 0);
 const PICRON_SRC = resolve(ROOT, process.env.PICRON_SRC ?? "apps/picron");
 const PICRON_PORT = Number(process.env.PLATFORM_DEV_PICRON_PORT ?? 0);
 const PICRON_ADMIN = {
@@ -725,6 +733,8 @@ async function backfillSiteIcons(
   return stored;
 }
 
+let sentinelHandle: Sentinel | null = null;
+
 interface ApiHandle {
   apiUrl: string;
   restart: () => Promise<void>;
@@ -733,10 +743,83 @@ interface ApiHandle {
 /** Extra API environment; the scheduler's once picron is up. */
 let schedulerEnv: Record<string, string> = {};
 
+interface Sentinel {
+  url: string;
+  env: Record<string, string>;
+}
+
+/**
+ * The real forge-health daemon, configured from the throwaway stack. Engine
+ * credentials are files in a temp credentials directory exactly as systemd
+ * hands them over. Host pressure is read from /proc, which macOS lacks, so
+ * those readings come back null; storage, S3 and tunnel groups are left out.
+ */
+async function startSentinel(options: {
+  agentPort: number;
+  dockerSocket: string;
+  apiUrl: string;
+  picronPort: number | null;
+}): Promise<Sentinel> {
+  const dir = join(work, "sentinel");
+  const credentials = join(dir, "credentials");
+  mkdirSync(credentials, { recursive: true, mode: 0o700 });
+  mkdirSync(join(dir, "state"), { recursive: true });
+  const credential = (name: string, value: string): string => {
+    writeFileSync(join(credentials, name), value, { mode: 0o600 });
+    return name;
+  };
+  const port = SENTINEL_PORT || freePort();
+  if (SENTINEL_PORT && portInUse(port)) {
+    fail(`port ${port} is taken; set PLATFORM_DEV_SENTINEL_PORT`);
+  }
+  const readToken = randomBytes(24).toString("hex");
+  const apiToken = randomBytes(24).toString("hex");
+  const logPath = join(dir, "sentinel.log");
+  const proc = Bun.spawn(["bun", "src/index.ts"], {
+    cwd: SENTINEL_DIR,
+    env: isolatedEnv({
+      FORGE_HEALTH_HOST: "127.0.0.1",
+      FORGE_HEALTH_PORT: String(port),
+      AGENT_HEALTH_URL: `http://127.0.0.1:${options.agentPort}/healthz`,
+      DOCKER_SOCKET: options.dockerSocket,
+      CREDENTIALS_DIRECTORY: credentials,
+      FORGE_HEALTH_STATE_DIR: join(dir, "state"),
+      POSTGRES_HEALTH_CREDENTIAL: credential("postgres-url", databaseUrl()),
+      MONGO_HEALTH_CREDENTIAL: credential(
+        "mongo-url",
+        `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/admin`,
+      ),
+      REDIS_HEALTH_INSTANCES: `shared=${credential("redis-url", `redis://127.0.0.1:${ENGINE_PORTS.redis}`)}`,
+      MEILI_HEALTH_URL: `http://127.0.0.1:${ENGINE_PORTS.meili}`,
+      ...(options.picronPort
+        ? { PICRON_HEALTH_URL: `http://127.0.0.1:${options.picronPort}` }
+        : {}),
+      API_URL: options.apiUrl,
+      FORGE_HEALTH_API_TOKEN: apiToken,
+      FORGE_HEALTH_READ_TOKEN: readToken,
+    }),
+    stdout: Bun.file(logPath),
+    stderr: Bun.file(logPath),
+  });
+  cleanups.push(() => proc.kill(9));
+  const url = `http://127.0.0.1:${port}`;
+  log(`forge-health sentinel on ${url}, log: ${logPath}`);
+  return {
+    url,
+    env: {
+      FORGE_HEALTH_URL: url,
+      FORGE_HEALTH_READ_TOKEN: readToken,
+      FORGE_HEALTH_API_TOKEN: apiToken,
+      DR_SYNTHETIC_TOKEN: randomBytes(24).toString("hex"),
+    },
+  };
+}
+
 async function bootApi(
   db: Database,
   dockerSocket: string,
   browserUrl: string | null,
+  picronPort: number | null,
 ): Promise<ApiHandle> {
   if (portInUse(API_PORT)) {
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
@@ -753,10 +836,14 @@ async function bootApi(
   );
   chmodSync(keyFile, 0o600);
 
+  const dataDir = join(work, "data");
+  mkdirSync(join(dataDir, "ssd"), { recursive: true });
+  mkdirSync(join(dataDir, "hdd"), { recursive: true });
   const agent = startDevAgent({
     port: AGENT_PORT,
     token: AGENT_TOKEN,
     dockerSocket,
+    dataDir,
     log,
     lookupDeployment: async (id) => {
       if (!UUID.test(id)) return null;
@@ -780,9 +867,13 @@ async function bootApi(
   cleanups.push(() => agent.stop());
   log(`stub deploy agent on 127.0.0.1:${agent.port}`);
 
-  const dataDir = join(work, "data");
-  mkdirSync(join(dataDir, "ssd"), { recursive: true });
-  mkdirSync(join(dataDir, "hdd"), { recursive: true });
+  const sentinel = await startSentinel({
+    agentPort: agent.port ?? fail("the dev agent has no port"),
+    dockerSocket,
+    apiUrl,
+    picronPort,
+  });
+  sentinelHandle = sentinel;
   const logPath = join(work, "api.log");
   let current: ReturnType<typeof Bun.spawn> | null = null;
   cleanups.push(() => current?.kill(9));
@@ -813,6 +904,7 @@ async function bootApi(
         DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
         DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
         DOCKER_HOST: "tcp://127.0.0.1:1",
+        ...sentinel.env,
         ...schedulerEnv,
         ...githubAppEnv(),
         ...(browserUrl
@@ -1039,7 +1131,12 @@ async function main(): Promise<void> {
       ...(storedClient ? { SCHEDULER_OAUTH_CLIENT_ID: storedClient } : {}),
     };
   }
-  const api = await bootApi(db, dockerSocket, browserUrl);
+  const api = await bootApi(
+    db,
+    dockerSocket,
+    browserUrl,
+    picronBuild?.port ?? null,
+  );
   const { apiUrl } = api;
   const { cookie } = await signIn(apiUrl);
   if (picronBuild) {
@@ -1103,6 +1200,7 @@ async function main(): Promise<void> {
 platform-dev is up
   API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
   Postgres    ${databaseUrl()}${picronLine}
+  sentinel    ${sentinelHandle?.url ?? "not started"}   (GET /v1/snapshot, bearer in the API's FORGE_HEALTH_READ_TOKEN)
   console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
@@ -1121,7 +1219,7 @@ runtime (sites with a running container: ${runtime.containers.map((c) => c.site)
   runtime log /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/runtimeLogs
   console     POST …/sites/<site>/console/tickets, then the returned wsUrl
 
-Ctrl-C stops the API, picron and the containers; the volume keeps the data.`);
+Ctrl-C stops the API, sentinel, picron and the containers; the volume keeps the data.`);
 
   await new Promise<never>(() => undefined);
 }

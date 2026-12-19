@@ -1,5 +1,10 @@
 import type { Database } from "@repo/cloud-core";
-import type { HealthCheck, OpsHealth } from "@repo/schemas/cloud";
+import {
+  type ForgeHealthSnapshotRead,
+  forgeHealthSnapshotSchema,
+  type HealthCheck,
+  type OpsHealth,
+} from "@repo/schemas/cloud";
 import { sql } from "drizzle-orm";
 import type { MongoClient } from "mongodb";
 import { z } from "zod";
@@ -213,19 +218,30 @@ export class OpsHealthService {
     return { ...checks, disk: mergeChecks(checks.disk, headroom) };
   }
 
+  private async requestSnapshot(): Promise<{
+    status: number;
+    body: unknown;
+  }> {
+    const response = await this.fetchImplementation(
+      new URL("/v1/snapshot", this.options.forgeHealthUrl ?? "").toString(),
+      {
+        headers: { authorization: `Bearer ${this.options.forgeHealthToken}` },
+        signal: AbortSignal.timeout(5_000),
+      },
+    );
+    return {
+      status: response.status,
+      body: await response.json().catch(() => null),
+    };
+  }
+
   private async readSnapshot(): Promise<OpsHealth["checks"]> {
     const startedAt = performance.now();
     try {
-      const response = await this.fetchImplementation(
-        new URL("/v1/snapshot", this.options.forgeHealthUrl ?? "").toString(),
-        {
-          headers: { authorization: `Bearer ${this.options.forgeHealthToken}` },
-          signal: AbortSignal.timeout(5_000),
-        },
-      );
+      const { status, body } = await this.requestSnapshot();
       return interpretForgeSnapshot(
-        response.status,
-        await response.json().catch(() => null),
+        status,
+        body,
         performance.now() - startedAt,
         Date.now(),
       );
@@ -233,6 +249,41 @@ export class OpsHealthService {
       const message =
         error instanceof Error ? error.message.slice(0, 500) : "Failed";
       return unreadableSnapshot(message, performance.now() - startedAt);
+    }
+  }
+
+  /** The sentinel's full snapshot for the console; never throws. */
+  async readForgeSnapshot(): Promise<ForgeHealthSnapshotRead> {
+    const readAt = new Date().toISOString();
+    if (!this.options.forgeHealthUrl || !this.options.forgeHealthToken) {
+      return { configured: false, snapshot: null, error: null, readAt };
+    }
+    try {
+      const { status, body } = await this.requestSnapshot();
+      if (status < 200 || status >= 300) {
+        return {
+          configured: true,
+          snapshot: null,
+          error: `HTTP ${status}`,
+          readAt,
+        };
+      }
+      const parsed = forgeHealthSnapshotSchema.safeParse(body);
+      return parsed.success
+        ? { configured: true, snapshot: parsed.data, error: null, readAt }
+        : {
+            configured: true,
+            snapshot: null,
+            error: "Unreadable snapshot",
+            readAt,
+          };
+    } catch (error) {
+      return {
+        configured: true,
+        snapshot: null,
+        error: error instanceof Error ? error.message.slice(0, 200) : "Failed",
+        readAt,
+      };
     }
   }
 
