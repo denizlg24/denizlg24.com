@@ -87,6 +87,9 @@ Web, desktop and the cloud:
   a Forge binding; no workspace dependencies.
 - `apps/email-classifier/` — classical email classifier used by triage.
 - `apps/ssh-server/` — Go server behind `ssh me.denizlg24.com`.
+- `apps/recovery-drive/` — Go tray app (macOS, Windows) serving the offsite
+  backup drive's restic repositories over the tailnet, append-only unless
+  the owner signs a maintenance grant (plan 040 §5.2).
 - `apps/envoy/` — Next.js site and Hono/Prisma API for the Envoy CLI (Forge);
   wire contracts in `packages/schemas/src/envoy`.
 - `apps/envoy-cli/` — Rust `envy` CLI; this monorepo owns its releases

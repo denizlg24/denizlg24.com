@@ -21,9 +21,21 @@
         // Short-lived combined recovery host. The OAuth client used by the
         // recovery command is scoped to this tag and auth_keys only.
         "tag:dr": ["denizlg24@github"],
+        // The offsite recovery drive's app (plan 040 §5.2). Tagged so its
+        // node key never expires while it sits on someone else's PC.
+        "tag:recovery-drive": ["denizlg24@github"],
     },
 
     "grants": [
+        {
+            // Recovery drive: Forge and the Pi profile push backups, the
+            // owner's devices restore and issue maintenance grants, and a
+            // recovery host (tag:dr) restores from it. The drive initiates
+            // nothing: no grant names it as a source.
+            "src": ["denizlg24@github", "tag:forge", "tag:pi", "tag:dr"],
+            "dst": ["tag:recovery-drive"],
+            "ip":  ["tcp:8000"],
+        },
         {
             "src": ["denizlg24@github"],
             // tag:forge is listed explicitly because tagging the node takes it

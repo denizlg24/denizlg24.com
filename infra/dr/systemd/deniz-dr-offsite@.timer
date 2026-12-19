@@ -1,0 +1,14 @@
+[Unit]
+Description=Copy Deniz DR snapshots to the recovery drive hourly (%i)
+
+[Timer]
+# Hourly, for the same reason as the R2 mirror: idempotent and cheap when
+# there is nothing to do, and a run lost to an offline drive or a held host
+# lock heals on the next tick.
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+Unit=deniz-dr-offsite@%i.service
+
+[Install]
+WantedBy=timers.target
