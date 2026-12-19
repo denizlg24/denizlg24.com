@@ -15,7 +15,7 @@ import {
 import { api } from "./api";
 import { platform } from "./platform";
 import { createQuery } from "./platform-store";
-import { screenshots } from "./product-api";
+import { icons, screenshots } from "./product-api";
 
 /**
  * Reads the product overviews add on top of the registry: screenshots as
@@ -46,6 +46,20 @@ export const deploymentScreenshotQuery = createQuery<string | null>((key) => {
   const [siteId = "", deploymentId = ""] = key.split("|");
   return objectUrl(() => screenshots.deployment(siteId, deploymentId));
 });
+
+export function iconKey(subject: string, hash: string) {
+  return `${subject}|${hash}`;
+}
+
+/** Key: `iconKey(group, hash)`. The hash changes with the icon, so a stale object URL is never reused. */
+export const groupIconQuery = createQuery<string | null>((key) =>
+  objectUrl(() => icons.group(key.split("|")[0] ?? "")),
+);
+
+/** Key: `iconKey(siteId, hash)`. */
+export const siteIconQuery = createQuery<string | null>((key) =>
+  objectUrl(() => icons.site(key.split("|")[0] ?? "")),
+);
 
 /** Key: a legacy resource kind. Every legacy resource of that kind. */
 export const backingResourcesQuery = createQuery<BackingResource[]>((kind) =>

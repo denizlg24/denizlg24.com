@@ -1,17 +1,25 @@
 import type { AuthVariables, Database } from "@repo/cloud-core";
 import {
+  getGroupIcon,
   getSiteDeploymentScreenshot,
+  getSiteIcon,
   getSiteProductionScreenshot,
+  iconEtag,
+  listIconIndex,
   loadCapturableDeployment,
   loadSiteDeployment,
   resolveSiteContainer,
   type StoredScreenshot,
+  type StoredSiteIcon,
+  siteTargetId,
 } from "@repo/cloud-core/platform";
 import {
   consoleTicketRequestSchema,
   type DeploymentScreenshot,
+  groupParamsSchema,
   resourceParamsSchema,
   runtimeLogsQuerySchema,
+  type SiteIcon,
   siteDeploymentParamsSchema,
 } from "@repo/schemas/platform";
 import type { Context } from "hono";
@@ -22,6 +30,10 @@ import {
   type DeploymentScreenshots,
   ScreenshotUnavailableError,
 } from "../deploy/screenshots";
+import {
+  SiteIconHostUnavailableError,
+  type SiteIcons,
+} from "../deploy/site-icons";
 import type { ConsoleService } from "./console";
 import { ConsoleTicketLimitError } from "./console";
 import { jsonBody, parsedIdOrThrow } from "./http";
@@ -32,6 +44,8 @@ export interface ConsoleRouteOptions {
   console: ConsoleService | null;
   /** Null when no browser is configured; capturing then answers 503. */
   screenshots?: DeploymentScreenshots | null;
+  /** Null when icon fetching is not wired; refreshing then answers 503. */
+  siteIcons?: SiteIcons | null;
 }
 
 const SITE = "/resourceGroups/:group/providers/Deniz.Web/sites/:name";
@@ -92,6 +106,28 @@ function imageResponse(
     ...headers,
     "Content-Type": shot.contentType,
     "Content-Length": String(shot.bytes.byteLength),
+  });
+}
+
+const ICON_CACHE = "private, max-age=3600";
+
+function iconResponse(context: Context, icon: StoredSiteIcon) {
+  const etag = iconEtag(icon);
+  const headers = {
+    ETag: etag,
+    "Cache-Control": ICON_CACHE,
+    "Cross-Origin-Resource-Policy": "cross-site",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  };
+  const presented = context.req.header("if-none-match");
+  if (presented?.split(",").some((tag) => tag.trim() === etag)) {
+    return context.body(null, 304, headers);
+  }
+  return context.body(new Uint8Array(icon.bytes), 200, {
+    ...headers,
+    "Content-Type": icon.contentType,
+    "Content-Length": String(icon.bytes.byteLength),
   });
 }
 
@@ -245,6 +281,54 @@ export function consoleRoutes(options: ConsoleRouteOptions) {
     } catch (thrown) {
       if (thrown instanceof ScreenshotUnavailableError) {
         return error(context, 502, "SCREENSHOT_FAILED", thrown.message);
+      }
+      throw thrown;
+    }
+  });
+
+  app.get("/icons", async (context) => context.json(await listIconIndex(db)));
+
+  app.get("/resourceGroups/:group/icon", async (context) => {
+    const { group } = groupParamsSchema.parse(context.req.param());
+    return iconResponse(context, await getGroupIcon(db, group));
+  });
+
+  app.get(`${SITE}/icon`, async (context) =>
+    iconResponse(context, await getSiteIcon(db, siteIdOf(context))),
+  );
+
+  app.post(`${SITE}/icon`, async (context) => {
+    const icons = options.siteIcons;
+    if (!icons) {
+      return error(
+        context,
+        503,
+        "SITE_ICONS_NOT_CONFIGURED",
+        "This host does not fetch site icons",
+      );
+    }
+    const targetId = await siteTargetId(db, siteIdOf(context));
+    try {
+      const icon = await icons.refresh(targetId);
+      if (!icon) {
+        return error(
+          context,
+          502,
+          "ICON_FETCH_FAILED",
+          "The site's page offers no icon that could be fetched",
+        );
+      }
+      const body: SiteIcon = {
+        contentType: icon.contentType,
+        bytes: icon.bytes.byteLength,
+        sourceUrl: icon.sourceUrl,
+        hash: icon.hash,
+        fetchedAt: icon.fetchedAt.toISOString(),
+      };
+      return context.json(body);
+    } catch (thrown) {
+      if (thrown instanceof SiteIconHostUnavailableError) {
+        return error(context, 409, "SITE_HAS_NO_HOST", thrown.message);
       }
       throw thrown;
     }
