@@ -172,7 +172,7 @@ function useDestination(
     if (!clientId) return;
     let active = true;
     void api
-      .publicClient(clientId)
+      .clientInfo(clientId)
       .then((client) => {
         if (active) setResolved(destinationFromClient(clientId, client));
       })

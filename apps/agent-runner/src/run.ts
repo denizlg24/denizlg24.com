@@ -1,4 +1,4 @@
-import { appendFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ClaimedRun,
@@ -12,6 +12,8 @@ import {
 } from "@repo/schemas";
 import type { RunnerConfig } from "./config";
 import { type ContainerSpec, type Docker, RUN_LABEL } from "./docker";
+import type { StreamingProcess } from "./exec";
+import { FinishPolicy, NUDGE_TEXT, readTurnLog } from "./finish";
 import {
   appendRunRow,
   type CiWaitOptions,
@@ -24,13 +26,22 @@ import {
   TokenFile,
   waitForCi,
 } from "./github";
-import type {
-  HarnessAdapter,
-  HarnessOutcome,
-  HarnessStream,
+import {
+  type HarnessAdapter,
+  type HarnessOutcome,
+  type HarnessStream,
+  STATUS_FILE,
+  TURNS_FILE,
 } from "./harness/types";
 import { sleep as realSleep } from "./http";
 import type { Logger } from "./log";
+import {
+  INITIAL_COLS,
+  INITIAL_ROWS,
+  pumpInput,
+  TerminalSink,
+  tailScript,
+} from "./terminal";
 import { TranscriptSink } from "./transcript";
 import type { RunnerWebApi } from "./web-client";
 import {
@@ -49,7 +60,10 @@ import {
 } from "./workspace";
 
 const FLUSH_INTERVAL_MS = 2_000;
+const FINISH_POLL_MS = 2_000;
 const STOP_GRACE_SECONDS = 20;
+/** Between the nudge's text and its Enter, so the TUI does not take it for a paste. */
+const SUBMIT_DELAY_MS = 300;
 /** Past the deadline: the stop, the kill, and a slow daemon answering. */
 const WAIT_GRACE_MS = 5 * 60_000;
 
@@ -85,7 +99,16 @@ export interface RunDeps {
   web: RunnerWebApi;
   docker: Pick<
     Docker,
-    "runDetached" | "wait" | "logs" | "stop" | "kill" | "remove" | "state"
+    | "runDetached"
+    | "wait"
+    | "logs"
+    | "execStream"
+    | "resize"
+    | "attachStdin"
+    | "stop"
+    | "kill"
+    | "remove"
+    | "state"
   >;
   workspaces: Pick<
     Workspaces,
@@ -117,6 +140,8 @@ export function containerName(runId: string): string {
 export interface ExitSignals {
   abandoned: boolean;
   cancelled: boolean;
+  /** The runner ended a run whose result was in. */
+  finished: boolean;
   timedOut: boolean;
   /** Why supervision ended without the container's exit, if it did. */
   supervisionError: string | null;
@@ -140,6 +165,7 @@ export type ExitClass =
 export function classifyExit(signals: ExitSignals): ExitClass {
   if (signals.abandoned) return { kind: "abandon" };
   if (signals.cancelled) return { kind: "cancelled" };
+  if (signals.finished) return { kind: "exited" };
   if (signals.timedOut) {
     return {
       kind: "failed",
@@ -244,6 +270,7 @@ function envFileContent(env: Record<string, string>): string {
 interface Control {
   abandoned: boolean;
   cancelled: boolean;
+  finished: boolean;
   timedOut: boolean;
 }
 
@@ -341,6 +368,7 @@ export class RunSupervisor {
       const command = deps.harness.command({
         run,
         paths: {
+          worktree: paths.worktree,
           out: CONTAINER_OUT,
           context: `${CONTAINER_OUT}/context/SPRINT.md`,
           findings: `${CONTAINER_OUT}/context/findings.json`,
@@ -365,6 +393,14 @@ export class RunSupervisor {
       } finally {
         await rm(paths.envFile, { force: true });
       }
+      await deps.docker
+        .resize(containerName(run.runId), INITIAL_COLS, INITIAL_ROWS)
+        .catch((error: unknown) =>
+          deps.log.warn("initial terminal resize failed", {
+            runId: run.runId,
+            error: String(error),
+          }),
+        );
     } catch (error) {
       tokenFile.stop();
       await this.#complete(run, {
@@ -429,6 +465,8 @@ export class RunSupervisor {
       ],
       workdir: paths.worktree,
       envFile: paths.envFile,
+      tty: true,
+      interactive: true,
       entrypoint,
       command: args,
     };
@@ -445,9 +483,16 @@ export class RunSupervisor {
     const control: Control = {
       abandoned: false,
       cancelled: false,
+      finished: false,
       timedOut: false,
     };
     const stream = deps.harness.stream();
+    const session = deps.harness.session(run.runId);
+    const policy = new FinishPolicy();
+    const terminal = new TerminalSink(run.runId, deps.web, deps.log);
+    const attach = deps.docker.attachStdin(name);
+    const inputAbort = new AbortController();
+    let containerUp = true;
     const sink = new TranscriptSink(run.runId, deps.web, deps.now);
     let stopping: Promise<void> | null = null;
     const stopContainer = () => {
@@ -504,29 +549,86 @@ export class RunSupervisor {
       },
     );
 
+    let seenStops: number | null = null;
+    const finishTick = async () => {
+      const log = await readTurnLog(join(paths.out, TURNS_FILE));
+      // After a restart the old Stops are seen, except an idle agent's latest.
+      seenStops ??= log.last === "stop" ? log.stops - 1 : log.stops;
+      if (log.last === "prompt") policy.onPrompt();
+      if (log.stops > seenStops) {
+        seenStops = log.stops;
+        if (log.last === "stop") {
+          const read = await readResult(paths.result, run.slot.kind);
+          policy.onStop(this.#now(), read.ok);
+        }
+      }
+      const action = policy.due(this.#now());
+      if (action === "finish") {
+        control.finished = true;
+        await stopContainer();
+      } else if (action === "stop") {
+        await stopContainer();
+      } else if (action === "nudge") {
+        await attach.exclusive(async (write) => {
+          await write(NUDGE_TEXT);
+          await this.#sleep(SUBMIT_DELAY_MS);
+          await write("\r");
+        });
+        policy.nudged();
+      }
+    };
+
     let exitCode = -1;
     let stderrTail = "";
     let supervisionError: string | null = null;
+    let logs: StreamingProcess | null = null;
+    let transcript: StreamingProcess | null = null;
     try {
-      const logs = deps.docker.logs(name);
+      logs = deps.docker.logs(name);
+      transcript = deps.docker.execStream(name, tailScript(session.glob));
+      const followed = { logs, transcript };
       await writeFile(paths.stream, "");
-      const consume = (async () => {
-        for await (const chunk of logs.stdout) {
+      const consumeTerminal = (async () => {
+        for await (const chunk of followed.logs.stdout) terminal.add(chunk);
+      })();
+      const consumeTranscript = (async () => {
+        for await (const chunk of followed.transcript.stdout) {
           stream.push(chunk);
           await appendFile(paths.stream, chunk).catch(() => {});
         }
       })();
+      void pumpInput({
+        runId: run.runId,
+        name,
+        web: deps.web,
+        docker: deps.docker,
+        attach,
+        active: () => containerUp,
+        signal: inputAbort.signal,
+        onOwnerInput: () => policy.onOwnerInput(this.#now()),
+        sleep: (ms) => this.#sleep(ms),
+        log: deps.log,
+      });
+      void this.#loop(FINISH_POLL_MS, () => containerUp, finishTick);
       // Bounded by the run's own deadline, never by when this supervisor
       // started: a re-attach after a runner restart gets the same end.
       exitCode = await deps.docker.wait(name, {
         timeoutMs: Math.max(0, state.deadline - this.#now()) + WAIT_GRACE_MS,
       });
-      await Promise.race([consume, this.#sleep(10_000)]);
-      logs.kill();
-      stderrTail = await Promise.race([
-        logs.stderrTail(),
-        this.#sleep(2_000).then(() => ""),
+      containerUp = false;
+      inputAbort.abort();
+      await Promise.race([
+        Promise.all([consumeTerminal, consumeTranscript]),
+        this.#sleep(10_000),
       ]);
+      logs.kill();
+      transcript.kill();
+      stderrTail =
+        terminal.tail() ||
+        (await Promise.race([
+          logs.stderrTail(),
+          this.#sleep(2_000).then(() => ""),
+        ]));
     } catch (error) {
       deps.log.error("supervising container failed", {
         runId: run.runId,
@@ -534,15 +636,22 @@ export class RunSupervisor {
       });
       supervisionError = String(error);
     } finally {
+      containerUp = false;
+      inputAbort.abort();
+      attach.close();
+      logs?.kill();
+      transcript?.kill();
       clearTimeout(deadlineTimer);
       stream.end();
+      await Promise.race([terminal.close(), this.#sleep(5_000)]);
     }
 
+    const outcome = stream.outcome(await this.#readCost(paths));
     const exit = classifyExit({
       ...control,
       supervisionError,
       exitCode,
-      outcome: stream.outcome(),
+      outcome,
       stderrTail,
       timeoutMinutes: run.config.timeoutMinutes,
     });
@@ -551,19 +660,26 @@ export class RunSupervisor {
     if (exit.kind === "cancelled") {
       request = {
         status: "cancelled",
-        usage: usageFrom(stream.outcome(), run.config.credential),
+        usage: usageFrom(outcome, run.config.credential),
       };
     } else if (exit.kind === "failed") {
       request = {
         status: "failed",
         failure: exit.failure,
-        usage: usageFrom(stream.outcome(), run.config.credential),
+        usage: usageFrom(outcome, run.config.credential),
         ...(exit.failure.code === "timeout"
           ? await this.#salvage(state, paths, stream, stopping, control)
           : {}),
       };
     } else if (exit.kind === "exited") {
-      request = await this.#afterExit(state, paths, tokenFile, stream, control);
+      request = await this.#afterExit(
+        state,
+        paths,
+        tokenFile,
+        stream,
+        control,
+        outcome,
+      );
     }
 
     sink.add(stream.takeDirty());
@@ -584,6 +700,13 @@ export class RunSupervisor {
     tokenFile.stop();
     await deps.docker.remove(name).catch(() => {});
     await this.#markDone(paths, state, request?.status === "cancelled");
+  }
+
+  async #readCost(paths: RunPaths): Promise<number> {
+    const status = await readFile(join(paths.out, STATUS_FILE), "utf8").catch(
+      () => "",
+    );
+    return this.deps.harness.costFrom(status);
   }
 
   /**
@@ -654,10 +777,11 @@ export class RunSupervisor {
     tokenFile: RunTokenFile,
     stream: HarnessStream,
     control: Control,
+    harnessOutcome: HarnessOutcome | null,
   ): Promise<RunnerCompleteRequestInput> {
     const { deps } = this;
     const { run } = state;
-    const usage = usageFrom(stream.outcome(), run.config.credential);
+    const usage = usageFrom(harnessOutcome, run.config.credential);
     const read = await readResult(paths.result, run.slot.kind);
     if (!read.ok) {
       return {
