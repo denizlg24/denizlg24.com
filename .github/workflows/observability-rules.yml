@@ -37,4 +37,4 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/infra/observability:/w:ro"
           --entrypoint sh prom/prometheus:v3.16.0
-          -c 'promtool test rules /w/rules/*.test.yml'
+          -c 'promtool test rules /w/tests/*.test.yml'

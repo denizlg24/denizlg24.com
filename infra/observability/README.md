@@ -151,4 +151,4 @@ Both variables are in `docker-compose.pi.yml` and `.env.example`.
 
 Validate locally: `promtool check rules rules/*.yml`, `promtool check config`,
 `amtool check-config` (render the two `__..__` addresses first), `docker compose config`.
-`promtool test rules` cases belong in CI with the rollout.
+`promtool test rules tests/*.test.yml` (CI runs it). Test files live in `tests/`, never `rules/`: Prometheus loads every `rules/*.yml` and refuses a test file.
