@@ -7,7 +7,7 @@ cloud API, and live build/runtime logs.
 ## Local development
 
 ```sh
-bun run dev:forge
+just forge up
 ```
 
 The app listens on `http://localhost:3006` and defaults to the API at

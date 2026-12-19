@@ -1,5 +1,5 @@
-import { modelSettingSchema } from "@repo/schemas";
-import { DEFAULT_TTS_MODEL, TTS_MODELS, voicesForModel } from "@repo/tts";
+import { modelSettingSchema, parseSubscriptionModel } from "@repo/schemas";
+import { TTS_MODELS, voicesForModel } from "@repo/tts";
 import { type NextRequest, NextResponse } from "next/server";
 import { getModelSettings, setModelSetting } from "@/lib/llm-model-settings";
 import { connectDB } from "@/lib/mongodb";
@@ -9,7 +9,11 @@ import {
   isValidTimeZone,
   setAppTimeZone,
 } from "@/lib/timezone";
-import { getTtsSettings, setTtsSettings } from "@/lib/tts-settings";
+import {
+  defaultTtsModel,
+  getTtsSettings,
+  setTtsSettings,
+} from "@/lib/tts-settings";
 import { AppSettings, type ILeanAppSettings } from "@/models/AppSettings";
 
 async function buildSettingsResponse() {
@@ -48,7 +52,12 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = (await request.json()) as Record<string, unknown>;
-    const modelKeys = ["semanticModel", "unattendedModel"] as const;
+    const modelKeys = [
+      "semanticModel",
+      "unattendedModel",
+      "jarvisViewModel",
+      "jarvisVoiceModel",
+    ] as const;
     const touchedModels = modelKeys.filter((key) => key in body);
     const touchesTts = ["ttsModel", "ttsVoice", "ttsInstructions"].some(
       (key) => key in body,
@@ -65,6 +74,18 @@ export async function PATCH(request: NextRequest) {
       if (!parsed.success) {
         return NextResponse.json(
           { error: `${key} must be a model id or null` },
+          { status: 400 },
+        );
+      }
+      if (
+        (key === "jarvisViewModel" || key === "jarvisVoiceModel") &&
+        parsed.data &&
+        parseSubscriptionModel(parsed.data)
+      ) {
+        return NextResponse.json(
+          {
+            error: `${key} needs a Gateway model: a subscription model cannot run its tool loop`,
+          },
           { status: 400 },
         );
       }
@@ -97,7 +118,7 @@ export async function PATCH(request: NextRequest) {
           { status: 400 },
         );
       }
-      const effectiveModel = model || DEFAULT_TTS_MODEL;
+      const effectiveModel = model || defaultTtsModel();
       const voice =
         "ttsVoice" in body
           ? body.ttsVoice

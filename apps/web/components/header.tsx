@@ -14,6 +14,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { SimplifiedToggle } from "./look/look-controls";
 
 const navLinks = [
   { href: "/", label: "home", icon: <Home className="w-4.5 h-4.5" /> },
@@ -38,6 +39,13 @@ const navLinks = [
     icon: <Contact className="w-4.5 h-4.5" />,
   },
 ];
+
+const simpleSections = [
+  ["experience", "experience"],
+  ["projects", "projects"],
+  ["writing", "writing"],
+  ["contact", "contact"],
+] as const;
 
 const staggerContainer = {
   hidden: {},
@@ -84,9 +92,29 @@ export const Header = () => {
 
   return (
     <>
+      <div className="hidden look-simple:block w-full border-b border-border">
+        <nav className="mx-auto flex w-full max-w-[70ch] flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3 text-sm">
+          <Link
+            href="/"
+            className="font-calistoga text-base text-accent-strong"
+          >
+            denizlg24
+          </Link>
+          {simpleSections.map(([anchor, label]) => (
+            <Link
+              key={anchor}
+              href={`/#${anchor}`}
+              className="text-muted-foreground underline-offset-4 hover:text-accent-strong hover:underline"
+            >
+              {label}
+            </Link>
+          ))}
+          <SimplifiedToggle className="ml-auto" />
+        </nav>
+      </div>
       <header
         className={cn(
-          "transition-all w-full fixed pt-4 top-0 left-1/2 -translate-x-1/2 max-w-5xl sm:px-4 px-2 z-45",
+          "look-simple:hidden look-pixel:font-pixel transition-all w-full fixed pt-4 top-0 left-1/2 -translate-x-1/2 max-w-5xl sm:px-4 px-2 z-45",
           isScrolled && "max-w-full px-0! pt-0!",
         )}
       >
@@ -219,7 +247,7 @@ export const Header = () => {
       <AnimatePresence>
         {mobileOpen && (
           <motion.div
-            className="sm:hidden fixed inset-0 z-44"
+            className="sm:hidden look-simple:hidden fixed inset-0 z-44"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

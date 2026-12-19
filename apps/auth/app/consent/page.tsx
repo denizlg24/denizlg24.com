@@ -14,7 +14,13 @@ import type { OAuthClientList, PublicTenant } from "@repo/schemas/cloud";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { loginHref } from "@/components/session-gate";
-import { api, errorMessage, isApiError, type PublicClient } from "@/lib/api";
+import {
+  api,
+  type ClientInfo,
+  errorMessage,
+  isApiError,
+  type PublicClient,
+} from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
 import {
   authorizeUrl,
@@ -39,25 +45,32 @@ function hostAndPath(identifier: string): string {
   }
 }
 
+/**
+ * Names every API the client asks for. The identifier is only shown to the
+ * owner, beside the name; a tenant's identifiers are often not even URLs
+ * anyone could open (`https://family.invalid/stream`).
+ */
 function resourceItems(
   identifiers: string[],
   known: OAuthClientList | null,
+  bound: ClientInfo["resources"] | null,
 ): ConsentItem[] {
   return identifiers.map((identifier) => {
-    const name = known?.resources.find(
-      (resource) => resource.identifier === identifier,
-    )?.name;
-    return name
-      ? { label: name, detail: hostAndPath(identifier) }
-      : { label: hostAndPath(identifier), detail: null };
+    const owned = known?.resources.find((r) => r.identifier === identifier);
+    if (owned) return { label: owned.name, detail: hostAndPath(identifier) };
+    const name = bound?.find((r) => r.identifier === identifier)?.name;
+    if (name) return { label: name, detail: null };
+    if (known) return { label: hostAndPath(identifier), detail: null };
+    return { label: bound ? "This app’s service" : "…", detail: null };
   });
 }
 
-function scopeItems(scopes: string[]): ConsentItem[] {
+/** Raw scope names are for the owner, who can read them; everyone else gets the meaning. */
+function scopeItems(scopes: string[], owner: boolean): ConsentItem[] {
   return scopes.map((scope) => {
     const meaning = SCOPE_MEANINGS[scope];
     return meaning
-      ? { label: meaning, detail: scope }
+      ? { label: meaning, detail: owner ? scope : null }
       : { label: scope, detail: null };
   });
 }
@@ -105,6 +118,8 @@ function ConsentFlow() {
   // whether the client registered itself. Consent already refuses anyone
   // else, so a failure here only costs the labels.
   const [known, setKnown] = useState<OAuthClientList | null>(null);
+  // null until the client's API names arrive; [] when they cannot.
+  const [bound, setBound] = useState<ClientInfo["resources"] | null>(null);
   const [accountName, setAccountName] = useState<string | null>(null);
   const [tenant, setTenant] = useState<PublicTenant | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +184,14 @@ function ConsentFlow() {
         if (active) setTenant(found);
       })
       .catch(() => {});
+    void api
+      .clientInfo(clientId)
+      .then((info) => {
+        if (active) setBound(info.resources);
+      })
+      .catch(() => {
+        if (active) setBound([]);
+      });
     return () => {
       active = false;
     };
@@ -232,8 +255,8 @@ function ConsentFlow() {
     >
       <ConsentStep
         client={consentClient}
-        resources={resourceItems(resources, known)}
-        scopes={scopeItems(scopes)}
+        resources={resourceItems(resources, known, bound)}
+        scopes={scopeItems(scopes, known !== null)}
         account={accountName ? { username: accountName } : null}
         switchAccountHref={switchAccountHref}
         error={error}
