@@ -8,7 +8,7 @@ import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { rmResourceGroups, rmResources } from "../db/platform-schema";
-import { deployments } from "../db/schema";
+import { deployDeploymentScreenshots, deployments } from "../db/schema";
 import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Page } from "./registry";
 
@@ -46,6 +46,7 @@ export async function listDeploymentFeed(
   const rows = await db
     .select({
       deployment: deployments,
+      screenshot: sql<boolean>`exists (select 1 from ${deployDeploymentScreenshots} where ${deployDeploymentScreenshots.deploymentId} = ${deployments.id})`,
       site: rmResources.name,
       group: rmResourceGroups.name,
     })
@@ -67,7 +68,7 @@ export async function listDeploymentFeed(
   const slice = rows.slice(0, query.limit);
   const last = slice.at(-1);
   return {
-    value: slice.map(({ deployment, site, group }) =>
+    value: slice.map(({ deployment, screenshot, site, group }) =>
       deploymentFeedItemSchema.parse({
         id: deployment.id,
         siteId: formatResourceId({ group, type: SITE_TYPE, names: [site] }),
@@ -83,6 +84,7 @@ export async function listDeploymentFeed(
         startedAt: deployment.startedAt?.toISOString() ?? null,
         readyAt: deployment.readyAt?.toISOString() ?? null,
         buildDurationMs: deployment.buildDurationMs,
+        screenshot,
       }),
     ),
     nextCursor:

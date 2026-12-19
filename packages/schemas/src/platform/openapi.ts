@@ -15,6 +15,7 @@ import {
 import {
   consoleTicketRequestSchema,
   consoleTicketSchema,
+  deploymentScreenshotSchema,
   runtimeLogsQuerySchema,
   siteDeploymentParamsSchema,
 } from "./console";
@@ -237,6 +238,7 @@ const components: [string, z.ZodType][] = [
   ["TestNotificationRequest", testNotificationRequestSchema],
   ["TestNotificationResult", testNotificationResultSchema],
   ["NotificationHistory", notificationHistorySchema],
+  ["DeploymentScreenshot", deploymentScreenshotSchema],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -469,6 +471,13 @@ function eventStream(description: string) {
   };
 }
 
+function imageResponse(description: string) {
+  return {
+    description,
+    content: { "image/webp": { schema: { type: "string", format: "binary" } } },
+  };
+}
+
 /** The socket answers 101, never 200, so the shared response map does not fit. */
 function consoleSocketOperation(
   parameters: OpenApiOperation["parameters"],
@@ -502,6 +511,10 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
   const siteParameters = parametersOf("path", resourceParamsSchema).filter(
     (parameter) => !["provider", "type"].includes(parameter.name),
   );
+  const deploymentParameters = parametersOf(
+    "path",
+    siteDeploymentParamsSchema,
+  ).filter((parameter) => !["provider", "type"].includes(parameter.name));
   const unavailable = {
     "409": jsonResponse("The site has no running container", "Error"),
     "502": jsonResponse("The deploy agent could not be reached", "Error"),
@@ -557,6 +570,42 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
         ],
         ok: eventStream("log events, then an end event"),
         extraResponses: unavailable,
+      }),
+    },
+    [`${SITE_PATH}/screenshot`]: {
+      get: operation({
+        operationId: "getSiteScreenshot",
+        summary:
+          "The current production deployment's screenshot as image/webp, with an ETag and a short cache",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        ok: imageResponse("The screenshot"),
+        extraResponses: { "304": { description: "Not modified" } },
+      }),
+    },
+    [`${SITE_PATH}/deployments/{deploymentId}/screenshot`]: {
+      get: operation({
+        operationId: "getSiteDeploymentScreenshot",
+        summary: "One deployment's screenshot as image/webp, immutable",
+        tag: RUNTIME_TAG,
+        parameters: deploymentParameters,
+        ok: imageResponse("The screenshot"),
+      }),
+      post: operation({
+        operationId: "captureSiteDeploymentScreenshot",
+        summary:
+          "Capture the deployment's public page again through apps/browser and replace the stored image. Only a ready deployment can be captured",
+        tag: RUNTIME_TAG,
+        parameters: deploymentParameters,
+        ok: jsonResponse("The new screenshot", "DeploymentScreenshot"),
+        extraResponses: {
+          "409": jsonResponse("The deployment is not ready", "Error"),
+          "502": jsonResponse(
+            "The browser could not capture the page",
+            "Error",
+          ),
+          "503": jsonResponse("Screenshots are not configured", "Error"),
+        },
       }),
     },
     [`${SITE_PATH}/deployments/{deploymentId}/buildLogs`]: {

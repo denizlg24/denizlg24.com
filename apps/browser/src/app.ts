@@ -4,17 +4,21 @@ import { bearerMatches } from "./auth";
 import type { BrowserPool } from "./browser-pool";
 import type { BrowserConfig } from "./config";
 import type { McpSessions } from "./mcp-sessions";
+import type { ScreenshotService } from "./screenshot";
+import { screenshotRoute } from "./screenshot-route";
 
 export interface BrowserAppOptions {
   config: BrowserConfig;
   pool: BrowserPool;
   sessions: McpSessions;
+  screenshots?: ScreenshotService;
 }
 
 export function createBrowserApp({
   config,
   pool,
   sessions,
+  screenshots,
 }: BrowserAppOptions) {
   const app = new Hono();
 
@@ -37,6 +41,20 @@ export function createBrowserApp({
     await next();
   });
   app.all("/mcp", (c) => sessions.handle(c.req.raw));
+
+  if (screenshots) {
+    app.route(
+      "/",
+      screenshotRoute({
+        token: config.screenshotToken ?? config.token,
+        screenshots,
+      }),
+    );
+  } else {
+    app.post("/screenshot", (c) =>
+      c.json({ error: { code: "not_configured" } }, 503),
+    );
+  }
 
   return app;
 }
