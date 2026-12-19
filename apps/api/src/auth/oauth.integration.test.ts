@@ -117,6 +117,7 @@ describe("cloud OAuth authorization server", () => {
             mcp: MCP,
             status: STATUS,
             macros: MACROS,
+            speech: "http://localhost:3013",
           },
         },
       });

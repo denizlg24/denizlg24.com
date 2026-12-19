@@ -1,9 +1,16 @@
 import { createOpenAI } from "@ai-sdk/openai";
 import type Anthropic from "@anthropic-ai/sdk";
-import { parseSubscriptionModel } from "@repo/schemas";
+import {
+  isLocalSpeechModel,
+  parseSubscriptionModel,
+  type SpeechFormat,
+  type SpeechRealtimeSessionRequest,
+  type SpeechRealtimeSessionResponse,
+} from "@repo/schemas";
 import {
   type FlexibleSchema,
   generateText as generateTextOnce,
+  isStepCount,
   jsonSchema,
   type LanguageModelUsage,
   type ModelMessage,
@@ -13,10 +20,16 @@ import {
   type ToolSet,
 } from "ai";
 import {
+  chatgptAccessToken,
   claudeSubscriptionCredential,
   subscriptionSelection,
+  subscriptionStatus,
 } from "@/lib/ai-subscriptions/service";
-import { CatalogUnavailableError, LlmModelError } from "@/lib/llm-errors";
+import {
+  CatalogUnavailableError,
+  LlmConfigurationError,
+  LlmModelError,
+} from "@/lib/llm-errors";
 import {
   findModel,
   type GatewayModel,
@@ -47,7 +60,17 @@ import {
   jevModelId,
   runJevEvaluation,
 } from "@/lib/llm-transports/jev-evaluate";
+import {
+  type RealtimeClientSecret,
+  requestRealtimeClientSecret,
+} from "@/lib/llm-transports/openai-realtime";
 import { requestTranscription } from "@/lib/llm-transports/openai-transcription";
+import {
+  openSpeechRealtimeSession,
+  speechConfigured,
+  synthesizeWithSpeechService,
+  transcribeWithSpeechService,
+} from "@/lib/llm-transports/speech-service";
 import {
   subscriptionText,
   subscriptionToolLoop,
@@ -86,7 +109,9 @@ export type LlmPurpose =
   | "speech-narrate"
   | "nutrition-label"
   | "stream-recommend"
-  | "stream-assistant";
+  | "stream-assistant"
+  | "jarvis-view"
+  | "jarvis-voice";
 
 // Catalog capabilities each purpose requires before a request is sent.
 // Per-request needs (tools/web search in chat) are added on top of these.
@@ -120,6 +145,8 @@ const PURPOSE_REQUIRED_TAGS: Record<LlmPurpose, string[]> = {
   "nutrition-label": ["vision", "structured-output"],
   "stream-recommend": ["structured-output"],
   "stream-assistant": ["structured-output"],
+  "jarvis-view": ["tool-use", "structured-output"],
+  "jarvis-voice": ["tool-use"],
 };
 
 /**
@@ -574,6 +601,9 @@ export async function transcribeAudio({
   prompt,
   signal,
 }: TranscribeAudioRequest): Promise<TranscribeAudioResult> {
+  if (isLocalSpeechModel(model)) {
+    return transcribeLocally({ source, model, file, signal });
+  }
   const result = await requestTranscription({ file, model, prompt, signal });
 
   const pricing = OPENAI_TRANSCRIPTION_PRICING[model];
@@ -630,6 +660,296 @@ export async function transcribeAudio({
     durationSeconds: seconds,
     usage,
   };
+}
+
+/**
+ * The self-hosted speech service: no tokens and no bill, so usage is logged
+ * at $0 under the service's model id, for the record of what was transcribed.
+ * A piece-wise `prompt` is not needed — the service cuts long audio at pauses.
+ */
+async function transcribeLocally({
+  source,
+  model,
+  file,
+  signal,
+}: Pick<
+  TranscribeAudioRequest,
+  "source" | "model" | "file" | "signal"
+>): Promise<TranscribeAudioResult> {
+  const result = await transcribeWithSpeechService(file, signal);
+  const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  await logLlmUsage({
+    llmModel: result.model,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    systemPrompt: "Transcribe recorded audio.",
+    userPrompt: `[audio ${file.name}, ${file.size} bytes, ${Math.round(result.durationSeconds)}s]`,
+    source,
+  });
+  return {
+    text: result.text,
+    model: model === result.model ? model : result.model,
+    durationSeconds: result.durationSeconds,
+    usage,
+  };
+}
+
+export interface SynthesizeSpeechRequest {
+  model: string;
+  text: string;
+  voice: string;
+  format?: SpeechFormat;
+  signal?: AbortSignal;
+}
+
+/** Synthesis on the self-hosted service; Gateway speech models stay with the AI SDK caller. */
+export async function synthesizeLocalSpeech({
+  model,
+  text,
+  voice,
+  format,
+  signal,
+}: SynthesizeSpeechRequest): Promise<{
+  audio: Uint8Array;
+  contentType: string;
+}> {
+  if (!isLocalSpeechModel(model)) {
+    throw new LlmModelError(`"${model}" is not a self-hosted speech model`);
+  }
+  return synthesizeWithSpeechService({ text, voice, format, signal });
+}
+
+/** Whether speech (Jarvis, transcription, synthesis) runs on the self-hosted service. */
+export function localSpeechAvailable(): boolean {
+  return speechConfigured();
+}
+
+/** A realtime session on the self-hosted service: a single-use socket key for the phone. */
+export async function mintLocalVoiceSession(
+  request: SpeechRealtimeSessionRequest,
+): Promise<SpeechRealtimeSessionResponse> {
+  return openSpeechRealtimeSession(request);
+}
+
+export interface VoiceTurnStreamRequest extends LlmRequestContext {
+  model: string;
+  instructions: string;
+  messages: ModelMessage[];
+  /** Declared only: the phone and web's tool route run them, never this turn. */
+  tools: ToolSet;
+  abortSignal?: AbortSignal;
+  /** What he last said, for the usage log (which requires a prompt). */
+  logPrompt: string;
+}
+
+/**
+ * One spoken turn for the self-hosted voice engine: a single step that ends
+ * at the first tool call, since tools run on the phone or through
+ * `/jarvis/tools` and come back as the next turn. Built for time to first
+ * token: Gateway only, reasoning at its floor, a short output cap.
+ */
+export async function streamVoiceTurn({
+  purpose,
+  source,
+  model,
+  instructions,
+  messages,
+  tools,
+  abortSignal,
+  logPrompt,
+}: VoiceTurnStreamRequest) {
+  if (parseSubscriptionModel(model)) {
+    throw new LlmModelError(
+      "The Jarvis voice model must be a Gateway model: a subscription transport cannot stream declared-only tools",
+    );
+  }
+  const resolved = await resolveModel({
+    model,
+    purpose,
+    requiredTags: modelMessagesContainImages(messages) ? ["vision"] : [],
+  });
+  const limits = getModelLimits(resolved.catalogModel);
+  const reasoningModel =
+    resolved.catalogModel?.tags.includes("reasoning") ?? false;
+  return streamTextTurn<ToolSet>({
+    model: await gatewayLanguageModel(resolved.id),
+    instructions,
+    messages,
+    tools,
+    maxOutputTokens: Math.min(1_024, limits.maxOutput),
+    ...(reasoningModel && !ADAPTIVE_THINKING_MODELS.has(resolved.id)
+      ? { reasoning: "minimal" as const }
+      : {}),
+    providerOptions: {
+      anthropic: { cacheControl: { type: "ephemeral" } },
+    },
+    maxRetries: 1,
+    abortSignal,
+    onEnd: async ({ totalUsage }) => {
+      const cacheRead = totalUsage.inputTokenDetails.cacheReadTokens ?? 0;
+      const cacheWrite = totalUsage.inputTokenDetails.cacheWriteTokens ?? 0;
+      const inputTokens = totalUsage.inputTokens ?? 0;
+      const outputTokens = totalUsage.outputTokens ?? 0;
+      await logLlmUsage({
+        llmModel: resolved.id,
+        inputTokens,
+        outputTokens,
+        costUsd: estimateCost({
+          catalogModel: resolved.catalogModel,
+          inputTokens:
+            totalUsage.inputTokenDetails.noCacheTokens ??
+            Math.max(0, inputTokens - cacheRead - cacheWrite),
+          outputTokens,
+          cacheUsage: {
+            cacheCreationInputTokens: cacheWrite,
+            cacheReadInputTokens: cacheRead,
+          },
+        }),
+        systemPrompt: "Jarvis voice turn.",
+        userPrompt: logPrompt,
+        source,
+      });
+    },
+  });
+}
+
+/**
+ * Realtime speech-to-speech rates per token, USD, hand-maintained for the
+ * the call goes straight to OpenAI (see `openai-realtime.ts` for why).
+ * Audio and text are billed apart on both sides; cached input is one rate.
+ */
+const OPENAI_REALTIME_PRICING: Record<
+  string,
+  {
+    audioInput: number;
+    audioOutput: number;
+    textInput: number;
+    textOutput: number;
+    cachedInput: number;
+  }
+> = {
+  "gpt-realtime-2.1": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 24 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+  "gpt-realtime-2": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 24 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+  "gpt-realtime-2.1-mini": {
+    audioInput: 10 / 1_000_000,
+    audioOutput: 20 / 1_000_000,
+    textInput: 0.6 / 1_000_000,
+    textOutput: 2.4 / 1_000_000,
+    cachedInput: 0.3 / 1_000_000,
+  },
+  "gpt-realtime": {
+    audioInput: 32 / 1_000_000,
+    audioOutput: 64 / 1_000_000,
+    textInput: 4 / 1_000_000,
+    textOutput: 16 / 1_000_000,
+    cachedInput: 0.4 / 1_000_000,
+  },
+};
+
+export type RealtimeBilling = "plan" | "api";
+
+/**
+ * Who pays for realtime: a connected ChatGPT plan when there is one (its
+ * access token opens realtime sessions billed to the subscription, verified
+ * 2026-12-05), else `OPENAI_API_KEY`. `JARVIS_REALTIME_BILLING=api` forces
+ * the key.
+ */
+export async function realtimeBilling(): Promise<RealtimeBilling> {
+  if (process.env.JARVIS_REALTIME_BILLING === "api") return "api";
+  return (await subscriptionStatus()).chatgpt.configured ? "plan" : "api";
+}
+
+async function realtimeCredential(billing: RealtimeBilling): Promise<string> {
+  if (billing === "plan") return chatgptAccessToken();
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new LlmConfigurationError(
+      "Neither a ChatGPT plan nor OPENAI_API_KEY is configured; realtime voice is unavailable",
+    );
+  }
+  return apiKey;
+}
+
+/** A realtime session's short-lived key; the long-lived credential stays here. */
+export async function mintRealtimeSession(request: {
+  session: Record<string, unknown> & { model: string };
+  ttlSeconds: number;
+}): Promise<RealtimeClientSecret & { billing: RealtimeBilling }> {
+  const billing = await realtimeBilling();
+  const secret = await requestRealtimeClientSecret({
+    ...request,
+    bearer: await realtimeCredential(billing),
+  });
+  return { ...secret, billing };
+}
+
+export interface RealtimeUsage {
+  audioInputTokens: number;
+  textInputTokens: number;
+  cachedInputTokens: number;
+  audioOutputTokens: number;
+  textOutputTokens: number;
+}
+
+/** One realtime response's usage, as the phone read it off `response.done`. */
+export async function logRealtimeUsage({
+  model,
+  usage,
+  source,
+  billing,
+}: {
+  model: string;
+  usage: RealtimeUsage;
+  source: string;
+  /** Plan usage is logged at $0, like the other subscription calls. */
+  billing: RealtimeBilling;
+}): Promise<number> {
+  const pricing = OPENAI_REALTIME_PRICING[model];
+  let costUsd = 0;
+  if (billing === "plan") {
+    // Covered by the subscription; nothing is billed per token.
+  } else if (!pricing) {
+    console.warn(
+      `[llm-service] No realtime rate for "${model}"; recording cost as 0`,
+    );
+  } else {
+    // Cached tokens are a subset of the input counts and billed instead of them.
+    const cached = Math.min(
+      usage.cachedInputTokens,
+      usage.audioInputTokens + usage.textInputTokens,
+    );
+    const cachedAudio = Math.min(cached, usage.audioInputTokens);
+    const cachedText = cached - cachedAudio;
+    costUsd =
+      (usage.audioInputTokens - cachedAudio) * pricing.audioInput +
+      (usage.textInputTokens - cachedText) * pricing.textInput +
+      cached * pricing.cachedInput +
+      usage.audioOutputTokens * pricing.audioOutput +
+      usage.textOutputTokens * pricing.textOutput;
+  }
+  await logLlmUsage({
+    llmModel: billing === "plan" ? `chatgpt/${model}` : model,
+    inputTokens: usage.audioInputTokens + usage.textInputTokens,
+    outputTokens: usage.audioOutputTokens + usage.textOutputTokens,
+    costUsd,
+    systemPrompt: "Realtime voice session.",
+    userPrompt: "[realtime audio]",
+    source,
+  });
+  return costUsd;
 }
 
 export interface EvaluateQuestionsRequest<Q extends JevQuestions>
@@ -1420,6 +1740,75 @@ export async function generateStructured<T>({
     systemPrompt: system,
     userPrompt:
       images.length > 0 ? `${prompt}\n[${images.length} image(s)]` : prompt,
+    source,
+  });
+
+  return { output: result.output, model: resolved.id, usage };
+}
+
+export interface GenerateStructuredWithToolsRequest<T>
+  extends Omit<GenerateStructuredRequest<T>, "images"> {
+  /** Executed in-process by the model's own loop; pass read-only tools only. */
+  tools: ToolSet;
+  maxSteps: number;
+}
+
+/**
+ * `generateStructured` with a tool loop in front: the model may call `tools`
+ * to gather data for up to `maxSteps` steps, then answers against `schema`.
+ * Gateway models only; a subscription model has no AI SDK tool loop here.
+ */
+export async function generateStructuredWithTools<T>({
+  purpose,
+  source,
+  model,
+  system,
+  prompt,
+  schema,
+  tools,
+  maxSteps,
+  fast = false,
+  timeoutMs,
+  signal,
+}: GenerateStructuredWithToolsRequest<T>): Promise<StructuredResult<T>> {
+  if (parseSubscriptionModel(model)) {
+    throw new LlmModelError(
+      "This operation needs a Gateway model; pick one in Models settings.",
+    );
+  }
+  const resolved = await resolveModel({ model, purpose });
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const result = await generateTextOnce({
+    model: await gatewayLanguageModel(resolved.id),
+    system,
+    prompt,
+    tools,
+    stopWhen: isStepCount(maxSteps),
+    output: Output.object({ schema }),
+    providerOptions: fast ? fastProviderOptions(resolved.id) : undefined,
+    maxRetries: 1,
+    abortSignal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+
+  const inputTokens = result.totalUsage.inputTokens ?? 0;
+  const outputTokens = result.totalUsage.outputTokens ?? 0;
+  const usage = {
+    inputTokens,
+    outputTokens,
+    costUsd: estimateCost({
+      catalogModel: resolved.catalogModel,
+      inputTokens,
+      outputTokens,
+    }),
+  };
+
+  logLlmUsage({
+    llmModel: resolved.id,
+    inputTokens,
+    outputTokens,
+    costUsd: usage.costUsd,
+    systemPrompt: system,
+    userPrompt: prompt,
     source,
   });
 

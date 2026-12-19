@@ -20,12 +20,15 @@ SELECT format(
         LIMIT 1
       ) AS hostname
     FROM public.deployments deployment
+    JOIN public.deploy_targets target ON target.id = deployment.target_id
     WHERE deployment.kind::text = 'production'
       AND deployment.status::text = 'ready'
+      AND target.paused_at IS NULL
   ) inventory;
   $query$,
   :'database'
 )
 WHERE to_regclass('public.deployments') IS NOT NULL
   AND to_regclass('public.deploy_domains') IS NOT NULL
+  AND to_regclass('public.deploy_targets') IS NOT NULL
 \gexec
