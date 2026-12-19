@@ -10,6 +10,12 @@ function directoryLabel(cwd: string) {
   return parts.at(-1) ?? cwd;
 }
 
+// Local agents group by directory, sprint runs by repository.
+const groupOf = (a: Agent) =>
+  a.sprint
+    ? { key: `sprint:${a.sprint.repo}`, label: a.sprint.repo }
+    : { key: a.cwd, label: directoryLabel(a.cwd) };
+
 // Threads grouped by working directory, each tree in parent → child order.
 export function ThreadsSidebar({
   agents,
@@ -48,10 +54,15 @@ export function ThreadsSidebar({
     }
     const matches = (a: Agent) =>
       !needle ||
-      [a.name, shortName(a), a.activity, a.cwd, a.provider].some((v) =>
-        v.toLowerCase().includes(needle),
-      );
-    const byDirectory = new Map<string, Row[]>();
+      [
+        a.name,
+        shortName(a),
+        a.activity,
+        a.cwd,
+        a.provider,
+        a.sprint?.sprintTitle ?? "",
+      ].some((v) => v.toLowerCase().includes(needle));
+    const byDirectory = new Map<string, { label: string; rows: Row[] }>();
     const walk = (a: Agent, depth: number, rows: Row[]): boolean => {
       const own: Row[] = [];
       let kept = false;
@@ -65,14 +76,14 @@ export function ThreadsSidebar({
     for (const root of children.get(null) ?? []) {
       const rows: Row[] = [];
       walk(root, 0, rows);
-      if (rows.length)
-        byDirectory.set(root.cwd, [
-          ...(byDirectory.get(root.cwd) ?? []),
-          ...rows,
-        ]);
+      if (!rows.length) continue;
+      const { key, label } = groupOf(root);
+      const group = byDirectory.get(key) ?? { label, rows: [] };
+      group.rows.push(...rows);
+      byDirectory.set(key, group);
     }
-    return [...byDirectory.entries()].sort(([a], [b]) =>
-      directoryLabel(a).localeCompare(directoryLabel(b)),
+    return [...byDirectory.entries()].sort(([, a], [, b]) =>
+      a.label.localeCompare(b.label),
     );
   }, [agents, query, showFinished]);
   const toggle = (cwd: string) => {
@@ -124,7 +135,7 @@ export function ThreadsSidebar({
         {groups.length === 0 && (
           <p className="threads-empty">{query ? "No matches" : "—"}</p>
         )}
-        {groups.map(([cwd, rows]) => {
+        {groups.map(([cwd, { label, rows }]) => {
           const open = !collapsed.has(cwd) || query.trim() !== "";
           const live = rows.filter((r) => !finished(r.agent.status)).length;
           return (
@@ -133,11 +144,11 @@ export function ThreadsSidebar({
                 type="button"
                 className="threads-directory"
                 aria-expanded={open}
-                title={cwd}
+                title={rows[0]?.agent.sprint?.repo ?? cwd}
                 onClick={() => toggle(cwd)}
               >
                 <ChevronRight size={12} aria-hidden="true" />
-                <span>{directoryLabel(cwd)}</span>
+                <span>{label}</span>
                 <small className="numeric">
                   {live}/{rows.length}
                 </small>

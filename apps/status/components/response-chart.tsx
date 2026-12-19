@@ -41,6 +41,12 @@ const series = Object.keys(config) as (keyof typeof config)[];
 const duration = (value: number) =>
   value >= 1000 ? `${(value / 1000).toFixed(1)}s` : `${Math.round(value)}ms`;
 
+function niceCeiling(value: number): number {
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const step = [1, 2, 2.5, 5, 10].find((m) => m * magnitude >= value) ?? 10;
+  return step * magnitude;
+}
+
 export function ResponseChart({
   points,
   from,
@@ -54,6 +60,18 @@ export function ResponseChart({
 }) {
   const timeZone = useLocalZone();
   const span = to - from;
+  const ceiling = niceCeiling(
+    Math.max(
+      1,
+      ...points.map(
+        (point) =>
+          (point.dns ?? 0) +
+          (point.connection ?? 0) +
+          (point.tls ?? 0) +
+          (point.transfer ?? 0),
+      ),
+    ),
+  );
   const time = (at: number) =>
     new Intl.DateTimeFormat("en-GB", {
       timeZone,
@@ -82,6 +100,10 @@ export function ResponseChart({
           type="number"
           scale="time"
           domain={[from, to]}
+          ticks={Array.from(
+            { length: 7 },
+            (_, index) => from + (span * index) / 6,
+          )}
           tickLine={false}
           axisLine={false}
           tickMargin={8}
@@ -89,22 +111,31 @@ export function ResponseChart({
           tickFormatter={time}
         />
         <YAxis
+          domain={[0, ceiling]}
           tickLine={false}
           axisLine={false}
           width={48}
           tickMargin={4}
           tickFormatter={duration}
         />
-        {outages.map((outage) => (
-          <ReferenceArea
-            key={`${outage.from}-${outage.to}`}
-            x1={Math.max(from, outage.from)}
-            x2={Math.min(to, outage.to)}
-            fill="var(--status-critical)"
-            fillOpacity={0.12}
-            ifOverflow="hidden"
-          />
-        ))}
+        {outages.map((outage) => {
+          const x1 = Math.max(from, outage.from);
+          const x2 = Math.min(to, outage.to);
+          // A band that covers most of the range would tint the whole chart,
+          // so long spans become a strip along the top instead.
+          const strip = x2 - x1 > span * 0.5;
+          return (
+            <ReferenceArea
+              key={`${outage.from}-${outage.to}`}
+              x1={x1}
+              x2={x2}
+              {...(strip ? { y1: ceiling * 0.985, y2: ceiling } : {})}
+              fill="var(--status-critical)"
+              fillOpacity={strip ? 0.35 : 0.08}
+              ifOverflow="hidden"
+            />
+          );
+        })}
         <ChartTooltip
           content={
             <ChartTooltipContent
