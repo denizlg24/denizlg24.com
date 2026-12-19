@@ -72,6 +72,9 @@ Web, desktop and the cloud:
 - `apps/browser/` — Hono + Bun MCP server giving the in-app agent one headful
   Chrome (Forge, `browser.denizlg24.com/mcp`); no workspace dependencies on purpose.
 - `apps/sandbox/` — conversation-scoped JS/TS/Python execution for the agent.
+- `apps/speech/` — FastAPI speech service (Forge, `speech.denizlg24.com`):
+  streaming and file transcription, Kokoro synthesis and the realtime voice
+  socket Jarvis talks to; every model on CPU. Not a workspace.
 - `apps/agent-runner/` — compiled Bun daemon on the Forge host (systemd, not a
   deployment) running sprint slots: headless Claude Code in gVisor.
 - `apps/agent-canvas/` — local Tauri app hosting Codex and Claude Code PTYs.
@@ -111,9 +114,13 @@ Macros:
 
 Owner-only native apps:
 
-- `apps/hours-mobile/`, `apps/voice-mobile/`, `apps/location-mobile/`,
-  `apps/dashboard-mobile/` — Expo SDK 57 iPhone apps, unpublished, installed
-  from the Mac with `bun run ios:device`, built unsigned by `personal-ios.yml`.
+- `apps/jarvis-mobile/` — Expo SDK 58 iPhone app: the realtime voice agent
+  (gpt-realtime, semantic VAD, MCP + sandbox + device tools) with the old
+  Dashboard and Hours apps folded in. TestFlight on every push to main
+  (`jarvis-ios.yml`, environment `jarvis-release`).
+- `apps/location-mobile/`, and the superseded `apps/hours-mobile/` and
+  `apps/voice-mobile/` — Expo SDK 57 iPhone apps, unpublished, installed from
+  the Mac with `bun run ios:device`, built unsigned by `personal-ios.yml`.
 - `apps/tally-macos/` — SwiftUI menu-bar app: Claude seat usage and
   switching, Codex limits, LLM spend. `tally-v*` releases, never "latest".
 - `apps/stream/`, `apps/stream-mobile/`, `apps/stream-desktop/` — the family
@@ -128,6 +135,11 @@ Packages:
   sprints, agent streams, changelog parser, …).
 - `packages/admin/` — every admin feature's UI, shared by web and desktop.
 - `packages/ui/` — the design system (`packages/ui/DESIGN.md`).
+- `packages/console/` — `@repo/console`, the cloud console's frame and controls
+  (sidebar shell with ⌘K, record titles, route tabs, URL filter bars, sortable
+  tables, inline edits, typed confirm). The auth console and the status admin
+  build on it; `apps/cloud` still carries its own copies until the console
+  stack merges and moves onto it.
 - `packages/cloud-core/` — Pi-side cloud logic: drizzle schema, storage/S3,
   projects, ops, sync, deploy, middleware.
 - `packages/cloud-ui/`, `packages/cloud-auth-client/` — shared cloud client
@@ -153,7 +165,7 @@ Packages:
 and docs. A harness against a running service is an `e2e`
 (`apps/api/scripts/*-e2e.ts`); a check on a built image is `verify`.
 
-Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. `bun run dev:auth` runs api, auth (3008) and mcp (3009) together.
+Tasks run through turbo: `bunx turbo build | typecheck | test | dev [--filter=web|desktop|api|cloud|storage|envoy|auth|mcp]`; `bun run format-and-lint` at root. Local dev goes through `just` (`just` lists recipes): `just auth` runs api, auth (3008) and mcp (3009) together.
 
 ### Changelogs and version bumps
 
@@ -192,6 +204,7 @@ directory archived to the Pi's `BACKUP_DIR` as `decommission-*/deniz-cloud-repo.
 | `mcp.denizlg24.com` | Forge, `apps/mcp` |
 | `nutrition.denizlg24.com` | Forge, `apps/nutrition` — DB, Redis and Meilisearch on the Pi |
 | `macros-admin.denizlg24.com` | Forge, `apps/macros-admin` — not `admin.macros.…`: Cloudflare's free edge certificate covers one subdomain level only |
+| `speech.denizlg24.com` | Forge, `apps/speech` — ~1.4 GB of models baked into the image, all on CPU |
 | `browser.denizlg24.com` | Forge, `apps/browser` — memory reservation matters: one Chromium plus ~100 MB per open context |
 | `search.denizlg24.com` | Pi, Meilisearch published on loopback for legacy consumers |
 | Postgres 5433 / Mongo 27018 / Redis 6380 | Pi, published publicly for dependent projects |
@@ -276,6 +289,8 @@ also the OAuth 2.1 authorization server (`@better-auth/oauth-provider`, issuer
 | `apps/desktop` | `https://denizlg24.com` | `native` public client: authorization code + PKCE, system browser, loopback redirect, no consent step |
 | `apps/mcp` → API, web and status | `https://api.denizlg24.com`, `https://denizlg24.com`, `https://status.denizlg24.com` | `client_credentials` as a service client |
 | `apps/status` → web | `https://denizlg24.com` | `client_credentials` as a service client, to start the incident triage run |
+| `apps/web` → speech | `https://speech.denizlg24.com` | `client_credentials` as `WEB_SPEECH_OAUTH_CLIENT_*`, else the MCP connector's service client with the speech resource bound to it |
+| `apps/speech` → web | — | a per-session HMAC bearer web mints into each voice session, accepted only by `/api/jarvis/voice/turn` |
 | MCP server → `apps/status` | `https://status.denizlg24.com` | bearer on `/api/admin/*` |
 | `apps/status` admin | `https://api.denizlg24.com` | confidential client, authorization code (`DENIZ_AUTH_CLIENT_ID/SECRET`); the token gates `/admin` and is forwarded to the API |
 
@@ -404,11 +419,13 @@ you are touching before changing it:
 | web's admin API: workspace, surfaces, finance, hours, markets, brokerage, study, agent memory, the in-app agent, voice notes, LLM usage, Jev | `apps/web/AGENTS.md` |
 | Shared admin UI for web and desktop | `packages/admin/AGENTS.md` |
 | MCP server tools and catalog | `apps/mcp/AGENTS.md` |
+| Speech service (realtime voice, transcription, synthesis) | `apps/speech/AGENTS.md` |
 | The agent's browser | `apps/browser/AGENTS.md` |
 | Sprint agent | `apps/agent-runner/AGENTS.md` |
 | Status page and incident triage | `apps/status/AGENTS.md` |
 | Macros API and moderation · iPhone/Android app | `apps/macros/AGENTS.md` · `apps/macros-mobile/AGENTS.md` |
 | Nutrition API | `apps/nutrition/AGENTS.md` |
-| Hours, Voice, Dashboard, Location for iPhone | `apps/{hours,voice,dashboard,location}-mobile/AGENTS.md` |
+| Jarvis for iPhone (voice agent, dashboard, Hours) | `apps/jarvis-mobile/AGENTS.md` |
+| Location (and superseded Hours, Voice) for iPhone | `apps/{location,hours,voice}-mobile/AGENTS.md` |
 | Envoy CLI releases | `apps/envoy-cli/AGENTS.md` |
 | Stream, Stockwatcher, Tally, TV launcher | their own `AGENTS.md` |
