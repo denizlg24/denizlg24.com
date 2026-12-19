@@ -72,6 +72,18 @@ const FIELDS: Partial<Record<ResourceType, readonly FieldSpec[]>> = {
       input: text(true),
       schema: site.runtimeVersion,
     },
+    {
+      path: ["installCommand"],
+      input: text(true),
+      schema: site.installCommand,
+    },
+    { path: ["buildCommand"], input: text(true), schema: site.buildCommand },
+    { path: ["startCommand"], input: text(true), schema: site.startCommand },
+    {
+      path: ["dockerfilePath"],
+      input: text(true),
+      schema: site.dockerfilePath,
+    },
     { path: ["healthPath"], input: text(), schema: site.healthPath },
     {
       path: ["healthTimeoutMs"],
