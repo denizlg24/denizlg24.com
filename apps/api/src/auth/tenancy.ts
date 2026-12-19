@@ -64,12 +64,13 @@ export type TenantAccessDenial =
   | "email_unverified";
 
 export type TenantAccess =
-  | { ok: true }
+  | { ok: true; audienceId: string | null }
   | { ok: false; reason: TenantAccessDenial };
 
 export async function activeTenant(db: Database, tenantId: string) {
   const tenant = await db.query.authTenant.findFirst({
     where: eq(authTenant.id, tenantId),
+    with: { audience: { columns: { access: true, emails: true, mfa: true } } },
   });
   return tenant && !tenant.disabled ? tenant : null;
 }
@@ -88,6 +89,7 @@ export async function tenantAccess(
     activeTenant(db, tenantId),
     db.query.authUser.findFirst({
       columns: {
+        email: true,
         banned: true,
         banExpires: true,
         emailVerified: true,
@@ -112,13 +114,25 @@ export async function tenantAccess(
     return { ok: false, reason: "account_inactive" };
   }
   if (block) return { ok: false, reason: "blocked" };
-  if (tenant.mfa === "required" && account.twoFactorEnabled !== true) {
+  const audience = tenant.audience;
+  if (tenant.audienceId && !audience)
+    return { ok: false, reason: "tenant_unavailable" };
+  if (audience?.access === "emails") {
+    if (!audience.emails.includes(account.email.trim().toLowerCase()))
+      return { ok: false, reason: "blocked" };
+    if (!account.emailVerified)
+      return { ok: false, reason: "email_unverified" };
+  }
+  const mfa = audience?.mfa ?? tenant.mfa;
+  if (mfa === "unenrolled" && account.twoFactorEnabled)
+    return { ok: false, reason: "blocked" };
+  if (mfa === "required" && account.twoFactorEnabled !== true) {
     return { ok: false, reason: "mfa_required" };
   }
   if (tenant.requireVerifiedEmail && !account.emailVerified) {
     return { ok: false, reason: "email_unverified" };
   }
-  return { ok: true };
+  return { ok: true, audienceId: tenant.audienceId };
 }
 
 interface TenantClientGrant {

@@ -1,5 +1,22 @@
+import type { CodingRunStatus } from "@repo/schemas";
+
 export type Provider = "codex" | "claude";
+/** A sprint run synced from denizlg24.com; never in the native snapshot. */
+export interface SprintRef {
+  runId: string;
+  sprintId: string;
+  slotId: string;
+  sprintTitle: string;
+  repo: string;
+  branch: string;
+  runStatus: CodingRunStatus;
+  /** The run has relayed terminal output (or is running and will). */
+  terminal: boolean;
+  /** Failure message, result summary, or the run status. */
+  text: string;
+}
 export interface Agent {
+  sprint?: SprintRef;
   settings?: LaunchOptions;
   hasTerminal?: boolean;
   checkpointWarning?: string | null;

@@ -181,7 +181,8 @@ Cross-cutting auth (parties, superuser tokens, rollout order) is in the root CLA
   auth app's `/login` (so `trustedOrigins`, also the CSRF list, is unchanged)
   and the destination a `returnTo` held to `sign-in-link-issuance.ts`'s list:
   trusted origins plus https redirect origins of clients an active superuser
-  created — never dynamic or tenant-admin clients — plus the API's authorize
+  created — never dynamic, tenant-admin or tenant clients (a tenant admin can
+  edit an app client's redirects, even one the owner created) — plus the API's authorize
   endpoint. `app.ts` checks both on request and on verify (a hand-edited
   link lands on `?signInLink=error&error=INVALID_LINK` before the token is
   spent) and turns a refusal raised inside Better Auth (a ban) into the same
@@ -202,3 +203,19 @@ Cross-cutting auth (parties, superuser tokens, rollout order) is in the root CLA
   `urn:ietf:params:oauth:grant-type:device_code` may ask for a code — a hand
   edit of the row, like the redirect additions. `device.integration.test.ts`
   covers the flow.
+
+## Owner console routes (plan 046)
+
+- **`/api/directory/*` is the owner's account console**: list, `/:userId`
+  detail (sessions with the caller's own marked `current`, passkeys, grants,
+  memberships), `/activity` (sessions started, `limit`/`before` paging), and
+  revocation. Ending one session only deletes its row (no cookie cache, no
+  secondary storage); "sign out everywhere" also revokes every refresh token
+  and forgets trusted devices, like `resetUserMfa`. Cookie sessions only:
+  `requireIdentity` never accepts a bearer.
+- **Both client PATCHes share `updateOAuthClient`** and re-check redirect URIs
+  the plugin only validates at registration, using its own building blocks.
+  Tenant client secrets are rotated by writing the hash directly (the plugin's
+  rotate refuses anyone but the creator): SHA-256, unpadded base64url — tied
+  to the default `storeClientSecret: "hashed"`; change both together.
+
