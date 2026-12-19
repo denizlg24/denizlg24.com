@@ -142,6 +142,53 @@ uses the explicit-host path. Run the target restore and both live rehearsals
 before declaring production recovery ready. Simulation cannot establish a
 recovery-time objective, image pull availability, target networking or rollback.
 
+### Restoring the Pi onto a host that already runs Forge
+
+```sh
+infra/dr/recover --profile pi --snapshot latest --source r2 --coresident --no-cutover --host root@IP
+```
+
+`--coresident` is for the flatten rehearsal and window (plan 039 §7.0): it
+restores the `pi` profile beside a running Forge instead of onto an empty
+machine. It requires `--profile pi`, excludes `--provider`, and requires
+`--no-cutover` (the flatten procedure owns the Pi cutover). `--check-only` and
+`--plan`/`--simulate` accept it and describe the co-resident steps; they still
+touch no target. Resuming a checkpoint skips the target preflight, as it does
+for a plain restore.
+
+Before anything is changed, a read-only probe (`remote/coresident-preflight`)
+runs on the target and every finding is a blocker listed in one pass:
+
+- Forge must be there: `forge-agent`, `forge-caddy`, `forge-buildkit` active and
+  `/etc/forge` present.
+- The Pi profile's own roots must be absent or empty (`lost+found` ignored):
+  `/mnt/ssd/deniz-cloud`, `/mnt/hdd/deniz-cloud`, `/opt/deniz-cloud`, the engine
+  data dirs under `/srv/deniz-dr/pi`, `/srv/deniz-cloud`, `/mnt/hdd-disks`,
+  `/etc/deniz-cloud`, `/var/lib/deniz-cloud`, `/usr/local/lib/deniz-cloud`, the
+  Samba, markets-relay, nutrition and picron directories. The rest of the disk
+  need not be fresh. `/mnt/ssd` and `/mnt/hdd` may be existing mountpoints; a
+  populated plain directory there is refused because the bind mount would hide it.
+- No Pi-profile unit (`cloud-terminal`, `deniz-cloud-storage*`, `picron`,
+  `nutrition-api`, the `pi` instances of the DR timers), file, container,
+  `deniz-cloud_*` / `markets-relay_*` network or volume exists, and the `pi`
+  repository, ready and lock entries under `/var/lib/deniz-dr` and the `pi`
+  credentials under `/etc/deniz-dr` are absent. Forge's own entries there are
+  expected.
+- None of TCP 3001, 3003, 3004, 5433, 6380, 7700, 27018 and 445 is listening.
+- Forge's runtime packages (docker, tailscale, cloudflared) are installed and
+  not older than the reviewed baseline. Newer is left alone and noted.
+
+Bootstrap then installs only what is missing for the Pi (Samba, mergerfs,
+cifs, fuse, nftables, restic when absent). It does not reinstall or downgrade
+Forge's runtime, rewrite apt sources, join Tailscale, reset the firewall,
+mask cloudflared, or touch `/mnt/storage`, swap, `forge-apps` or the `forge`
+user. Firewall rules are only added, and only when `ufw` is active. Shared DR
+unit files and `r2-object` already on the host are kept. The restore itself
+accepts `/mnt/ssd` and `/mnt/hdd` on different filesystems here.
+
+Not covered: the picron and nutrition ports come from the snapshot and are not
+known until it is restored, so a clash there surfaces at restore time.
+
 ## Offsite copies
 
 There are two tiers on deliberately independent providers.

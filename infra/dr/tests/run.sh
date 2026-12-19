@@ -38,6 +38,7 @@ for script in \
   "$dr_root"/macos/uninstall \
   "$dr_root"/providers/hetzner \
   "$dr_root"/remote/bootstrap \
+  "$dr_root"/remote/coresident-preflight \
   "$dr_root"/remote/install-offsite-continuity \
   "$dr_root"/remote/resource-sampler \
   "$dr_root"/remote/restore-forge \
@@ -70,6 +71,8 @@ python3 -m unittest discover -s "$dr_root/tests" -p 'test_deploy_fences.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_terminal_release_architecture.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_database_mounts.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_restore_runtime.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_recover_coresident_flags.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_coresident_preflight.py'
 python3 -m unittest discover -s "$root/infra/status" -p 'test_*.py'
 bun "$dr_root/tests/validate-schemas.ts"
 node --check "$dr_root/lib/mongo-semantic.js"

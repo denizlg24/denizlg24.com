@@ -17,8 +17,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-root=""; combined=false; reuse_databases=false
-while (($#)); do case "$1" in --root) root="${2:-}"; shift 2 ;; --combined) combined=true; shift ;; --reuse-databases) reuse_databases=true; shift ;; *) exit 2 ;; esac; done
+root=""; combined=false; reuse_databases=false; coresident=false
+while (($#)); do case "$1" in --root) root="${2:-}"; shift 2 ;; --combined) combined=true; shift ;; --reuse-databases) reuse_databases=true; shift ;; --coresident) coresident=true; shift ;; *) exit 2 ;; esac; done
 ((EUID == 0)) || { echo "STOP: restore requires root" >&2; exit 1; }
 [[ "$root" == /srv/deniz-dr/restore/* && -d "$root" ]] || { echo "STOP: unsafe restore root" >&2; exit 1; }
 manifest="$root/snapshot-manifest.json"
@@ -450,8 +450,13 @@ recovery_filesystem_uuid() {
 }
 ssd_recovery_uuid="$(recovery_filesystem_uuid /mnt/ssd)"
 hdd_recovery_uuid="$(recovery_filesystem_uuid /mnt/hdd)"
-[[ "$ssd_recovery_uuid" =~ ^[0-9A-Fa-f-]{8,64}$ && "$ssd_recovery_uuid" == "$hdd_recovery_uuid" ]] \
+# A fresh recovery host backs both branches with one filesystem. A host that
+# already runs Forge may mount its own volumes there, so only validity is required.
+[[ "$ssd_recovery_uuid" =~ ^[0-9A-Fa-f-]{8,64}$ && "$hdd_recovery_uuid" =~ ^[0-9A-Fa-f-]{8,64}$ ]] \
+  || { echo "STOP: logical recovery branches lack a valid filesystem UUID" >&2; exit 1; }
+[[ "$coresident" == true || "$ssd_recovery_uuid" == "$hdd_recovery_uuid" ]] \
   || { echo "STOP: logical recovery branches do not share one valid filesystem UUID" >&2; exit 1; }
+declare -A recovery_branch_uuids=([ssd]="$ssd_recovery_uuid" [hdd]="$hdd_recovery_uuid")
 declare -A recovery_branch_ids=()
 for role in ssd hdd; do
   marker="/mnt/${role}/deniz-cloud/namespace/.denizcloud-branch.json"
@@ -461,7 +466,7 @@ for role in ssd hdd; do
       (.branchId|test("^[0-9A-Fa-f-]{8,64}$"))) | .branchId
   ' "$marker")" || { echo "STOP: restored ${role} branch marker is invalid" >&2; exit 1; }
   marker_tmp="$(mktemp "${marker}.XXXXXX")"
-  jq --arg uuid "$ssd_recovery_uuid" '.filesystemUuids=[$uuid]' "$marker" > "$marker_tmp"
+  jq --arg uuid "${recovery_branch_uuids[$role]}" '.filesystemUuids=[$uuid]' "$marker" > "$marker_tmp"
   chown --reference="$marker" "$marker_tmp"
   chmod --reference="$marker" "$marker_tmp"
   mv -- "$marker_tmp" "$marker"
