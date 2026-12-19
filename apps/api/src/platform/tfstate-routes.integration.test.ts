@@ -150,6 +150,7 @@ describeDb("Terraform state backend under /platform/v1/tfstate", () => {
         mcp: "https://mcp.denizlg24.com/mcp",
         status: "https://status.denizlg24.com",
         macros: "https://macros.denizlg24.com",
+        speech: "https://speech.denizlg24.com",
       },
     },
   });
