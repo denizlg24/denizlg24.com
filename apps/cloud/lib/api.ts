@@ -1,95 +1,44 @@
 import {
-  type Paginated,
   rawRequest,
   requestData,
-  requestDownload,
-  requestPaginated,
   SLOW_TIMEOUT_MS,
 } from "@repo/cloud-ui/api-client";
 import {
-  type ActivityExportQuery,
-  type ActivityFacets,
-  type ActivityQuery,
-  type AdminSignInLinkInput,
-  type AlertRule,
-  type AlertRuleCreate,
-  type AlertRuleListResponse,
-  type AlertRuleUpdate,
-  activityFacetsSchema,
-  alertRuleListResponseSchema,
-  alertRuleResponseSchema,
   type CompleteSignupInput,
   type CompleteSignupResult,
-  type ContainerSnapshot,
   type CreateMongoCollectionInput,
   type CreateMongoIndexInput,
   type CreatePgTableInput,
-  type CreateTaskInput,
   completeSignupResultSchema,
-  containerSnapshotSchema,
   type FindMongoDocumentsInput,
   type LargestFile,
   largestFileSchema,
-  type MetricCatalogResponse,
-  type MetricsResponse,
   type MongoCollection,
   type MongoDatabase,
   type MongoFindResult,
   type MongoIndex,
-  metricCatalogResponseSchema,
-  metricsResponseSchema,
   mongoCollectionSchema,
   mongoDatabaseSchema,
   mongoFindResultSchema,
   mongoIndexSchema,
-  type NotificationTestResult,
-  notificationTestResultSchema,
-  type OpsHealth,
-  type OpsOverview,
-  opsHealthSchema,
-  opsOverviewSchema,
-  type Pagination,
-  type PendingUserCreated,
   type PgDatabase,
   type PgQueryResult,
   type PgSchema,
   type PgTable,
   type PgTableDetail,
-  paginationSchema,
-  pendingUserCreatedSchema,
   pgDatabaseSchema,
   pgQueryResultSchema,
   pgSchemaSchema,
   pgTableDetailSchema,
   pgTableSchema,
   type S3BucketUsage,
-  type S3CredentialMetadata,
-  type SafeActivityEntry,
-  type SafeNotificationEvent,
-  type SafeScheduledTask,
-  type SafeTaskRun,
   type SafeUser,
-  type SignInLinkDestination,
-  type SignInLinkIssued,
   type StorageStats,
   type StorageTypeBreakdown,
   s3BucketUsageSchema,
-  s3CredentialMetadataSchema,
-  safeActivityEntrySchema,
-  safeNotificationEventSchema,
-  safeScheduledTaskSchema,
-  safeTaskRunSchema,
   safeUserSchema,
-  signInLinkDestinationSchema,
-  signInLinkIssuedSchema,
   storageStatsSchema,
   storageTypeBreakdownSchema,
-  type TerminalSession,
-  type TieringConfigPatch,
-  type TieringSettings,
-  terminalSessionSchema,
-  tieringSettingsSchema,
-  type UpdateTaskInput,
   type UserStorageStat,
   userStorageStatSchema,
 } from "@repo/schemas/cloud";
@@ -107,28 +56,6 @@ export {
   deployApplyEnvReportSchema,
 } from "@repo/cloud-ui/deploy/api";
 
-/** The filters the paged list and the export share, verbatim. */
-function activityFilterQuery(
-  query: Partial<ActivityQuery & ActivityExportQuery>,
-) {
-  return {
-    category: query.category,
-    severity: query.severity,
-    actorType: query.actorType,
-    method: query.method,
-    statusClass: query.statusClass,
-    action: query.action,
-    actorId: query.actorId,
-    pathPrefix: query.pathPrefix,
-    ip: query.ip,
-    minDurationMs: query.minDurationMs,
-    from: query.from,
-    to: query.to,
-    q: query.q,
-  };
-}
-
-const successSchema = z.object({ success: z.boolean() });
 const healthzSchema = z.object({ status: z.string(), version: z.string() });
 
 export const api = {
@@ -142,212 +69,6 @@ export const api = {
 
   healthz: (): Promise<{ status: string; version: string }> =>
     rawRequest("/healthz").then((payload) => healthzSchema.parse(payload)),
-
-  users: {
-    list: (query?: {
-      page?: number;
-      limit?: number;
-    }): Promise<Paginated<SafeUser>> =>
-      requestPaginated(safeUserSchema, "/api/auth/admin/users", { query }),
-    createPending: (input: {
-      username: string;
-      role: "superuser" | "user";
-    }): Promise<PendingUserCreated> =>
-      requestData(
-        pendingUserCreatedSchema,
-        "/api/auth/admin/create-pending-user",
-        { method: "POST", body: input },
-      ),
-    remove: (userId: string): Promise<{ success: boolean }> =>
-      rawRequest("/api/auth/admin/remove-user", {
-        method: "POST",
-        body: { userId },
-      }).then((payload) => successSchema.parse(payload)),
-    resetMfa: (userId: string): Promise<{ success: boolean }> =>
-      rawRequest("/api/auth/admin/reset-mfa", {
-        method: "POST",
-        body: { userId },
-      }).then((payload) => successSchema.parse(payload)),
-    signInLinkDestinations: (): Promise<SignInLinkDestination[]> =>
-      requestData(
-        z.array(signInLinkDestinationSchema),
-        "/api/auth/admin/sign-in-link-destinations",
-      ),
-    sendSignInLink: (input: AdminSignInLinkInput): Promise<SignInLinkIssued> =>
-      requestData(signInLinkIssuedSchema, "/api/auth/admin/send-sign-in-link", {
-        method: "POST",
-        body: input,
-      }),
-  },
-
-  ops: {
-    overview: (): Promise<OpsOverview> =>
-      requestData(opsOverviewSchema, "/api/ops/overview"),
-    health: (): Promise<OpsHealth> =>
-      requestData(opsHealthSchema, "/api/ops/health"),
-    metrics: (query: {
-      series: string[];
-      from: string;
-      to: string;
-      step?: number;
-    }): Promise<MetricsResponse> =>
-      requestData(metricsResponseSchema, "/api/ops/metrics", {
-        query: { ...query, series: query.series.join(",") },
-      }),
-    containers: (): Promise<ContainerSnapshot[]> =>
-      requestData(z.array(containerSnapshotSchema), "/api/ops/containers"),
-    restartContainer: (
-      id: string,
-    ): Promise<{ task: SafeScheduledTask; run: SafeTaskRun }> =>
-      requestData(
-        z.object({ task: safeScheduledTaskSchema, run: safeTaskRunSchema }),
-        `/api/ops/containers/${encodeURIComponent(id)}/restart`,
-        { method: "POST" },
-      ),
-    tiering: {
-      get: (): Promise<TieringSettings> =>
-        requestData(tieringSettingsSchema, "/api/ops/storage/tiering"),
-      update: (input: TieringConfigPatch): Promise<TieringSettings> =>
-        requestData(tieringSettingsSchema, "/api/ops/storage/tiering", {
-          method: "PATCH",
-          body: input,
-        }),
-    },
-  },
-
-  activity: {
-    list: (
-      query: Partial<ActivityQuery> = {},
-    ): Promise<Paginated<SafeActivityEntry>> =>
-      requestPaginated(safeActivityEntrySchema, "/api/ops/activity", {
-        query: {
-          page: query.page,
-          limit: query.limit,
-          ...activityFilterQuery(query),
-        },
-      }),
-    facets: (days?: number): Promise<ActivityFacets> =>
-      requestData(activityFacetsSchema, "/api/ops/activity/facets", {
-        query: { days },
-      }),
-    // Streams server-side, so it outlasts the default timeout on a wide filter.
-    exportNdjson: (query: Partial<ActivityExportQuery> = {}): Promise<void> =>
-      requestDownload("/api/ops/activity/export", "activity.ndjson", {
-        query: { limit: query.limit, ...activityFilterQuery(query) },
-        timeoutMs: SLOW_TIMEOUT_MS,
-      }),
-  },
-
-  alertRules: {
-    list: (): Promise<AlertRuleListResponse> =>
-      requestData(alertRuleListResponseSchema, "/api/ops/alert-rules"),
-    catalog: (): Promise<MetricCatalogResponse> =>
-      requestData(metricCatalogResponseSchema, "/api/ops/alert-rules/catalog"),
-    create: (input: AlertRuleCreate): Promise<{ rule: AlertRule }> =>
-      requestData(alertRuleResponseSchema, "/api/ops/alert-rules", {
-        method: "POST",
-        body: input,
-      }),
-    update: (
-      id: string,
-      input: AlertRuleUpdate,
-    ): Promise<{ rule: AlertRule }> =>
-      requestData(alertRuleResponseSchema, `/api/ops/alert-rules/${id}`, {
-        method: "PATCH",
-        body: input,
-      }),
-    remove: (id: string): Promise<{ status: string }> =>
-      requestData(
-        z.object({ status: z.string() }),
-        `/api/ops/alert-rules/${id}`,
-        { method: "DELETE" },
-      ),
-  },
-
-  notifications: {
-    list: (limit?: number): Promise<SafeNotificationEvent[]> =>
-      requestData(
-        z.array(safeNotificationEventSchema),
-        "/api/ops/notifications",
-        { query: { limit } },
-      ),
-    test: (): Promise<NotificationTestResult> =>
-      requestData(notificationTestResultSchema, "/api/ops/notifications/test", {
-        method: "POST",
-      }),
-  },
-
-  tasks: {
-    list: (query?: {
-      page?: number;
-      limit?: number;
-    }): Promise<{
-      tasks: SafeScheduledTask[];
-      latestRuns: SafeTaskRun[];
-      pagination: Pagination;
-    }> =>
-      rawRequest("/api/ops/tasks", { query }).then((payload) => {
-        const parsed = z
-          .object({
-            data: z.object({
-              tasks: z.array(safeScheduledTaskSchema),
-              latestRuns: z.array(safeTaskRunSchema),
-            }),
-            pagination: paginationSchema,
-          })
-          .parse(payload);
-        return { ...parsed.data, pagination: parsed.pagination };
-      }),
-    get: (id: string): Promise<SafeScheduledTask> =>
-      requestData(safeScheduledTaskSchema, `/api/ops/tasks/${id}`),
-    create: (input: CreateTaskInput): Promise<SafeScheduledTask> =>
-      requestData(safeScheduledTaskSchema, "/api/ops/tasks", {
-        method: "POST",
-        body: input,
-      }),
-    update: (id: string, input: UpdateTaskInput): Promise<SafeScheduledTask> =>
-      requestData(safeScheduledTaskSchema, `/api/ops/tasks/${id}`, {
-        method: "PATCH",
-        body: input,
-      }),
-    remove: (id: string): Promise<{ success: boolean }> =>
-      requestData(successSchema, `/api/ops/tasks/${id}`, { method: "DELETE" }),
-    run: (id: string): Promise<SafeTaskRun> =>
-      requestData(safeTaskRunSchema, `/api/ops/tasks/${id}/run`, {
-        method: "POST",
-        timeoutMs: SLOW_TIMEOUT_MS,
-      }),
-    runs: (
-      id: string,
-      query?: { page?: number; limit?: number },
-    ): Promise<Paginated<SafeTaskRun>> =>
-      requestPaginated(safeTaskRunSchema, `/api/ops/tasks/${id}/runs`, {
-        query,
-      }),
-  },
-
-  terminal: {
-    mint: (
-      sessionId?: string,
-    ): Promise<{ ticket: string; sessionId: string; expiresAt: string }> =>
-      requestData(
-        z.object({
-          ticket: z.string(),
-          sessionId: z.string(),
-          expiresAt: z.string(),
-        }),
-        "/api/ops/terminal",
-        { method: "POST", body: sessionId ? { sessionId } : {} },
-      ),
-    sessions: (): Promise<TerminalSession[]> =>
-      requestData(z.array(terminalSessionSchema), "/api/ops/terminal/sessions"),
-    kill: (id: string): Promise<{ success: boolean }> =>
-      requestData(
-        successSchema,
-        `/api/ops/terminal/sessions/${encodeURIComponent(id)}`,
-        { method: "DELETE" },
-      ),
-  },
 
   storageAnalytics: {
     stats: (): Promise<StorageStats> =>
@@ -370,18 +91,6 @@ export const api = {
       requestData(z.array(s3BucketUsageSchema), "/api/ops/storage/s3-usage"),
   },
 
-  storageAdmin: {
-    legacyS3Credentials: (): Promise<S3CredentialMetadata[]> =>
-      requestData(
-        z.array(s3CredentialMetadataSchema),
-        "/api/storage/s3-credentials",
-      ),
-  },
-
-  // No create or drop for a database itself. Cloud keeps the engines — what
-  // each daemon is carrying, and the introspection Forge has no answer for —
-  // while a database with a credential and a connection is a resource, and
-  // resources are provisioned from Forge.
   pg: {
     databases: (): Promise<PgDatabase[]> =>
       requestData(z.array(pgDatabaseSchema), "/api/db/postgres/databases"),

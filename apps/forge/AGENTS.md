@@ -11,7 +11,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 # apps/forge — the infrastructure console
 
 forge.denizlg24.com is the host's console (plan 038 "forge.denizlg24.com —
-infrastructure console"): Overview, Health, Engines, Storage, Containers.
+infrastructure console"): Overview, Health, Engines, Storage, Containers,
+and Operations (Tasks, Activity, Alerts) plus Terminal. Users link out to the
+auth console's directory (`NEXT_PUBLIC_AUTH_APP_URL/users`).
 Sites, deployments, keys and resources belong to the resource console
 (apps/cloud); Forge links there and never manages an app container beyond a
 restart.
@@ -27,6 +29,13 @@ restart.
   reports the machine and app containers (labelled `forge.deployment`); the
   control plane (`/api/ops/*`) reports engines, storage and every container
   its Docker sees. `lib/containers.ts` merges them; the agent's record wins.
+- **Tasks** edit config field by field from `TASK_CONFIG_SCHEMAS[type]`
+  (`lib/tasks.ts`); a PATCH replaces the whole config, so every write sends
+  the full parsed config. Alert rule PATCHes likewise send every field
+  (`ruleInput` in `lib/alerts.ts`): the update schema is a zod 4 `.partial()`
+  that fills omitted fields with defaults.
+- **Terminal** never mints a session by visiting: it reattaches to the most
+  recent one, and only New session creates one.
 - **Health** prefers the forge-health sentinel's snapshot
   (`/api/ops/health/snapshot`) and falls back to the control plane's checks
   when no sentinel is configured.
