@@ -1,6 +1,11 @@
 "use client";
 
-import { formatResourceId, type ResourceType } from "@repo/schemas/platform";
+import {
+  formatResourceId,
+  type ParsedResourceId,
+  parentResourceType,
+  type ResourceType,
+} from "@repo/schemas/platform";
 import { CommandItem } from "@repo/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@repo/ui/popover";
 import { cn } from "@repo/ui/utils";
@@ -18,6 +23,8 @@ import {
 } from "@/lib/console/routes";
 import {
   ALL,
+  childrenKey,
+  childrenQuery,
   estateQuery,
   groupContentsQuery,
   groupsQuery,
@@ -184,6 +191,39 @@ function ResourceCrumb({
   );
 }
 
+/** A child resource (secret, domain, slot): its siblings under the same parent. */
+function ChildCrumb({ id }: { id: ParsedResourceId }) {
+  const router = useRouter();
+  const children = useQuery(childrenQuery, childrenKey(id.group, id.type));
+  const parent = formatResourceId({
+    group: id.group,
+    type: parentResourceType(id.type) ?? id.type,
+    names: id.names.slice(0, -1),
+  });
+  const current = formatResourceId(id);
+  const options: ComboboxOption[] = (children.data ?? [])
+    .filter((child) => child.id.startsWith(`${parent}/`))
+    .map((child) => ({
+      value: child.id,
+      label: child.name,
+      icon: <KindIcon kind={kindOf(child.type)} />,
+    }));
+  return (
+    <CrumbSegment
+      href={resourceHref(current) ?? groupHref(id.group)}
+      label={id.names.at(-1) ?? ""}
+      current={current}
+      options={options}
+      loading={children.loading}
+      placeholder={TYPE_LABEL[id.type]}
+      onSelect={(value) => {
+        const href = resourceHref(value);
+        if (href) router.push(href);
+      }}
+    />
+  );
+}
+
 function InfraCrumb({ pathname }: { pathname: string }) {
   const router = useRouter();
   const current =
@@ -251,6 +291,12 @@ export function Crumbs({
             type={topLevelOf(scope.id).type}
             name={scope.id.names[0] ?? ""}
           />
+          {scope.id.names.length > 1 ? (
+            <span className="hidden min-w-0 items-center sm:flex">
+              <Slash />
+              <ChildCrumb id={scope.id} />
+            </span>
+          ) : null}
         </>
       ) : null}
     </nav>

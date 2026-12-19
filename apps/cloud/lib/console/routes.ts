@@ -1,7 +1,9 @@
 import {
+  formatResourceId,
   groupNameSchema,
   type ParsedResourceId,
   parseResourceId,
+  type ResourceType,
 } from "@repo/schemas/platform";
 
 export function groupHref(group: string): string {
@@ -70,8 +72,15 @@ export function scopeOf(pathname: string): ConsoleScope {
   if (provider === undefined || !provider.startsWith("Deniz.")) {
     return { kind: "group", group };
   }
-  const id = resourceIdFromSegments(group, rest);
-  return id ? { kind: "resource", group, id } : { kind: "unknown" };
+  const path = parseResourcePath(group, rest);
+  return path ? { kind: "resource", group, id: path.id } : { kind: "unknown" };
+}
+
+/** The resource tab a pathname shows; null outside the resource scope. */
+export function resourceTabOf(pathname: string): ResourceTab | null {
+  const [first, group, ...rest] = pathname.split("/").filter(Boolean);
+  if (first !== "g" || group === undefined) return null;
+  return parseResourcePath(group, rest)?.tab ?? null;
 }
 
 /** Whether a tab's route is the current one: exact for roots, prefix below. */
@@ -82,4 +91,105 @@ export function isTabActive(
 ): boolean {
   if (roots.includes(href)) return pathname === href;
   return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+export const RESOURCE_TABS = [
+  "overview",
+  "settings",
+  "domains",
+  "slots",
+  "connection",
+  "secrets",
+  "keys",
+  "versions",
+  "references",
+  "activity",
+  "access",
+  "json",
+] as const;
+export type ResourceTab = (typeof RESOURCE_TABS)[number];
+
+export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
+  overview: "Overview",
+  settings: "Settings",
+  domains: "Domains",
+  slots: "Slots",
+  connection: "Connection",
+  secrets: "Secrets",
+  keys: "Keys",
+  versions: "Versions",
+  references: "References",
+  activity: "Activity",
+  access: "Access",
+  json: "JSON",
+};
+
+const DATA_TABS: readonly ResourceTab[] = ["connection"];
+
+const TYPE_TABS: Partial<Record<ResourceType, readonly ResourceTab[]>> = {
+  "Deniz.Web/sites": ["settings", "domains", "slots"],
+  "Deniz.Data/postgresDatabases": DATA_TABS,
+  "Deniz.Data/mongoDatabases": DATA_TABS,
+  "Deniz.Data/redisCaches": DATA_TABS,
+  "Deniz.KeyVault/vaults": ["secrets", "keys"],
+  "Deniz.KeyVault/vaults/secrets": ["versions"],
+};
+
+/** Overview, the type's own tabs, then the tabs every resource has. */
+export function tabsForType(type: ResourceType): ResourceTab[] {
+  return [
+    "overview",
+    ...(TYPE_TABS[type] ?? []),
+    "references",
+    "activity",
+    "access",
+    "json",
+  ];
+}
+
+function isResourceTab(value: string): value is ResourceTab {
+  return RESOURCE_TABS.some((tab) => tab === value);
+}
+
+export interface ResourcePath {
+  id: ParsedResourceId;
+  tab: ResourceTab;
+}
+
+/**
+ * The route's segments after the group: `[Provider, type, name, …]`. A
+ * resource id always has an even number of segments after the provider, so an
+ * odd trailing segment is the tab (`…/sites/api/settings`), and a child id
+ * (`…/sites/api/domains/x.com`) never reads as one. Null when the id is
+ * malformed or the tab does not exist for the type.
+ */
+export function parseResourcePath(
+  group: string,
+  segments: readonly string[],
+): ResourcePath | null {
+  const [, ...rest] = segments;
+  const hasTab = rest.length % 2 === 1;
+  const tabSegment = hasTab ? segments.at(-1) : undefined;
+  const idSegments = hasTab ? segments.slice(0, -1) : segments;
+  const id = resourceIdFromSegments(group, idSegments);
+  if (!id) return null;
+  if (tabSegment === undefined) return { id, tab: "overview" };
+  if (
+    !isResourceTab(tabSegment) ||
+    tabSegment === "overview" ||
+    !tabsForType(id.type).includes(tabSegment)
+  ) {
+    return null;
+  }
+  return { id, tab: tabSegment };
+}
+
+/** The console URL of a resource's tab; Overview is the bare resource URL. */
+export function resourceTabHref(
+  id: ParsedResourceId | string,
+  tab: ResourceTab,
+): string | null {
+  const href = resourceHref(typeof id === "string" ? id : formatResourceId(id));
+  if (href === null) return null;
+  return tab === "overview" ? href : `${href}/${tab}`;
 }
