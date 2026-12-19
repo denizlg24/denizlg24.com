@@ -462,6 +462,8 @@ export const codingRunSchema = codingRunSummarySchema.extend({
   workspacePath: z.string().optional(),
   runnerVersion: z.string().optional(),
   harnessVersion: z.string().optional(),
+  /** The run ran under a TTY and its terminal output is kept. */
+  terminal: z.boolean().optional(),
 });
 export type CodingRun = z.infer<typeof codingRunSchema>;
 
@@ -588,6 +590,69 @@ export const runnerEventsRequestSchema = z.object({
   messages: z.array(agentUIMessageSchema).max(200),
 });
 export type RunnerEventsRequest = z.infer<typeof runnerEventsRequestSchema>;
+
+// ── Terminal relay ─────────────────────────────────────────────────────────
+//
+// A run is the interactive CLI under a container TTY. The runner posts what
+// the TTY prints and pulls what the owner types; web keeps a bounded tail and
+// is the only party either side talks to. Offsets count UTF-16 code units of
+// the TTY's output since the container started.
+
+/** The tail web keeps per run, as agent-canvas keeps per CLI. */
+export const CODING_RUN_TERMINAL_MAX_CHARS = 2_000_000;
+/** The most one terminal read returns. */
+export const CODING_RUN_TERMINAL_PAGE_CHARS = 512_000;
+/** How long a terminal read or the runner's input pull may wait for news. */
+export const CODING_RUN_TERMINAL_WAIT_MS = 20_000;
+
+export const runnerTerminalChunkSchema = z.object({
+  offset: z.number().int().nonnegative(),
+  data: z.string().min(1).max(CODING_RUN_TERMINAL_PAGE_CHARS),
+});
+export type RunnerTerminalChunk = z.infer<typeof runnerTerminalChunkSchema>;
+
+/**
+ * Output in order. A replay after a runner restart resends from offset 0;
+ * web keeps only what lies past the end it already holds.
+ */
+export const runnerTerminalRequestSchema = z.object({
+  chunks: z.array(runnerTerminalChunkSchema).min(1).max(64),
+});
+export type RunnerTerminalRequest = z.infer<typeof runnerTerminalRequestSchema>;
+
+export const terminalInputEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("input"),
+    data: z.string().min(1).max(16_000),
+  }),
+  z.object({
+    kind: z.literal("resize"),
+    cols: z.number().int().min(2).max(500),
+    rows: z.number().int().min(2).max(200),
+  }),
+]);
+export type TerminalInputEvent = z.infer<typeof terminalInputEventSchema>;
+
+/** What the runner pulls: delivered once, in the order the owner sent it. */
+export const runnerTerminalInputResponseSchema = z.object({
+  events: z.array(terminalInputEventSchema),
+  /** False once web no longer accepts input for the run. */
+  live: z.boolean(),
+});
+export type RunnerTerminalInputResponse = z.infer<
+  typeof runnerTerminalInputResponseSchema
+>;
+
+/** `GET /sprints/runs/:id/terminal?after=` — agent-canvas's read page. */
+export const codingRunTerminalPageSchema = z.object({
+  cursor: z.number().int().nonnegative(),
+  /** `after` lay before the oldest output kept; `data` restarts there. */
+  truncated: z.boolean(),
+  data: z.string(),
+  /** Input is accepted: the run is running. */
+  live: z.boolean(),
+});
+export type CodingRunTerminalPage = z.infer<typeof codingRunTerminalPageSchema>;
 
 export const runnerCompleteRequestSchema = z
   .object({
