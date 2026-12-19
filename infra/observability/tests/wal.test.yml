@@ -3,7 +3,7 @@
 #
 # Test time starts at the Unix epoch, so time() at eval_time T is T in seconds.
 rule_files:
-  - alerts.yml
+  - ../rules/alerts.yml
 
 evaluation_interval: 1m
 
