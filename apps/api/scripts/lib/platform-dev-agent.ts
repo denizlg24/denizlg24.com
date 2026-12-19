@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { statfs } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 
 import type { DeploymentStatus, ForgeFilesystem } from "@repo/schemas/cloud";
 import { Hono } from "hono";
@@ -16,6 +16,7 @@ import {
 } from "../../../deploy-agent/src/exec-socket";
 import { HealthService } from "../../../deploy-agent/src/health";
 import { HostCollector } from "../../../deploy-agent/src/host";
+import { readHardware } from "../../../deploy-agent/src/host/hardware";
 import { ForgeTelemetry } from "../../../deploy-agent/src/telemetry";
 import {
   type BuildLogSpec,
@@ -34,6 +35,13 @@ export interface DevAgentOptions {
   dockerSocket: string;
   /** Reported as a filesystem beside `/`, since macOS has no /proc/mounts. */
   dataDir: string;
+  /**
+   * A directory shaped like the collector's `/var/lib/forge-hardware` (plus a
+   * `net/` tree standing in for `/sys/class/net`) that `/hardware` is parsed
+   * from. Its `collected.json` timestamp is replaced with the current time so
+   * a checked-in fixture never reads as a dead collector.
+   */
+  hardwareDir: string;
   lookupDeployment: (id: string) => Promise<DevDeployment | null>;
   log: (message: string) => void;
 }
@@ -141,6 +149,23 @@ export function startDevAgent(options: DevAgentOptions) {
 
   app.get("/telemetry", async (context) =>
     context.json({ snapshot: await telemetry.snapshot() }),
+  );
+
+  app.get("/hardware", async (context) =>
+    context.json({
+      snapshot: await readHardware({
+        dir: options.hardwareDir,
+        nics: { root: `${options.hardwareDir}/net` },
+        readText: async (path) => {
+          const body = await readFile(path, "utf8");
+          if (!path.endsWith("/collected.json")) return body;
+          return JSON.stringify({
+            ...JSON.parse(body),
+            collectedAt: new Date().toISOString(),
+          });
+        },
+      }),
+    }),
   );
 
   app.get("/deployments/:id/logs", async (context) => {

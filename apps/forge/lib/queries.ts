@@ -2,6 +2,7 @@ import type {
   ActivityFacets,
   AlertRule,
   ContainerSnapshot,
+  ForgeHardwareOverview,
   ForgeHealthSnapshotRead,
   ForgeOverview,
   LargestFile,
@@ -33,6 +34,9 @@ import { createQuery } from "./query";
 export const ALL = "ALL";
 
 export const agentQuery = createQuery<ForgeOverview>(() => api.host.agent());
+export const hardwareQuery = createQuery<ForgeHardwareOverview>(() =>
+  api.host.hardware(),
+);
 export const platformQuery = createQuery<OpsOverview>(() =>
   api.host.platform(),
 );

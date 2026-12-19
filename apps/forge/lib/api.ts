@@ -24,8 +24,10 @@ import {
   type CreateTaskInput,
   completeSignupResultSchema,
   containerSnapshotSchema,
+  type ForgeHardwareOverview,
   type ForgeHealthSnapshotRead,
   type ForgeOverview,
+  forgeHardwareOverviewSchema,
   forgeHealthSnapshotReadSchema,
   forgeOverviewSchema,
   type LargestFile,
@@ -204,6 +206,8 @@ export const api = {
     /** The control plane's view: engines, connections, its own containers. */
     platform: (): Promise<OpsOverview> =>
       requestData(opsOverviewSchema, "/api/ops/overview"),
+    hardware: (): Promise<ForgeHardwareOverview> =>
+      requestData(forgeHardwareOverviewSchema, "/api/forge/hardware"),
     history: (query: {
       series: string[];
       from: string;
