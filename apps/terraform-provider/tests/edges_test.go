@@ -346,6 +346,7 @@ func TestMinimalSiteConfigAdoptsWithoutChanges(t *testing.T) {
 		"runtime":             "node",
 		"runtimeVersion":      "22",
 		"healthPath":          "/api/health",
+		"healthTimeoutMs":     300000,
 		"memoryReservationMb": 768,
 		"memoryLimitMb":       2048,
 		"cpuLimit":            0.5,

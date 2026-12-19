@@ -93,17 +93,43 @@ describe("createFields", () => {
     expect(fieldAt(fields, "purgeProtection").initial).toBe(false);
   });
 
-  test("a site has fourteen fields at distinct paths within the site schema", () => {
+  test("a site has fifteen fields at distinct paths within the site schema", () => {
     const fields = createFields("Deniz.Web/sites", CONTEXT);
-    expect(fields.length).toBe(14);
+    expect(fields.length).toBe(15);
     const paths = fields.map((field) => field.path);
-    expect(new Set(paths).size).toBe(14);
+    expect(new Set(paths).size).toBe(15);
     const keys = Object.keys(siteCreateProperties.shape);
     for (const path of paths) {
       const head = path.split(".")[0] ?? "";
       expect(keys).toContain(head);
       expect(head).not.toBe("pausedAt");
     }
+  });
+
+  test("a site's health timeout is a number field", () => {
+    const field = fieldAt(
+      createFields("Deniz.Web/sites", CONTEXT),
+      "healthTimeoutMs",
+    );
+    expect(field.kind).toBe("number");
+  });
+
+  test("a site's health timeout left untouched builds the 90000 ms default", () => {
+    const field = fieldAt(
+      createFields("Deniz.Web/sites", CONTEXT),
+      "healthTimeoutMs",
+    );
+    expect(buildProperties([field], {})).toEqual({ healthTimeoutMs: 90_000 });
+  });
+
+  test("a site's typed health timeout builds as a number", () => {
+    const field = fieldAt(
+      createFields("Deniz.Web/sites", CONTEXT),
+      "healthTimeoutMs",
+    );
+    expect(buildProperties([field], { healthTimeoutMs: "240000" })).toEqual({
+      healthTimeoutMs: 240_000,
+    });
   });
 
   test("every field's path is unique for every creatable type", () => {

@@ -23,6 +23,7 @@ const VALID_PROPERTIES: Record<ResourceType, Record<string, unknown>> = {
     startCommand: null,
     dockerfilePath: null,
     healthPath: "/",
+    healthTimeoutMs: 90_000,
     memoryReservationMb: 256,
     memoryLimitMb: null,
     cpuLimit: 1,
@@ -153,6 +154,7 @@ describe("site build command properties", () => {
     runtime: null,
     runtimeVersion: null,
     healthPath: "/",
+    healthTimeoutMs: 90_000,
     memoryReservationMb: 256,
     memoryLimitMb: null,
     cpuLimit: 1,
@@ -224,5 +226,62 @@ describe("site build command properties", () => {
         false,
       );
     }
+  });
+});
+
+describe("site health timeout property", () => {
+  const minimalCreate = {
+    projectSlug: "acme",
+    repository: { owner: "denizlg24", name: "acme" },
+  };
+
+  test("a create that leaves it out defaults it to 90000", () => {
+    expect(siteCreateProperties.parse(minimalCreate).healthTimeoutMs).toBe(
+      90_000,
+    );
+  });
+
+  test("a create keeps an in-range value", () => {
+    expect(
+      siteCreateProperties.parse({ ...minimalCreate, healthTimeoutMs: 240_000 })
+        .healthTimeoutMs,
+    ).toBe(240_000);
+  });
+
+  test("accepts both bounds, 5000 and 600000", () => {
+    for (const healthTimeoutMs of [5_000, 600_000]) {
+      expect(
+        siteCreateProperties.safeParse({ ...minimalCreate, healthTimeoutMs })
+          .success,
+      ).toBe(true);
+    }
+  });
+
+  test("refuses a value just outside either bound", () => {
+    for (const healthTimeoutMs of [4_999, 600_001]) {
+      expect(
+        siteCreateProperties.safeParse({ ...minimalCreate, healthTimeoutMs })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  test("refuses a fractional millisecond count", () => {
+    expect(
+      siteCreateProperties.safeParse({
+        ...minimalCreate,
+        healthTimeoutMs: 90_000.5,
+      }).success,
+    ).toBe(false);
+  });
+
+  test("the stored site schema refuses an out-of-range value", () => {
+    const valid = VALID_PROPERTIES["Deniz.Web/sites"];
+    expect(
+      siteProperties.safeParse({ ...valid, healthTimeoutMs: 0 }).success,
+    ).toBe(false);
+    expect(
+      siteProperties.safeParse({ ...valid, healthTimeoutMs: 700_000 }).success,
+    ).toBe(false);
   });
 });

@@ -61,6 +61,7 @@ func TestImportAdoptsSite(t *testing.T) {
 		"runtime":             "bun",
 		"runtimeVersion":      nil,
 		"healthPath":          "/api/health",
+		"healthTimeoutMs":     240000,
 		"memoryReservationMb": 512,
 		"memoryLimitMb":       1024,
 		"cpuLimit":            1.5,
@@ -83,6 +84,7 @@ resource "deniz_site" "web" {
   builder               = "dockerfile"
   runtime               = "bun"
   health_path           = "/api/health"
+  health_timeout_ms     = 240000
   memory_reservation_mb = 512
   memory_limit_mb       = 1024
   cpu_limit             = 1.5
