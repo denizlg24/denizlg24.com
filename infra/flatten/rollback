@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Undoes the flatten (plan 039 7.0, "Rollback").
+#
+#   rollback --before-writes [--wipe-host] [--execute]
+#   rollback --after-writes [--execute]
+#
+# --before-writes: no public write has reached the host, so the guest is as it
+#   was. Stops the host, restarts the guest's engines, puts the Mongo set back
+#   to the guest alone under its compose name, re-fences, proves the recorded
+#   counts, then unfences the guest (which restarts what fence stopped). The
+#   host's data now sits on a diverged timeline: --wipe-host empties it so the
+#   next attempt re-replicates from scratch.
+# --after-writes: the host is authoritative. Re-seeds the guest as a replica of
+#   the host (Postgres standby, hidden Mongo member, Redis replica) so a
+#   rollback is `promote --from host --to guest`, not a restore.
+# The tunnel connector, UPnP, CONTROL_PLANE_URL and DR ownership are physical;
+# the reversal is printed.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+mode=""
+wipe_host=false
+while (($#)); do
+  case "$1" in
+    --before-writes) mode=before; shift ;;
+    --after-writes) mode=after; shift ;;
+    --wipe-host) wipe_host=true; shift ;;
+    *) die "usage: rollback --before-writes [--wipe-host] | --after-writes [--execute]" ;;
+  esac
+done
+[[ -n $mode ]] || die "choose --before-writes or --after-writes"
+
+exec_flag=()
+is_exec && exec_flag=(--execute)
+
+wipe_mount() {
+  run docker_on host run --rm -v "$1:/d" --entrypoint sh "$2" -c 'rm -rf /d/* /d/.[!.]* /d/..?* 2>/dev/null; true'
+}
+
+start_guest_engines() {
+  run compose_on guest start postgres redis mongodb meilisearch
+  gate_after_change gate_eq "guest postgres up" 1 "$(wait_for 240 pg_ready guest && echo 1)"
+  gate_after_change gate_eq "guest redis up" 1 "$(wait_for 120 redis_ready guest && echo 1)"
+  gate_after_change gate_eq "guest mongo up" 1 "$(wait_for 240 mongo_ready guest && echo 1)"
+}
+
+restore_guest_engines() {
+  # The guest's own fence settings survive a restart for Postgres only; the
+  # Mongo lock and the Redis pause are in memory, so they are re-applied until
+  # the counts have been proven.
+  run mongo_on guest restore-single "KEEP_HOST=$(cfg_req guest MONGO_MEMBER)" "SOLO_HOST=$(cfg_req guest MONGO_INTERNAL_MEMBER)"
+  gate_after_change gate_eq "guest mongo primary alone" 1 \
+    "$(mongo_on guest status | awk -F'[=|]' '$1 == "config" { n++ } END { print n + 0 }')"
+  run psql_on guest <<SQL
+SET default_transaction_read_only = off;
+DROP ROLE IF EXISTS $REPLICA_ROLE;
+SELECT pg_drop_replication_slot('$REPLICA_SLOT') FROM pg_replication_slots WHERE slot_name = '$REPLICA_SLOT';
+SQL
+  run mongo_on guest lock
+  run redis_on guest CLIENT PAUSE "$REDIS_PAUSE_MS" WRITE
+}
+
+before_writes() {
+  if marker_has fence host; then
+    say "host fence marker present; the host is discarded, not unfenced"
+  fi
+  timed "rollback: stop host" run compose_on host stop
+  timed "rollback: start guest engines" start_guest_engines
+  timed "rollback: restore guest engines" restore_guest_engines
+  if is_exec; then
+    if "$FLATTEN_DIR/verify-counts" --on guest >"$STATE_DIR/rollback-verify.out" 2>&1; then
+      gate_pass "guest counts equal the recorded ones"
+    else
+      gate_fail "guest counts equal the recorded ones" "see $STATE_DIR/rollback-verify.out"
+      cat "$STATE_DIR/rollback-verify.out"
+    fi
+  else
+    gate_skip "guest counts equal the recorded ones" "dry run"
+  fi
+  timed "rollback: unfence guest" "$FLATTEN_DIR/unfence" --on guest ${exec_flag[@]+"${exec_flag[@]}"}
+  marker_clear promoted host
+  marker_clear sync-final host
+  marker_clear fence host
+  if [[ $wipe_host == true ]]; then
+    wipe_mount "$(cfg_req host PGDATA_MOUNT)" "$POSTGRES_IMAGE"
+    wipe_mount "$(cfg_req host MONGO_DATA_MOUNT)" "$MONGO_IMAGE"
+    wipe_mount "$(cfg_req host REDIS_DATA_MOUNT)" "$REDIS_IMAGE"
+    wipe_mount "$(cfg_req host MEILI_DATA_DIR)" "$MEILI_IMAGE"
+  else
+    say "host data kept; it diverged at promotion. Re-run with --wipe-host before replicating again."
+  fi
+  cat <<TEXT
+
+=== Reverse of steps 5 and 6 (physical, by hand) ===
+  sudo systemctl disable --now ${HOST_TUNNEL_UNIT:-cloudflared-platform.service}
+  ssh denizlg24@cloud-home sudo systemctl enable --now ${GUEST_TUNNEL_UNIT:-cloudflared.service}
+  # UPnP leases and router forwards for 5433, 27018, 6380 back to the guest's LAN IP
+  sudo sed -i 's|^CONTROL_PLANE_URL=.*|CONTROL_PLANE_URL=<the guest API URL recorded in $STATE_DIR/client-inventory.txt>|' ${FORGE_AGENT_ENV:-/etc/forge/agent.env} && sudo systemctl restart forge-agent
+  sudo virsh autostart ${GUEST_VIRSH_DOMAIN:-cloud-home}
+  # DR: disable the pi timers on the host, enable them on the guest, one capture, verify the signed result
+TEXT
+}
+
+after_writes() {
+  timed "rollback: stop guest" run compose_on guest stop
+  timed "rollback: re-seed guest as replica" "$FLATTEN_DIR/replicate" all --from host --to guest --wipe-dest ${exec_flag[@]+"${exec_flag[@]}"}
+  cat <<TEXT
+
+The guest now follows the host. Keep the file trees current (nightly, from the host):
+  $FLATTEN_DIR/sync-files --from host --to guest --execute
+Rolling back from here is the same promotion in the other direction:
+  $FLATTEN_DIR/fence --on host --execute
+  $FLATTEN_DIR/replicate status --from host --to guest
+  $FLATTEN_DIR/catchup-check --from host --to guest
+  $FLATTEN_DIR/promote --from host --to guest --execute
+TEXT
+}
+
+case "$mode" in
+  before) before_writes ;;
+  after) after_writes ;;
+esac
+finish

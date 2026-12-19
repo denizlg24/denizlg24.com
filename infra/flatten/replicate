@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Seeds and reports on the replicas that make the flatten window short
+# (plan 039 section 7.0, "What moves"): a Postgres streaming replica, a hidden
+# priority-0 Mongo member and a Redis replica of the primary side.
+#
+#   replicate [pg|mongo|redis|all|status] [--from guest|host] [--to host|guest]
+#             [--wipe-dest] [--execute]
+#
+# Default direction is guest -> host. The reverse direction is how the guest is
+# re-seeded as a replica of the host after writes have opened (rollback).
+# Dry-run by default; --wipe-dest empties the destination's data directory first
+# and is the only destructive flag.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+what=all
+from=guest
+to=host
+wipe=false
+while (($#)); do
+  case "$1" in
+    pg | mongo | redis | all | status) what="$1"; shift ;;
+    --from) from="${2:?}"; shift 2 ;;
+    --to) to="${2:?}"; shift 2 ;;
+    --wipe-dest) wipe=true; shift ;;
+    *) die "usage: replicate [pg|mongo|redis|all|status] [--from guest|host] [--to host|guest] [--wipe-dest] [--execute]" ;;
+  esac
+done
+side_check "$from"
+side_check "$to"
+[[ $from != "$to" ]] || die "--from and --to are the same side"
+
+wipe_dir() {
+  local side="$1" mount="$2" image="$3"
+  run docker_on "$side" run --rm -v "$mount:/d" --entrypoint sh "$image" -c 'rm -rf /d/* /d/.[!.]* /d/..?* 2>/dev/null; true'
+}
+
+dir_nonempty() {
+  local side="$1" mount="$2" image="$3"
+  [[ -n "$(docker_on "$side" run --rm -v "$mount:/d" --entrypoint sh "$image" -c 'ls -A /d | head -n 1')" ]]
+}
+
+# --------------------------------------------------------------- Postgres
+
+pg_prepare_source() {
+  local password wal senders slots rules cidr
+  password="$(replica_password)"
+  wal="$(psql_on "$from" -c 'show wal_level')"
+  case "$wal" in
+    replica | logical) gate_pass "pg wal_level on $from" "$wal" ;;
+    *) gate_fail "pg wal_level on $from" "$wal cannot stream" ;;
+  esac
+  senders="$(psql_on "$from" -c 'show max_wal_senders')"
+  slots="$(psql_on "$from" -c 'show max_replication_slots')"
+  if ((senders >= 2 && slots >= 1)); then
+    gate_pass "pg senders and slots on $from" "senders=$senders slots=$slots"
+  else
+    gate_fail "pg senders and slots on $from" "senders=$senders slots=$slots"
+  fi
+
+  run psql_on "$from" <<SQL
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$REPLICA_ROLE') THEN
+    CREATE ROLE $REPLICA_ROLE REPLICATION LOGIN PASSWORD '$password';
+  ELSE
+    ALTER ROLE $REPLICA_ROLE REPLICATION LOGIN PASSWORD '$password';
+  END IF;
+END \$\$;
+SQL
+
+  cidr="$(cfg_req "$to" PG_REPL_CIDR)"
+  rules="$(psql_on "$from" -c "select count(*) from pg_hba_file_rules where error is null and 'replication' = any(database) and '$REPLICA_ROLE' = any(user_name)")"
+  if [[ $rules == 0 ]]; then
+    # Appended through the server so no shell on the guest is needed; the
+    # default image's catch-all rule never matches the replication keyword.
+    run psql_on "$from" <<SQL
+COPY (SELECT 'host replication $REPLICA_ROLE $cidr scram-sha-256') TO PROGRAM 'cat >> "\$PGDATA/pg_hba.conf"';
+SELECT pg_reload_conf();
+SQL
+  fi
+  gate_after_change gate_eq "pg replication access on $from" 1 \
+    "$(psql_on "$from" -c "select (count(*) > 0)::int from pg_hba_file_rules where error is null and 'replication' = any(database) and '$REPLICA_ROLE' = any(user_name)")"
+}
+
+read -r -d '' pg_seed_script <<'SH' || true
+set -eu
+umask 077
+cat > /tmp/pgpass
+PGPASSFILE=/tmp/pgpass
+export PGPASSFILE
+password="$(cut -d: -f5 /tmp/pgpass)"
+data=/var/lib/postgresql/data
+pg_basebackup -h "$1" -p "$2" -U "$3" -D "$data" -X stream -C -S "$4" -c fast
+touch "$data/standby.signal"
+auto="$data/postgresql.auto.conf"
+touch "$auto"
+grep -v -e '^primary_conninfo' -e '^primary_slot_name' "$auto" > /tmp/auto.new || true
+{
+  cat /tmp/auto.new
+  printf "primary_conninfo = 'host=%s port=%s user=%s password=%s application_name=flatten_standby'\n" "$1" "$2" "$3" "$password"
+  printf "primary_slot_name = '%s'\n" "$4"
+} > "$auto"
+chown -R postgres:postgres "$data"
+chmod 700 "$data"
+SH
+
+pg_seed() {
+  local mount recovery slot_count src_host src_port
+  mount="$(cfg_req "$to" PGDATA_MOUNT)"
+  if pg_ready "$to"; then
+    recovery="$(pg_in_recovery "$to")"
+    [[ $recovery == t ]] || die "postgres on $to is up and is not a standby; refusing to seed over it"
+    gate_pass "pg seeded on $to" "already a standby"
+    return 0
+  fi
+  slot_count="$(psql_on "$from" -c "select count(*) from pg_replication_slots where slot_name = '$REPLICA_SLOT'")"
+  if dir_nonempty "$to" "$mount" "$POSTGRES_IMAGE"; then
+    if [[ $wipe == true ]]; then
+      run compose_on "$to" stop postgres
+      wipe_dir "$to" "$mount" "$POSTGRES_IMAGE"
+    elif [[ $slot_count == 1 ]]; then
+      say "pg: $to data directory is already seeded against slot $REPLICA_SLOT; starting it"
+    else
+      die "pg data directory $mount on $to is not empty and no slot exists; re-run with --wipe-dest"
+    fi
+  fi
+  if ! dir_nonempty "$to" "$mount" "$POSTGRES_IMAGE"; then
+    if [[ $slot_count == 1 ]]; then
+      run psql_on "$from" -c "select pg_drop_replication_slot('$REPLICA_SLOT')"
+    fi
+    src_host="$(repl_host "$from" PG)"
+    src_port="$(repl_port "$from" PG)"
+    if is_exec; then
+      printf '%s:%s:*:%s:%s\n' "$src_host" "$src_port" "$REPLICA_ROLE" "$(replica_password)" |
+        docker_on "$to" run --rm -i --network "$(tool_net "$to")" -v "$mount:/var/lib/postgresql/data" \
+          --entrypoint sh "$POSTGRES_IMAGE" -c "$pg_seed_script" sh "$src_host" "$src_port" "$REPLICA_ROLE" "$REPLICA_SLOT"
+    else
+      say "DRY-RUN  pg_basebackup -X stream -C -S $REPLICA_SLOT from $src_host:$src_port into $mount on $to"
+    fi
+  fi
+  run compose_on "$to" up -d postgres
+  gate_after_change gate_eq "pg standby up on $to" t "$(wait_for 240 pg_ready "$to" && pg_in_recovery "$to")"
+}
+
+pg_status() {
+  local state lag recovery
+  state="$(psql_on "$from" -c "select coalesce(max(state), 'absent') from pg_stat_replication where usename = '$REPLICA_ROLE'")"
+  lag="$(psql_on "$from" -c "select coalesce(max(pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn))::bigint, -1) from pg_stat_replication where usename = '$REPLICA_ROLE'")"
+  recovery="$(pg_in_recovery "$to" 2>/dev/null || echo down)"
+  say "STATUS    pg     state=$state lag_bytes=$lag destination_in_recovery=$recovery"
+  gate_eq "pg streaming" streaming "$state"
+}
+
+# ------------------------------------------------------------------ Redis
+
+redis_acl_rules() {
+  redis_on "$1" ACL LIST | tr -d '\r' | LC_ALL=C sort
+}
+
+redis_link_up() {
+  [[ "$(redis_info "$1" replication master_link_status)" == up ]]
+}
+
+redis_seed() {
+  local rules line password
+  run compose_on "$to" up -d redis
+  gate_after_change gate_eq "redis up on $to" 1 "$(wait_for 120 redis_ready "$to" && echo 1)"
+  rules="$(redis_acl_rules "$from")"
+  if is_exec; then
+    {
+      while IFS= read -r line; do
+        [[ -n $line ]] && printf 'ACL SETUSER %s\n' "${line#user }"
+      done <<< "$rules"
+      printf 'ACL SAVE\n'
+    } | redis_on "$to" >/dev/null
+    password="$(cfg_req "$from" REDIS_PASSWORD)"
+    printf 'CONFIG SET masteruser default\nCONFIG SET masterauth "%s"\n' "$password" | redis_on "$to" >/dev/null
+    redis_on "$to" REPLICAOF "$(repl_host "$from" REDIS)" "$(repl_port "$from" REDIS)" >/dev/null
+  else
+    say "DRY-RUN  copy $(printf '%s\n' "$rules" | awk 'NF' | wc -l | tr -d ' ') ACL rule(s) from $from to $to, then REPLICAOF $from"
+  fi
+  gate_after_change gate_eq "redis acl identical" "$rules" "$(redis_acl_rules "$to")"
+  gate_after_change gate_eq "redis link up" up "$(wait_for 120 redis_link_up "$to" && echo up)"
+}
+
+redis_status() {
+  local link master replica
+  link="$(redis_info "$to" replication master_link_status 2>/dev/null || true)"
+  master="$(redis_info "$from" replication master_repl_offset 2>/dev/null || echo -1)"
+  replica="$(redis_info "$to" replication slave_repl_offset 2>/dev/null || echo -1)"
+  say "STATUS    redis  link=${link:-down} master_offset=$master replica_offset=$replica lag_bytes=$((master - replica))"
+  gate_eq "redis link" up "${link:-down}"
+}
+
+# ------------------------------------------------------------------ Mongo
+
+mongo_seed() {
+  local state mount
+  mount="$(cfg_req "$to" MONGO_DATA_MOUNT)"
+  if [[ $wipe == true ]]; then
+    run compose_on "$to" stop mongodb
+    wipe_dir "$to" "$mount" "$MONGO_IMAGE"
+  elif dir_nonempty "$to" "$mount" "$MONGO_IMAGE" && ! mongo_ready "$to" 2>/dev/null; then
+    say "mongo: $to data directory is populated; assuming a previous seed"
+  fi
+  run compose_on "$to" up -d mongodb
+  gate_after_change gate_eq "mongo up on $to" 1 "$(wait_for 180 mongo_ready "$to" && echo 1)"
+  state="$(mongo_on "$from" status | kv state)"
+  gate_eq "mongo $from is primary" PRIMARY "$state"
+  if [[ $state != PRIMARY ]] && is_exec; then
+    return 0
+  fi
+  run mongo_on "$from" ensure-member \
+    "RENAME_FROM=$(cfg_req "$from" MONGO_INTERNAL_MEMBER)" "RENAME_TO=$(cfg_req "$from" MONGO_MEMBER)" \
+    "ADD_HOST=$(cfg_req "$to" MONGO_MEMBER)"
+  gate_after_change gate_eq "mongo member synced" SECONDARY "$(mongo_member_state "$to")"
+  run mongo_on "$to" ttl ENABLED=false
+}
+
+mongo_member_state() {
+  is_exec || return 0
+  local deadline=$(($(date +%s) + 600)) state=""
+  while (($(date +%s) < deadline)); do
+    state="$(mongo_on "$from" status | awk -F'[=|]' -v m="$(cfg_req "$1" MONGO_MEMBER)" '$1 == "member" && $2 == m { print $3 }')"
+    [[ $state == SECONDARY ]] && break
+    sleep 3
+  done
+  printf '%s' "$state"
+}
+
+mongo_status() {
+  local line
+  mongo_on "$from" status | awk -F'[=|]' '$1 == "member" { printf "STATUS    mongo  member=%s state=%s optime=%s health=%s\n", $2, $3, $4, $5 }'
+  line="$(mongo_on "$from" status | awk -F'[=|]' -v m="$(cfg_req "$to" MONGO_MEMBER)" '$1 == "member" && $2 == m { print $3 }')"
+  gate_eq "mongo member state" SECONDARY "$line"
+}
+
+# ------------------------------------------------------------------- main
+
+case "$what" in
+  status)
+    FLATTEN_READONLY=true
+    pg_status
+    mongo_status
+    redis_status
+    ;;
+  pg)
+    timed "replicate pg" pg_prepare_source
+    timed "replicate pg seed" pg_seed
+    ;;
+  mongo)
+    timed "replicate mongo" mongo_seed
+    ;;
+  redis)
+    timed "replicate redis" redis_seed
+    ;;
+  all)
+    timed "replicate pg" pg_prepare_source
+    timed "replicate pg seed" pg_seed
+    timed "replicate redis" redis_seed
+    timed "replicate mongo" mongo_seed
+    ;;
+esac
+finish

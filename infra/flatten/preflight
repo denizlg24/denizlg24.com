@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Everything that can be checked before the window (plan 039 7.0 "Before the
+# window"). Read-only apart from writing the client inventory under STATE_DIR.
+#
+#   preflight [--skip-capacity]
+#
+# Gates: tools present, docker reachable, engines reachable and shaped as the
+# replication needs, image pins match the guest's running digests and are on the
+# host, host data directories empty, capacity, and the client inventory dump.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+FLATTEN_READONLY=true
+
+skip_capacity=false
+while (($#)); do
+  case "$1" in
+    --skip-capacity) skip_capacity=true; shift ;;
+    *) die "usage: preflight [--skip-capacity]" ;;
+  esac
+done
+
+check_tools() {
+  local tool missing=""
+  local rsync_first
+  rsync_first="${RSYNC_BIN:-rsync}"
+  rsync_first="${rsync_first%% *}"
+  for tool in docker "$rsync_first" openssl awk sed shasum; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  case "$(cfg guest SH)$(cfg guest DOCKER)" in *ssh*) command -v ssh >/dev/null 2>&1 || missing="$missing ssh" ;; esac
+  if [[ -z $missing ]]; then gate_pass "tools present"; else gate_fail "tools present" "missing:$missing"; fi
+  if docker version >/dev/null 2>&1; then gate_pass "docker reachable"; else gate_fail "docker reachable"; fi
+  if docker compose version >/dev/null 2>&1; then gate_pass "compose plugin"; else gate_fail "compose plugin"; fi
+  if command -v virsh >/dev/null 2>&1; then gate_pass "virsh present"; else gate_skip "virsh present" "only needed on the real host"; fi
+}
+
+check_engines() {
+  local wal
+  if pg_ready guest; then gate_pass "guest postgres reachable"; else gate_fail "guest postgres reachable"; return 0; fi
+  wal="$(psql_on guest -c 'show wal_level')"
+  case "$wal" in replica | logical) gate_pass "guest wal_level" "$wal" ;; *) gate_fail "guest wal_level" "$wal" ;; esac
+  gate_eq "guest mongo is primary" PRIMARY "$(mongo_on guest status | kv state)"
+  gate_eq "guest mongo members" 1 "$(mongo_on guest status | awk -F'[=|]' '$1 == "config" { n++ } END { print n + 0 }')"
+  gate_eq "guest redis reachable" PONG "$(redis_on guest PING | tr -d '\r')"
+  gate_eq "guest redis role" master "$(redis_info guest replication role)"
+  if [[ ${MEILI_SYNC:-0} == 1 ]]; then
+    gate_eq "guest meilisearch healthy" available "$(meili_on guest /health | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')"
+  fi
+  if pg_ready host 2>/dev/null; then say "note: host postgres is already up (in_recovery=$(pg_in_recovery host))"; fi
+}
+
+check_images() {
+  local pair service variable want ref
+  if [[ -z ${PLATFORM_IMAGES_FILE:-} || ! -f ${PLATFORM_IMAGES_FILE:-} ]]; then
+    gate_fail "image pin file" "run pin-images"
+    return 0
+  fi
+  for pair in $IMAGE_VARIABLES; do
+    service="${pair%%:*}"
+    variable="${pair#*:}"
+    want="${!variable-}"
+    ref="$(guest_image_ref "$service")"
+    if [[ -z $ref ]]; then
+      gate_skip "image $service" "not running on the guest"
+    elif [[ $want == "$ref" ]]; then
+      if docker_on host image inspect "$want" >/dev/null 2>&1; then gate_pass "image $service" "$want"; else gate_fail "image $service" "pinned but not on the host: docker pull $want"; fi
+    else
+      gate_fail "image $service" "pin '$want' differs from the guest's '$ref'"
+    fi
+  done
+}
+
+check_host_empty() {
+  local mount
+  for mount in "$(cfg host PGDATA_MOUNT)" "$(cfg host MONGO_DATA_MOUNT)"; do
+    [[ -n $mount ]] || continue
+    if docker_on host run --rm -v "$mount:/d" --entrypoint sh "$POSTGRES_IMAGE" -c 'ls -A /d | head -n 1' | grep -q .; then
+      gate_fail "host data dir empty" "$mount is populated (a previous seed? use replicate --wipe-dest)"
+    else
+      gate_pass "host data dir empty" "$mount"
+    fi
+  done
+}
+
+check_capacity() {
+  local pg mongo files meili total need free line name guest_path size
+  pg="$(psql_on guest -c 'select coalesce(sum(pg_database_size(datname)), 0)::bigint from pg_database')"
+  mongo="$(mongo_on guest sizes | kv bytes)"
+  files=0
+  load_excludes
+  while IFS='|' read -r name guest_path line; do
+    [[ -n $name ]] || continue
+    size="$(rsync_run -r --links --list-only ${RSYNC_EXCLUDE_ARGS[@]+"${RSYNC_EXCLUDE_ARGS[@]}"} "$(path_on guest "$guest_path")" |
+      awk '$1 ~ /^-/ { gsub(",", "", $2); sum += $2 } END { print sum + 0 }')"
+    files=$((files + size))
+  done < <(sync_trees)
+  meili=0
+  total=$((pg + mongo + files + meili))
+  need=$((total + total * CAPACITY_MARGIN_PERCENT / 100))
+  if [[ -z ${HOST_FREE_BYTES_CMD:-} ]]; then
+    gate_skip "capacity" "HOST_FREE_BYTES_CMD not set; need ~${need} bytes"
+    return 0
+  fi
+  free="$(sh_on host "$HOST_FREE_BYTES_CMD" | awk 'NF { print int($1); exit }')"
+  if [[ -n $free ]] && ((free >= need)); then
+    gate_pass "capacity" "need ${need}B (pg ${pg} + mongo ${mongo} + files ${files}, +${CAPACITY_MARGIN_PERCENT}%), free ${free}B"
+  else
+    gate_fail "capacity" "need ${need}B (pg ${pg} + mongo ${mongo} + files ${files}, +${CAPACITY_MARGIN_PERCENT}%), free ${free:-unknown}B"
+  fi
+}
+
+inventory_section() {
+  local title="$1" command="$2" output
+  printf '== %s\n' "$title"
+  if output="$(sh_on guest "$command" 2>&1)"; then
+    printf '%s\n' "${output:-(none)}"
+  else
+    printf 'unavailable: %s\n' "$(printf '%s' "$output" | head -n 2 | tr '\n' ' ')"
+  fi
+  printf '\n'
+}
+
+manual_section() {
+  printf '== %s\nMANUAL: %s\n\n' "$1" "$2"
+}
+
+client_inventory() {
+  local file="$STATE_DIR/client-inventory.txt"
+  {
+    printf '# client inventory, %s (plan 039 7.0 item 5)\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '== host agent CONTROL_PLANE_URL\n%s\n\n' "$(sh_on host "grep '^CONTROL_PLANE_URL=' ${FORGE_AGENT_ENV:-/etc/forge/agent.env} 2>/dev/null || echo '(not set on this host)'")"
+    inventory_section "guest tunnel connector" "systemctl is-active ${GUEST_TUNNEL_UNIT:-cloudflared.service}; systemctl cat ${GUEST_TUNNEL_UNIT:-cloudflared.service} 2>/dev/null | grep -E '^ExecStart' || true; ls /etc/cloudflared 2>/dev/null || true"
+    inventory_section "UPnP leases (5433 27018 6380)" "if command -v upnpc >/dev/null 2>&1; then upnpc -l | grep -E '5433|27018|6380' || echo 'no matching lease'; else echo 'upnpc not installed on the guest'; fi"
+    inventory_section "guest listening ports" "ss -lntH 2>/dev/null | awk '{ print \$4 }' | grep -E ':(3001|3003|5433|6380|6381|7700|27018)\$' || true"
+    inventory_section "SMB (removed per plan 040 section 8 if empty)" "systemctl is-active smbd 2>/dev/null; command -v smbstatus >/dev/null 2>&1 && smbstatus -S 2>/dev/null | head -n 20 || true"
+    inventory_section "guest tailnet identity" "tailscale ip -4 2>/dev/null; tailscale status --self=true --peers=false 2>/dev/null | head -n 3 || true"
+    inventory_section "guest autostart" "echo 'virsh autostart is a host property: sudo virsh dominfo ${GUEST_VIRSH_DOMAIN:-cloud-home} | grep Autostart'"
+    printf '== operator SSH aliases (this machine)\n%s\n\n' "$(grep -n -i -E 'cloud-home|pi-cloud' "$HOME/.ssh/config" 2>/dev/null || echo '(none found in ~/.ssh/config)')"
+    manual_section "Better Stack monitors" "list monitors that target the guest by name or IP; point them at the public names"
+    manual_section "family SMB mounts" "devices that mount the guest by tailnet name or IP; use a MagicDNS alias or an internal CNAME so the next move needs no visit"
+    manual_section "the Mac's DR bridge" "replace the pi-cloud SSH/bridge override with the host's pinned identity after promote"
+  } > "$file"
+  gate_pass "client inventory" "$(grep -c '^== ' "$file") sections ($(grep -c '^MANUAL' "$file") manual) in $file"
+}
+
+timed "preflight tools" check_tools
+timed "preflight engines" check_engines
+timed "preflight images" check_images
+timed "preflight host data dirs" check_host_empty
+[[ $skip_capacity == true ]] || timed "preflight capacity" check_capacity
+timed "preflight inventory" client_inventory
+finish

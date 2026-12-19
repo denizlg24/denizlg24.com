@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Runs the platform Compose project on the Forge host and orders the app
+# containers around it (plan 038 boot ordering). Installed to /usr/local/sbin by
+# `forge-platform-install install`; the units call it, and `compose` passes
+# straight through so the flatten tooling drives the same project.
+
+set -euo pipefail
+
+COMPOSE_DIR="${PLATFORM_COMPOSE_DIR:-/opt/deniz-cloud/infra/compose}"
+CONFIG_DIR="${PLATFORM_CONFIG_DIR:-/etc/deniz-platform}"
+PROJECT="${PLATFORM_PROJECT:-deniz-cloud}"
+ENV_FILES=("$COMPOSE_DIR/.env.pi" "$CONFIG_DIR/platform.env" "$CONFIG_DIR/images.env")
+# WAL-G binds D5's system area with create_host_path off, so it is opt-in:
+# enabling it before D5 is mounted would stop Postgres at the next start.
+WALG_MARKER="$CONFIG_DIR/walg.enabled"
+STATE_DIR="${PLATFORM_STATE_DIR:-/var/lib/deniz-platform}"
+DRAINED="$STATE_DIR/drained-apps"
+SERVICES=(postgres mongodb mongo-init mongot redis redis-acl-audit meilisearch docker-proxy api)
+HEALTHY=(postgres mongodb redis meilisearch)
+WAIT_SECONDS="${PLATFORM_WAIT_SECONDS:-300}"
+
+compose() {
+  local args=(-p "$PROJECT") file
+  for file in "${ENV_FILES[@]}"; do
+    [[ -f "$file" ]] || { echo "missing $file" >&2; return 1; }
+    args+=(--env-file "$file")
+  done
+  args+=(-f "$COMPOSE_DIR/docker-compose.pi.yml")
+  # The storage boundary layer the guest runs; the platform layer goes last.
+  [[ ! -f "$COMPOSE_DIR/docker-compose.posix.yml" ]] || args+=(-f "$COMPOSE_DIR/docker-compose.posix.yml")
+  [[ ! -f "$WALG_MARKER" ]] || args+=(-f "$COMPOSE_DIR/docker-compose.walg.yml")
+  args+=(-f "$COMPOSE_DIR/docker-compose.platform.yml")
+  docker compose "${args[@]}" "$@"
+}
+
+health_of() {
+  local cid
+  cid="$(compose ps -q "$1")"
+  [[ -n "$cid" ]] || { echo absent; return 0; }
+  docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid"
+}
+
+wait_healthy() {
+  local deadline=$((SECONDS + WAIT_SECONDS)) service pending
+  while :; do
+    pending=""
+    for service in "${HEALTHY[@]}"; do
+      [[ "$(health_of "$service")" == healthy ]] || pending+=" $service"
+    done
+    [[ -z "$pending" ]] && return 0
+    if ((SECONDS >= deadline)); then
+      echo "not healthy after ${WAIT_SECONDS}s:${pending}" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+app_containers() {
+  docker ps -q --filter label=forge.deployment
+}
+
+case "${1:-}" in
+  compose)
+    shift
+    compose "$@"
+    ;;
+  up)
+    compose up -d "${SERVICES[@]}"
+    wait_healthy
+    ;;
+  down)
+    compose stop --timeout 120
+    ;;
+  wait-db)
+    wait_healthy
+    ;;
+  drain-apps)
+    install -d -m 0700 "$STATE_DIR"
+    ids="$(app_containers)"
+    if [[ -n "$ids" ]]; then
+      printf '%s\n' "$ids" > "$DRAINED"
+      printf '%s\n' "$ids" | xargs -n1 -P8 docker stop --time 30 >/dev/null
+    fi
+    ;;
+  start-apps)
+    wait_healthy
+    if [[ -s "$DRAINED" ]]; then
+      xargs -n1 docker start < "$DRAINED" >/dev/null || echo "some drained app containers did not start" >&2
+    fi
+    rm -f -- "$DRAINED"
+    ;;
+  *)
+    echo "usage: deniz-platform-ctl compose ARGS... | up | down | wait-db | drain-apps | start-apps" >&2
+    exit 2
+    ;;
+esac

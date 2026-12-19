@@ -19,6 +19,7 @@ from their own container images.
 | `scripts/` | Host install, DDNS and TLS helpers, and the migration safety tooling |
 | `network/`, `fail2ban/` | Firewall rules, Cloudflare Tunnel config, database and SSH jails |
 | `tailscale/` | Private management network configuration |
+| `flatten/` | The [guest-to-host flatten tooling](flatten/README.md) and its Docker rehearsal |
 | `dr/` | The [disaster-recovery system](dr/README.md) |
 | `forge/` | The [Forge host](forge/README.md) definitions |
 

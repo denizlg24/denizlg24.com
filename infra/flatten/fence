@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Stops every writer to the side's data (recovery plan 8.3 list, plan 039 7.0
+# window step 1) and proves attempted writes fail.
+#
+#   fence [--on guest|host] [--execute]
+#
+# What exists, and what this adds:
+#   API, uploads, S3, webhooks   compose stop of the api service
+#   relay, picron, nutrition,    stopped by unit / compose project, only if running
+#   SMB (if the removal slipped)
+#   Forge deploy + GC jobs       the four scheduled_tasks types restore-pi already
+#                                pauses, disabled in Postgres and checkpointed
+#   Meilisearch                  stopped (it has no read-only mode); counts taken first
+#   direct DB clients            NO mechanism existed. Added, per engine, the
+#                                smallest that refuses writes while reads and
+#                                replication continue:
+#                                  Postgres  default_transaction_read_only=on
+#                                            (ALTER SYSTEM, reload) + backends terminated
+#                                  Mongo     fsyncLock (blocks writes and TTL deletes)
+#                                  Redis     CLIENT PAUSE WRITE (stops writes, expiry, replication pings)
+# Idempotent. State is kept under STATE_DIR for unfence.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+side=guest
+while (($#)); do
+  case "$1" in
+    --on) side="${2:?}"; shift 2 ;;
+    *) die "usage: fence [--on guest|host] [--execute]" ;;
+  esac
+done
+side_check "$side"
+
+TASK_TYPES="'forge_gc','domain_verification','forge_recovery_publish','forge_reboot'"
+tasks_file="$STATE_DIR/fence-tasks.tsv"
+stopped_file="$STATE_DIR/fence-stopped.$side"
+
+record_stopped() {
+  grep -qxF "$1" "$stopped_file" 2>/dev/null || printf '%s\n' "$1" >> "$stopped_file"
+}
+
+service_running() {
+  [[ -n "$(compose_on "$side" ps -q --status running "$1" 2>/dev/null)" ]]
+}
+
+unit_active() {
+  sh_on "$side" "systemctl is-active --quiet $1" >/dev/null 2>&1
+}
+
+fence_tasks() {
+  local present
+  present="$(psql_on "$side" -c "select to_regclass('public.scheduled_tasks') is not null")"
+  if [[ $present != t ]]; then
+    gate_skip "forge scheduled tasks" "no scheduled_tasks table"
+    return 0
+  fi
+  if [[ ! -f $tasks_file ]]; then
+    if is_exec; then
+      psql_on "$side" -c "copy (select id, type::text, enabled from scheduled_tasks where type::text in ($TASK_TYPES) order by id) to stdout" > "$tasks_file.tmp"
+      mv "$tasks_file.tmp" "$tasks_file"
+    fi
+  fi
+  run psql_on "$side" -c "update scheduled_tasks set enabled = false, updated_at = now() where type::text in ($TASK_TYPES)"
+  gate_after_change gate_eq "forge scheduled tasks disabled" 0 \
+    "$(psql_on "$side" -c "select count(*) from scheduled_tasks where type::text in ($TASK_TYPES) and enabled")"
+}
+
+stop_writers() {
+  local service unit markets
+  for service in $(cfg "$side" FENCE_SERVICES); do
+    if service_running "$service"; then
+      record_stopped "service:$service"
+      run compose_on "$side" stop "$service"
+    fi
+  done
+  markets="$(cfg "$side" FENCE_MARKETS_DIR)"
+  if [[ -n $markets ]] && sh_on "$side" "test -f $markets/docker-compose.markets.yml" >/dev/null 2>&1; then
+    if [[ -n "$(sh_on "$side" "cd $markets && docker compose --env-file .env.markets -f docker-compose.markets.yml ps -q --status running" 2>/dev/null)" ]]; then
+      record_stopped "markets:$markets"
+      run sh_on "$side" "cd $markets && docker compose --env-file .env.markets -f docker-compose.markets.yml stop"
+    fi
+  fi
+  for unit in $(cfg "$side" FENCE_UNITS); do
+    if unit_active "$unit"; then
+      record_stopped "unit:$unit"
+      run sh_on "$side" "systemctl stop $unit"
+    fi
+  done
+  say "stopped writers recorded in $stopped_file"
+}
+
+fence_meili() {
+  local index
+  [[ ${MEILI_SYNC:-0} == 1 && $side == guest ]] || return 0
+  if ! service_running meilisearch; then
+    say "meilisearch is not running on $side; counts must already be in $STATE_DIR/meili-counts.tsv"
+    return 0
+  fi
+  if is_exec; then
+    # shellcheck disable=SC2020
+    meili_on "$side" /indexes?limit=1000 | tr ',{' '\n\n' | sed -n 's/.*"uid":"\([^"]*\)".*/\1/p' |
+      while IFS= read -r index; do
+        printf '%s\t%s\n' "$index" "$(meili_on "$side" "/indexes/$index/stats" | sed -n 's/.*"numberOfDocuments":\([0-9]*\).*/\1/p')"
+      done > "$STATE_DIR/meili-counts.tsv"
+  fi
+  record_stopped "service:meilisearch"
+  run compose_on "$side" stop meilisearch
+}
+
+fence_postgres() {
+  run psql_on "$side" <<'SQL'
+ALTER SYSTEM SET default_transaction_read_only = on;
+SELECT pg_reload_conf();
+SQL
+  run psql_on "$side" -c "select count(pg_terminate_backend(pid)) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()"
+  gate_after_change postgres_probe
+}
+
+postgres_probe() {
+  local result
+  gate_eq "pg default read-only" on "$(psql_on "$side" -c 'show default_transaction_read_only')"
+  if result="$(psql_on "$side" -c 'create table public.flatten_fence_probe (i int)' 2>&1)"; then
+    psql_on "$side" -c 'drop table public.flatten_fence_probe' >/dev/null
+    gate_fail "pg write refused" "a write succeeded"
+  else
+    case "$result" in
+      *read-only*) gate_pass "pg write refused" "read-only transaction" ;;
+      *) gate_fail "pg write refused" "failed for another reason: $result" ;;
+    esac
+  fi
+}
+
+fence_redis() {
+  run redis_on "$side" CLIENT PAUSE "$REDIS_PAUSE_MS" WRITE
+  gate_after_change redis_probe
+}
+
+redis_probe() {
+  local rc=0
+  # timeout must not be PID 1 of the container, or it never reaps the killed client.
+  REDISCLI_AUTH="$(cfg_req "$side" REDIS_PASSWORD)" docker run --rm --network "$(tool_net "$side")" -e REDISCLI_AUTH \
+    --entrypoint sh "$REDIS_IMAGE" -c 'timeout -s KILL 3 redis-cli -h "$1" -p "$2" SET flatten:fence-probe 1; exit $?' sh \
+    "$(cfg_req "$side" REDIS_HOST)" "$(cfg_req "$side" REDIS_PORT)" >/dev/null 2>&1 || rc=$?
+  if ((rc == 0)); then
+    redis_on "$side" DEL flatten:fence-probe >/dev/null
+    gate_fail "redis write blocked" "a write succeeded"
+  else
+    gate_pass "redis write blocked" "paused (probe exit $rc)"
+  fi
+}
+
+fence_mongo() {
+  run mongo_on "$side" lock
+  gate_after_change mongo_probe
+}
+
+mongo_probe() {
+  gate_eq "mongo write refused" "REFUSED:50" "$(mongo_on "$side" probe-write | kv write)"
+}
+
+echo "fencing writers on $side"
+timed "fence tasks" fence_tasks
+timed "fence writers" stop_writers
+timed "fence meilisearch" fence_meili
+timed "fence postgres" fence_postgres
+timed "fence redis" fence_redis
+timed "fence mongo" fence_mongo
+if is_exec && ((FLATTEN_FAILED == 0)); then
+  marker_set fence "$side"
+  say "fence marker written: $(marker_path fence "$side")"
+fi
+finish

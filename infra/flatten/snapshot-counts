@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Records what the window must preserve, at the moment of fencing (plan 039 7.0
+# step 7): per-table row counts for every Postgres database, per-collection
+# counts for every Mongo database, persistent Redis keys, Meilisearch document
+# counts and a hash of each file tree's manifest. Writes
+# STATE_DIR/counts.recorded.tsv for verify-counts.
+#
+#   snapshot-counts [--on guest] [--force] [--execute]
+#
+# Needs the fence marker, otherwise the numbers describe a moving target.
+# Informational markers (LSN, optime, offset) go to counts.recorded.markers.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+side=guest
+force=false
+while (($#)); do
+  case "$1" in
+    --on) side="${2:?}"; shift 2 ;;
+    --force) force=true; shift ;;
+    *) die "usage: snapshot-counts [--on guest] [--force] [--execute]" ;;
+  esac
+done
+side_check "$side"
+recorded="$STATE_DIR/counts.recorded.tsv"
+
+if ! marker_has fence "$side" && [[ $force != true ]]; then
+  gate_fail "$side fenced" "no fence marker; run fence first (or --force to record a moving target)"
+  finish
+fi
+
+record() {
+  collect_counts "$side" > "$recorded.tmp"
+  mv "$recorded.tmp" "$recorded"
+  {
+    printf 'marker\tpg_lsn\t%s\n' "$(psql_on "$side" -c 'select pg_current_wal_lsn()')"
+    printf 'marker\tmongo_optime\t%s\n' "$(mongo_on "$side" status | awk -F'[=|]' '$1 == "member" && $3 == "PRIMARY" { print $4 }')"
+    printf 'marker\tredis_offset\t%s\n' "$(redis_info "$side" replication master_repl_offset)"
+    printf 'marker\trecorded_at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } > "$STATE_DIR/counts.recorded.markers"
+}
+
+if is_exec; then
+  timed "snapshot-counts" record
+  for engine in pg mongo redis meili files; do
+    n="$(awk -F'\t' -v e="$engine" '$1 == e' "$recorded" | wc -l | tr -d ' ')"
+    sum="$(awk -F'\t' -v e="$engine" '$1 == e && e != "files" { s += $3 } END { print s + 0 }' "$recorded")"
+    gate_pass "recorded $engine" "$n entries, total $sum"
+  done
+  say "written $recorded"
+else
+  say "DRY-RUN  count every table, collection, key space, index and file tree on $side into $recorded"
+fi
+finish
