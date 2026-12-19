@@ -12,6 +12,7 @@ import {
 
 export interface Identity {
   userId: string;
+  sessionId: string;
   realm: AuthRealm;
   twoFactorEnabled: boolean;
   superuser: boolean;
@@ -95,6 +96,7 @@ export function requireIdentity(
       }
       context.set("identity", {
         userId: session.user.id,
+        sessionId: session.session.id,
         realm: account.realm,
         twoFactorEnabled,
         superuser: await isActiveSuperuser(options.db, session.user.id),

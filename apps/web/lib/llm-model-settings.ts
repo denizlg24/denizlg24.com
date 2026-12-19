@@ -12,11 +12,27 @@ import { connectDB } from "./mongodb";
 export const DEFAULT_SEMANTIC_MODEL = "deepseek/deepseek-v3.2";
 export const DEFAULT_UNATTENDED_MODEL = "anthropic/claude-haiku-4.5";
 
-export type ModelSettingKey = "semanticModel" | "unattendedModel";
+/** Composes Jarvis views: needs tool use and structured output, and speed. */
+export const DEFAULT_JARVIS_VIEW_MODEL = "google/gemini-3.8-flash";
+
+/**
+ * Speaks for Jarvis on the self-hosted voice engine: time to first token above
+ * all. Measured on the Gateway from Forge, 2026-12-07: gemini-3.5-flash-lite
+ * 0.5–0.7 s, claude-haiku-5.5 ~1.3 s, gemini-3.8-flash ~3 s (it thinks first).
+ */
+export const DEFAULT_JARVIS_VOICE_MODEL = "google/gemini-3.5-flash-lite";
+
+export type ModelSettingKey =
+  | "semanticModel"
+  | "unattendedModel"
+  | "jarvisViewModel"
+  | "jarvisVoiceModel";
 
 const DEFAULTS: Record<ModelSettingKey, string> = {
   semanticModel: DEFAULT_SEMANTIC_MODEL,
   unattendedModel: DEFAULT_UNATTENDED_MODEL,
+  jarvisViewModel: DEFAULT_JARVIS_VIEW_MODEL,
+  jarvisVoiceModel: DEFAULT_JARVIS_VOICE_MODEL,
 };
 
 const CACHE_TTL_MS = 60_000;
@@ -44,6 +60,12 @@ async function loadModelSettings(): Promise<Record<ModelSettingKey, string>> {
         settings?.semanticModel?.trim() || active || DEFAULT_SEMANTIC_MODEL,
       unattendedModel:
         settings?.unattendedModel?.trim() || active || DEFAULT_UNATTENDED_MODEL,
+      // Never follows a subscription: the composer needs the Gateway tool loop.
+      jarvisViewModel:
+        settings?.jarvisViewModel?.trim() || DEFAULT_JARVIS_VIEW_MODEL,
+      // Gateway only, like the composer: the voice turn streams declared-only tools.
+      jarvisVoiceModel:
+        settings?.jarvisVoiceModel?.trim() || DEFAULT_JARVIS_VOICE_MODEL,
     };
     cached = { values, fetchedAt: Date.now() };
     return values;
@@ -66,11 +88,25 @@ export async function getUnattendedModel(): Promise<string> {
   return (await loadModelSettings()).unattendedModel;
 }
 
+/** Model for composing Jarvis views (tool loop + structured output). */
+export async function getJarvisViewModel(): Promise<string> {
+  return (await loadModelSettings()).jarvisViewModel;
+}
+
+/** Model for Jarvis's spoken turns on the self-hosted voice engine. */
+export async function getJarvisVoiceModel(): Promise<string> {
+  return (await loadModelSettings()).jarvisVoiceModel;
+}
+
 export async function getModelSettings(): Promise<{
   semanticModel: string | null;
   unattendedModel: string | null;
+  jarvisViewModel: string | null;
+  jarvisVoiceModel: string | null;
   effectiveSemanticModel: string;
   effectiveUnattendedModel: string;
+  effectiveJarvisViewModel: string;
+  effectiveJarvisVoiceModel: string;
 }> {
   await connectDB();
   const settings = await AppSettings.findById("singleton")
@@ -80,8 +116,12 @@ export async function getModelSettings(): Promise<{
   return {
     semanticModel: settings?.semanticModel ?? null,
     unattendedModel: settings?.unattendedModel ?? null,
+    jarvisViewModel: settings?.jarvisViewModel ?? null,
+    jarvisVoiceModel: settings?.jarvisVoiceModel ?? null,
     effectiveSemanticModel: effective.semanticModel,
     effectiveUnattendedModel: effective.unattendedModel,
+    effectiveJarvisViewModel: effective.jarvisViewModel,
+    effectiveJarvisVoiceModel: effective.jarvisVoiceModel,
   };
 }
 

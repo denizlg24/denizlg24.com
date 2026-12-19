@@ -6,6 +6,17 @@
     "core:window:allow-set-badge-count",
     "core:window:allow-request-user-attention",
     "dialog:allow-open",
-    "updater:default"
+    "updater:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://denizlg24.com/*" },
+        { "url": "https://api.denizlg24.com/*" },
+        { "url": "http://localhost:*/*" },
+        { "url": "http://127.0.0.1:*/*" }
+      ]
+    },
+    "opener:default",
+    "store:default"
   ]
 }
