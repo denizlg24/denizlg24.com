@@ -74,22 +74,20 @@ export const gates: Record<string, GateTarget[]> = {
         extension: "",
       },
     },
+  ],
+  "jarvis-mobile": [
     {
-      id: "dashboard",
-      packages: ["dashboard-mobile"],
+      id: "jarvis-mobile",
+      packages: ["jarvis-mobile"],
       paths: [
-        "apps/dashboard-mobile/**",
+        "apps/jarvis-mobile/**",
         ...nativeShared,
         "packages/utils/src/**",
         "packages/schemas/src/dashboard*.ts",
+        "packages/schemas/src/work-hours.ts",
+        "packages/schemas/src/jarvis.ts",
         "packages/schemas/src/mobile.ts",
       ],
-      matrix: {
-        app: "Dashboard",
-        directory: "apps/dashboard-mobile",
-        extension: "DashboardWidgetExtension",
-        share: "DashboardShareExtension",
-      },
     },
   ],
   "macros-mobile": [

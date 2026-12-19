@@ -1,8 +1,9 @@
 # agent-runner
 
 A compiled Bun host daemon on Forge that executes sprint slots: every 15 s it
-claims due runs from web (`/api/admin/sprints/runner/*`), runs Claude Code
-headless in one container per run on the rootless sandbox daemon, pushes the
+claims due runs from web (`/api/admin/sprints/runner/*`), runs the
+interactive Claude Code CLI under a TTY in one container per run on the
+rootless sandbox daemon, pushes the
 sprint branch, manages the PR, and reports back. Design:
 `docs/internal/plans/033-sprint-agent.md` (§2, §3, §6, §7).
 
@@ -12,6 +13,8 @@ sprint branch, manages the PR, and reports back. Design:
 - `src/github.ts` — run tokens, PR, review, CI wait, merge-by-sha
 - `src/network.ts` — the `agent-runs` network and its drop rules
 - `src/harness/` — `HarnessAdapter` and the Claude Code implementation
+- `src/terminal.ts`, `src/engine.ts`, `src/finish.ts` — TTY relay to web,
+  Engine API attach/resize, the finish policy
 - `src/prompts/*.md` — kind preambles, embedded at compile time
 - `runtime.Dockerfile`, `runtime/` — the image runs execute in
 
@@ -46,8 +49,8 @@ sprint branch, manages the PR, and reports back. Design:
   `@sha256:` is refused. A runtime release changes nothing until the pin in the
   env file moves; bumping Claude Code is that, deliberately. The image's
   `CLAUDE_CODE_VERSION` and `CLAUDE_CODE_VERSION` in
-  `src/harness/claude-code.ts` move together: the stream-json shapes and CLI
-  flags are what this parses.
+  `src/harness/claude-code.ts` move together: the session JSONL shapes, the
+  Stop hook and statusLine contracts and the CLI flags are what this depends on.
 - **The egress rules are applied by a privileged runc helper, never from the
   host.** The bridges live in rootlesskit's detached netns. Two simpler routes
   fail on Forge: a `--network host` container lands in the *real* host netns
@@ -93,8 +96,50 @@ sprint branch, manages the PR, and reports back. Design:
   (`runs/<id>-out`) is the one remapped mount. The agent can write the
   mirror (commits need it); the runner's own git steps therefore disable
   hooks and fsmonitor.
-- **An auth failure is `is_error: true` with subtype `success`.** `is_error`
-  alone decides `harness-error`.
+- **A run is the interactive CLI under a container TTY** (`--tty
+  --interactive`, no `-p`), plan 044. `docker logs --follow` yields the raw
+  terminal bytes; they go to web as offset chunks (UTF-16 units from the start
+  of the logs stream, so a re-attach replays from 0 and web drops what it
+  holds). There is no stdout JSON any more.
+- **Typing goes through the Engine API, not the CLI.** `docker attach` refuses
+  a non-TTY stdin against a TTY container, so `src/engine.ts` hijacks
+  `POST /containers/<name>/attach?stdin=1` on the unix socket from
+  `DOCKER_HOST` (it refuses anything but `unix://`) and resizes through
+  `/resize`. Web's input events are at-most-once: one that fails to apply is
+  lost. Start size is 120x40.
+- **The transcript is the session file, not stdout.** `docker exec … tail -F`
+  on `$HOME/.claude/projects/*/<session-id>.jsonl`, mapped by
+  `ClaudeSessionMapper`. The session id is a v4-shaped UUID hashed from the
+  run id, so a re-attach finds it; the file is read from line 1 each time.
+  `stream.jsonl` on the host now holds those lines. An API failure is an
+  assistant line with `isApiErrorMessage: true`, not a `result`, and clears
+  with the next good assistant message; no valid assistant message means no
+  outcome, so `harness-error`.
+- **Interactive Claude never exits, so the runner ends the run.** Two hooks
+  append to `/out/.turns`: `UserPromptSubmit` writes `prompt`, `Stop` writes
+  `stop`; the runner reads it from the host every 2 s. A prompt (anyone's)
+  drops whatever is pending. A Stop with a valid `result.json` finishes the
+  run 10 s later; without one, 15 min of owner silence earns one typed nudge
+  (retried each tick until it is written), and a later Stop without a result
+  plus 15 min of silence stops the container, which then fails as
+  `no-result`. Owner keystrokes only defer the pending action (60 s for a
+  finish, 15 min otherwise); xterm's own replies (focus, DA, cursor position,
+  DECRQM, OSC colours) still reach stdin but do not count as the owner being
+  there. A finished run is a clean exit whatever the container's exit code.
+  After a runner restart the old Stops count as seen and only the latest is
+  judged again, and only if the log's last event is a `stop`; a nudge can be
+  repeated.
+- **Under a TTY stderr is the terminal.** The crash tail for `harness-error` is
+  the last 4 KB of terminal output with escapes stripped, not `docker logs`'
+  stderr. The attach passes `detachKeys=ctrl-^,ctrl-@` so the owner's Ctrl-P
+  is not taken for the daemon's default detach sequence; writes into it are
+  serialised, so the nudge's text and Enter cannot be split by owner input.
+- **`CLAUDE_SEED` pre-accepts the dialogs nobody can click.** The entrypoint is
+  `/bin/sh`, writing `$CLAUDE_SEED` (one line of JSON in the env file, which
+  refuses multi-line values) to `$HOME/.claude.json`: onboarding, the
+  bypass-permissions warning and the worktree's trust dialog. `--settings`
+  carries the Stop hook, the statusLine (writes `/out/.status.json`, which is
+  where cost comes from; 0 when absent) and `skipDangerousModePermissionPrompt`.
 - **REQUEST_CHANGES on its own PR is refused by GitHub**, and the app both
   opens and reviews the PR; a 422 falls back to COMMENT, then to a review with
   every finding in the body.
@@ -152,12 +197,18 @@ admin UI is `packages/admin/src/sprints/`, the MCP tool `web_sprints`.
   runner.** A missing or invalid file fails the run as `no-result` even on
   exit 0. The runner, not the agent, commits leftovers, pushes, opens the
   draft PR and posts the review.
-- **The transcript is Claude Code's stream-json mapped to AgentUIMessages**
-  (`@repo/utils/claude-stream`), one step message per API `message.id`,
-  upserted by id and bounded at `CODING_RUN_MAX_PARTS`. `seq` is wall-clock
-  milliseconds so it keeps rising across a runner restart. An auth failure
-  arrives as `is_error: true` with `subtype: "success"`; `--bare` skips OAuth
-  and must never be passed.
+- **The transcript is Claude Code's session JSONL mapped to AgentUIMessages**
+  (`@repo/utils/claude-session`, built on `claude-stream`), one step message
+  per API `message.id`, the owner's typed turns as user messages, upserted by
+  id and bounded at `CODING_RUN_MAX_PARTS`. `seq` is wall-clock milliseconds
+  so it keeps rising across a runner restart. Runs before plan 044 were
+  headless stream-json and have no terminal. `--bare` skips OAuth and must
+  never be passed.
+- **The terminal is the steering surface.** The run page shows the CLI in
+  `@repo/agent-terminal`, the Agents app's terminal; what the owner types goes
+  web → runner → container stdin. A permission prompt or dialog the seed did
+  not cover waits there for the owner, so an unwatched run can sit until its
+  timeout.
 - **Phase 0, as measured on Forge 2026-11-04.** G1 passed: runsc costs
   1.06× on a cold `bun install` and 1.24× on web's typecheck, so it stays the
   default. G2 found that a `--network host` helper cannot touch the rootless
