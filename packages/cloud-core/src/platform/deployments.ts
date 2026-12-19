@@ -1,0 +1,93 @@
+import {
+  type DeploymentFeedItem,
+  type DeploymentFeedQuery,
+  deploymentFeedItemSchema,
+  formatResourceId,
+} from "@repo/schemas/platform";
+import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+
+import type { Database } from "../db";
+import { rmResourceGroups, rmResources } from "../db/platform-schema";
+import { deployments } from "../db/schema";
+import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
+import type { Page } from "./registry";
+
+const SITE_TYPE = "Deniz.Web/sites";
+const SITE_BACKING = "deploy_target";
+
+// The cursor carries milliseconds; created_at has microseconds.
+const createdMillis = sql`date_trunc('milliseconds', ${deployments.createdAt})`;
+
+/**
+ * Deploy runs joined to the live site row backed by their target, newest
+ * first. A target with no site in the registry has no group to show under,
+ * so its runs are left out.
+ */
+export async function listDeploymentFeed(
+  db: Database,
+  query: DeploymentFeedQuery,
+): Promise<Page<DeploymentFeedItem>> {
+  const conditions: (SQL | undefined)[] = [
+    query.group ? eq(rmResourceGroups.name, query.group) : undefined,
+    query.site ? eq(rmResources.name, query.site) : undefined,
+    query.status ? eq(deployments.status, query.status) : undefined,
+  ];
+  if (query.cursor !== undefined) {
+    const { ts, id } = decodeTimeCursor(query.cursor);
+    const cursorTs = sql`${ts.toISOString()}::timestamptz`;
+    conditions.push(
+      or(
+        sql`${createdMillis} < ${cursorTs}`,
+        and(sql`${createdMillis} = ${cursorTs}`, lt(deployments.id, id)),
+      ),
+    );
+  }
+
+  const rows = await db
+    .select({
+      deployment: deployments,
+      site: rmResources.name,
+      group: rmResourceGroups.name,
+    })
+    .from(deployments)
+    .innerJoin(
+      rmResources,
+      and(
+        eq(rmResources.backingType, SITE_BACKING),
+        eq(rmResources.backingId, sql`${deployments.targetId}::text`),
+        eq(rmResources.type, SITE_TYPE),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .innerJoin(rmResourceGroups, eq(rmResourceGroups.id, rmResources.groupId))
+    .where(and(...conditions))
+    .orderBy(desc(createdMillis), desc(deployments.id))
+    .limit(query.limit + 1);
+
+  const slice = rows.slice(0, query.limit);
+  const last = slice.at(-1);
+  return {
+    value: slice.map(({ deployment, site, group }) =>
+      deploymentFeedItemSchema.parse({
+        id: deployment.id,
+        siteId: formatResourceId({ group, type: SITE_TYPE, names: [site] }),
+        site,
+        group,
+        kind: deployment.kind,
+        status: deployment.status,
+        gitRef: deployment.gitRef,
+        gitSha: deployment.gitSha,
+        gitMessage: deployment.gitMessage,
+        hostname: deployment.hostname,
+        createdAt: deployment.createdAt.toISOString(),
+        startedAt: deployment.startedAt?.toISOString() ?? null,
+        readyAt: deployment.readyAt?.toISOString() ?? null,
+        buildDurationMs: deployment.buildDurationMs,
+      }),
+    ),
+    nextCursor:
+      rows.length > query.limit && last
+        ? encodeTimeCursor(last.deployment.createdAt, last.deployment.id)
+        : null,
+  };
+}

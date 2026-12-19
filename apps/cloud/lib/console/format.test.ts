@@ -143,6 +143,27 @@ describe("operationVerb", () => {
     }
   });
 
+  test("a :qualifier on the last segment is ignored", () => {
+    expect(operationVerb("Deniz.KeyVault/vaults/secrets/reveal:v1")).toBe(
+      operationVerb("Deniz.KeyVault/vaults/secrets/reveal"),
+    );
+  });
+
+  test("reveal reads Reveal, with or without a qualifier", () => {
+    expect(operationVerb("Deniz.KeyVault/vaults/secrets/reveal")).toBe(
+      "Reveal",
+    );
+    expect(operationVerb("Deniz.KeyVault/vaults/secrets/reveal:v1")).toBe(
+      "Reveal",
+    );
+  });
+
+  test("a qualified put reads the same as a plain put", () => {
+    expect(operationVerb("Deniz.Web/sites/put:failed")).toBe(
+      operationVerb("Deniz.Web/sites/put"),
+    );
+  });
+
   test("put and delete read differently", () => {
     expect(operationVerb("Deniz.Web/sites/put")).not.toBe(
       operationVerb("Deniz.Web/sites/delete"),

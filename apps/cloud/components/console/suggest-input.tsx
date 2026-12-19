@@ -21,15 +21,19 @@ export function SuggestInput({
   onValueChange,
   complete,
   invalid = false,
+  openOnFocus = false,
   className,
   onKeyDown,
   onBlur,
+  onFocus,
   ...props
 }: Omit<ComponentProps<"input">, "value" | "onChange"> & {
   value: string;
   onValueChange: (value: string) => void;
   complete: (text: string, caret: number) => Completion | null;
   invalid?: boolean;
+  /** Offer completions as soon as the field is focused, before any typing. */
+  openOnFocus?: boolean;
 }) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -102,6 +106,15 @@ export function SuggestInput({
           );
         }}
         onKeyDown={handleKeyDown}
+        onFocus={(event) => {
+          if (openOnFocus) {
+            refresh(
+              event.target.value,
+              event.target.selectionStart ?? event.target.value.length,
+            );
+          }
+          onFocus?.(event);
+        }}
         onBlur={(event) => {
           setCompletion(null);
           onBlur?.(event);

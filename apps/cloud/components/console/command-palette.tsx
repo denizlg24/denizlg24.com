@@ -18,15 +18,22 @@ import {
 } from "@repo/ui/dialog";
 import {
   ArrowRight,
+  Layers,
   LayoutGrid,
   LogOut,
   Monitor,
   Moon,
+  Plus,
   Server,
   Sun,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import {
+  CREATABLE_TYPES,
+  CREATE_LABEL,
+  type CreatableType,
+} from "@/lib/console/create-model";
 import { summarizeGroups } from "@/lib/console/estate";
 import { kindOf, TYPE_LABEL } from "@/lib/console/kinds";
 import {
@@ -34,6 +41,7 @@ import {
   INFRA_PAGES,
   PLATFORM_TABS,
   resourceHref,
+  scopeOf,
 } from "@/lib/console/routes";
 import { commandFilter } from "@/lib/console/search";
 import {
@@ -70,6 +78,10 @@ export function CommandPalette({
   onSignOut: () => void;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const scope = scopeOf(pathname);
+  const scopeGroup =
+    scope.kind === "group" || scope.kind === "resource" ? scope.group : null;
   const { setTheme } = useTheme();
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 150);
@@ -95,6 +107,18 @@ export function CommandPalette({
             a.systemData.lastModifiedAt < b.systemData.lastModifiedAt ? 1 : -1,
           )
           .slice(0, IDLE_RESOURCES);
+
+  // Idle: create in the group on screen. Typing: every type in every group,
+  // so "new postgres shortn-prod" lands on a prefilled form.
+  const createTargets: { type: CreatableType; group: string | null }[] =
+    search.trim().length > 0
+      ? CREATABLE_TYPES.flatMap((type) => [
+          { type, group: null },
+          ...summaries.map((summary) => ({ type, group: summary.group.name })),
+        ])
+      : CREATABLE_TYPES.map((type) => ({ type, group: scopeGroup }));
+  const newHref = (type: string, group: string | null) =>
+    `/new?type=${encodeURIComponent(type)}${group ? `&group=${encodeURIComponent(group)}` : ""}`;
 
   const close = () => {
     onOpenChange(false);
@@ -223,6 +247,46 @@ export function CommandPalette({
                   </span>
                 </CommandItem>
               ))}
+            </CommandGroup>
+            <CommandGroup heading="Create" className={HEADING}>
+              {createTargets.map(({ type, group }) => (
+                <CommandItem
+                  key={`${type}:${group ?? ""}`}
+                  value={`new:${type}:${group ?? ""}`}
+                  keywords={[
+                    "new",
+                    "create",
+                    CREATE_LABEL[type],
+                    TYPE_LABEL[type],
+                    group ?? "",
+                  ]}
+                  onSelect={() => go(newHref(type, group))}
+                  className={ITEM}
+                >
+                  <Plus />
+                  <span className="text-accent-strong">
+                    New {CREATE_LABEL[type]}
+                  </span>
+                  {group ? (
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      in <span className="font-mono text-xs">{group}</span>
+                    </span>
+                  ) : null}
+                  <KindIcon
+                    kind={kindOf(type)}
+                    className="ml-auto text-muted-foreground"
+                  />
+                </CommandItem>
+              ))}
+              <CommandItem
+                value="new:group"
+                keywords={["new", "create", "group", "resource group"]}
+                onSelect={() => go("/new?type=group")}
+                className={ITEM}
+              >
+                <Layers />
+                <span className="text-accent-strong">New group</span>
+              </CommandItem>
             </CommandGroup>
             <CommandGroup heading="Actions" className={HEADING}>
               {(

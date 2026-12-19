@@ -14,13 +14,14 @@ const INFRA_PAGES = [
 const nextConfig: NextConfig = {
   output: "standalone",
   crossOrigin: "anonymous",
-  transpilePackages: ["@repo/ui", "@repo/cloud-ui"],
+  transpilePackages: ["@repo/ui", "@repo/cloud-ui", "dz"],
   async redirects() {
     return [
       // Deployables live in Forge now. Anything still pointing at a project
       // route here lands on the console rather than a 404.
+      // `/deployments` itself is the console's deployment feed now.
       {
-        source: "/deployments/:path*",
+        source: "/deployments/:path+",
         destination: "/",
         permanent: false,
       },
@@ -37,8 +38,9 @@ const nextConfig: NextConfig = {
         permanent: false,
       },
       // The host pages moved under /infra when / became the resource console.
+      // `/activity` itself is the console's activity log now.
       ...INFRA_PAGES.map((page) => ({
-        source: `/${page}/:path*`,
+        source: page === "activity" ? `/${page}/:path+` : `/${page}/:path*`,
         destination: `/infra/${page}/:path*`,
         permanent: false,
       })),
