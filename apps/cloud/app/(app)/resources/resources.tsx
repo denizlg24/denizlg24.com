@@ -12,13 +12,14 @@ import { Skeleton } from "@repo/ui/skeleton";
 import Link from "next/link";
 import { useState } from "react";
 import { FilterBar } from "@/components/console/filter-bar";
-import { CallerIcon, KindIcon, StateDot } from "@/components/console/glyphs";
+import { CallerIcon, StateDot } from "@/components/console/glyphs";
 import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { SortHeader } from "@/components/console/sort-header";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
+import { frameworkOf, ResourceMark } from "@/components/marks";
 import { shortAge } from "@/lib/console/format";
-import { kindOf, PROVIDER_LABEL, TYPE_LABEL } from "@/lib/console/kinds";
+import { PROVIDER_LABEL, TYPE_LABEL } from "@/lib/console/kinds";
 import { groupHref, resourceHref } from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
 import {
@@ -87,8 +88,10 @@ function ResourceRow({ resource, now }: { resource: Resource; now: number }) {
           </span>
         </span>
         <span className="hidden min-w-0 items-center gap-2 text-[13px] text-foreground md:flex">
-          <KindIcon
-            kind={kindOf(resource.type)}
+          <ResourceMark
+            type={resource.type}
+            framework={frameworkOf(resource)}
+            size="sm"
             className="text-muted-foreground"
           />
           <span className="truncate">{TYPE_LABEL[resource.type]}</span>
@@ -239,7 +242,7 @@ export function Resources() {
               label: TYPE_LABEL[type],
               keywords: [type],
               group: PROVIDER_LABEL[resourceTypeProvider(type)],
-              icon: <KindIcon kind={kindOf(type)} />,
+              icon: <ResourceMark type={type} size="sm" />,
               hint: count((resource) => resource.type, type),
             })),
             selected: types,

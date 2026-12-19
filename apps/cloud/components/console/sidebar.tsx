@@ -25,6 +25,7 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { frameworkOf, ResourceMark } from "@/components/marks";
 import { useSession } from "@/components/session-provider";
 import {
   compareStages,
@@ -48,7 +49,7 @@ import {
 } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { ComboboxList, type ComboboxOption } from "./combobox";
-import { HealthDot, KindIcon, LogoMark, StateDot } from "./glyphs";
+import { HealthDot, LogoMark, StateDot } from "./glyphs";
 import { OperationsIndicator } from "./operations-indicator";
 
 const NAV_ICON: Record<(typeof PLATFORM_TABS)[number]["href"], LucideIcon> = {
@@ -256,12 +257,13 @@ function GroupResources({
                     title={`${resource.name} · ${TYPE_LABEL[resource.type]}`}
                     className={cn(ITEM, "h-7", active && ITEM_ACTIVE)}
                   >
-                    <KindIcon
-                      kind={kindOf(resource.type)}
-                      className={cn(
-                        "size-3.5",
-                        active ? "text-accent-strong" : "text-muted-foreground",
-                      )}
+                    <ResourceMark
+                      type={resource.type}
+                      framework={frameworkOf(resource)}
+                      size="sm"
+                      className={
+                        active ? "text-accent-strong" : "text-muted-foreground"
+                      }
                     />
                     <span className="min-w-0 flex-1 truncate">
                       {resource.name}
