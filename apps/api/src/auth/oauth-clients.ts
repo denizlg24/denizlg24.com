@@ -1,7 +1,15 @@
+import { createHash, randomBytes } from "node:crypto";
+import { isLoopbackHost } from "@better-auth/core/utils/host";
+import {
+  isNativePrivateUseRedirectUri,
+  RedirectUriSyntaxSchema,
+} from "@better-auth/core/utils/redirect-uri";
 import type { AuthVariables, Database } from "@repo/cloud-core";
 import {
+  authOauthAccessToken,
   authOauthClient,
   authOauthClientResource,
+  authOauthConsent,
   authOauthRefreshToken,
   authOauthResource,
 } from "@repo/cloud-core/db/schema";
@@ -12,6 +20,7 @@ import {
   OAUTH_SUPERUSER_SCOPE,
   type OAuthClientKind,
   type OAuthClientList,
+  type UpdateOAuthClientInput,
   updateOAuthClientInputSchema,
 } from "@repo/schemas/cloud";
 import { and, desc, eq, isNull, max, notInArray, sql } from "drizzle-orm";
@@ -147,7 +156,7 @@ export async function assignableResources(
 }
 
 export async function setClientResources(
-  db: Database,
+  db: Pick<Database, "transaction">,
   clientId: string,
   resources: readonly string[],
 ) {
@@ -172,6 +181,170 @@ export async function setClientResources(
       )
       .onConflictDoNothing();
   });
+}
+
+export type ClientUpdateResult =
+  | { ok: true }
+  | { ok: false; status: 400 | 404; message: string };
+
+const EXACT_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The plugin's registration-time redirect rules, built from its own
+ * primitives: a direct update bypasses registration, and these must not drift.
+ */
+function redirectUriRefusal(
+  uri: string,
+  applicationType: "web" | "native",
+): string | null {
+  if (!RedirectUriSyntaxSchema.safeParse(uri).success) {
+    return `Invalid redirect URI: ${uri}`;
+  }
+  const url = new URL(uri);
+  if (url.username || url.password) {
+    return `Redirect URI must not include credentials: ${uri}`;
+  }
+  const loopback = isLoopbackHost(url.hostname);
+  if (url.protocol === "https:") {
+    return loopback ? `Loopback redirect URIs must use http: ${uri}` : null;
+  }
+  if (applicationType === "web") {
+    return `Web clients require https redirect URIs: ${uri}`;
+  }
+  if (url.protocol === "http:") {
+    return EXACT_LOOPBACK_HOSTS.has(url.hostname)
+      ? null
+      : `Native clients may use http only on localhost, 127.0.0.1 or [::1]: ${uri}`;
+  }
+  return isNativePrivateUseRedirectUri(url)
+    ? null
+    : `Native redirect URI scheme is not allowed: ${uri}`;
+}
+
+/**
+ * The shared body of both PATCH routes. `tenantId` scopes which resources the
+ * client may be bound to; the caller has already decided the client is
+ * addressable in that scope.
+ */
+export async function updateOAuthClient(
+  db: Database,
+  clientId: string,
+  tenantId: string | null,
+  input: UpdateOAuthClientInput,
+): Promise<ClientUpdateResult> {
+  const [client] = await db
+    .select({
+      userId: authOauthClient.userId,
+      grantTypes: authOauthClient.grantTypes,
+      tokenEndpointAuthMethod: authOauthClient.tokenEndpointAuthMethod,
+      applicationType: authOauthClient.applicationType,
+    })
+    .from(authOauthClient)
+    .where(eq(authOauthClient.clientId, clientId));
+  if (!client) return { ok: false, status: 404, message: "Client not found" };
+  const { name, redirectUris, resources, disabled } = input;
+  const kind = clientKind(client);
+  if (kind === "dynamic" && (name || redirectUris || resources)) {
+    return {
+      ok: false,
+      status: 400,
+      message: "A dynamically registered client can only be disabled",
+    };
+  }
+  if (redirectUris) {
+    if (kind !== "web" && kind !== "native") {
+      return {
+        ok: false,
+        status: 400,
+        message: "Only web and native clients have redirect URIs",
+      };
+    }
+    const applicationType =
+      client.applicationType === "native" || kind === "native"
+        ? "native"
+        : "web";
+    for (const uri of redirectUris) {
+      const refusal = redirectUriRefusal(uri, applicationType);
+      if (refusal) return { ok: false, status: 400, message: refusal };
+    }
+  }
+  if (resources) {
+    const allowed = await assignableResources(db, tenantId);
+    const unknown = resources.find((resource) => !allowed.has(resource));
+    if (unknown) {
+      return {
+        ok: false,
+        status: 400,
+        message: `Unknown resource: ${unknown}`,
+      };
+    }
+  }
+  await db.transaction(async (tx) => {
+    await tx
+      .update(authOauthClient)
+      .set({
+        ...(name !== undefined && { name }),
+        ...(redirectUris !== undefined && { redirectUris }),
+        ...(disabled !== undefined && { disabled }),
+        updatedAt: new Date(),
+      })
+      .where(eq(authOauthClient.clientId, clientId));
+    if (disabled) {
+      await tx
+        .update(authOauthRefreshToken)
+        .set({ revoked: new Date() })
+        .where(
+          and(
+            eq(authOauthRefreshToken.clientId, clientId),
+            isNull(authOauthRefreshToken.revoked),
+          ),
+        );
+    }
+    if (resources) await setClientResources(tx, clientId, resources);
+  });
+  return { ok: true };
+}
+
+export async function readOAuthClientSummary(
+  db: Database,
+  clientId: string,
+  tenantId: string | null,
+) {
+  const list = await listOAuthClients(db, { tenantId });
+  return list.clients.find((client) => client.clientId === clientId) ?? null;
+}
+
+/**
+ * Not the plugin's rotate endpoint: that one refuses anyone but the client's
+ * creator, which locks out the owner and every other admin of a tenant's app.
+ * The stored form is the plugin's own default — SHA-256, unpadded base64url.
+ */
+export async function rotateClientSecretDirect(
+  db: Database,
+  clientId: string,
+): Promise<{ clientId: string; clientSecret: string } | "public" | null> {
+  const [client] = await db
+    .select({
+      clientSecret: authOauthClient.clientSecret,
+      tokenEndpointAuthMethod: authOauthClient.tokenEndpointAuthMethod,
+    })
+    .from(authOauthClient)
+    .where(eq(authOauthClient.clientId, clientId));
+  if (!client) return null;
+  if (client.tokenEndpointAuthMethod === "none" || !client.clientSecret) {
+    return "public";
+  }
+  const clientSecret = randomBytes(24).toString("base64url");
+  await db
+    .update(authOauthClient)
+    .set({
+      clientSecret: createHash("sha256")
+        .update(clientSecret)
+        .digest("base64url"),
+      updatedAt: new Date(),
+    })
+    .where(eq(authOauthClient.clientId, clientId));
+  return { clientId, clientSecret };
 }
 
 export function registrationBody(
@@ -308,6 +481,27 @@ export function oauthClientRoutes(options: OAuthClientRouteOptions) {
   // Direct rather than through the plugin: its update endpoint only lets an
   // owner touch a client, and a dynamically registered MCP client has none —
   // which would leave exactly the clients most worth cutting off uncuttable.
+  async function firstPartyClient(clientId: string) {
+    const [row] = await options.db
+      .select({
+        userId: authOauthClient.userId,
+        grantTypes: authOauthClient.grantTypes,
+        tokenEndpointAuthMethod: authOauthClient.tokenEndpointAuthMethod,
+        metadata: authOauthClient.metadata,
+      })
+      .from(authOauthClient)
+      .where(eq(authOauthClient.clientId, clientId));
+    if (!row) return null;
+    const tenant =
+      row.userId === null
+        ? null
+        : tenantOfClientMetadata(parseClientMetadata(row.metadata));
+    return tenant === null ? row : null;
+  }
+
+  const notFound = () =>
+    ({ error: { code: "NOT_FOUND", message: "Client not found" } }) as const;
+
   app.patch("/clients/:clientId", async (context) => {
     const parsed = updateOAuthClientInputSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -316,33 +510,55 @@ export function oauthClientRoutes(options: OAuthClientRouteOptions) {
       return context.json(badRequest("Invalid update"), 400);
     }
     const clientId = context.req.param("clientId");
-    const found = await options.db.transaction(async (tx) => {
-      const [row] = await tx
-        .update(authOauthClient)
-        .set({ disabled: parsed.data.disabled, updatedAt: new Date() })
-        .where(eq(authOauthClient.clientId, clientId))
-        .returning({ clientId: authOauthClient.clientId });
-      if (!row) return false;
-      if (parsed.data.disabled) {
-        await tx
-          .update(authOauthRefreshToken)
-          .set({ revoked: new Date() })
-          .where(
-            and(
-              eq(authOauthRefreshToken.clientId, clientId),
-              isNull(authOauthRefreshToken.revoked),
-            ),
-          );
-      }
-      return true;
-    });
-    if (!found) {
+    if (!(await firstPartyClient(clientId))) {
+      return context.json(notFound(), 404);
+    }
+    const result = await updateOAuthClient(
+      options.db,
+      clientId,
+      null,
+      parsed.data,
+    );
+    if (!result.ok) {
       return context.json(
-        { error: { code: "NOT_FOUND", message: "Client not found" } },
-        404,
+        result.status === 404 ? notFound() : badRequest(result.message),
+        result.status,
       );
     }
-    return context.json({ data: { clientId, disabled: parsed.data.disabled } });
+    const summary = await readOAuthClientSummary(options.db, clientId, null);
+    if (!summary) return context.json(notFound(), 404);
+    return context.json({ data: summary });
+  });
+
+  app.delete("/clients/:clientId", async (context) => {
+    const clientId = context.req.param("clientId");
+    if (!(await firstPartyClient(clientId))) {
+      return context.json(notFound(), 404);
+    }
+    await options.db.transaction(async (tx) => {
+      await tx
+        .update(authOauthRefreshToken)
+        .set({ revoked: new Date() })
+        .where(
+          and(
+            eq(authOauthRefreshToken.clientId, clientId),
+            isNull(authOauthRefreshToken.revoked),
+          ),
+        );
+      await tx
+        .delete(authOauthAccessToken)
+        .where(eq(authOauthAccessToken.clientId, clientId));
+      await tx
+        .delete(authOauthConsent)
+        .where(eq(authOauthConsent.clientId, clientId));
+      await tx
+        .delete(authOauthClientResource)
+        .where(eq(authOauthClientResource.clientId, clientId));
+      await tx
+        .delete(authOauthClient)
+        .where(eq(authOauthClient.clientId, clientId));
+    });
+    return context.json({ data: { clientId, deleted: true } });
   });
 
   return app;

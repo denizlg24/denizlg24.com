@@ -1,5 +1,7 @@
 # Voice for iPhone
 
+> Superseded by Jarvis (`apps/jarvis-mobile`), which carries a realtime replacement for this voice loop. Kept building until Jarvis is on the phone; new work goes there.
+
 The `/admin/voice` PWA — tap the orb, speak, hear the agent answer — as a
 native app (`com.denizlg24.voice`). Single user, no explanatory copy. Same
 install story and CI as Hours (`apps/hours-mobile/AGENTS.md`).
