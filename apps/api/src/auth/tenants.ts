@@ -1,6 +1,8 @@
 import type { Database } from "@repo/cloud-core";
 import {
   type AuthTenant,
+  authAudience,
+  authAudienceInvite,
   authOauthClient,
   authOauthConsent,
   authOauthRefreshToken,
@@ -25,11 +27,13 @@ import {
   updateOAuthClientInputSchema,
   updateTenantInputSchema,
 } from "@repo/schemas/cloud";
+import { STREAM_RESOURCE } from "@repo/schemas/stream";
 import {
   and,
   count,
   desc,
   eq,
+  gt,
   ilike,
   inArray,
   isNull,
@@ -38,14 +42,16 @@ import {
   or,
 } from "drizzle-orm";
 import { Hono } from "hono";
-
 import type { CloudAuth } from "./better-auth";
 import { type IdentityVariables, requireIdentity } from "./identity";
 import {
   assignableResources,
   listOAuthClients,
+  readOAuthClientSummary,
   registrationBody,
+  rotateClientSecretDirect,
   setClientResources,
+  updateOAuthClient,
 } from "./oauth-clients";
 import { registeredReturnUrl } from "./return-link";
 import {
@@ -137,13 +143,16 @@ async function summarize(
     requireVerifiedEmail: tenant.requireVerifiedEmail,
     disabled: tenant.disabled,
     access,
+    audienceId: tenant.audienceId,
     clientCount: clientIds.length,
     userCount,
     createdAt: tenant.createdAt.toISOString(),
   };
 }
 
-export function publicTenant(tenant: AuthTenant): PublicTenant {
+function publicTenant(
+  tenant: AuthTenant & { audience: { mfa: PublicTenant["mfa"] } | null },
+): PublicTenant {
   return {
     slug: tenant.slug,
     name: tenant.name,
@@ -152,7 +161,7 @@ export function publicTenant(tenant: AuthTenant): PublicTenant {
     privacyUrl: tenant.privacyUrl,
     termsUrl: tenant.termsUrl,
     signup: tenant.signup,
-    mfa: tenant.mfa,
+    mfa: tenant.audience?.mfa ?? tenant.mfa,
   };
 }
 
@@ -197,6 +206,7 @@ export function publicTenantRoutes(options: TenantRouteOptions) {
     }
     const tenant = await options.db.query.authTenant.findFirst({
       where: eq(authTenant.id, tenancy.tenantId),
+      with: { audience: { columns: { mfa: true } } },
     });
     if (!tenant || tenant.disabled) return context.json(notFound(), 404);
     context.header("Cache-Control", "public, max-age=60");
@@ -217,6 +227,7 @@ export function publicTenantRoutes(options: TenantRouteOptions) {
     const [tenant, client] = await Promise.all([
       options.db.query.authTenant.findFirst({
         where: eq(authTenant.id, tenancy.tenantId),
+        with: { audience: { columns: { mfa: true } } },
       }),
       options.db.query.authOauthClient.findFirst({
         columns: { redirectUris: true },
@@ -279,6 +290,18 @@ export function tenantRoutes(options: TenantRouteOptions) {
     if (!parsed.success) {
       return context.json(fail("INVALID_INPUT", "Invalid app"), 400);
     }
+    if (
+      parsed.data.audienceId &&
+      !(await db.query.authAudience.findFirst({
+        columns: { id: true },
+        where: eq(authAudience.id, parsed.data.audienceId),
+      }))
+    ) {
+      return context.json(
+        fail("INVALID_INPUT", "Choose an existing audience."),
+        400,
+      );
+    }
     const now = new Date();
     const [created] = await db
       .insert(authTenant)
@@ -333,7 +356,7 @@ export function tenantRoutes(options: TenantRouteOptions) {
 
   app.get("/:slug", async (context) => {
     const tenant = context.get("tenant");
-    const [summary, list, members] = await Promise.all([
+    const [summary, list, members, invitations] = await Promise.all([
       summarize(db, tenant, context.get("access")),
       listOAuthClients(db, { tenantId: tenant.id }),
       db
@@ -349,9 +372,31 @@ export function tenantRoutes(options: TenantRouteOptions) {
         .innerJoin(authUser, eq(authUser.id, authTenantMember.userId))
         .where(eq(authTenantMember.tenantId, tenant.id))
         .orderBy(authTenantMember.createdAt),
+      context.get("access") === "superuser"
+        ? db
+            .select({
+              id: authAudienceInvite.id,
+              email: authAudienceInvite.email,
+              clientId: authAudienceInvite.clientId,
+              destination: authAudienceInvite.destination,
+              expiresAt: authAudienceInvite.expiresAt,
+            })
+            .from(authAudienceInvite)
+            .where(
+              and(
+                eq(authAudienceInvite.tenantId, tenant.id),
+                gt(authAudienceInvite.expiresAt, new Date()),
+              ),
+            )
+            .orderBy(authAudienceInvite.email)
+        : [],
     ]);
     const detail: TenantDetail = {
       tenant: summary,
+      invitations: invitations.map((invite) => ({
+        ...invite,
+        expiresAt: invite.expiresAt.toISOString(),
+      })),
       clients: list.clients,
       resources: list.resources,
       members: members.map((member) => ({
@@ -430,7 +475,13 @@ export function tenantRoutes(options: TenantRouteOptions) {
     // also outlive a first-party resource added later under the same
     // identifier, because the plugin seeds configured resources insert-only.
     const host = new URL(parsed.data.identifier).hostname.toLowerCase();
-    if (host === OWNER_DOMAIN || host.endsWith(`.${OWNER_DOMAIN}`)) {
+    const ownerStream =
+      context.get("access") === "superuser" &&
+      parsed.data.identifier === STREAM_RESOURCE;
+    if (
+      !ownerStream &&
+      (host === OWNER_DOMAIN || host.endsWith(`.${OWNER_DOMAIN}`))
+    ) {
       return context.json(
         fail("INVALID_INPUT", "That address belongs to deniz auth itself"),
         400,
@@ -525,8 +576,9 @@ export function tenantRoutes(options: TenantRouteOptions) {
   }
 
   app.patch("/:slug/clients/:clientId", async (context) => {
+    const tenantId = context.get("tenant").id;
     const clientId = context.req.param("clientId");
-    if (!(await ownClient(context.get("tenant").id, clientId))) {
+    if (!(await ownClient(tenantId, clientId))) {
       return context.json(fail("NOT_FOUND", "Client not found"), 404);
     }
     const parsed = updateOAuthClientInputSchema.safeParse(
@@ -535,24 +587,39 @@ export function tenantRoutes(options: TenantRouteOptions) {
     if (!parsed.success) {
       return context.json(fail("INVALID_INPUT", "Invalid update"), 400);
     }
-    await db.transaction(async (tx) => {
-      await tx
-        .update(authOauthClient)
-        .set({ disabled: parsed.data.disabled, updatedAt: new Date() })
-        .where(eq(authOauthClient.clientId, clientId));
-      if (parsed.data.disabled) {
-        await tx
-          .update(authOauthRefreshToken)
-          .set({ revoked: new Date() })
-          .where(
-            and(
-              eq(authOauthRefreshToken.clientId, clientId),
-              isNull(authOauthRefreshToken.revoked),
-            ),
-          );
-      }
-    });
-    return context.json({ data: { clientId, disabled: parsed.data.disabled } });
+    const result = await updateOAuthClient(db, clientId, tenantId, parsed.data);
+    if (!result.ok) {
+      return context.json(
+        fail(
+          result.status === 404 ? "NOT_FOUND" : "INVALID_INPUT",
+          result.message,
+        ),
+        result.status,
+      );
+    }
+    const summary = await readOAuthClientSummary(db, clientId, tenantId);
+    if (!summary) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    return context.json({ data: summary });
+  });
+
+  app.post("/:slug/clients/:clientId/rotate-secret", async (context) => {
+    const clientId = context.req.param("clientId");
+    if (!(await ownClient(context.get("tenant").id, clientId))) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    const rotated = await rotateClientSecretDirect(db, clientId);
+    if (rotated === null) {
+      return context.json(fail("NOT_FOUND", "Client not found"), 404);
+    }
+    if (rotated === "public") {
+      return context.json(
+        fail("INVALID_INPUT", "A public client has no secret to rotate"),
+        400,
+      );
+    }
+    return context.json({ data: rotated });
   });
 
   app.delete("/:slug/clients/:clientId", async (context) => {

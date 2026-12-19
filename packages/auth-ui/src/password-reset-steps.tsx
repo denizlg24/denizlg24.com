@@ -77,10 +77,14 @@ export function ForgotPasswordStep({
 
 /** Chooses the new password, from the link in the email. */
 export function NewPasswordStep({
+  title = "Choose a new password",
+  detail = "You'll use it the next time you sign in. Anywhere you're signed in now will be signed out.",
   busy,
   error,
   onSubmit,
 }: {
+  title?: string;
+  detail?: string;
   busy: boolean;
   error?: string | null;
   onSubmit: (password: string) => void;
@@ -93,9 +97,7 @@ export function NewPasswordStep({
 
   return (
     <div className="flex flex-col gap-8">
-      <StepHeading lede="You'll use it the next time you sign in. Anywhere you're signed in now will be signed out.">
-        Choose a new password
-      </StepHeading>
+      <StepHeading lede={detail}>{title}</StepHeading>
       {error ? <StepAlert>{error}</StepAlert> : null}
       <StepForm onSubmit={() => onSubmit(password)}>
         <FlowField
@@ -110,6 +112,7 @@ export function NewPasswordStep({
             id="new-password"
             name="password"
             type="password"
+            maxLength={128}
             autoComplete="new-password"
             autoFocus
             required
@@ -127,6 +130,7 @@ export function NewPasswordStep({
             id="confirm-password"
             name="confirm-password"
             type="password"
+            maxLength={128}
             autoComplete="new-password"
             required
             className={flowControlClass}

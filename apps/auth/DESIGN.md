@@ -1,7 +1,7 @@
 # deniz auth — design as built
 
-What the app looks like and why, read off the code on branch
-`feat/auth-ui-overhaul`. Product truth is `PRODUCT.md`; the direction
+What the app looks like and why, read off the code (flow: branch
+`feat/auth-ui-overhaul`; console: plan 046). Product truth is `PRODUCT.md`; the direction
 contract is `docs/internal/plans/024-auth-ui-overhaul.md`.
 
 ## Where things live
@@ -11,9 +11,11 @@ contract is `docs/internal/plans/024-auth-ui-overhaul.md`.
   and user-agent helpers, `flow.css`. Presentational components with props
   and callbacks; no fetching.
 - `apps/auth` — the pages that wire those to the API, and the management
-  shell (`components/shell-frame.tsx`, `session-gate.tsx`, `shell.tsx`).
+  console (`app/(console)`, `components/console-frame.tsx`, `gates.tsx`).
+- `@repo/console` — the console shell, titles, tabs, filter bars, sortable
+  headers, inline edits, typed confirm (see "Management console").
 - `@repo/ui` — every control (button, input, input-otp, checkbox, radio,
-  alert, badge, table, sheet, dialog, alert-dialog via confirm-button,
+  alert, badge, table, dialog, alert-dialog via confirm-button,
   dropdown-menu, avatar, skeleton, spinner, copy-button).
 - `@repo/cloud-ui` — theme provider and toggle, `usePoll`, `format`,
   `api-client`. Nothing in it changed.
@@ -172,38 +174,47 @@ Rendered at 24 px in both strips. `Wordmark` is "deniz" in
 sibling apps. `public/auth_logo.png` was deleted; the favicon and Apple icon
 stay rasters.
 
-## Management shell
+## Management console
 
-`ShellFrame`: a strip with the brand (a link home), the section nav
-(Account · Security for everyone, Clients for the owner, Apps for anyone
-managing one; active item on `surface` in `accent-strong`
-with `aria-current`), the theme toggle and the account menu (avatar initial,
-username from `sm`, a dropdown with username/email and Sign out). Under
-`sm` the nav drops to a second row. Content sits in a 64 rem column.
+Everything that isn't a flow screen is a console on `@repo/console` (the cloud
+console's language, plan 046), inside the `app/(console)` route group so URLs
+didn't change. Calistoga is loaded for titles and figures; Geist stays the body
+face. `components/console-frame.tsx` mounts `ConsoleShell` behind `AccountGate`.
 
-Above the page intro, `ReturnLinkLine` draws "← Back to {app}" with the host
-in mono when an app sent the visitor (see `lib/return-link.ts`). Password
-change, name edit and turning two-factor off are `Dialog`s with inline field
-errors; turning off shows the API's refusal as is, since it names the app.
+- **Nav depends on who is signed in.** Owner: Overview; Identity (Users,
+  Sign-ins, Audiences); Applications (Apps, Clients); Account in the footer
+  (Profile, Security, Connected apps). An app developer: Apps plus Account. A
+  public account: Account only. `/` redirects non-owners to `/apps` or
+  `/account`. Owner-only pages sit in `OwnerOnly` (`components/gates.tsx`).
+- **⌘K** lists users, apps, clients and audiences (read once per visit) plus
+  New app / client / audience and Sign out. Inside an app, the sidebar `aside`
+  lists that app's clients with a status dot.
+- **Records** open with `ConsoleTitle` (crumbs, mark, Calistoga title, one
+  action, mono meta row) and route tabs: users (`/users/[id]`, `/sessions`,
+  `/apps`), apps (`/apps/[slug]` Overview · Clients · APIs · Users · Members ·
+  Access · Settings). Security is a `SectionNavFrame` (Password · Two-factor ·
+  Passkeys · Sessions · Trusted devices) with sub-routes; old `#hash` links
+  redirect to them.
+- **Lists** share a grid template between `SortHeader` row and rows; the name
+  cell's link covers the row; `FilterBar` (search + facets in the URL, count),
+  "Show N more" at 50.
+- **Create is a page** (`/apps/new`, `/clients/new`, `/apps/[slug]/clients/new`,
+  `/audiences/new`) validated live against the `@repo/schemas` input schemas,
+  with derived defaults (slug from name, loopback redirect for native, the only
+  resource preselected).
+- **Edits are inline** (`InlineEdit`, setting rows, list editors for redirect
+  URIs and resources); one client record component serves first-party and app
+  clients (`components/client-record.tsx` + `lib/client-scope.ts`). A new or
+  rotated secret is revealed inline until "I've stored it".
+- **Dialogs:** only `TypedConfirm`, for deleting an app, client or audience and
+  revoking all of an account's sessions. Smaller destructive actions (one
+  session, a passkey, an invitation) use `InlineConfirm`, which asks in place.
+  No sheets.
+- "Back to {app}" (`lib/return-link.ts`) is a slim banner above the page.
 
-Page pattern: `PageIntro` (title, one line, actions) over a hairline; then
-`PageSection`s (title, count in muted tabular figures, actions) over a
-hairline; `SectionEmpty` says what the section is for and offers the action.
-
-Tables use `@repo/ui/table` from `sm` up; under `sm` passkeys and sessions
-render as stacked rows (`StackedRow`: title with badge, one meta line,
-actions) and the clients table keeps only Name, Kind and Status. Client
-detail is a right-side `Sheet` with a `<dl>` and the actions in its footer;
-the sheet reads its row from the latest list so an action's result shows
-without a stale copy. Create and credentials are `Dialog`s; the kind is a
-radio group with a one-line meaning per option. Confirmations are
-`ConfirmButton` (alert dialog) with copy that names the consequence.
-
-Loading is always content-shaped `Skeleton`s (`PageSkeleton`,
-`SectionSkeleton`, `CheckingStep`); spinners appear only inside a busy
-button. Errors at page level are `text-destructive` with a "Try again";
-field errors sit under the field with `role="alert"`; toasts (sonner) only
-for row actions that have no other surface.
+Loading is content-shaped skeletons; a failed first read shows the error with
+Retry; `(console)/error.tsx` catches the rest inside the shell. Product copy is
+allowed but kept to one line under a section.
 
 ## Component states
 

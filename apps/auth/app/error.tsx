@@ -1,10 +1,10 @@
 "use client";
 
+import { FlowFrame } from "@repo/auth-ui/flow-frame";
+import { FlowMessage } from "@repo/auth-ui/status-step";
+import { ThemeToggle } from "@repo/cloud-ui/theme";
 import { Button } from "@repo/ui/button";
-import Link from "next/link";
 import { useEffect } from "react";
-import { Shell } from "@/components/shell";
-import { PageIntro } from "@/components/shell-frame";
 
 export default function ErrorPage({
   error,
@@ -18,21 +18,16 @@ export default function ErrorPage({
   }, [error]);
 
   return (
-    <Shell>
-      <PageIntro
+    <FlowFrame themeToggle={<ThemeToggle />}>
+      <FlowMessage
         title="Something went wrong"
-        description="The page hit an error it couldn't recover from. Trying again usually fixes it."
+        detail={`${error.message}${error.digest ? ` · ${error.digest}` : ""}`}
+        action={
+          <Button size="lg" className="h-11 w-full text-base" onClick={reset}>
+            Try again
+          </Button>
+        }
       />
-      <p className="max-w-prose break-words font-mono text-xs text-muted-foreground">
-        {error.message}
-        {error.digest ? ` · ${error.digest}` : ""}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button onClick={reset}>Try again</Button>
-        <Button asChild variant="outline">
-          <Link href="/">Go to Account</Link>
-        </Button>
-      </div>
-    </Shell>
+    </FlowFrame>
   );
 }

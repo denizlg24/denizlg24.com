@@ -1,5 +1,6 @@
 import { type AccessToken, createDenizAuth } from "@denizlg24/auth/next";
 import { createVerifier } from "@denizlg24/auth/server";
+import { OAUTH_AUDIENCE_MEMBERSHIP_CLAIM } from "@repo/schemas/cloud";
 
 import {
   authIssuer,
@@ -16,10 +17,9 @@ export function sessionCookieName(): string {
 }
 
 /**
- * Stream is the owner's `family` tenant, so a token carries `tenant` and
- * never `superuser` — the owner's included. Membership of the tenant is the
- * issuer boundary. The owner and explicitly invited account subjects form
- * the household; another tenant user must not gain access to shared profiles.
+ * A verified token for Stream's tenant carries app_audience only after the
+ * issuer has checked the assigned policy. Existing installations without a
+ * shared policy continue to admit their configured household.
  */
 export function isFamilyToken(token: AccessToken): boolean {
   const tenant = streamTenant();
@@ -34,7 +34,8 @@ export function isFamilyToken(token: AccessToken): boolean {
     !token.machine &&
     tenant !== null &&
     token.tenant === tenant &&
-    allowed.has(token.userId)
+    (allowed.has(token.userId) ||
+      typeof token.claims[OAUTH_AUDIENCE_MEMBERSHIP_CLAIM] === "string")
   );
 }
 
