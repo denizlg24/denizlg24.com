@@ -97,6 +97,7 @@ describeDb("paused targets in disaster recovery", () => {
     envoyEnv: null,
     agentToken: AGENT_TOKEN,
     envEncryptionKey: "test-deploy-environment-encryption-key",
+    kms: null,
     databaseEncryptionSecret: "test-database-encryption-secret-32-characters",
     databaseHosts: {
       postgresInternal: "postgres",
