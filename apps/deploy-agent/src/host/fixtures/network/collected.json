@@ -1,0 +1,14 @@
+{
+  "collectedAt": "2026-12-19T10:00:00Z",
+  "host": "forge",
+  "tools": {
+    "ip-link": { "present": true, "exitCode": 0 },
+    "ip-addr": { "present": true, "exitCode": 0 },
+    "ss": { "present": true, "exitCode": 0 },
+    "tailscale": { "present": true, "exitCode": 0 },
+    "upnpc": { "present": true, "exitCode": 0 },
+    "public-ip": { "present": true, "exitCode": 0 },
+    "dig": { "present": true, "exitCode": 0 },
+    "systemctl": { "present": true, "exitCode": 0 }
+  }
+}

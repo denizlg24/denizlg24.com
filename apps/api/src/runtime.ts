@@ -88,6 +88,7 @@ import {
 import { SiteIcons } from "./deploy/site-icons";
 import { ForgeHardwareMonitor } from "./forge/hardware";
 import { ForgeMonitor } from "./forge/monitor";
+import { ForgeNetworkService } from "./forge/network";
 import { forgeManagementRoutes } from "./forge/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
 import { forgeHealthRoutes } from "./ops/forge-health-routes";
@@ -1107,6 +1108,7 @@ export async function createRuntimeApp() {
               db,
               monitor: forgeMonitor,
               hardware: forgeHardware,
+              network: new ForgeNetworkService({ db, deployAgent }),
               previewShareSecret: sharedAuthSecret,
               observability: {
                 prometheusUrl: process.env.PROMETHEUS_URL || undefined,

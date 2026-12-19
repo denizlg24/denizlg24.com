@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Collects raw network tool output for the unprivileged deploy agent.
+#
+# `ss -p` needs root to name another user's process, `tailscale status` and
+# `systemctl show` are fine either way, and the agent must not shell out at
+# all. This writes their output, unparsed, into a directory the agent reads;
+# every bit of interpretation lives in apps/deploy-agent/src/host/network.ts.
+# A missing or failing tool is recorded in collected.json and skipped.
+#
+# The directory is replaced atomically, like the hardware collector's.
+
+set -uo pipefail
+
+OUT_DIR="${FORGE_NETWORK_DIR:-/var/lib/forge-network}"
+TIMEOUT=20
+RESOLVER="${FORGE_NETWORK_RESOLVER:-1.1.1.1}"
+# name:type pairs resolved through a public resolver, as the internet sees them.
+DNS_NAMES="${FORGE_NETWORK_DNS:-postgres.denizlg24.com:A mongodb.denizlg24.com:A redis.denizlg24.com:A me.denizlg24.com:A api.denizlg24.com:A forge.denizlg24.com:A cloud.denizlg24.com:A _active-site-forge.denizlg24.com:TXT _active-site-pi.denizlg24.com:TXT}"
+TUNNEL_UNITS="${FORGE_NETWORK_TUNNEL_UNITS:-cloudflared* deniz-dr-tunnel*}"
+
+umask 022
+work="$(mktemp -d "${OUT_DIR}.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+chmod 0755 "$work"
+
+tools_json=""
+
+record() {
+  local entry
+  entry="$(printf '"%s":{"present":%s,"exitCode":%s}' "$1" "$2" "$3")"
+  tools_json="${tools_json:+$tools_json,}$entry"
+}
+
+# run <name> <output file> <command...>
+run() {
+  local name="$1" file="$2" code=0
+  shift 2
+  if ! command -v "$1" >/dev/null 2>&1; then
+    record "$name" false null
+    return 1
+  fi
+  timeout "$TIMEOUT" "$@" >"$work/$file" 2>/dev/null || code=$?
+  record "$name" true "$code"
+  return 0
+}
+
+run ip-link ip-link.json ip -j -d -s link show
+run ip-addr ip-addr.json ip -j addr show
+run ss ss.txt ss -H -tulnp
+run tailscale tailscale.json tailscale status --json
+run upnpc upnpc.txt upnpc -l
+
+if command -v dig >/dev/null 2>&1; then
+  code=0
+  timeout "$TIMEOUT" dig +short +time=3 +tries=1 myip.opendns.com A @resolver1.opendns.com \
+    >"$work/public-ip.txt" 2>/dev/null || code=$?
+  record public-ip true "$code"
+  : >"$work/dns.tsv"
+  for pair in $DNS_NAMES; do
+    name="${pair%%:*}"
+    type="${pair##*:}"
+    answers="$(timeout "$TIMEOUT" dig +short +time=3 +tries=1 "$name" "$type" "@$RESOLVER" 2>/dev/null)"
+    if [[ -z "$answers" ]]; then
+      printf '%s\t%s\t\n' "$name" "$type" >>"$work/dns.tsv"
+    else
+      while IFS= read -r value; do
+        printf '%s\t%s\t%s\n' "$name" "$type" "$value" >>"$work/dns.tsv"
+      done <<<"$answers"
+    fi
+  done
+  record dig true 0
+else
+  record public-ip false null
+  record dig false null
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+  # shellcheck disable=SC2086 # the unit patterns are meant to split
+  mapfile -t units < <(systemctl list-units --all --plain --no-legend --type=service $TUNNEL_UNITS 2>/dev/null | awk '{print $1}')
+  : >"$work/tunnels.txt"
+  for unit in "${units[@]}"; do
+    [[ -n "$unit" ]] || continue
+    systemctl show "$unit" --property=Id,ActiveState,SubState,ActiveEnterTimestamp,NRestarts,ExecStart \
+      >>"$work/tunnels.txt" 2>/dev/null
+    printf '\n' >>"$work/tunnels.txt"
+    metrics="$(systemctl show "$unit" --property=ExecStart --value 2>/dev/null | grep -oE -- '--metrics[ =][^ ;]+' | head -1 | sed -E 's/--metrics[ =]//')"
+    if [[ -n "$metrics" ]] && command -v curl >/dev/null 2>&1; then
+      safe="${unit//[^A-Za-z0-9._-]/_}"
+      curl -fsS --max-time 5 "http://$metrics/metrics" >"$work/cloudflared-$safe.prom" 2>/dev/null \
+        || rm -f -- "$work/cloudflared-$safe.prom"
+    fi
+  done
+  record systemctl true 0
+else
+  record systemctl false null
+fi
+
+printf '{"collectedAt":"%s","host":"%s","tools":{%s}}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname)" "$tools_json" >"$work/collected.json"
+
+chmod 0644 "$work"/*
+old="${OUT_DIR}.old"
+rm -rf -- "$old"
+[[ -d "$OUT_DIR" ]] && mv -- "$OUT_DIR" "$old"
+mv -- "$work" "$OUT_DIR"
+rm -rf -- "$old"
+trap - EXIT

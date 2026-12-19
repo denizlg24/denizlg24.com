@@ -16,6 +16,7 @@ import {
   Gauge,
   HardDrive,
   HeartPulse,
+  Network,
   Play,
   ScrollText,
   SquareTerminal,
@@ -37,6 +38,7 @@ import {
   healthRowsFromChecks,
   healthRowsFromSnapshot,
 } from "@/lib/health";
+import { networkFindings } from "@/lib/network";
 import { alertSeverity, isFiring, STARTER_QUERIES } from "@/lib/observability";
 import {
   ALL,
@@ -44,6 +46,7 @@ import {
   alertsQuery,
   checksQuery,
   LIVE_MS,
+  networkQuery,
   platformContainersQuery,
   SLOW_MS,
   snapshotQuery,
@@ -108,6 +111,11 @@ export function ForgeShell({ children }: { children: ReactNode }) {
   ).length;
   const alerts = useQuery(alertsQuery, ALL, { intervalMs: 30_000 });
   const firing = (alerts.data?.alerts ?? []).filter(isFiring);
+  const network = useQuery(networkQuery, ALL, { intervalMs: 60_000 });
+  const networkAttention = network.data
+    ? networkFindings(network.data).filter((finding) => finding.tone !== "info")
+        .length
+    : 0;
 
   const containers = mergeContainers(
     agent.data?.agent?.containers ?? null,
@@ -171,6 +179,25 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           icon: Container,
           badge: <Badge count={containers.filter(needsAttention).length} />,
           keywords: ["docker", "apps", "logs"],
+        },
+        {
+          href: "/network",
+          label: "Network",
+          icon: Network,
+          badge: <Badge count={networkAttention} />,
+          keywords: [
+            "caddy",
+            "routes",
+            "tunnels",
+            "cloudflared",
+            "dns",
+            "upnp",
+            "ports",
+            "tailscale",
+            "tailnet",
+            "interfaces",
+            "listeners",
+          ],
         },
       ],
     },

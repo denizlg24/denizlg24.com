@@ -1,0 +1,339 @@
+[
+  {
+    "ifindex": 1,
+    "ifname": "lo",
+    "flags": ["LOOPBACK", "UP", "LOWER_UP"],
+    "mtu": 65536,
+    "operstate": "UNKNOWN",
+    "link_type": "loopback",
+    "address": "00:00:00:00:00:00",
+    "stats64": {
+      "rx": {
+        "bytes": 912345678901,
+        "packets": 401234567,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 912345678901,
+        "packets": 401234567,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 2,
+    "ifname": "enp4s0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "a8:a1:59:3c:42:7e",
+    "stats64": {
+      "rx": {
+        "bytes": 3843987654321,
+        "packets": 2987654321,
+        "errors": 0,
+        "dropped": 1287,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 1876543210987,
+        "packets": 1765432109,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 3,
+    "ifname": "enp5s0",
+    "flags": ["BROADCAST", "MULTICAST"],
+    "mtu": 1500,
+    "operstate": "DOWN",
+    "link_type": "ether",
+    "address": "a8:a1:59:3c:42:7f",
+    "stats64": {
+      "rx": {
+        "bytes": 0,
+        "packets": 0,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 0,
+        "packets": 0,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 4,
+    "ifname": "docker0",
+    "flags": ["NO-CARRIER", "BROADCAST", "MULTICAST", "UP"],
+    "mtu": 1500,
+    "operstate": "DOWN",
+    "link_type": "ether",
+    "address": "02:42:5d:11:aa:01",
+    "linkinfo": { "info_kind": "bridge" },
+    "stats64": {
+      "rx": {
+        "bytes": 0,
+        "packets": 0,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 0,
+        "packets": 0,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 5,
+    "ifname": "forge-apps",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "02:42:7c:3e:19:02",
+    "linkinfo": { "info_kind": "bridge" },
+    "stats64": {
+      "rx": {
+        "bytes": 287654321098,
+        "packets": 312345678,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 654321098765,
+        "packets": 498765432,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 6,
+    "ifname": "tailscale0",
+    "flags": ["POINTOPOINT", "MULTICAST", "NOARP", "UP", "LOWER_UP"],
+    "mtu": 1280,
+    "operstate": "UNKNOWN",
+    "link_type": "none",
+    "linkinfo": { "info_kind": "tun" },
+    "stats64": {
+      "rx": {
+        "bytes": 98765432109,
+        "packets": 87654321,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 123456789012,
+        "packets": 98765432,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 7,
+    "ifname": "virbr0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "52:54:00:8a:3f:10",
+    "linkinfo": { "info_kind": "bridge" },
+    "stats64": {
+      "rx": {
+        "bytes": 76543210987,
+        "packets": 65432109,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 87654321098,
+        "packets": 76543210,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 8,
+    "ifname": "vnet0",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UNKNOWN",
+    "link_type": "ether",
+    "address": "fe:54:00:c4:21:9b",
+    "master": "virbr0",
+    "linkinfo": { "info_kind": "tun" },
+    "stats64": {
+      "rx": {
+        "bytes": 87654321098,
+        "packets": 76543210,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 76543210987,
+        "packets": 65432109,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 20,
+    "ifname": "veth3a91c2e",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "6e:1f:00:aa:bb:cc",
+    "master": "forge-apps",
+    "linkinfo": { "info_kind": "veth" },
+    "stats64": {
+      "rx": {
+        "bytes": 12345678901,
+        "packets": 10288065,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 23456789012,
+        "packets": 19547324,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 21,
+    "ifname": "veth7b02d4f",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "6e:1f:01:aa:bb:cc",
+    "master": "forge-apps",
+    "linkinfo": { "info_kind": "veth" },
+    "stats64": {
+      "rx": {
+        "bytes": 3456789012,
+        "packets": 2880657,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 4567890123,
+        "packets": 3806575,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 22,
+    "ifname": "veth9e15a60",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "6e:1f:02:aa:bb:cc",
+    "master": "forge-apps",
+    "linkinfo": { "info_kind": "veth" },
+    "stats64": {
+      "rx": {
+        "bytes": 987654321,
+        "packets": 823045,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 1234567890,
+        "packets": 1028806,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  },
+  {
+    "ifindex": 23,
+    "ifname": "vethc2f8b31",
+    "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+    "mtu": 1500,
+    "operstate": "UP",
+    "link_type": "ether",
+    "address": "6e:1f:03:aa:bb:cc",
+    "master": "forge-apps",
+    "linkinfo": { "info_kind": "veth" },
+    "stats64": {
+      "rx": {
+        "bytes": 45678901234,
+        "packets": 38065751,
+        "errors": 0,
+        "dropped": 0,
+        "over_errors": 0,
+        "multicast": 0
+      },
+      "tx": {
+        "bytes": 56789012345,
+        "packets": 47324176,
+        "errors": 0,
+        "dropped": 0,
+        "carrier_errors": 0,
+        "collisions": 0
+      }
+    }
+  }
+]
