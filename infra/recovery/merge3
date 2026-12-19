@@ -1,0 +1,1159 @@
+#!/usr/bin/env python3
+"""merge3: three-way merge tooling for the recovery data merge (B, P, H -> candidate).
+
+Stdlib only, Python 3.9-compatible. See README.md for the command order.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import IO, Any, Dict, Iterable, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+
+VERSION = "1.0.0"
+HERE = os.path.dirname(os.path.realpath(__file__))
+JS_DIR = os.path.join(HERE, "js")
+MONGO_JS = "mongo-export.js"
+
+UNREADABLE = b"unreadable"
+HASH_RE = re.compile(rb"^[0-9a-f]{64}$")
+SYSTEM_MONGO_DBS = ("admin", "local", "config")
+DECISIONS = ("unchanged", "pi-change", "pi-delete", "collision", "conflict", "unknown")
+PLANNABLE = ("pi-change", "pi-delete")
+MARKER = "-- merge3:stmt"
+
+LabelTriple = Tuple[Optional[bytes], Optional[bytes], Optional[bytes]]
+
+
+class Merge3Error(Exception):
+    pass
+
+
+# --------------------------------------------------------------------- helpers
+
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def qi(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def ql(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def qual(schema: str, table: str) -> str:
+    return qi(schema) + "." + qi(table)
+
+
+def fname(part: str) -> str:
+    return part.replace("/", "%2F")
+
+
+def text_array(values: Sequence[str]) -> str:
+    if not values:
+        return "ARRAY[]::text[]"
+    return "ARRAY[" + ", ".join(ql(v) for v in values) + "]::text[]"
+
+
+def hash_expr(alias: str, excluded: Sequence[str]) -> str:
+    return (
+        "encode(sha256(convert_to((to_jsonb(%s) - %s)::text, 'UTF8')), 'hex')"
+        % (alias, text_array(excluded))
+    )
+
+
+def dataset_id(kind: str, db: str, name: str) -> str:
+    return "%s/%s/%s" % (kind, db, name)
+
+
+def split_dataset(ident: str) -> Tuple[str, str, str]:
+    parts = ident.split("/", 2)
+    if len(parts) == 2 and parts[0] == "files":
+        return parts[0], "-", parts[1]
+    if len(parts) != 3 or not all(parts):
+        raise Merge3Error("dataset must be KIND/DB/NAME: %s" % ident)
+    return parts[0], parts[1], parts[2]
+
+
+def tsv_path(root: str, label: str, kind: str, db: str, name: str) -> str:
+    base = os.path.join(root, label, kind)
+    if kind == "files":
+        return os.path.join(base, fname(name) + ".tsv")
+    return os.path.join(base, fname(db), fname(name) + ".tsv")
+
+
+def ledger_path(root: str, kind: str, db: str, name: str) -> str:
+    return os.path.join(root, kind, fname(db), fname(name) + ".jsonl")
+
+
+def print_table(header: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
+    cells = [list(header)] + [[str(c) for c in r] for r in rows]
+    widths = [max(len(r[i]) for r in cells) for i in range(len(header))]
+    for r in cells:
+        print("  ".join(c.ljust(widths[i]) if i < 3 else c.rjust(widths[i]) for i, c in enumerate(r)).rstrip())
+
+
+def atomic_open(path: str) -> IO[bytes]:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    return open(path + ".tmp", "wb")
+
+
+def atomic_close(f: IO[bytes], path: str) -> None:
+    f.close()
+    os.replace(path + ".tmp", path)
+
+
+def sort_file(src: str, dst: str) -> None:
+    env = dict(os.environ, LC_ALL="C")
+    proc = subprocess.run(["sort", "-o", dst, src], env=env, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise Merge3Error("sort failed: " + proc.stderr.decode("utf-8", "replace").strip())
+
+
+# ----------------------------------------------------------------- postgres IO
+
+
+class PgConn:
+    def __init__(self, host: str, port: str, user: str, password: str, dbname: str, extra_env: Dict[str, str]):
+        self.host = host
+        self.port = port
+        self.user = user
+        self.password = password
+        self.dbname = dbname
+        self.extra_env = extra_env
+
+    def with_db(self, dbname: str) -> "PgConn":
+        return PgConn(self.host, self.port, self.user, self.password, dbname, self.extra_env)
+
+
+QUERY_ENV = {
+    "sslmode": "PGSSLMODE",
+    "sslrootcert": "PGSSLROOTCERT",
+    "connect_timeout": "PGCONNECT_TIMEOUT",
+    "application_name": "PGAPPNAME",
+    "options": "PGOPTIONS",
+}
+KEYWORD_RE = re.compile(r"(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)")
+
+
+def parse_pg_dsn(dsn: str) -> PgConn:
+    params: Dict[str, str] = {}
+    if re.match(r"^postgres(ql)?://", dsn):
+        u = urlsplit(dsn)
+        params["host"] = unquote(u.hostname or "")
+        params["port"] = str(u.port or "")
+        params["user"] = unquote(u.username or "")
+        params["password"] = unquote(u.password or "")
+        params["dbname"] = unquote(u.path.lstrip("/"))
+        for k, v in parse_qsl(u.query):
+            params[k] = v
+    else:
+        for k, v in KEYWORD_RE.findall(dsn):
+            if v.startswith("'"):
+                v = re.sub(r"\\(.)", r"\1", v[1:-1])
+            params[k] = v
+    extra: Dict[str, str] = {}
+    for k in list(params):
+        if k in ("host", "port", "user", "password", "dbname"):
+            continue
+        if k not in QUERY_ENV:
+            raise Merge3Error("unsupported DSN parameter %r" % k)
+        extra[QUERY_ENV[k]] = params[k]
+    return PgConn(
+        params.get("host", ""),
+        params.get("port", ""),
+        params.get("user", ""),
+        params.get("password", ""),
+        params.get("dbname", "") or "postgres",
+        extra,
+    )
+
+
+class Tools:
+    def __init__(self, image_pg: Optional[str] = None, image_mongo: Optional[str] = None):
+        self.image_pg = image_pg
+        self.image_mongo = image_mongo
+        self.network = os.environ.get("MERGE3_DOCKER_NETWORK", "host")
+
+    def _wrap(self, tool: str, image: Optional[str], args: List[str], env_names: List[str], extra_docker: Sequence[str] = ()) -> List[str]:
+        if image is None:
+            if shutil.which(tool) is None:
+                raise Merge3Error("%s not on PATH; pass --tool-image-%s IMAGE" % (tool, "pg" if tool == "psql" else "mongo"))
+            return [tool] + args
+        cmd = ["docker", "run", "--rm", "-i", "--network", self.network]
+        for name in env_names:
+            cmd += ["-e", name]
+        cmd += list(extra_docker)
+        return cmd + [image] + ([tool] if not extra_docker else []) + args
+
+    def psql(self, conn: PgConn, db: Optional[str], readonly: bool, args: List[str]) -> Tuple[List[str], Dict[str, str]]:
+        argv = ["-X", "-q", "-A", "-t", "-F", "\t", "-v", "ON_ERROR_STOP=1"]
+        if conn.host:
+            argv += ["-h", conn.host]
+        if conn.port:
+            argv += ["-p", conn.port]
+        if conn.user:
+            argv += ["-U", conn.user]
+        argv += ["-d", db or conn.dbname] + args
+        env = dict(conn.extra_env)
+        if conn.password:
+            env["PGPASSWORD"] = conn.password
+        if readonly:
+            env["PGOPTIONS"] = (env.get("PGOPTIONS", "") + " -c default_transaction_read_only=on").strip()
+        return self._wrap("psql", self.image_pg, argv, sorted(env)), env
+
+    def mongosh(self, env: Dict[str, str]) -> Tuple[List[str], Dict[str, str]]:
+        if self.image_mongo is None:
+            if shutil.which("mongosh") is None:
+                raise Merge3Error("mongosh not on PATH; pass --tool-image-mongo IMAGE")
+            return ["mongosh", "--nodb", "--quiet", "--file", os.path.join(JS_DIR, MONGO_JS)], env
+        cmd = ["docker", "run", "--rm", "-i", "--network", self.network]
+        for name in sorted(env):
+            cmd += ["-e", name]
+        cmd += ["-v", JS_DIR + ":/merge3-js:ro", "--entrypoint", "mongosh", self.image_mongo]
+        cmd += ["--nodb", "--quiet", "--file", "/merge3-js/" + MONGO_JS]
+        return cmd, env
+
+
+def run_proc(argv: List[str], env: Dict[str, str], stdin: Any, stdout: Any, what: str) -> bytes:
+    full_env = dict(os.environ)
+    full_env.update(env)
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE if isinstance(stdin, bytes) else stdin, stdout=stdout, stderr=subprocess.PIPE, env=full_env)
+    except OSError as exc:
+        raise Merge3Error("%s: cannot start %s: %s" % (what, argv[0], exc))
+    out, err = proc.communicate(stdin if isinstance(stdin, bytes) else None)
+    if proc.returncode != 0:
+        raise Merge3Error("%s: %s exited %d: %s" % (what, os.path.basename(argv[0]), proc.returncode, error_summary(err)))
+    return out or b""
+
+
+def error_summary(err: bytes) -> str:
+    """The error lines only: psql's DETAIL and CONTEXT lines quote row values and
+    the failing statement, and row data never reaches the terminal."""
+    lines = err.decode("utf-8", "replace").splitlines()
+    errors = [line for line in lines if "ERROR:" in line or "FATAL:" in line]
+    return " | ".join(errors) if errors else "\n".join(lines[-5:])[-1000:]
+
+
+def psql_run(tools: Tools, conn: PgConn, db: Optional[str], sql: str, what: str, readonly: bool = True, stdout: Any = subprocess.PIPE, fetch: int = 0) -> bytes:
+    args = ["-v", "FETCH_COUNT=%d" % fetch] if fetch else []
+    argv, env = tools.psql(conn, db, readonly, args)
+    return run_proc(argv, env, sql.encode("utf-8"), stdout, what)
+
+
+def psql_lines(tools: Tools, conn: PgConn, db: Optional[str], sql: str, what: str) -> List[str]:
+    return psql_run(tools, conn, db, sql, what).decode("utf-8").splitlines()
+
+
+CATALOG_SQL = r"""
+select jsonb_build_object(
+  'schema', n.nspname,
+  'table', c.relname,
+  'columns', coalesce((select jsonb_agg(jsonb_build_object('name', a.attname, 'generated', a.attgenerated <> '', 'identity', a.attidentity::text) order by a.attnum)
+                       from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped), '[]'::jsonb),
+  'pk', (select jsonb_agg(a.attname order by k.ord)
+         from pg_index i
+         cross join lateral unnest(i.indkey::int2[]) with ordinality as k(attnum, ord)
+         join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+         where i.indrelid = c.oid and i.indisprimary and k.ord <= i.indnkeyatts),
+  'unique', (select jsonb_agg(a.attname order by k.ord)
+             from (select i2.* from pg_index i2
+                   where i2.indrelid = c.oid and i2.indisunique and not i2.indisprimary and i2.indisvalid
+                     and i2.indpred is null and i2.indexprs is null
+                     and not exists (select 1 from unnest(i2.indkey::int2[]) with ordinality as z(attnum, ord)
+                                     left join pg_attribute za on za.attrelid = i2.indrelid and za.attnum = z.attnum
+                                     where z.ord <= i2.indnkeyatts and (z.attnum = 0 or not za.attnotnull))
+                   order by i2.indexrelid limit 1) ui
+             cross join lateral unnest(ui.indkey::int2[]) with ordinality as k(attnum, ord)
+             join pg_attribute a on a.attrelid = ui.indrelid and a.attnum = k.attnum
+             where k.ord <= ui.indnkeyatts),
+  'sequences', coalesce((select jsonb_agg(jsonb_build_object('column', a.attname, 'schema', sn.nspname, 'name', s.relname))
+                         from pg_depend d
+                         join pg_class s on s.oid = d.objid and s.relkind = 'S'
+                         join pg_namespace sn on sn.oid = s.relnamespace
+                         join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
+                         where d.classid = 'pg_class'::regclass and d.refclassid = 'pg_class'::regclass
+                           and d.refobjid = c.oid and d.deptype in ('a', 'i')), '[]'::jsonb)
+)::text
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r', 'p') and not c.relispartition
+  and n.nspname <> 'information_schema' and n.nspname !~ '^pg_(catalog|toast|temp)'
+order by n.nspname, c.relname
+"""
+
+FK_SQL = r"""
+select jsonb_build_array(jsonb_build_array(cn.nspname, cc.relname), jsonb_build_array(pn.nspname, pc.relname))::text
+from pg_constraint k
+join pg_class cc on cc.oid = k.conrelid join pg_namespace cn on cn.oid = cc.relnamespace
+join pg_class pc on pc.oid = k.confrelid join pg_namespace pn on pn.oid = pc.relnamespace
+where k.contype = 'f'
+"""
+
+DB_SQL = "select datname from pg_database where datallowconn and not datistemplate order by 1"
+
+
+def pg_catalog(tools: Tools, conn: PgConn, db: str) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for line in psql_lines(tools, conn, db, CATALOG_SQL, "pg/%s catalog" % db):
+        t = json.loads(line)
+        out["%s.%s" % (t["schema"], t["table"])] = t
+    return out
+
+
+# ---------------------------------------------------------------------- export
+
+
+def parse_excludes(values: Iterable[str]) -> Dict[Tuple[str, str], Set[str]]:
+    out: Dict[Tuple[str, str], Set[str]] = {}
+    for v in values:
+        parts = v.split(".")
+        if len(parts) != 4 or not all(parts):
+            raise Merge3Error("--exclude must be db.schema.table.column: %s" % v)
+        out.setdefault((parts[0], "%s.%s" % (parts[1], parts[2])), set()).add(parts[3])
+    return out
+
+
+def export_pg_server(tools: Tools, dsn: str, only_dbs: Sequence[str], excludes: Dict[Tuple[str, str], Set[str]], label_dir: str, manifest: Dict[str, Any]) -> None:
+    conn = parse_pg_dsn(dsn)
+    dbs = psql_lines(tools, conn, None, DB_SQL, "pg server")
+    if only_dbs:
+        missing = [d for d in only_dbs if d not in dbs]
+        if missing:
+            print("merge3: --pg-db not on this server: %s" % ", ".join(missing), file=sys.stderr)
+        dbs = [d for d in dbs if d in only_dbs]
+    for db in dbs:
+        for name, t in pg_catalog(tools, conn, db).items():
+            ident = dataset_id("pg", db, name)
+            if ident in manifest["datasets"]:
+                raise Merge3Error("%s exported twice (same database name on two servers)" % ident)
+            generated = [c["name"] for c in t["columns"] if c["generated"]]
+            excluded = sorted(set(generated) | excludes.get((db, name), set()))
+            keycols = t["pk"] or t["unique"]
+            entry: Dict[str, Any] = {"kind": "pg", "db": db, "name": name, "key_columns": keycols or [], "excluded_columns": excluded}
+            manifest["datasets"][ident] = entry
+            if not keycols:
+                entry["nokey"] = True
+                print("pg/%s/%s nokey" % (db, name))
+                continue
+            key_expr = "jsonb_build_array(%s)::text" % ", ".join("t." + qi(c) for c in keycols)
+            sql = 'select k, h from (select %s as k, %s as h from %s as t) x order by k collate "C"' % (
+                key_expr,
+                hash_expr("t", excluded),
+                qual(t["schema"], t["table"]),
+            )
+            path = tsv_path(os.path.dirname(label_dir), os.path.basename(label_dir), "pg", db, name)
+            f = atomic_open(path)
+            try:
+                psql_run(tools, conn, db, sql, "pg/%s/%s" % (db, name), stdout=f, fetch=10000)
+            except Merge3Error:
+                f.close()
+                raise
+            atomic_close(f, path)
+            entry["rows"] = count_lines(path)
+            print("pg/%s/%s rows=%d" % (db, name, entry["rows"]))
+
+
+def count_lines(path: str) -> int:
+    n = 0
+    with open(path, "rb") as f:
+        for _ in f:
+            n += 1
+    return n
+
+
+class MongoTarget:
+    def __init__(self, uri: str):
+        m = re.match(r"^(mongodb(?:\+srv)?)://(.*)$", uri)
+        if not m:
+            raise Merge3Error("--mongo must be a mongodb:// URI")
+        rest = m.group(2)
+        slash = rest.find("/")
+        authority, tail = (rest, "") if slash < 0 else (rest[:slash], rest[slash:])
+        user = password = ""
+        if "@" in authority:
+            cred, authority = authority.rsplit("@", 1)
+            user, _, password = cred.partition(":")
+            user, password = unquote(user), unquote(password)
+        query = tail.partition("?")[2]
+        self.authdb = dict(parse_qsl(query)).get("authSource", "admin")
+        self.uri = "%s://%s%s" % (m.group(1), authority, tail or "/")
+        self.user = user
+        self.password = password
+
+    def env(self, op: str, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        env = {"M_URI": self.uri, "OP": op}
+        if self.user:
+            env.update({"M_USER": self.user, "M_PASS": self.password, "M_AUTHDB": self.authdb})
+        env.update(extra or {})
+        return env
+
+
+def export_mongo(tools: Tools, uri: str, label_dir: str, manifest: Dict[str, Any]) -> None:
+    target = MongoTarget(uri)
+    argv, env = tools.mongosh(target.env("list"))
+    listing = run_proc(argv, env, subprocess.DEVNULL, subprocess.PIPE, "mongo list").decode("utf-8").splitlines()
+    for line in listing:
+        db, sep, coll = line.partition("\t")
+        if not sep or db in SYSTEM_MONGO_DBS or coll.startswith("system."):
+            continue
+        ident = dataset_id("mongo", db, coll)
+        path = tsv_path(os.path.dirname(label_dir), os.path.basename(label_dir), "mongo", db, coll)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        raw = path + ".raw"
+        argv, env = tools.mongosh(target.env("dump", {"M_DB": db, "M_COLL": coll}))
+        with open(raw, "wb") as f:
+            run_proc(argv, env, subprocess.DEVNULL, f, ident)
+        with open(raw, "rb") as f:
+            for n, row in enumerate(f, 1):
+                key, sep, h = row.rstrip(b"\n").partition(b"\t")
+                if not sep or not key or not HASH_RE.match(h):
+                    raise Merge3Error("%s: unexpected mongosh output at line %d" % (ident, n))
+        sort_file(raw, path)
+        os.unlink(raw)
+        rows = count_lines(path)
+        manifest["datasets"][ident] = {"kind": "mongo", "db": db, "name": coll, "rows": rows, "key_columns": ["_id"], "excluded_columns": []}
+        print("%s rows=%d" % (ident, rows))
+
+
+def escape_path(rel: str) -> bytes:
+    raw = os.fsencode(rel)
+    try:
+        raw.decode("utf-8")
+        high_ok = True
+    except UnicodeDecodeError:
+        high_ok = False
+    out = bytearray()
+    for b in raw:
+        if b == 0x5C:
+            out += b"\\\\"
+        elif b < 0x20 or b == 0x7F or (b >= 0x80 and not high_ok):
+            out += b"\\x%02x" % b
+        else:
+            out.append(b)
+    return bytes(out)
+
+
+def unescape_path(key: str) -> bytes:
+    raw = key.encode("utf-8", "surrogateescape")
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i] == 0x5C and raw[i + 1:i + 2] == b"\\":
+            out.append(0x5C)
+            i += 2
+        elif raw[i] == 0x5C and raw[i + 1:i + 2] == b"x" and len(raw) >= i + 4:
+            out.append(int(raw[i + 2:i + 4], 16))
+            i += 4
+        else:
+            out.append(raw[i])
+            i += 1
+    return bytes(out)
+
+
+def file_type(mode: int) -> str:
+    if stat.S_ISREG(mode):
+        return "f"
+    if stat.S_ISDIR(mode):
+        return "d"
+    if stat.S_ISLNK(mode):
+        return "l"
+    return "o"
+
+
+def entry_hash(path: str, st: os.stat_result) -> Tuple[str, bool]:
+    kind = file_type(st.st_mode)
+    size = content = target = b""
+    readable = True
+    if kind == "f":
+        size = str(st.st_size).encode()
+        try:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            content = h.hexdigest().encode()
+        except OSError:
+            readable = False
+    elif kind == "l":
+        size = str(st.st_size).encode()
+        try:
+            target = os.fsencode(os.readlink(path))
+        except OSError:
+            readable = False
+    if not readable:
+        return UNREADABLE.decode(), False
+    fields = [kind.encode(), ("%04o" % stat.S_IMODE(st.st_mode)).encode(), str(st.st_uid).encode(), str(st.st_gid).encode(), size, content, target]
+    return hashlib.sha256(b"|".join(fields)).hexdigest(), True
+
+
+def export_tree(name: str, root: str, label_dir: str, manifest: Dict[str, Any]) -> None:
+    root = os.path.realpath(root)
+    if not os.path.isdir(root):
+        raise Merge3Error("files/%s: not a directory: %s" % (name, root))
+    path = tsv_path(os.path.dirname(label_dir), os.path.basename(label_dir), "files", "-", name)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    raw = path + ".raw"
+    rows = unreadable = 0
+    with open(raw, "wb") as out:
+        stack = [""]
+        while stack:
+            rel = stack.pop()
+            full = os.path.join(root, rel) if rel else root
+            try:
+                st = os.lstat(full)
+            except OSError:
+                digest, ok = UNREADABLE.decode(), False
+                st = None
+            if st is not None:
+                digest, ok = entry_hash(full, st)
+            out.write(escape_path(rel or ".") + b"\t" + digest.encode() + b"\n")
+            rows += 1
+            unreadable += 0 if ok else 1
+            if st is not None and stat.S_ISDIR(st.st_mode):
+                try:
+                    stack.extend(os.path.join(rel, n) if rel else n for n in os.listdir(full))
+                except OSError:
+                    unreadable += 1
+    sort_file(raw, path)
+    os.unlink(raw)
+    entry: Dict[str, Any] = {"kind": "files", "db": "-", "name": name, "rows": rows, "key_columns": ["path"], "excluded_columns": []}
+    if unreadable:
+        entry["unreadable"] = unreadable
+    manifest["datasets"][dataset_id("files", "-", name)] = entry
+    print("files/-/%s rows=%d unreadable=%d" % (name, rows, unreadable))
+
+
+def load_config(path: Optional[str]) -> Dict[str, Any]:
+    if not path:
+        return {}
+    try:
+        with open(path) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise Merge3Error("config %s: %s" % (path, exc))
+    if not isinstance(cfg, dict):
+        raise Merge3Error("config %s: expected a JSON object" % path)
+    return cfg
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    cfg = load_config(args.config)
+    dsns: List[str] = list(cfg.get("pg", [])) + args.pg
+    pg_dbs: List[str] = list(cfg.get("pg_db", [])) + args.pg_db
+    excludes = parse_excludes(list(cfg.get("exclude", [])) + args.exclude)
+    mongo = args.mongo or cfg.get("mongo")
+    files: Dict[str, str] = {}
+    cfg_files = cfg.get("files", {})
+    if isinstance(cfg_files, list):
+        cfg_files = dict(v.split("=", 1) for v in cfg_files)
+    files.update(cfg_files)
+    for v in args.files:
+        if "=" not in v:
+            raise Merge3Error("--files must be NAME=PATH: %s" % v)
+        k, p = v.split("=", 1)
+        files[k] = p
+    tools = Tools(args.tool_image_pg or cfg.get("tool_image_pg"), args.tool_image_mongo or cfg.get("tool_image_mongo"))
+    if not (dsns or mongo or files):
+        raise Merge3Error("nothing to export: give --pg, --mongo or --files")
+    label_dir = os.path.join(args.out, args.label)
+    os.makedirs(label_dir, exist_ok=True)
+    manifest: Dict[str, Any] = {"tool": "merge3", "version": VERSION, "label": args.label, "started_at": now_iso(), "datasets": {}}
+    for dsn in dsns:
+        export_pg_server(tools, dsn, pg_dbs, excludes, label_dir, manifest)
+    if mongo:
+        export_mongo(tools, mongo, label_dir, manifest)
+    for name, root in sorted(files.items()):
+        export_tree(name, root, label_dir, manifest)
+    manifest["finished_at"] = now_iso()
+    with open(os.path.join(label_dir, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+# ------------------------------------------------------------- merge-join core
+
+
+def read_tsv(path: str) -> Iterator[Tuple[bytes, bytes]]:
+    prev: Optional[bytes] = None
+    with open(path, "rb") as f:
+        for n, raw in enumerate(f, 1):
+            if not raw.endswith(b"\n"):
+                raise Merge3Error("%s:%d: malformed line (no trailing newline)" % (path, n))
+            key, sep, h = raw[:-1].partition(b"\t")
+            if not sep or not key or not (HASH_RE.match(h) or h == UNREADABLE):
+                raise Merge3Error("%s:%d: malformed line" % (path, n))
+            if prev is not None:
+                if key == prev:
+                    raise Merge3Error("%s:%d: duplicate key" % (path, n))
+                if key < prev:
+                    raise Merge3Error("%s:%d: keys not sorted in byte order" % (path, n))
+            prev = key
+            yield key, h
+
+
+def merge_join(streams: Sequence[Iterator[Tuple[bytes, Any]]]) -> Iterator[Tuple[bytes, List[Any]]]:
+    heads = [next(s, None) for s in streams]
+    while True:
+        live = [h[0] for h in heads if h is not None]
+        if not live:
+            return
+        key = min(live)
+        vals: List[Any] = []
+        for i, h in enumerate(heads):
+            if h is not None and h[0] == key:
+                vals.append(h[1])
+                heads[i] = next(streams[i], None)
+            else:
+                vals.append(None)
+        yield key, vals
+
+
+def read_manifest(root: str, label: str) -> Dict[str, Any]:
+    path = os.path.join(root, label, "manifest.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError) as exc:
+        raise Merge3Error("manifest %s: %s" % (path, exc))
+
+
+def present(entry: Optional[Dict[str, Any]]) -> bool:
+    return entry is not None and not entry.get("nokey")
+
+
+# ---------------------------------------------------------------------- ledger
+
+
+def decide(b: Optional[bytes], p: Optional[bytes], h: Optional[bytes]) -> str:
+    if UNREADABLE in (b, p, h):
+        return "unknown"
+    if p == b or p == h:
+        return "unchanged"
+    if h == b:
+        return "pi-change" if p is not None else "pi-delete"
+    if b is None:
+        return "collision"
+    return "conflict"
+
+
+def hexs(v: Optional[bytes]) -> Optional[str]:
+    return None if v is None else v.decode("ascii")
+
+
+def key_str(key: bytes) -> str:
+    return key.decode("utf-8", "surrogateescape")
+
+
+def cmd_ledger(args: argparse.Namespace) -> None:
+    root = args.dir
+    out_root = args.out or os.path.join(root, "ledger")
+    labels = ("B", "P", "H")
+    manifests = [read_manifest(root, l) for l in labels]
+    idents = sorted(set().union(*[set(m["datasets"]) for m in manifests]))
+    for sub in ("pg", "mongo", "files"):
+        shutil.rmtree(os.path.join(out_root, sub), ignore_errors=True)
+    os.makedirs(out_root, exist_ok=True)
+    summary: List[List[Any]] = []
+    meta: Dict[str, Any] = {}
+    for ident in idents:
+        kind, db, name = split_dataset(ident)
+        entries = [m["datasets"].get(ident) for m in manifests]
+        usable = [e for e in entries if present(e)]
+        comparable = True
+        if len({(json.dumps(e["key_columns"]), json.dumps(e["excluded_columns"])) for e in usable}) > 1:
+            comparable = False
+            print("merge3: %s: key or excluded columns differ between labels; every key is unknown" % ident, file=sys.stderr)
+        all_unknown = not comparable or len(usable) < 3
+        ref = entries[2] if present(entries[2]) else (usable[0] if usable else entries[0] or entries[1] or entries[2])
+        meta[ident] = {"key_columns": ref.get("key_columns", []), "excluded_columns": ref.get("excluded_columns", []), "comparable": not all_unknown}
+        streams: List[Iterator[Tuple[bytes, bytes]]] = []
+        for label, e in zip(labels, entries):
+            streams.append(read_tsv(tsv_path(root, label, kind, db, name)) if present(e) else iter(()))
+        counts = {d: 0 for d in DECISIONS}
+        total = 0
+        lpath = ledger_path(out_root, kind, db, name)
+        f = atomic_open(lpath)
+        for key, (b, p, h) in merge_join(streams):
+            total += 1
+            decision = "unknown" if all_unknown else decide(b, p, h)
+            counts[decision] += 1
+            if decision != "unchanged":
+                line = json.dumps({"key": key_str(key), "base": hexs(b), "pi": hexs(p), "live": hexs(h), "decision": decision}, separators=(",", ":"))
+                f.write(line.encode("ascii") + b"\n")
+        atomic_close(f, lpath)
+        summary.append([kind, db, name] + [counts[d] for d in DECISIONS] + [total])
+    header = ["kind", "db", "name"] + list(DECISIONS) + ["total_keys"]
+    with open(os.path.join(out_root, "summary.tsv"), "w") as sf:
+        sf.write("\t".join(header) + "\n")
+        for r in summary:
+            sf.write("\t".join(str(c) for c in r) + "\n")
+    with open(os.path.join(out_root, "datasets.json"), "w") as mf:
+        json.dump(meta, mf, indent=2, sort_keys=True)
+        mf.write("\n")
+    print_table(header, summary)
+
+
+def read_summary(ledger_dir: str) -> List[Dict[str, Any]]:
+    path = os.path.join(ledger_dir, "summary.tsv")
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError as exc:
+        raise Merge3Error("ledger summary %s: %s" % (path, exc))
+    header = lines[0].split("\t")
+    rows = []
+    for line in lines[1:]:
+        r = dict(zip(header, line.split("\t")))
+        for d in DECISIONS + ("total_keys",):
+            r[d] = int(r[d])
+        rows.append(r)
+    return rows
+
+
+def read_ledger(path: str) -> Iterator[Dict[str, Any]]:
+    with open(path, "rb") as f:
+        for n, line in enumerate(f, 1):
+            try:
+                yield json.loads(line)
+            except ValueError:
+                raise Merge3Error("%s:%d: malformed ledger line" % (path, n))
+
+
+def cmd_show(args: argparse.Namespace) -> None:
+    kind, db, name = split_dataset(args.dataset)
+    path = ledger_path(args.ledger, kind, db, name)
+    if not os.path.exists(path):
+        raise Merge3Error("no ledger for dataset %s" % args.dataset)
+    shown = 0
+    for rec in read_ledger(path):
+        if args.decision and rec["decision"] != args.decision:
+            continue
+        if args.limit is not None and shown >= args.limit:
+            break
+        print(json.dumps(rec, separators=(",", ":")))
+        shown += 1
+
+
+def cmd_files_list(args: argparse.Namespace) -> None:
+    kind, db, name = split_dataset(args.dataset)
+    if kind != "files":
+        raise Merge3Error("files-list takes a files dataset, not %s" % args.dataset)
+    path = ledger_path(args.ledger, kind, db, name)
+    if not os.path.exists(path):
+        raise Merge3Error("no ledger for dataset %s" % args.dataset)
+    copies: List[bytes] = []
+    deletes: List[bytes] = []
+    for rec in read_ledger(path):
+        if rec["decision"] not in ("pi-change", "pi-delete") or rec["key"] == ".":
+            continue
+        rel = unescape_path(rec["key"])
+        if rel.startswith(b"/") or b".." in rel.split(b"/") or not rel:
+            raise Merge3Error("%s: unsafe path in the ledger" % args.dataset)
+        (copies if rec["decision"] == "pi-change" else deletes).append(rel)
+    deletes_out = args.out + ".deletes"
+    for target, items in ((args.out, copies), (deletes_out, deletes)):
+        f = atomic_open(target)
+        for item in sorted(items):
+            f.write(item + b"\0")
+        atomic_close(f, target)
+    print("%s copy=%d delete=%d" % (args.dataset, len(copies), len(deletes)))
+    print("copy:   rsync -aHAXR --checksum --numeric-ids --from0 --files-from=%s -- PI_ROOT/ CANDIDATE_ROOT/" % args.out)
+    print("delete: review %s, then remove each path from the candidate after checking its live hash" % deletes_out)
+
+
+# ------------------------------------------------------------------------ plan
+
+
+def topo_order(tables: List[str], edges: List[Tuple[str, str]]) -> List[str]:
+    wanted = set(tables)
+    parents: Dict[str, Set[str]] = {t: set() for t in tables}
+    for child, parent in edges:
+        if child in wanted and parent in wanted and child != parent:
+            parents[child].add(parent)
+    order: List[str] = []
+    remaining = sorted(tables)
+    while remaining:
+        ready = [t for t in remaining if parents[t] <= set(order)]
+        if not ready:
+            print("merge3: foreign-key cycle among %s; falling back to name order" % ", ".join(remaining), file=sys.stderr)
+            order += remaining
+            break
+        order.append(ready[0])
+        remaining.remove(ready[0])
+    return order
+
+
+def do_block(sql: str, what: str, expect_one: bool = True) -> str:
+    tag = "m3"
+    while "$" + tag + "$" in sql or "$" + tag + "$" in what:
+        tag += "x"
+    d = "$%s$" % tag
+    if not expect_one:
+        return "DO {d} BEGIN {sql}; END {d};\n".format(d=d, sql=sql)
+    return (
+        "DO {d} DECLARE m3_rows bigint; BEGIN\n  {sql};\n  GET DIAGNOSTICS m3_rows = ROW_COUNT;\n"
+        "  IF m3_rows <> 1 THEN RAISE EXCEPTION 'merge3: % expected 1 row, got %', {what}, m3_rows; END IF;\nEND {d};\n"
+    ).format(d=d, sql=sql, what=ql(what))
+
+
+def key_object(cols: Sequence[str], key: str) -> str:
+    kl = ql(key) + "::jsonb"
+    return "jsonb_build_object(%s)" % ", ".join("%s, (%s)->%d" % (ql(c), kl, i) for i, c in enumerate(cols))
+
+
+def cmd_plan(args: argparse.Namespace) -> None:
+    decisions = [d.strip() for d in args.decisions.split(",") if d.strip()]
+    for d in decisions:
+        if d not in PLANNABLE:
+            raise Merge3Error("--decisions may only contain %s" % ", ".join(PLANNABLE))
+    tools = Tools(args.tool_image_pg)
+    pi = parse_pg_dsn(args.pi_dsn)
+    cand = parse_pg_dsn(args.candidate_dsn)
+    summary = [r for r in read_summary(args.ledger) if r["kind"] == "pg"]
+    if args.dataset:
+        wanted = set(args.dataset)
+        known = {dataset_id(r["kind"], r["db"], r["name"]) for r in summary}
+        for w in wanted:
+            if w not in known:
+                raise Merge3Error("dataset not in ledger (or not postgres): %s" % w)
+        summary = [r for r in summary if dataset_id(r["kind"], r["db"], r["name"]) in wanted]
+    with open(os.path.join(args.ledger, "datasets.json")) as f:
+        meta = json.load(f)
+
+    header: List[str] = ["-- merge3 plan %s" % now_iso()]
+    for r in summary:
+        review = ["%s=%d" % (d, r[d]) for d in ("collision", "conflict", "unknown") if r[d]]
+        if review:
+            header.append("-- review %s/%s/%s %s" % (r["kind"], r["db"], r["name"], " ".join(review)))
+    planned = [r for r in summary if any(r[d] for d in decisions)]
+    for r in planned:
+        header.append("-- plan %s/%s/%s %s" % (r["kind"], r["db"], r["name"], " ".join("%s=%d" % (d, r[d]) for d in decisions)))
+
+    by_db: Dict[str, List[str]] = {}
+    for r in planned:
+        by_db.setdefault(r["db"], []).append(r["name"])
+
+    with open(args.out, "w") as out:
+        out.write("\n".join(header) + "\n\\set ON_ERROR_STOP on\n")
+        for db in sorted(by_db):
+            plan_database(tools, pi, cand, db, by_db[db], meta, args.ledger, decisions, out)
+
+
+def plan_database(tools: Tools, pi: PgConn, cand: PgConn, db: str, names: List[str], meta: Dict[str, Any], ledger_dir: str, decisions: List[str], out: IO[str]) -> None:
+    cand_cat = pg_catalog(tools, cand, db)
+    pi_cat = pg_catalog(tools, pi, db)
+    edges: List[Tuple[str, str]] = []
+    for line in psql_lines(tools, cand, db, FK_SQL, "pg/%s foreign keys" % db):
+        (cs, ct), (ps, pt) = json.loads(line)
+        edges.append(("%s.%s" % (cs, ct), "%s.%s" % (ps, pt)))
+    order = topo_order(names, edges)
+    out.write("\n\\connect %s\nSET standard_conforming_strings = on;\nBEGIN;\nSET CONSTRAINTS ALL DEFERRED;\n" % qi(db))
+    if "pi-change" in decisions:
+        for name in order:
+            plan_upserts(tools, pi, db, name, cand_cat, pi_cat, meta, ledger_dir, out)
+    if "pi-delete" in decisions:
+        for name in reversed(order):
+            plan_deletes(db, name, cand_cat, meta, ledger_dir, out)
+    out.write("COMMIT;\n\\echo merge3 committed %s\n" % db)
+
+
+def table_ctx(db: str, name: str, cand_cat: Dict[str, Dict[str, Any]], meta: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], List[str]]:
+    ident = dataset_id("pg", db, name)
+    if name not in cand_cat:
+        raise Merge3Error("%s: table missing in candidate" % ident)
+    m = meta.get(ident)
+    if not m or not m["comparable"]:
+        raise Merge3Error("%s: not comparable in the ledger" % ident)
+    t = cand_cat[name]
+    keycols = m["key_columns"]
+    derived = t["pk"] or t["unique"]
+    if derived != keycols:
+        raise Merge3Error("%s: candidate key %s differs from exported key %s" % (ident, derived, keycols))
+    return t, keycols, m["excluded_columns"]
+
+
+def plan_upserts(tools: Tools, pi: PgConn, db: str, name: str, cand_cat: Dict[str, Any], pi_cat: Dict[str, Any], meta: Dict[str, Any], ledger_dir: str, out: IO[str]) -> None:
+    ident = dataset_id("pg", db, name)
+    t, keycols, excluded = table_ctx(db, name, cand_cat, meta)
+    if name not in pi_cat:
+        raise Merge3Error("%s: table missing in Pi copy" % ident)
+    pi_cols = {c["name"] for c in pi_cat[name]["columns"]}
+    cols = [c for c in t["columns"] if not c["generated"] and c["name"] not in excluded and c["name"] in pi_cols]
+    for k in keycols:
+        if k not in [c["name"] for c in cols]:
+            raise Merge3Error("%s: key column %s is excluded or missing in Pi" % (ident, k))
+    names = [c["name"] for c in cols]
+    # A new row takes every stored column from the Pi, excluded ones included: an
+    # excluded NOT NULL column would otherwise refuse the insert.
+    insert_names = [c["name"] for c in t["columns"] if not c["generated"] and c["name"] in pi_cols]
+    setcols = [c for c in names if c not in keycols]
+    always = any(c["identity"] == "a" for c in cols)
+    table = qual(t["schema"], t["table"])
+    emitted = 0
+    batch: List[Dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal emitted
+        if not batch:
+            return
+        rows = fetch_pi_rows(tools, pi, db, t, keycols, excluded, [r["key"] for r in batch], ident)
+        for rec in batch:
+            got = rows.get(rec["key"])
+            if got is None:
+                raise Merge3Error("%s: key %s missing in Pi copy" % (ident, rec["key"]))
+            digest, rowjson = got
+            if digest != rec["pi"]:
+                raise Merge3Error("%s: Pi row for key %s no longer matches the exported hash" % (ident, rec["key"]))
+            record = "jsonb_populate_record(null::%s, %s::jsonb) AS r" % (table, ql(rowjson))
+            if rec["live"] is None:
+                src = "SELECT %s FROM %s" % (", ".join("r." + qi(c) for c in insert_names), record)
+                stmt = "INSERT INTO %s AS t (%s)%s %s ON CONFLICT DO NOTHING" % (
+                    table, ", ".join(qi(c) for c in insert_names), " OVERRIDING SYSTEM VALUE" if always else "", src)
+                op = "insert"
+            else:
+                if not setcols:
+                    raise Merge3Error("%s: a changed key in a table with no non-key columns" % ident)
+                # An UPDATE, not an upsert: Postgres checks NOT NULL on the proposed
+                # insert row before resolving the conflict, so an upsert that leaves
+                # out an excluded column fails on every row.
+                sets = ", ".join("%s = r.%s" % (qi(c), qi(c)) for c in setcols)
+                match = " AND ".join("t.%s = r.%s" % (qi(c), qi(c)) for c in keycols)
+                stmt = "UPDATE %s AS t SET %s FROM %s WHERE %s AND %s = %s" % (
+                    table, sets, record, match, hash_expr("t", excluded), ql(rec["live"]))
+                op = "upsert"
+            emitted += 1
+            out.write("%s\t%s\t%s\t%s\n" % (MARKER, db, op, name))
+            out.write("-- key %s\n" % rec["key"])
+            out.write(do_block(stmt, "%s statement %d" % (ident, emitted)))
+        batch.clear()
+
+    for rec in read_ledger(ledger_path(ledger_dir, "pg", db, name)):
+        if rec["decision"] != "pi-change":
+            continue
+        batch.append(rec)
+        if len(batch) >= 200:
+            flush()
+    flush()
+    if emitted:
+        for s in t["sequences"]:
+            seq_lit = ql(qual(s["schema"], s["name"]))
+            out.write("-- merge3:seq\t%s\t%s\n" % (db, name))
+            out.write(do_block(
+                "PERFORM setval(%s::regclass, m) FROM (SELECT max(%s) AS m FROM %s) q WHERE m IS NOT NULL AND m > coalesce((SELECT last_value FROM pg_sequences WHERE schemaname = %s AND sequencename = %s), 0)"
+                % (seq_lit, qi(s["column"]), table, ql(s["schema"]), ql(s["name"])),
+                "sequence", expect_one=False))
+
+
+def fetch_pi_rows(tools: Tools, pi: PgConn, db: str, t: Dict[str, Any], keycols: List[str], excluded: List[str], keys: List[str], ident: str) -> Dict[str, Tuple[str, str]]:
+    table = qual(t["schema"], t["table"])
+    kcols = ", ".join("t." + qi(c) for c in keycols)
+    rcols = ", ".join("r." + qi(c) for c in keycols)
+    keyobj = "jsonb_build_object(%s)" % ", ".join("%s, e->%d" % (ql(c), i) for i, c in enumerate(keycols))
+    sql = (
+        "select jsonb_build_array(%s)::text, %s, to_jsonb(t)::text from %s as t "
+        "where (%s) in (select %s from jsonb_array_elements(%s::jsonb) as e, jsonb_populate_record(null::%s, %s) as r)"
+        % (kcols, hash_expr("t", excluded), table, kcols, rcols, ql("[" + ",".join(keys) + "]"), table, keyobj)
+    )
+    rows: Dict[str, Tuple[str, str]] = {}
+    for line in psql_lines(tools, pi, db, sql, ident + " (Pi rows)"):
+        k, h, j = line.split("\t", 2)
+        rows[k] = (h, j)
+    return rows
+
+
+def plan_deletes(db: str, name: str, cand_cat: Dict[str, Any], meta: Dict[str, Any], ledger_dir: str, out: IO[str]) -> None:
+    ident = dataset_id("pg", db, name)
+    t, keycols, excluded = table_ctx(db, name, cand_cat, meta)
+    table = qual(t["schema"], t["table"])
+    lhs = ", ".join("t." + qi(c) for c in keycols)
+    rhs = ", ".join("r." + qi(c) for c in keycols)
+    n = 0
+    for rec in read_ledger(ledger_path(ledger_dir, "pg", db, name)):
+        if rec["decision"] != "pi-delete":
+            continue
+        n += 1
+        stmt = "DELETE FROM %s AS t WHERE (%s) = (SELECT %s FROM jsonb_populate_record(null::%s, %s) AS r) AND %s = %s" % (
+            table, lhs, rhs, table, key_object(keycols, rec["key"]), hash_expr("t", excluded), ql(rec["live"]))
+        out.write("%s\t%s\tdelete\t%s\n" % (MARKER, db, name))
+        out.write("-- key %s\n" % rec["key"])
+        out.write(do_block(stmt, "%s delete %d" % (ident, n)))
+
+
+# ----------------------------------------------------------------------- apply
+
+
+def cmd_apply(args: argparse.Namespace) -> None:
+    counts: Dict[Tuple[str, str], Dict[str, int]] = {}
+    try:
+        with open(args.file, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith(MARKER + "\t"):
+                    _, db, op, table = line.rstrip("\n").split("\t", 3)
+                    counts.setdefault((db, table), {"insert": 0, "upsert": 0, "delete": 0})[op] += 1
+    except OSError as exc:
+        raise Merge3Error("%s: %s" % (args.file, exc))
+    rows = [[db, table, c["insert"], c["upsert"], c["delete"]] for (db, table), c in sorted(counts.items())]
+    print_table(["db", "table", "insert", "upsert", "delete"], rows)
+    if not args.execute:
+        return
+    tools = Tools(args.tool_image_pg)
+    conn = parse_pg_dsn(args.candidate_dsn)
+    argv, env = tools.psql(conn, None, False, ["-f", "-"])
+    with open(args.file, "rb") as f:
+        out = run_proc(argv, env, f, subprocess.PIPE, "apply")
+    sys.stdout.write(out.decode("utf-8", "replace"))
+
+
+# ---------------------------------------------------------------------- verify
+
+
+def ledger_stream(path: str) -> Iterator[Tuple[bytes, Tuple[str, Optional[str]]]]:
+    for rec in read_ledger(path):
+        if rec["decision"] in PLANNABLE:
+            yield rec["key"].encode("utf-8", "surrogateescape"), (rec["decision"], rec["pi"])
+
+
+def cmd_verify(args: argparse.Namespace) -> None:
+    root, label = args.dir, args.label
+    mh, mc = read_manifest(root, "H"), read_manifest(root, label)
+    table: List[List[Any]] = []
+    failed = False
+    for r in read_summary(args.ledger):
+        kind, db, name = r["kind"], r["db"], r["name"]
+        ident = dataset_id(kind, db, name)
+        eh, ec = mh["datasets"].get(ident), mc["datasets"].get(ident)
+        planned = r["pi-change"] + r["pi-delete"]
+        if not present(eh) and not present(ec):
+            if planned:
+                print("merge3: %s: planned changes but dataset missing in H and %s" % (ident, label), file=sys.stderr)
+                failed = True
+            continue
+        if present(eh) and not present(ec):
+            print("merge3: %s: dataset missing in %s" % (ident, label), file=sys.stderr)
+            failed = True
+            table.append([kind, db, name, 0, planned, "missing"])
+            continue
+        streams: List[Iterator[Tuple[bytes, Any]]] = [
+            read_tsv(tsv_path(root, "H", kind, db, name)) if present(eh) else iter(()),
+            read_tsv(tsv_path(root, label, kind, db, name)),
+            ledger_stream(ledger_path(args.ledger, kind, db, name)),
+        ]
+        applied = pending = unexpected = 0
+        for key, (h, c, led) in merge_join(streams):
+            if led is not None:
+                decision, pi_hash = led
+                ok = (c is None) if decision == "pi-delete" else (c is not None and c.decode("ascii") == pi_hash)
+                if ok:
+                    applied += 1
+                else:
+                    pending += 1
+            elif h != c:
+                unexpected += 1
+        table.append([kind, db, name, applied, pending, unexpected])
+        if pending or unexpected:
+            failed = True
+    print_table(["kind", "db", "name", "applied", "pending", "unexpected"], table)
+    if failed:
+        raise Merge3Error("planned changes not applied or unplanned changes found")
+
+
+# ------------------------------------------------------------------------ main
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> "NoReturn":
+        command = self.prog.split()[-1] if " " in self.prog else "merge3"
+        print("merge3: %s" % message, file=sys.stderr)
+        print("RESULT FAIL %s" % command)
+        sys.exit(1)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = Parser(prog="merge3", description="three-way merge tooling for the recovery data merge")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    e = sub.add_parser("export", help="hash every row, document and file of one label")
+    e.add_argument("--label", required=True, choices=["B", "P", "H", "C"])
+    e.add_argument("--out", required=True)
+    e.add_argument("--pg", action="append", default=[], metavar="DSN")
+    e.add_argument("--pg-db", action="append", default=[], metavar="DB")
+    e.add_argument("--mongo", metavar="URI")
+    e.add_argument("--files", action="append", default=[], metavar="NAME=PATH")
+    e.add_argument("--exclude", action="append", default=[], metavar="DB.SCHEMA.TABLE.COLUMN")
+    e.add_argument("--config", metavar="FILE")
+    e.add_argument("--tool-image-pg", metavar="IMAGE")
+    e.add_argument("--tool-image-mongo", metavar="IMAGE")
+    e.set_defaults(func=cmd_export)
+
+    l = sub.add_parser("ledger", help="three-way compare B, P and H exports")
+    l.add_argument("dir")
+    l.add_argument("--out", metavar="LEDGER_DIR")
+    l.set_defaults(func=cmd_ledger)
+
+    s = sub.add_parser("show", help="print ledger lines")
+    s.add_argument("ledger")
+    s.add_argument("--dataset", required=True, metavar="KIND/DB/NAME")
+    s.add_argument("--decision", choices=DECISIONS)
+    s.add_argument("--limit", type=int)
+    s.set_defaults(func=cmd_show)
+
+    fl = sub.add_parser("files-list", help="NUL-delimited rsync --files-from list of a file tree's pi-change paths")
+    fl.add_argument("ledger")
+    fl.add_argument("--dataset", required=True, metavar="files/NAME")
+    fl.add_argument("--out", required=True)
+    fl.set_defaults(func=cmd_files_list)
+
+    pl = sub.add_parser("plan", help="write a reviewable SQL file for pi-change and pi-delete")
+    pl.add_argument("ledger")
+    pl.add_argument("--pi-dsn", required=True)
+    pl.add_argument("--candidate-dsn", required=True)
+    pl.add_argument("--out", required=True, metavar="FILE.sql")
+    pl.add_argument("--dataset", action="append", default=[], metavar="KIND/DB/NAME")
+    pl.add_argument("--decisions", default="pi-change,pi-delete")
+    pl.add_argument("--tool-image-pg", metavar="IMAGE")
+    pl.set_defaults(func=cmd_plan)
+
+    a = sub.add_parser("apply", help="count (default) or run a plan against the candidate")
+    a.add_argument("file")
+    a.add_argument("--candidate-dsn", required=True)
+    a.add_argument("--execute", action="store_true")
+    a.add_argument("--tool-image-pg", metavar="IMAGE")
+    a.set_defaults(func=cmd_apply)
+
+    v = sub.add_parser("verify", help="check a candidate export against the ledger")
+    v.add_argument("dir")
+    v.add_argument("ledger")
+    v.add_argument("--label", required=True)
+    v.set_defaults(func=cmd_verify)
+    return p
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        args.func(args)
+    except Merge3Error as exc:
+        print("merge3: %s" % exc, file=sys.stderr)
+        print("RESULT FAIL %s" % args.command)
+        return 1
+    except BrokenPipeError:
+        return 0
+    print("RESULT PASS %s" % args.command)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

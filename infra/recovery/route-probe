@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""Probe every row of a recovery route sheet for one stage.
+
+Usage: route-probe SHEET --stage current|new|rollback [--only a,b] [--resolver IP]
+                   [--timeout S] [--json]
+
+Exit codes: 0 nothing failed, 1 at least one probe failed, 2 usage or sheet error.
+Probes are unauthenticated by design: no credentials are ever sent.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime
+import ipaddress
+import json
+import os
+import random
+import re
+import socket
+import ssl
+import struct
+import sys
+from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+KINDS = ("dns", "https", "tcp", "tls", "pg", "redis", "mongo", "txt")
+STAGES = ("current", "new", "rollback")
+COLUMNS = 7
+MIN_CERT_DAYS = 14
+MAX_BODY = 1 << 20
+MAX_WORKERS = 16
+
+HOSTNAME_RE = re.compile(r"^(\*\.)?[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?\.?$")
+
+
+class SheetError(Exception):
+    pass
+
+
+class Row(NamedTuple):
+    line: int
+    name: str
+    kind: str
+    target: str
+    expect: Dict[str, str]
+    note: str
+
+
+class Outcome(NamedTuple):
+    observed: str
+    ok: bool
+    detail: str
+
+
+# ---------------------------------------------------------------- sheet parsing
+
+
+def split_hostport(target: str, default_port: Optional[int]) -> Tuple[str, int]:
+    host = target
+    port_text = ""
+    if target.startswith("["):
+        end = target.find("]")
+        if end == -1:
+            raise ValueError("unterminated [ in target")
+        host = target[1:end]
+        rest = target[end + 1 :]
+        if rest.startswith(":"):
+            port_text = rest[1:]
+        elif rest:
+            raise ValueError("garbage after ] in target")
+    elif target.count(":") == 1:
+        host, port_text = target.split(":")
+    if not host:
+        raise ValueError("empty host")
+    if port_text:
+        if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+            raise ValueError("bad port %r" % port_text)
+        return host, int(port_text)
+    if default_port is None:
+        raise ValueError("port required")
+    return host, default_port
+
+
+def strip_tls_prefix(target: str) -> Tuple[str, bool]:
+    if target.startswith("tls://"):
+        return target[len("tls://") :], True
+    return target, False
+
+
+DEFAULT_PORTS: Dict[str, Optional[int]] = {
+    "tcp": None,
+    "tls": 443,
+    "pg": 5432,
+    "redis": 6379,
+    "mongo": 27017,
+}
+
+
+def validate_target(kind: str, target: str) -> None:
+    if kind in ("dns", "txt"):
+        if not HOSTNAME_RE.match(target):
+            raise ValueError("bad hostname %r" % target)
+        return
+    if kind == "https":
+        parts = urlsplit(target if "://" in target else "https://" + target)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("bad URL %r" % target)
+        parts.port  # noqa: B018 - raises ValueError on a bad port
+        return
+    body = target
+    if kind in ("redis", "mongo"):
+        body, _ = strip_tls_prefix(target)
+    split_hostport(body, DEFAULT_PORTS[kind])
+
+
+def parse_dns_expectation(value: str) -> Tuple[Set[str], Set[str]]:
+    """Return (ips, names); both empty means the literal 'none'."""
+    if value.lower() == "none":
+        return set(), set()
+    ips: Set[str] = set()
+    names: Set[str] = set()
+    for item in value.split(","):
+        item = item.strip()
+        if not item:
+            raise ValueError("empty item in dns expectation")
+        try:
+            ips.add(ipaddress.ip_address(item).compressed)
+        except ValueError:
+            if not HOSTNAME_RE.match(item):
+                raise ValueError("bad dns expectation %r" % item)
+            names.add(normalize_name(item))
+    return ips, names
+
+
+def parse_https_expectation(value: str) -> Tuple[int, Optional[str]]:
+    code_text, sep, substring = value.partition("~")
+    if not (code_text.isdigit() and len(code_text) == 3 and 100 <= int(code_text) <= 599):
+        raise ValueError("bad status code %r" % code_text)
+    if sep and not substring:
+        raise ValueError("empty substring after ~")
+    return int(code_text), (substring if sep else None)
+
+
+def validate_expectation(kind: str, value: str) -> None:
+    if value == "-":
+        return
+    if kind == "dns":
+        parse_dns_expectation(value)
+    elif kind == "https":
+        parse_https_expectation(value)
+    elif kind == "tcp":
+        if value not in ("open", "closed"):
+            raise ValueError("tcp expectation must be open or closed, got %r" % value)
+    elif kind == "tls":
+        if not HOSTNAME_RE.match(value):
+            raise ValueError("bad tls name %r" % value)
+    elif kind in ("pg", "redis", "mongo"):
+        if value not in ("up", "down"):
+            raise ValueError("%s expectation must be up or down, got %r" % (kind, value))
+
+
+def parse_sheet(path: str) -> List[Row]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError as exc:
+        raise SheetError("%s: %s" % (path, exc.strerror or exc))
+    rows: List[Row] = []
+    seen: Dict[str, int] = {}
+    for number, raw in enumerate(lines, start=1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        fields = [field.strip() for field in raw.split("\t")]
+        if len(fields) == COLUMNS and fields[0] == "name" and fields[1] == "kind":
+            continue
+        where = "%s:%d" % (path, number)
+        if len(fields) != COLUMNS:
+            raise SheetError("%s: expected %d tab-separated columns, got %d" % (where, COLUMNS, len(fields)))
+        name, kind, target, cur, new, rollback, note = fields
+        if not name or re.search(r"\s", name):
+            raise SheetError("%s: name must be non-empty without whitespace" % where)
+        if name in seen:
+            raise SheetError("%s: duplicate name %r (first on line %d)" % (where, name, seen[name]))
+        if kind not in KINDS:
+            raise SheetError("%s: unknown kind %r (one of %s)" % (where, kind, ", ".join(KINDS)))
+        try:
+            validate_target(kind, target)
+            for stage_name, value in (("expect_current", cur), ("expect_new", new), ("expect_rollback", rollback)):
+                if not value:
+                    raise ValueError("%s is empty (use - for none)" % stage_name)
+                try:
+                    validate_expectation(kind, value)
+                except ValueError as exc:
+                    raise ValueError("%s: %s" % (stage_name, exc))
+        except ValueError as exc:
+            raise SheetError("%s: %s" % (where, exc))
+        seen[name] = number
+        rows.append(Row(number, name, kind, target, {"current": cur, "new": new, "rollback": rollback}, note))
+    return rows
+
+
+# ------------------------------------------------------------------ DNS client
+
+
+def normalize_name(name: str) -> str:
+    return name.lower().rstrip(".")
+
+
+def build_query(name: str, qtype: int) -> Tuple[int, bytes]:
+    ident = random.randint(0, 0xFFFF)
+    packet = struct.pack(">HHHHHH", ident, 0x0100, 1, 0, 0, 0)
+    for label in name.rstrip(".").split("."):
+        encoded = label.encode("idna")
+        packet += bytes([len(encoded)]) + encoded
+    packet += b"\x00" + struct.pack(">HH", qtype, 1)
+    return ident, packet
+
+
+def read_name(packet: bytes, pos: int) -> Tuple[str, int]:
+    labels: List[str] = []
+    end = -1
+    hops = 0
+    while True:
+        length = packet[pos]
+        if length & 0xC0 == 0xC0:
+            if end == -1:
+                end = pos + 2
+            pos = ((length & 0x3F) << 8) | packet[pos + 1]
+            hops += 1
+            if hops > 32:
+                raise ValueError("compression loop")
+            continue
+        pos += 1
+        if length == 0:
+            break
+        labels.append(packet[pos : pos + length].decode("ascii", "replace"))
+        pos += length
+    return ".".join(labels), (end if end != -1 else pos)
+
+
+QTYPE_A, QTYPE_CNAME, QTYPE_TXT, QTYPE_AAAA = 1, 5, 16, 28
+
+
+def parse_response(packet: bytes, ident: int) -> Tuple[int, bool, List[Tuple[int, str]]]:
+    got, flags, qdcount, ancount, _, _ = struct.unpack(">HHHHHH", packet[:12])
+    if got != ident:
+        raise ValueError("mismatched DNS id")
+    pos = 12
+    for _ in range(qdcount):
+        _, pos = read_name(packet, pos)
+        pos += 4
+    records: List[Tuple[int, str]] = []
+    for _ in range(ancount):
+        _, pos = read_name(packet, pos)
+        rtype, _, _, rdlen = struct.unpack(">HHIH", packet[pos : pos + 10])
+        pos += 10
+        rdata = packet[pos : pos + rdlen]
+        if rtype == QTYPE_A and rdlen == 4:
+            records.append((rtype, socket.inet_ntoa(rdata)))
+        elif rtype == QTYPE_AAAA and rdlen == 16:
+            records.append((rtype, ipaddress.ip_address(rdata).compressed))
+        elif rtype == QTYPE_CNAME:
+            target, _ = read_name(packet, pos)
+            records.append((rtype, normalize_name(target)))
+        elif rtype == QTYPE_TXT:
+            chunks = b""
+            cursor = 0
+            while cursor < rdlen:
+                size = rdata[cursor]
+                chunks += rdata[cursor + 1 : cursor + 1 + size]
+                cursor += 1 + size
+            records.append((rtype, chunks.decode("utf-8", "replace")))
+        pos += rdlen
+    return flags & 0x000F, bool(flags & 0x0200), records
+
+
+def dns_query(name: str, qtype: int, server: str, timeout: float) -> Tuple[int, List[Tuple[int, str]]]:
+    """Return (rcode, answers) from one recursive query, retrying over TCP on truncation."""
+    family = socket.AF_INET6 if ":" in server else socket.AF_INET
+    ident, query = build_query(name, qtype)
+    last: Optional[Exception] = None
+    for _ in range(2):
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            try:
+                sock.sendto(query, (server, 53))
+                data, _addr = sock.recvfrom(4096)
+            except socket.timeout as exc:
+                last = exc
+                continue
+        rcode, truncated, records = parse_response(data, ident)
+        if not truncated:
+            return rcode, records
+        with socket.create_connection((server, 53), timeout=timeout) as tcp:
+            tcp.sendall(struct.pack(">H", len(query)) + query)
+            size = struct.unpack(">H", read_exact(tcp, 2))[0]
+            rcode, _, records = parse_response(read_exact(tcp, size), ident)
+            return rcode, records
+    raise socket.timeout("DNS query to %s timed out" % server) from last
+
+
+def system_nameservers() -> List[str]:
+    servers: List[str] = []
+    try:
+        with open("/etc/resolv.conf", "r", encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    servers.append(parts[1].split("%")[0])
+    except OSError:
+        pass
+    return servers
+
+
+def query_any(name: str, qtype: int, resolver: Optional[str], timeout: float) -> Tuple[int, List[Tuple[int, str]]]:
+    servers = [resolver] if resolver else system_nameservers()
+    if not servers:
+        raise OSError("no nameserver available (use --resolver)")
+    last: Optional[Exception] = None
+    for server in servers:
+        try:
+            return dns_query(name, qtype, server, timeout)
+        except (OSError, ValueError, IndexError, struct.error) as exc:
+            last = exc
+    raise OSError(str(last))
+
+
+def read_exact(sock: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise OSError("connection closed early")
+        data += chunk
+    return data
+
+
+# ---------------------------------------------------------------------- probes
+
+
+def fmt_set(values: Set[str]) -> str:
+    return ",".join(sorted(values)) if values else "none"
+
+
+def probe_dns(row: Row, expected: str, resolver: Optional[str], timeout: float) -> Outcome:
+    exp_ips, exp_names = parse_dns_expectation(expected)
+    host = normalize_name(row.target)
+    ips: Set[str] = set()
+    names: Set[str] = set()
+    if resolver:
+        for qtype in (QTYPE_A, QTYPE_AAAA):
+            rcode, records = query_any(host, qtype, resolver, timeout)
+            if rcode == 3:
+                break
+            if rcode != 0:
+                raise OSError("DNS rcode %d" % rcode)
+            for rtype, value in records:
+                (names if rtype == QTYPE_CNAME else ips).add(value)
+    else:
+        try:
+            for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+                ips.add(ipaddress.ip_address(str(info[4][0]).split("%")[0]).compressed)
+        except socket.gaierror:
+            pass
+        if exp_names:
+            rcode, records = query_any(host, QTYPE_A, None, timeout)
+            names.update(value for rtype, value in records if rtype == QTYPE_CNAME)
+    observed = fmt_set(ips | names)
+    if not exp_ips and not exp_names:
+        return Outcome(observed, not ips and not names, "")
+    ok = True
+    for version in (4, 6):
+        want = {ip for ip in exp_ips if ipaddress.ip_address(ip).version == version}
+        if want:
+            have = {ip for ip in ips if ipaddress.ip_address(ip).version == version}
+            ok = ok and have == want
+    ok = ok and exp_names <= names
+    return Outcome(observed, ok, "")
+
+
+def probe_txt(row: Row, expected: str, resolver: Optional[str], timeout: float) -> Outcome:
+    rcode, records = query_any(normalize_name(row.target), QTYPE_TXT, resolver, timeout)
+    if rcode not in (0, 3):
+        raise OSError("DNS rcode %d" % rcode)
+    values = {value for rtype, value in records if rtype == QTYPE_TXT}
+    return Outcome("|".join(sorted(values)) if values else "none", expected in values, "")
+
+
+def probe_https(row: Row, expected: str, timeout: float) -> Outcome:
+    import http.client
+
+    code, substring = parse_https_expectation(expected)
+    parts = urlsplit(row.target if "://" in row.target else "https://" + row.target)
+    host = parts.hostname or ""
+    if parts.scheme == "https":
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+            host, parts.port, timeout=timeout, context=ssl.create_default_context()
+        )
+    else:
+        conn = http.client.HTTPConnection(host, parts.port, timeout=timeout)
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    try:
+        conn.request("GET", path, headers={"User-Agent": "route-probe", "Connection": "close"})
+        response = conn.getresponse()
+        body = response.read(MAX_BODY) if substring is not None else b""
+    finally:
+        conn.close()
+    observed = str(response.status)
+    ok = response.status == code
+    if substring is not None:
+        found = substring in body.decode("utf-8", "replace")
+        observed += " body~found" if found else " body~missing"
+        ok = ok and found
+    return Outcome(observed, ok, "")
+
+
+def probe_tcp(row: Row, expected: str, timeout: float) -> Outcome:
+    host, port = split_hostport(row.target, None)
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        state = "open"
+    except OSError:
+        state = "closed"
+    return Outcome(state, state == expected, "")
+
+
+def read_der(buf: bytes, pos: int) -> Tuple[int, int, int]:
+    tag = buf[pos]
+    length = buf[pos + 1]
+    pos += 2
+    if length & 0x80:
+        count = length & 0x7F
+        length = int.from_bytes(buf[pos : pos + count], "big")
+        pos += count
+    return tag, pos, pos + length
+
+
+def der_children(buf: bytes, start: int, end: int) -> List[Tuple[int, int, int]]:
+    items: List[Tuple[int, int, int]] = []
+    while start < end:
+        tag, value_start, value_end = read_der(buf, start)
+        items.append((tag, value_start, value_end))
+        start = value_end
+    return items
+
+
+def der_time(buf: bytes, tag: int, start: int, end: int) -> datetime.datetime:
+    text = buf[start:end].decode("ascii")
+    if tag == 0x17:
+        year = int(text[:2])
+        text = ("19" if year >= 50 else "20") + text
+    return datetime.datetime.strptime(text[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+
+
+def parse_certificate(der: bytes) -> Tuple[List[str], datetime.datetime]:
+    """Return (dNSName SANs, notAfter) from a DER certificate."""
+    _, cert_start, cert_end = read_der(der, 0)
+    _, tbs_start, tbs_end = der_children(der, cert_start, cert_end)[0]
+    fields = der_children(der, tbs_start, tbs_end)
+    if fields and fields[0][0] == 0xA0:
+        fields = fields[1:]
+    validity = fields[3]
+    times = der_children(der, validity[1], validity[2])
+    not_after = der_time(der, times[1][0], times[1][1], times[1][2])
+    sans: List[str] = []
+    for tag, start, end in fields[6:]:
+        if tag != 0xA3:
+            continue
+        _, seq_start, seq_end = read_der(der, start)
+        for _, ext_start, ext_end in der_children(der, seq_start, seq_end):
+            parts = der_children(der, ext_start, ext_end)
+            if der[parts[0][1] : parts[0][2]] != b"\x55\x1d\x11":
+                continue
+            octets = parts[-1]
+            _, names_start, names_end = read_der(der, octets[1])
+            for name_tag, name_start, name_end in der_children(der, names_start, names_end):
+                if name_tag == 0x82:
+                    sans.append(der[name_start:name_end].decode("ascii", "replace"))
+    return sans, not_after
+
+
+def san_matches(san: str, wanted: str) -> bool:
+    san, wanted = san.lower(), wanted.lower()
+    if san == wanted:
+        return True
+    if san.startswith("*."):
+        head, _, tail = wanted.partition(".")
+        return bool(head) and tail == san[2:]
+    return False
+
+
+def probe_tls(row: Row, expected: str, timeout: float) -> Outcome:
+    host, port = split_hostport(row.target, 443)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((host, port), timeout=timeout) as raw:
+        with context.wrap_socket(raw, server_hostname=host) as secured:
+            der = secured.getpeercert(binary_form=True)
+    if not der:
+        raise ssl.SSLError("no certificate presented")
+    sans, not_after = parse_certificate(der)
+    days = int((not_after - datetime.datetime.now(datetime.timezone.utc)).total_seconds() // 86400)
+    shown = ",".join(sans[:5]) + ("+%d" % (len(sans) - 5) if len(sans) > 5 else "")
+    observed = "days=%d san=%s" % (days, shown or "none")
+    ok = days >= MIN_CERT_DAYS and any(san_matches(san, expected) for san in sans)
+    return Outcome(observed, ok, "")
+
+
+def open_wire(target: str, default_port: int, timeout: float) -> socket.socket:
+    body, wrap = strip_tls_prefix(target)
+    host, port = split_hostport(body, default_port)
+    sock = socket.create_connection((host, port), timeout=timeout)
+    sock.settimeout(timeout)
+    if not wrap:
+        return sock
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context.wrap_socket(sock, server_hostname=host)
+
+
+def pg_handshake(sock: socket.socket) -> bool:
+    sock.sendall(struct.pack(">II", 8, 80877103))
+    return sock.recv(1) in (b"S", b"N")
+
+
+def redis_handshake(sock: socket.socket) -> bool:
+    sock.sendall(b"PING\r\n")
+    reply = sock.recv(128)
+    return reply.startswith(b"+PONG") or reply.startswith(b"-NOAUTH")
+
+
+def mongo_handshake(sock: socket.socket) -> bool:
+    doc = (
+        b"\x10hello\x00" + struct.pack("<i", 1)
+        + b"\x02$db\x00" + struct.pack("<i", 6) + b"admin\x00"
+    )
+    bson = struct.pack("<i", len(doc) + 5) + doc + b"\x00"
+    payload = struct.pack("<I", 0) + b"\x00" + bson
+    sock.sendall(struct.pack("<iiii", 16 + len(payload), 1, 0, 2013) + payload)
+    header = read_exact(sock, 16)
+    length, _, _, opcode = struct.unpack("<iiii", header)
+    return length >= 16 and opcode in (2013, 1)
+
+
+HANDSHAKES: Dict[str, Callable[[socket.socket], bool]] = {
+    "pg": pg_handshake,
+    "redis": redis_handshake,
+    "mongo": mongo_handshake,
+}
+
+
+def probe_wire(row: Row, expected: str, timeout: float) -> Outcome:
+    default_port = DEFAULT_PORTS[row.kind] or 0
+    try:
+        with open_wire(row.target, default_port, timeout) as sock:
+            up = HANDSHAKES[row.kind](sock)
+    except (OSError, ssl.SSLError, struct.error):
+        up = False
+    state = "up" if up else "down"
+    return Outcome(state, state == expected, "")
+
+
+def run_probe(row: Row, stage: str, resolver: Optional[str], timeout: float) -> Tuple[str, Outcome]:
+    expected = row.expect[stage]
+    if expected == "-":
+        return "SKIP", Outcome("-", True, "")
+    try:
+        if row.kind == "dns":
+            outcome = probe_dns(row, expected, resolver, timeout)
+        elif row.kind == "txt":
+            outcome = probe_txt(row, expected, resolver, timeout)
+        elif row.kind == "https":
+            outcome = probe_https(row, expected, timeout)
+        elif row.kind == "tcp":
+            outcome = probe_tcp(row, expected, timeout)
+        elif row.kind == "tls":
+            outcome = probe_tls(row, expected, timeout)
+        else:
+            outcome = probe_wire(row, expected, timeout)
+    except Exception as exc:  # a probe must never take the run down
+        message = " ".join(("%s" % exc).split())[:80] or type(exc).__name__
+        return "FAIL", Outcome("error: " + message, False, type(exc).__name__)
+    return ("PASS" if outcome.ok else "FAIL"), outcome
+
+
+# ------------------------------------------------------------------------ main
+
+
+def main(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="route-probe", description=__doc__.splitlines()[0])
+    parser.add_argument("sheet")
+    parser.add_argument("--stage", required=True, choices=STAGES)
+    parser.add_argument("--only", default="", help="comma-separated row names")
+    parser.add_argument("--resolver", default=None, help="DNS server IP for dns/txt rows")
+    parser.add_argument("--timeout", type=float, default=5.0)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    args = parser.parse_args(argv)
+
+    if args.timeout <= 0:
+        print("route-probe: --timeout must be positive", file=sys.stderr)
+        return 2
+    if args.resolver:
+        try:
+            ipaddress.ip_address(args.resolver)
+        except ValueError:
+            print("route-probe: --resolver must be an IP address", file=sys.stderr)
+            return 2
+    try:
+        rows = parse_sheet(args.sheet)
+    except SheetError as exc:
+        print("route-probe: %s" % exc, file=sys.stderr)
+        return 2
+    if args.only:
+        wanted = [name.strip() for name in args.only.split(",") if name.strip()]
+        unknown = [name for name in wanted if name not in {row.name for row in rows}]
+        if unknown:
+            print("route-probe: unknown row name(s): %s" % ", ".join(unknown), file=sys.stderr)
+            return 2
+        rows = [row for row in rows if row.name in wanted]
+
+    results: List[Tuple[str, Outcome]] = []
+    if rows:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(rows))) as pool:
+            futures = [pool.submit(run_probe, row, args.stage, args.resolver, args.timeout) for row in rows]
+            results = [future.result() for future in futures]
+
+    passed = sum(1 for status, _ in results if status == "PASS")
+    failed = sum(1 for status, _ in results if status == "FAIL")
+    skipped = sum(1 for status, _ in results if status == "SKIP")
+    verdict = "FAIL" if failed else "PASS"
+
+    if args.as_json:
+        payload = {
+            "tool": "route-probe",
+            "stage": args.stage,
+            "result": verdict,
+            "passed": passed,
+            "failed": failed,
+            "skipped": skipped,
+            "rows": [
+                {
+                    "line": row.line,
+                    "name": row.name,
+                    "kind": row.kind,
+                    "target": row.target,
+                    "status": status,
+                    "observed": outcome.observed,
+                    "expected": row.expect[args.stage],
+                    "detail": outcome.detail,
+                    "note": row.note,
+                }
+                for row, (status, outcome) in zip(rows, results)
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        widths = [
+            max([len(getter(row)) for row in rows] or [0])
+            for getter in (lambda r: r.name, lambda r: r.kind, lambda r: r.target)
+        ]
+        obs_width = max([len(outcome.observed) for _, outcome in results] or [0])
+        for row, (status, outcome) in zip(rows, results):
+            print(
+                "%s  %s  %s  %s  %s  (%s)"
+                % (
+                    status,
+                    row.name.ljust(widths[0]),
+                    row.kind.ljust(widths[1]),
+                    row.target.ljust(widths[2]),
+                    outcome.observed.ljust(obs_width),
+                    row.expect[args.stage],
+                )
+            )
+        print("RESULT %s route-probe %s (%d passed, %d failed, %d skipped)" % (verdict, args.stage, passed, failed, skipped))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
