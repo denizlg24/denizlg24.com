@@ -83,3 +83,4 @@ e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/web/lib/jarvis/voice-token.test.ts
 08c27547f377e564897bf79e9ca329661e384376:apps/deploy-agent/src/exec-socket.test.ts:generic-api-key:470
 42f20bb1042e334300babce934fb0447ed2e0638:apps/cloud/lib/console/access-tokens.test.ts:curl-auth-header:426
 a5d53f5235d1ef8942ab3e539de5a1399ba859a3:infra/systemd/forge-health.env.example:generic-api-key:38
+d0e8efba24655d1942a90c85c42b0baef84ac1f3:apps/api/src/forge/hardware-inventory.test.ts:generic-api-key:524
