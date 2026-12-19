@@ -51,7 +51,6 @@ describe("cloud database schema", () => {
       "reboot_server",
       "tiering_pass",
       "metrics_rollup",
-      "alert_evaluation",
       "run_command",
       "namespace_scan",
       "namespace_tiering",

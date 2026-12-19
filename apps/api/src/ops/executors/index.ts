@@ -1,8 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import {
-  aggregateSeries,
   assertLegacyTieringAllowed,
-  countActivity,
   createChecksumBackfillRepository,
   createNamespaceSource,
   createNamespaceTieringRepository,
@@ -10,18 +8,12 @@ import {
   createStorageNamespace,
   createTieringRepository,
   type Database,
-  describeCondition,
-  formatMetricValue,
   indexingProjectionRepository,
-  listAlertRules,
   type MeiliSearch,
   type NamespaceMetadataClient,
   NamespaceProjector,
-  nextRuleState,
-  persistRuleState,
   pruneActivity,
   removeStorageDocuments,
-  requestOutcomeCounts,
   rollupAndPruneMetrics,
   runChecksumBackfill,
   runNamespaceTieringPass,
@@ -31,10 +23,6 @@ import {
 } from "@repo/cloud-core";
 import { files } from "@repo/cloud-core/db/schema";
 import {
-  ACTIVITY_ACTIONS,
-  type ActivitySeverity,
-  type AlertEvaluationTaskConfig,
-  alertEvaluationTaskConfigSchema,
   allBackupsTaskConfigSchema,
   type ChecksumBackfillReport,
   domainVerificationTaskConfigSchema,
@@ -47,8 +35,6 @@ import {
   metricsRollupTaskConfigSchema,
   mongoBackupTaskConfigSchema,
   type NamespaceTieringReport,
-  type NotificationPayload,
-  type NotificationType,
   namespaceChecksumTaskConfigSchema,
   namespaceScanTaskConfigSchema,
   namespaceTieringTaskConfigSchema,
@@ -66,9 +52,7 @@ import {
 import { desc, inArray } from "drizzle-orm";
 
 import type { ForgeOps } from "../../deploy/ops";
-import type { OpsHealthService } from "../health";
 import type { NotificationDispatcher } from "../notifications";
-import type { MetricsSampler } from "../sampler";
 import {
   type BackupExecutorOptions,
   type ExecutorResult,
@@ -87,27 +71,12 @@ export interface ExecutorContext extends BackupExecutorOptions {
   metadataClient: NamespaceMetadataClient | null;
   /** Null when no deploy agent is configured; the forge tasks then refuse. */
   forge: ForgeOps | null;
-  health: OpsHealthService;
   notifications: NotificationDispatcher;
   rebootSentinelPath: string;
-  sampler: MetricsSampler;
   storageConfig: StorageConfig;
   /** Null in tests that exercise executors without a storage service. */
   storageService: StorageService | null;
   activityRetentionDays: number;
-  /**
-   * Last observed Docker restart count per container id. Crash-loop detection
-   * is a delta between polls, so the first poll after a restart of this process
-   * establishes a baseline and never alerts.
-   */
-  containerRestartCounts: Map<string, number>;
-  /**
-   * Services seen down by a previous evaluation, so recovery can be announced
-   * once. In-memory on purpose: after a restart there is nothing to recover
-   * from as far as this process knows, and a stale "recovered" is worse than a
-   * missing one.
-   */
-  downServices: Set<string>;
 }
 
 export type Executor = (
@@ -318,343 +287,6 @@ export function assertApiFilesBackupAllowed(
       "API files backup is disabled for broker-mounted storage; use the privileged host namespace backup so protected xattrs and both physical branches are preserved",
     );
   }
-}
-
-interface PendingAlert {
-  payload: NotificationPayload;
-  summary: string;
-  /** Rules carry their own; the built-in checks fall back to the task config. */
-  cooldownMinutes?: number;
-}
-
-function alert(
-  type: NotificationType,
-  severity: ActivitySeverity,
-  subjectKey: string,
-  title: string,
-  message: string,
-  details?: Record<string, string>,
-): PendingAlert {
-  return {
-    payload: { type, severity, subjectKey, title, message, details },
-    summary: message,
-  };
-}
-
-async function collectHostAlerts(
-  config: AlertEvaluationTaskConfig,
-  context: ExecutorContext,
-): Promise<PendingAlert[]> {
-  const [overview, health] = await Promise.all([
-    context.sampler.overview(),
-    context.health.check(),
-  ]);
-  const alerts: PendingAlert[] = [];
-
-  if (overview.memory.usagePercent >= config.memoryUsagePercent) {
-    const value = overview.memory.usagePercent.toFixed(1);
-    alerts.push(
-      alert(
-        "memory_high",
-        "warn",
-        "host",
-        "Memory pressure",
-        `Memory at ${value}% (threshold ${config.memoryUsagePercent}%)`,
-        { used: value },
-      ),
-    );
-  }
-
-  if (
-    overview.cpu.temperatureCelsius !== null &&
-    overview.cpu.temperatureCelsius >= config.temperatureCelsius
-  ) {
-    const value = overview.cpu.temperatureCelsius.toFixed(1);
-    alerts.push(
-      alert(
-        "temperature_high",
-        "warn",
-        "cpu",
-        "CPU temperature high",
-        `CPU at ${value}°C (threshold ${config.temperatureCelsius}°C)`,
-      ),
-    );
-  }
-
-  for (const disk of overview.disks) {
-    if (!disk.online) {
-      alerts.push(
-        alert(
-          "disk_critical",
-          "error",
-          disk.device,
-          `Disk offline: ${disk.device}`,
-          `${disk.device} is not reporting`,
-        ),
-      );
-      continue;
-    }
-    if (disk.usagePercent < config.diskUsagePercent) continue;
-    const critical = disk.usagePercent >= config.diskCriticalPercent;
-    const value = disk.usagePercent.toFixed(1);
-    alerts.push(
-      alert(
-        critical ? "disk_critical" : "disk_usage_high",
-        critical ? "error" : "warn",
-        disk.device,
-        `Disk ${critical ? "critical" : "filling"}: ${disk.device}`,
-        `${disk.device} at ${value}% (threshold ${critical ? config.diskCriticalPercent : config.diskUsagePercent}%)`,
-        { free: `${(disk.availableBytes / 1024 ** 3).toFixed(1)} GiB` },
-      ),
-    );
-  }
-
-  if (config.notifyServiceDown) {
-    for (const [name, check] of Object.entries(health.checks)) {
-      if (check.status === "down") {
-        context.downServices.add(name);
-        alerts.push(
-          alert(
-            "service_down",
-            "error",
-            name,
-            `Service down: ${name}`,
-            check.message ?? `${name} health check reports down`,
-          ),
-        );
-      } else if (context.downServices.delete(name)) {
-        alerts.push(
-          alert(
-            "service_recovered",
-            "info",
-            name,
-            `Service recovered: ${name}`,
-            `${name} is answering health checks again`,
-          ),
-        );
-      }
-    }
-  }
-
-  return alerts;
-}
-
-/**
- * Docker keeps `OOMKilled` and `RestartCount` on the container even after it
- * has been restarted, so a poll on the alert task's cadence still sees a kill
- * that happened between runs. Inspecting is one call per container and only
- * runs when the corresponding toggle is on.
- */
-async function collectContainerAlerts(
-  config: AlertEvaluationTaskConfig,
-  context: ExecutorContext,
-): Promise<PendingAlert[]> {
-  if (!config.notifyOom && !config.notifyCrashLoop) return [];
-  const containers = await context.docker.listContainers().catch((error) => {
-    console.error("[alerts] Container listing failed", error);
-    return [];
-  });
-  const alerts: PendingAlert[] = [];
-
-  for (const container of containers) {
-    const state = await context.docker
-      .inspectContainer(container.id)
-      .catch(() => null);
-    if (!state) continue;
-
-    if (config.notifyOom && state.oomKilled) {
-      alerts.push(
-        alert(
-          "container_oom",
-          "error",
-          `${state.name}:${state.finishedAt ?? "unknown"}`,
-          `Container OOM-killed: ${state.name}`,
-          `${state.name} was killed by the kernel OOM killer (exit ${state.exitCode})`,
-          {
-            container: state.name,
-            finishedAt: state.finishedAt ?? "unknown",
-            restarts: String(state.restartCount),
-          },
-        ),
-      );
-    }
-
-    if (config.notifyCrashLoop) {
-      const previous = context.containerRestartCounts.get(state.id) ?? null;
-      context.containerRestartCounts.set(state.id, state.restartCount);
-      if (
-        previous !== null &&
-        state.restartCount - previous >= config.crashLoopRestarts
-      ) {
-        alerts.push(
-          alert(
-            "container_crash_loop",
-            "error",
-            state.name,
-            `Container restarting repeatedly: ${state.name}`,
-            `${state.name} restarted ${state.restartCount - previous} times since the last check`,
-            { container: state.name, exitCode: String(state.exitCode) },
-          ),
-        );
-      }
-    }
-  }
-
-  return alerts;
-}
-
-async function collectActivityAlerts(
-  config: AlertEvaluationTaskConfig,
-  context: ExecutorContext,
-): Promise<PendingAlert[]> {
-  const since = new Date(Date.now() - config.lookbackMinutes * 60_000);
-  const alerts: PendingAlert[] = [];
-
-  const outcomes = await requestOutcomeCounts(context.db, since);
-  // A handful of requests in a quiet hour makes any ratio meaningless.
-  if (outcomes.total >= MIN_REQUESTS_FOR_ERROR_RATE) {
-    const rate = (outcomes.serverErrors / outcomes.total) * 100;
-    if (rate >= config.apiErrorRatePercent) {
-      alerts.push(
-        alert(
-          "api_error_rate",
-          "error",
-          "api",
-          "API error rate elevated",
-          `${rate.toFixed(1)}% of ${outcomes.total} logged requests returned 5xx in the last ${config.lookbackMinutes}m`,
-          { serverErrors: String(outcomes.serverErrors) },
-        ),
-      );
-    }
-  }
-
-  const failedLogins = await countActivity(context.db, {
-    action: ACTIVITY_ACTIONS.signInFailed,
-    since,
-  });
-  if (failedLogins >= config.authFailureBurstCount) {
-    alerts.push(
-      alert(
-        "auth_failure_burst",
-        "warn",
-        "auth",
-        "Repeated sign-in failures",
-        `${failedLogins} failed sign-ins in the last ${config.lookbackMinutes}m`,
-      ),
-    );
-  }
-
-  return alerts;
-}
-
-const MIN_REQUESTS_FOR_ERROR_RATE = 20;
-
-/**
- * User-defined rules over any sampled series. Each rule carries its own
- * cooldown, and `subjectKey` is the rule id so one noisy rule cannot suppress
- * another. A rule whose series has stopped reporting holds its state rather
- * than resolving — see `nextRuleState`.
- */
-async function collectRuleAlerts(
-  context: ExecutorContext,
-  now: Date,
-): Promise<PendingAlert[]> {
-  const rules = await listAlertRules(context.db);
-  const alerts: PendingAlert[] = [];
-
-  for (const rule of rules) {
-    if (!rule.enabled) continue;
-
-    const value = await aggregateSeries(
-      context.db,
-      rule.series,
-      rule.aggregate,
-      rule.windowSeconds,
-      now,
-    ).catch((error) => {
-      console.error(`[alerts] Rule "${rule.name}" query failed`, error);
-      return null;
-    });
-
-    const result = nextRuleState(rule, value, now);
-    await persistRuleState(context.db, rule, result, value, now).catch(
-      (error) => {
-        console.error(`[alerts] Rule "${rule.name}" state write failed`, error);
-      },
-    );
-
-    if (result.transition === "none") continue;
-
-    const condition = describeCondition(rule);
-    const observed =
-      value === null ? "no data" : formatMetricValue(value, rule.unit);
-    const resolved = result.transition === "resolved";
-
-    alerts.push({
-      // A recovery is a one-shot state change, so it is never throttled.
-      cooldownMinutes: resolved ? 0 : rule.cooldownMinutes,
-      payload: {
-        type: resolved ? "metric_rule_resolved" : "metric_rule",
-        severity: resolved ? "info" : rule.severity,
-        subjectKey: rule.id,
-        title: resolved ? `Resolved: ${rule.name}` : rule.name,
-        message: resolved
-          ? `${rule.series} is back within ${condition} (now ${observed})`
-          : `${rule.series} is ${observed}, breaching ${condition}`,
-        details: {
-          series: rule.series,
-          condition,
-          observed,
-          ...(rule.description ? { note: rule.description } : {}),
-        },
-      },
-      summary: `${rule.name}: ${observed} ${resolved ? "resolved" : condition}`,
-    });
-  }
-
-  return alerts;
-}
-
-async function executeAlertEvaluation(
-  rawConfig: TaskConfig,
-  _taskId: string,
-  context: ExecutorContext,
-): Promise<ExecutorResult> {
-  const config = alertEvaluationTaskConfigSchema.parse(rawConfig);
-  const now = new Date();
-  const groups = await Promise.all([
-    collectHostAlerts(config, context),
-    collectContainerAlerts(config, context).catch((error) => {
-      console.error("[alerts] Container evaluation failed", error);
-      return [];
-    }),
-    collectActivityAlerts(config, context).catch((error) => {
-      console.error("[alerts] Activity evaluation failed", error);
-      return [];
-    }),
-    collectRuleAlerts(context, now).catch((error) => {
-      console.error("[alerts] Rule evaluation failed", error);
-      return [];
-    }),
-  ]);
-  const alerts = groups.flat();
-
-  let suppressed = 0;
-  for (const pending of alerts) {
-    const result = await context.notifications.dispatch(pending.payload, {
-      cooldownMinutes: pending.cooldownMinutes ?? config.throttleMinutes,
-    });
-    if (result.suppressed) suppressed += 1;
-  }
-
-  const summaries = alerts.map((pending) => pending.summary);
-  return {
-    output:
-      alerts.length === 0
-        ? "No alert thresholds exceeded"
-        : `${summaries.join("\n")}${suppressed > 0 ? `\n${suppressed} within cooldown, not re-sent` : ""}`,
-    metadata: { alerts: summaries },
-  };
 }
 
 const COMMAND_OUTPUT_LIMIT = 64 * 1_024;
@@ -1127,9 +759,6 @@ export function getExecutor(
           `Forge reboot requested after a ${Math.round(result.drainedMs / 1_000)}s drain`,
         );
       };
-    case "alert_evaluation":
-      return async (config, taskId) =>
-        executeAlertEvaluation(config, taskId, context);
     case "run_command":
       return async (config) => executeRunCommand(config, context);
   }
