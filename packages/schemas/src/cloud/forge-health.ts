@@ -75,3 +75,63 @@ export const forgeHealthSchema = z.object({
   }),
 });
 export type ForgeHealth = z.infer<typeof forgeHealthSchema>;
+
+export const FORGE_HEALTH_AREAS = [
+  "host",
+  "edge",
+  "postgres",
+  "mongo",
+  "redis",
+  "meili",
+  "s3",
+  "storage",
+  "control",
+  "scheduler",
+  "sites",
+] as const;
+export const forgeHealthAreaSchema = z.enum(FORGE_HEALTH_AREAS);
+export type ForgeHealthArea = z.infer<typeof forgeHealthAreaSchema>;
+
+/** `sampledAt` is per check because each area runs on its own interval. */
+export const forgeHealthSnapshotCheckSchema = forgeHealthCheckSchema.extend({
+  sampledAt: z.iso.datetime().nullable(),
+});
+export type ForgeHealthSnapshotCheck = z.infer<
+  typeof forgeHealthSnapshotCheckSchema
+>;
+
+export const FORGE_HEALTH_SITE_SEPARATOR = "#";
+
+/**
+ * `GET /v1/snapshot`. The top-level fields are `/healthz`'s (overall status,
+ * pressure, memory, load); `areas` carries every check by area and then check
+ * name. Site checks are named `<hostname>#container` and `<hostname>#edge`.
+ */
+export const forgeHealthSnapshotSchema = forgeHealthSchema
+  .omit({ checks: true })
+  .extend({
+    // Keyed by string, not by `FORGE_HEALTH_AREAS`: an area a newer sentinel
+    // adds must not make an older reader refuse the whole snapshot.
+    areas: z.record(
+      z.string(),
+      z.record(z.string(), forgeHealthSnapshotCheckSchema),
+    ),
+  });
+export type ForgeHealthSnapshot = z.infer<typeof forgeHealthSnapshotSchema>;
+
+/** One production slot, as the control plane tells the sentinel to probe it. */
+export const forgeHealthSiteSchema = z.object({
+  /** Stable check identifier; absent from lists written before it existed. */
+  name: z.string().min(1).optional(),
+  /** The `Host` the edge probe sends. */
+  hostname: z.string().min(1),
+  healthPath: z.string().startsWith("/"),
+  /** The full URL the sentinel probes: loopback port plus `healthPath`. */
+  containerUrl: z.url(),
+});
+export type ForgeHealthSite = z.infer<typeof forgeHealthSiteSchema>;
+
+export const forgeHealthSiteListSchema = z.object({
+  sites: z.array(forgeHealthSiteSchema),
+});
+export type ForgeHealthSiteList = z.infer<typeof forgeHealthSiteListSchema>;

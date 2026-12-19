@@ -1,15 +1,21 @@
 import type { Database } from "@repo/cloud-core";
-import {
-  type ForgeHealth,
-  forgeHealthSchema,
-  type HealthCheck,
-  type OpsHealth,
-} from "@repo/schemas/cloud";
+import type { HealthCheck, OpsHealth } from "@repo/schemas/cloud";
 import { sql } from "drizzle-orm";
 import type { MongoClient } from "mongodb";
 import { z } from "zod";
 
+import {
+  interpretForgeSnapshot,
+  mergeChecks,
+  unreadableSnapshot,
+} from "./forge-health-reader";
+import {
+  FORGE_HEALTH_STALE_MS,
+  interpretForgeSentinel,
+} from "./forge-health-sentinel";
 import type { MetricsSampler } from "./sampler";
+
+export { FORGE_HEALTH_STALE_MS, interpretForgeSentinel };
 
 interface RedisHealthClient {
   ping(): Promise<string>;
@@ -32,6 +38,12 @@ export interface OpsHealthServiceOptions {
    * timeout against it means it is unreachable rather than busy.
    */
   forgeHealthUrl?: string | null;
+  /**
+   * `FORGE_HEALTH_READ_TOKEN`. With the URL it switches the whole result to the
+   * sentinel's `/v1/snapshot` (an interim bridge until the Alertmanager rules
+   * replace this engine); without it only the forge check reads the sentinel.
+   */
+  forgeHealthToken?: string | null;
   diskHeadroomPercent?: number;
   fetchImplementation?: typeof fetch;
 }
@@ -120,68 +132,14 @@ export function interpretForgeHealth(
   return { status: "ok", latencyMs, message: depth };
 }
 
-/** A sample older than this means the sentinel stopped sampling, whatever it last said. */
-export const FORGE_HEALTH_STALE_MS = 60_000;
-
-/** What the forge-health sentinel said about the host, collapsed into a check. */
-export function interpretForgeSentinel(
-  status: number,
-  body: unknown,
-  latencyMs: number,
-  nowMs: number,
-): HealthCheck {
-  const parsed = forgeHealthSchema.safeParse(body);
-  if (!parsed.success) {
-    return status >= 500
-      ? { status: "down", latencyMs, message: `HTTP ${status}` }
-      : {
-          status: "degraded",
-          latencyMs,
-          message: "The forge-health response was unreadable",
-        };
-  }
-  const health: ForgeHealth = parsed.data;
-  const named = (wanted: (checkStatus: string) => boolean): string =>
-    Object.entries(health.checks)
-      .filter(([, check]) => wanted(check.status))
-      .map(([name, check]) =>
-        check.message ? `${name} (${check.message})` : name,
-      )
-      .join(", ");
-
-  if (health.status === "down") {
-    return {
-      status: "down",
-      latencyMs,
-      message: named((value) => value === "down") || "The host is down",
-    };
-  }
-  if (health.sampledAt !== null) {
-    const ageMs = nowMs - Date.parse(health.sampledAt);
-    if (ageMs > FORGE_HEALTH_STALE_MS) {
-      return {
-        status: "degraded",
-        latencyMs,
-        message: `stale: last sample ${Math.round(ageMs / 1_000)}s ago`,
-      };
-    }
-  }
-  if (health.status === "starting") {
-    return {
-      status: "degraded",
-      latencyMs,
-      message: "forge-health is starting",
-    };
-  }
-  if (health.status === "degraded") {
-    const degraded = named((value) => value !== "ok");
-    return {
-      status: "degraded",
-      latencyMs,
-      message: degraded ? `degraded: ${degraded}` : "The host is degraded",
-    };
-  }
-  return { status: "ok", latencyMs, message: null };
+function summarize(checks: OpsHealth["checks"]): OpsHealth {
+  const values = Object.values(checks);
+  const status = values.some((check) => check.status === "down")
+    ? "down"
+    : values.some((check) => check.status !== "ok")
+      ? "degraded"
+      : "ok";
+  return { status, timestamp: new Date().toISOString(), checks };
 }
 
 export class OpsHealthService {
@@ -194,6 +152,9 @@ export class OpsHealthService {
   }
 
   async check(): Promise<OpsHealth> {
+    if (this.options.forgeHealthUrl && this.options.forgeHealthToken) {
+      return summarize(await this.snapshotChecks());
+    }
     const tunnelUrl = this.options.tunnelUrl;
     const [postgres, mongodb, redis, meilisearch, mongot, disk, tunnel, forge] =
       await Promise.all([
@@ -230,7 +191,7 @@ export class OpsHealthService {
         this.forgeCheck(),
       ]);
 
-    const checks = {
+    return summarize({
       postgres,
       mongodb,
       mongot,
@@ -239,19 +200,40 @@ export class OpsHealthService {
       disk,
       tunnel,
       forge,
-    };
-    const values = Object.values(checks);
-    const status = values.some((check) => check.status === "down")
-      ? "down"
-      : values.some((check) => check.status !== "ok")
-        ? "degraded"
-        : "ok";
+    });
+  }
 
-    return {
-      status,
-      timestamp: new Date().toISOString(),
-      checks,
-    };
+  /** Every check from one cached sentinel read; nothing here probes an engine. */
+  private async snapshotChecks(): Promise<OpsHealth["checks"]> {
+    const [checks, headroom] = await Promise.all([
+      this.readSnapshot(),
+      this.diskCheck(),
+    ]);
+    // The sentinel judges mount presence, not fill; headroom stays the API's.
+    return { ...checks, disk: mergeChecks(checks.disk, headroom) };
+  }
+
+  private async readSnapshot(): Promise<OpsHealth["checks"]> {
+    const startedAt = performance.now();
+    try {
+      const response = await this.fetchImplementation(
+        new URL("/v1/snapshot", this.options.forgeHealthUrl ?? "").toString(),
+        {
+          headers: { authorization: `Bearer ${this.options.forgeHealthToken}` },
+          signal: AbortSignal.timeout(5_000),
+        },
+      );
+      return interpretForgeSnapshot(
+        response.status,
+        await response.json().catch(() => null),
+        performance.now() - startedAt,
+        Date.now(),
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message.slice(0, 500) : "Failed";
+      return unreadableSnapshot(message, performance.now() - startedAt);
+    }
   }
 
   /**
