@@ -81,3 +81,4 @@ e3d1e8a9b9de0080ca815534e2feb963f18b6d3b:apps/web/lib/jarvis/voice-token.test.ts
 5a3cd4d8c7011af3c3972a304574e5fbdf737b12:apps/picron/internal/scheduler/runner_test.go:generic-api-key:690
 08c27547f377e564897bf79e9ca329661e384376:apps/api/src/platform/site-console.integration.test.ts:generic-api-key:605
 08c27547f377e564897bf79e9ca329661e384376:apps/deploy-agent/src/exec-socket.test.ts:generic-api-key:470
+42f20bb1042e334300babce934fb0447ed2e0638:apps/cloud/lib/console/access-tokens.test.ts:curl-auth-header:426
