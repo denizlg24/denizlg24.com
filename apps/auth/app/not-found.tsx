@@ -1,22 +1,23 @@
 "use client";
 
+import { FlowFrame } from "@repo/auth-ui/flow-frame";
+import { FlowMessage } from "@repo/auth-ui/status-step";
+import { ThemeToggle } from "@repo/cloud-ui/theme";
 import { Button } from "@repo/ui/button";
 import Link from "next/link";
-import { Shell } from "@/components/shell";
-import { PageIntro } from "@/components/shell-frame";
 
 export default function NotFound() {
   return (
-    <Shell>
-      <PageIntro
+    <FlowFrame themeToggle={<ThemeToggle />}>
+      <FlowMessage
         title="Page not found"
-        description="Nothing lives at this address. The sections are Account, Security and Clients."
+        detail="Nothing lives at this address."
+        action={
+          <Button asChild size="lg" className="h-11 w-full text-base">
+            <Link href="/">Go home</Link>
+          </Button>
+        }
       />
-      <div>
-        <Button asChild variant="outline">
-          <Link href="/">Go to Account</Link>
-        </Button>
-      </div>
-    </Shell>
+    </FlowFrame>
   );
 }

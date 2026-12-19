@@ -82,7 +82,7 @@ function DeviceFlow() {
       }
       const clientId = request.client_id;
       const [client, found] = await Promise.all([
-        api.publicClient(clientId).catch(() => null),
+        api.clientInfo(clientId).catch(() => null),
         api.publicTenant(clientId).catch(() => null),
       ]);
       setTenant(found);

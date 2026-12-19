@@ -13,7 +13,6 @@ on:
       - "apps/hours-mobile/**"
       - "apps/voice-mobile/**"
       - "apps/location-mobile/**"
-      - "apps/dashboard-mobile/**"
       - "packages/expo-ios-targets/**"
       - "packages/native-auth/**"
       - "packages/native-ui/**"
