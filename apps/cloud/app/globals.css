@@ -38,3 +38,44 @@
 body {
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
+
+/* The 16 ANSI slots for build logs, runtime logs and the container console.
+   Tuned against --surface so every slot stays readable in both themes; the
+   0/7/8/15 greys come from the sage neutrals rather than pure black/white. */
+:root {
+  --ansi-0: #303630;
+  --ansi-1: #b8322a;
+  --ansi-2: #3a7a2a;
+  --ansi-3: #8f6400;
+  --ansi-4: #36659c;
+  --ansi-5: #84498a;
+  --ansi-6: #23747c;
+  --ansi-7: #647560;
+  --ansi-8: #6f7d6a;
+  --ansi-9: #d03b3b;
+  --ansi-10: #2f8a1f;
+  --ansi-11: #a87600;
+  --ansi-12: #4a7ab0;
+  --ansi-13: #9c56a2;
+  --ansi-14: #2b8d96;
+  --ansi-15: #303630;
+}
+
+.dark {
+  --ansi-0: #687866;
+  --ansi-1: #ec7067;
+  --ansi-2: #8fcf85;
+  --ansi-3: #e6bc5c;
+  --ansi-4: #8db0d4;
+  --ansi-5: #d2a3d5;
+  --ansi-6: #86cdd1;
+  --ansi-7: #d2dcb6;
+  --ansi-8: #9aa894;
+  --ansi-9: #ff8a80;
+  --ansi-10: #a8e59d;
+  --ansi-11: #f3d07c;
+  --ansi-12: #accae6;
+  --ansi-13: #e6bfe8;
+  --ansi-14: #a6e3e6;
+  --ansi-15: #f9f8f6;
+}

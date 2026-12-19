@@ -1,3 +1,5 @@
+import { deployApi } from "@repo/cloud-ui/deploy/api";
+import type { Deployment } from "@repo/schemas/cloud";
 import {
   type ActivityEntry,
   type DeploymentFeedItem,
@@ -187,4 +189,9 @@ export const siteDeploymentsQuery = createQuery<DeploymentFeedItem[]>((key) => {
 /** Every live resource of a group, children included: what an export holds. */
 export const groupExportResourcesQuery = createQuery<Resource[]>((group) =>
   platform.groups.allResources(group, { children: "true" }),
+);
+
+/** One deployment in full (phase, error, container), over the deploy API. */
+export const deploymentQuery = createQuery<Deployment>((id) =>
+  deployApi.deployment(id),
 );
