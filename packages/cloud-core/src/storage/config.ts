@@ -1,6 +1,7 @@
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { requiredEnv } from "../env";
+import type { S3ReadCacheConfig } from "./s3/read-cache";
 
 const MEBIBYTE = 1024 * 1024;
 const GIBIBYTE = 1024 * MEBIBYTE;
@@ -32,6 +33,35 @@ function boundedInteger(
   return value;
 }
 
+function readCacheConfigFromEnv(): S3ReadCacheConfig | null {
+  const dir = process.env.S3_READ_CACHE_DIR?.trim();
+  if (!dir) return null;
+  if (!isAbsolute(dir)) {
+    throw new Error("S3_READ_CACHE_DIR must be an absolute path");
+  }
+  return {
+    dir,
+    maxBytes: boundedInteger(
+      "S3_READ_CACHE_MAX_BYTES",
+      50 * GIBIBYTE,
+      MEBIBYTE,
+      1_024 * GIBIBYTE,
+    ),
+    maxObjectBytes: boundedInteger(
+      "S3_READ_CACHE_MAX_OBJECT_BYTES",
+      64 * MEBIBYTE,
+      1,
+      GIBIBYTE,
+    ),
+    admissionWindowMs: boundedInteger(
+      "S3_READ_CACHE_ADMISSION_WINDOW_MS",
+      24 * 60 * 60 * 1_000,
+      1,
+      30 * 24 * 60 * 60 * 1_000,
+    ),
+  };
+}
+
 export interface StorageConfig {
   namespace: StorageNamespaceConfig;
   ssdStoragePath: string;
@@ -49,6 +79,8 @@ export interface StorageConfig {
     region: string;
     credentialEncryptionKey: string;
     credentialCacheTtlMs: number;
+    /** Null leaves the S3 read cache off. */
+    readCache?: S3ReadCacheConfig | null;
   };
   tiering: {
     highWatermarkPercent: number;
@@ -275,6 +307,7 @@ export function storageConfigFromEnv(): StorageConfig {
         1_000,
         300_000,
       ),
+      readCache: readCacheConfigFromEnv(),
     },
     tiering: {
       highWatermarkPercent,

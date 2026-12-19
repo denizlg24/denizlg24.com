@@ -33,6 +33,7 @@ ssd_branch=/mnt/ssd/deniz-cloud/namespace
 hdd_branch=/mnt/hdd/deniz-cloud/namespace
 merged=/srv/deniz-cloud/storage
 internal=/srv/deniz-cloud/internal
+s3_cache_dir=/mnt/ssd/cache/s3
 # Numeric because the names differ per host; existing storage is 1000:1000.
 storage_uid=1000
 storage_gid=1000
@@ -242,8 +243,8 @@ validate_compose() {
     # Compose renders a writable bind as read_only:null, not false, so this
     # asserts "not read-only" rather than an exact false.
     ([volumes[] | select(.type == "bind" and .source == "/srv/deniz-cloud/storage" and .target == "/data/storage" and (.read_only != true))] | length) == 1 and
-    ([volumes[] | select(.type == "bind")] | length) == 13 and
-    ([volumes[] | select(.type == "bind") | .target] | unique | length) == 13 and
+    ([volumes[] | select(.type == "bind")] | length) == 14 and
+    ([volumes[] | select(.type == "bind") | .target] | unique | length) == 14 and
     ([volumes[] | select(.type == "bind") | select(
       (.source == "/srv/deniz-cloud/storage" and .target == "/data/storage") or
       (.source == "/run/deniz-cloud" and .target == "/run/deniz-cloud") or
@@ -263,6 +264,9 @@ validate_compose() {
       # above, and internal/ sits deliberately outside the namespace as
       # API-private state.
       (.source == "/mnt/ssd/deniz-cloud/internal" and .target == "/data/internal") or
+      # Disposable S3 read cache on the NVMe `cache` LV. Writable, holds only
+      # copies of objects that live authoritatively on the pool.
+      (.source == "/mnt/ssd/cache/s3" and .target == "/data/s3-cache" and (.read_only != true)) or
       (.source == "/proc" and .target == "/host/proc" and .read_only == true) or
       (.source == "/sys" and .target == "/host/sys" and .read_only == true) or
       # Symlink names, read-only, so the sampler can follow a disk across the
@@ -273,6 +277,10 @@ validate_compose() {
       (.source == "/var/lib/deniz-cloud" and .target == "/host-control")
     )] | length) == ([volumes[] | select(.type == "bind")] | length)
   ' <<< "$rendered" >/dev/null || { echo "Rendered API volumes bypass the merged namespace or expose a broad/private storage root" >&2; return 1; }
+  # A bind source must exist or compose-validate fails the whole boundary, and
+  # one docker would create itself is root-owned, which the API cannot write.
+  # The cache is disposable, so creating it here costs nothing.
+  install -d -m 0755 -o "$storage_uid" -g "$storage_gid" "$s3_cache_dir"
   local bind_source canonical_source
   while IFS= read -r bind_source; do
     # The metadata socket is created at runtime by a later unit, so it cannot

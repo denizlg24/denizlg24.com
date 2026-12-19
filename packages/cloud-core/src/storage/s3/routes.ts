@@ -10,6 +10,7 @@ import {
 } from "./auth";
 import type { ResolvedS3Credential, S3CredentialProvider } from "./credentials";
 import { escapeXml, S3Error, s3ErrorResponse, xmlResponse } from "./errors";
+import type { S3ReadCache } from "./read-cache";
 import {
   abortMultipartUpload,
   completeMultipartUpload,
@@ -18,8 +19,8 @@ import {
   createMultipartUpload,
   deleteBucket,
   deleteObject,
-  getObjectFile,
   getObjectMetadata,
+  getObjectPath,
   headBucket,
   initS3Store,
   listBuckets,
@@ -37,6 +38,7 @@ const MAX_CONTROL_BODY_BYTES = 2 * 1024 * 1024;
 
 export interface S3ApiConfig extends S3StoreConfig {
   credentials: S3CredentialProvider;
+  readCache?: S3ReadCache;
 }
 
 interface S3Target {
@@ -309,6 +311,59 @@ function checkConditions(
   return undefined;
 }
 
+interface ObjectSource {
+  file: Bun.BunFile;
+  record: (bytes: number) => void;
+}
+
+/**
+ * Picks the cache file when this exact object version is cached, otherwise the
+ * pool file. A miss on a whole-object GET may start the background fill; ranged
+ * reads never count toward admission.
+ */
+async function selectObjectSource(
+  config: S3ApiConfig,
+  bucket: string,
+  key: string,
+  metadata: Awaited<ReturnType<typeof getObjectMetadata>>,
+  wholeObject: boolean,
+): Promise<ObjectSource> {
+  const cache = config.readCache;
+  const poolPath = getObjectPath(config, bucket, key);
+  if (!cache?.isEnabled) {
+    return { file: Bun.file(poolPath), record: () => undefined };
+  }
+  const cached = await cache.lookup(bucket, key, metadata.etag, metadata.size);
+  if (cached) {
+    cache.recordHit();
+    return {
+      file: Bun.file(cached),
+      record: (bytes) => cache.recordServed("cache", bytes),
+    };
+  }
+  if (cache.isEligible(metadata.size, metadata.etag)) {
+    cache.recordMiss();
+    if (wholeObject && cache.shouldFill(bucket, key, metadata.etag)) {
+      cache.fill({
+        bucket,
+        key,
+        etag: metadata.etag,
+        size: metadata.size,
+        path: poolPath,
+        currentEtag: () =>
+          getObjectMetadata(config, bucket, key).then(
+            (current) => current.etag,
+            () => null,
+          ),
+      });
+    }
+  }
+  return {
+    file: Bun.file(poolPath),
+    record: (bytes) => cache.recordServed("pool", bytes),
+  };
+}
+
 async function getObjectResponse(
   config: S3ApiConfig,
   bucket: string,
@@ -325,12 +380,35 @@ async function getObjectResponse(
   if (conditional) return conditional;
   const headers = objectHeaders(metadata);
   applyResponseOverrides(headers, url);
+  // Without one, Bun names the file on disk (`<hash>.data` in the pool, the
+  // cache's own name on a hit) when it sends a file body.
+  if (!headers.has("Content-Disposition")) {
+    headers.set("Content-Disposition", "inline");
+  }
+  if (url.searchParams.has("X-Amz-Signature")) {
+    // The signature lives in the query string, which an edge cache may ignore
+    // when it builds its key; a bare `public` here would hand a private
+    // object to anyone replaying the URL.
+    if (!url.searchParams.get("response-cache-control")) {
+      headers.set("Cache-Control", "private, no-store");
+    }
+  }
   if (request.method === "HEAD") {
     return new Response(null, { headers });
   }
-  const file = getObjectFile(config, bucket, key);
   const range = request.headers.get("range");
-  if (!range) return new Response(file, { headers });
+  const served = await selectObjectSource(
+    config,
+    bucket,
+    key,
+    metadata,
+    range === null,
+  );
+  const file = served.file;
+  if (!range) {
+    served.record(metadata.size);
+    return new Response(file, { headers });
+  }
   const match = range.match(/^bytes=(\d*)-(\d*)$/);
   if (!match || (!match[1] && !match[2])) {
     throw new S3Error(
@@ -365,6 +443,7 @@ async function getObjectResponse(
     });
   }
   end = Math.min(end, metadata.size - 1);
+  served.record(end - start + 1);
   headers.set("Content-Length", String(end - start + 1));
   headers.set("Content-Range", `bytes ${start}-${end}/${metadata.size}`);
   // Direct BunFile slice, not .stream(): the sendfile path keeps large ranged
@@ -409,7 +488,10 @@ async function deleteObjectsResponse(
     );
   }
   const results = await Promise.allSettled(
-    keys.map((key) => deleteObject(config, bucket, key)),
+    keys.map(async (key) => {
+      await deleteObject(config, bucket, key);
+      config.readCache?.invalidate(bucket, key);
+    }),
   );
   // S3 DeleteObjects never fails the batch on individual keys: each key gets
   // a <Deleted> or <Error> entry; quiet mode omits only the <Deleted> ones.
@@ -551,6 +633,7 @@ async function dispatchS3(
       uploadId,
       parseCompletedParts(await readVerifiedBody(request)),
     );
+    config.readCache?.invalidate(bucket, key);
     return xmlResponse(
       `<CompleteMultipartUploadResult xmlns="${S3_XML_NAMESPACE}"><Location>/v2/${escapeXml(bucket)}/${escapeXml(key)}</Location><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><ETag>&quot;${metadata.etag}&quot;</ETag></CompleteMultipartUploadResult>`,
     );
@@ -572,11 +655,13 @@ async function dispatchS3(
         key,
         request,
       );
+      config.readCache?.invalidate(bucket, key);
       return xmlResponse(
         `<CopyObjectResult><LastModified>${escapeXml(metadata.lastModified)}</LastModified><ETag>&quot;${metadata.etag}&quot;</ETag></CopyObjectResult>`,
       );
     }
     const metadata = await putObject(config, bucket, key, request);
+    config.readCache?.invalidate(bucket, key);
     return new Response(null, {
       headers: { ETag: `"${metadata.etag}"` },
     });
@@ -586,6 +671,7 @@ async function dispatchS3(
   }
   if (method === "DELETE") {
     await deleteObject(config, bucket, key);
+    config.readCache?.invalidate(bucket, key);
     return new Response(null, { status: 204 });
   }
   throw new S3Error(

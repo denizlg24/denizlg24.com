@@ -15,6 +15,12 @@ services:
       S3_TEMP_PATH: /data/internal/.s3-v2-temp
       SSD_STORAGE_PATH: /data/capacity/ssd
       STORAGE_ARCHIVE_PATH: /data/internal/.archives
+      # Disposable NVMe read cache for S3 objects (plan 040 §4). Its own bind,
+      # not a subdirectory of internal/: it lives on the `cache` LV, and the
+      # S3 publish rename never touches it. An unwritable or missing directory
+      # only makes the API serve from the pool.
+      S3_READ_CACHE_DIR: /data/s3-cache
+      S3_READ_CACHE_MAX_BYTES: ${S3_READ_CACHE_MAX_BYTES:-53687091200}
       # Derived data, so it lives beside the archives on the writable internal
       # mount. The default (`<SSD>/.thumbs`) is inside the capacity mount,
       # which is read-only here; on 2026-09-14 that EROFS killed the runtime.
@@ -54,6 +60,9 @@ services:
       # One mount, so the temp and final S3 paths share a filesystem and the
       # publish rename works; see S3_ROOT_PATH above.
       - /mnt/ssd/deniz-cloud/internal:/data/internal
+      # The source is created by posix-storage-host.sh before validation:
+      # a missing bind source fails compose-validate and with it the boundary.
+      - /mnt/ssd/cache/s3:/data/s3-cache
       # The merged mergerfs namespace, never either private branch.
       - /srv/deniz-cloud/storage:/data/storage
       # The runtime directory, not the socket file. Bind-mounting a socket pins

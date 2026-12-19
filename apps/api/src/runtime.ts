@@ -21,8 +21,10 @@ import {
   PostgresProvisioner,
   PromotionQueue,
   RedisProvisioner,
+  renderS3ReadCacheMetrics,
   requiredEnv,
   S3CredentialResolver,
+  S3ReadCache,
   StorageService,
   SyncWorker,
   storageConfigFromEnv,
@@ -100,6 +102,7 @@ import {
   NotificationDispatcher,
   WebhookNotifier,
 } from "./ops/notifications";
+import { registerMetricsSource } from "./ops/prometheus-metrics";
 import { opsRoutes } from "./ops/routes";
 import { MetricsSampler } from "./ops/sampler";
 import { OpsScheduler } from "./ops/scheduler";
@@ -314,17 +317,25 @@ export async function createRuntimeApp() {
       storageConfig.s3.credentialEncryptionKey,
       storageConfig.s3.credentialCacheTtlMs,
     );
+    const s3ReadCache = storageConfig.s3.readCache
+      ? new S3ReadCache(storageConfig.s3.readCache)
+      : undefined;
     const s3Config = {
       rootPath: storageConfig.s3.rootPath,
       tempPath: storageConfig.s3.tempPath,
       region: storageConfig.s3.region,
       credentials: s3CredentialResolver,
+      readCache: s3ReadCache,
     };
     await Promise.all([
       storageService.initialize(),
       ensureStorageSearchIndex(meili),
       initializeS3(s3Config),
+      s3ReadCache?.initialize(),
     ]);
+    if (s3ReadCache) {
+      registerMetricsSource(() => renderS3ReadCacheMetrics(s3ReadCache));
+    }
     await storageService.ensureProjectRoots();
     thumbnailWarmer?.start();
     cleanupActions.push(async () => thumbnailWarmer?.stop());
