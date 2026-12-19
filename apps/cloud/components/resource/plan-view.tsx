@@ -2,7 +2,7 @@
 
 import type { PropertyDiff } from "@repo/schemas/platform";
 import { cn } from "@repo/ui/utils";
-import { Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2 } from "lucide-react";
 import { ErrorBlock } from "@/components/console/code-block";
 import { diffText, shortPath } from "@/lib/console/diff";
 import type { PlanState } from "./edit-context";
@@ -106,6 +106,19 @@ export function PlanView({
           </>
         ) : null}
       </p>
+      {plan.warnings.length > 0 ? (
+        <ul className="flex flex-col gap-0.5">
+          {plan.warnings.map((warning) => (
+            <li
+              key={warning}
+              className="flex items-start gap-1.5 text-xs text-status-warning"
+            >
+              <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
+              <span className="min-w-0 break-words">{warning}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {plan.blockedBy ? <ErrorBlock error={plan.blockedBy} /> : null}
     </div>
   );

@@ -63,6 +63,7 @@ const DELETABLE: readonly ResourceType[] = [
   "Deniz.Storage/buckets",
   "Deniz.Search/meiliIndexes",
   "Deniz.KeyVault/vaults/secrets",
+  "Deniz.Scheduler/jobs",
 ];
 
 export function isDeletable(type: ResourceType): boolean {

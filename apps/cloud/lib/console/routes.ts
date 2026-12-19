@@ -113,6 +113,7 @@ export const RESOURCE_TABS = [
   "secrets",
   "keys",
   "versions",
+  "runs",
   "references",
   "activity",
   "access",
@@ -132,6 +133,7 @@ export const RESOURCE_TAB_LABEL: Record<ResourceTab, string> = {
   secrets: "Secrets",
   keys: "Keys",
   versions: "Versions",
+  runs: "Runs",
   references: "References",
   activity: "Activity",
   access: "Access",
@@ -154,6 +156,7 @@ const TYPE_TABS: Partial<Record<ResourceType, readonly ResourceTab[]>> = {
   "Deniz.Data/redisCaches": DATA_TABS,
   "Deniz.KeyVault/vaults": ["secrets", "keys"],
   "Deniz.KeyVault/vaults/secrets": ["versions"],
+  "Deniz.Scheduler/jobs": ["runs"],
 };
 
 /**

@@ -41,14 +41,21 @@ import {
 } from "@repo/cloud-core/deploy";
 import {
   createDataProvider,
+  createPicronClient,
   createProviderRegistry,
+  createSchedulerProvider,
   createSearchProvider,
   createStorageProvider,
   createWebProvider,
   DEFAULT_KMS_DIRECTORY,
+  type ExecBinding,
   loadRootKeyRing,
+  type ResolveJobDeps,
   type RootKeyRing,
+  readSchedulerBaseUrl,
+  readSecretValue,
   recoverInterruptedOperations,
+  SingleUseTicketStore,
 } from "@repo/cloud-core/platform";
 import type { DiskKind } from "@repo/schemas/cloud";
 import { eq, sql } from "drizzle-orm";
@@ -105,6 +112,8 @@ import {
 } from "./ops/synthetic";
 import { ConsoleService } from "./platform/console";
 import { resourceManagerRoutes } from "./platform/routes";
+import { createAgentExecRunner } from "./platform/scheduler-exec";
+import { SchedulerHealthPoller } from "./platform/scheduler-health";
 import { projectRoutes } from "./projects/routes";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
@@ -940,6 +949,46 @@ export async function createRuntimeApp() {
           })
         : undefined;
 
+    const picronUser = process.env.PICRON_ADMIN_USER;
+    const picronPassword = process.env.PICRON_ADMIN_PASSWORD;
+    const schedulerOrigin = process.env.SCHEDULER_RESOLVER_ORIGIN;
+    const picron =
+      picronUser && picronPassword
+        ? createPicronClient({
+            baseUrl: async () => {
+              const url =
+                process.env.PICRON_URL || (await readSchedulerBaseUrl(db));
+              if (!url) throw new Error("PICRON_URL is not configured");
+              return url;
+            },
+            username: picronUser,
+            password: picronPassword,
+          })
+        : null;
+    const schedulerTickets = new SingleUseTicketStore<ExecBinding>();
+    const schedulerResolve: ResolveJobDeps | null =
+      kms && schedulerOrigin
+        ? {
+            db,
+            readSecret: (vault, secret) =>
+              readSecretValue({ db, kms }, vault, secret),
+            tickets: schedulerTickets,
+            publicBaseUrl: schedulerOrigin,
+            siteHost: process.env.SCHEDULER_SITE_HOST || undefined,
+          }
+        : null;
+    if (picron && schedulerOrigin) {
+      const schedulerHealth = new SchedulerHealthPoller({
+        db,
+        picron,
+        notifications,
+        consoleUrl:
+          process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
+      });
+      schedulerHealth.start();
+      cleanupActions.push(async () => schedulerHealth.stop());
+    }
+
     const app = createCloudApiApp({
       onSecurityEvent: (event) => reportSecurityEvent?.(event),
       auth,
@@ -1048,8 +1097,28 @@ export async function createRuntimeApp() {
           process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
         screenshots,
         siteIcons,
+        scheduler: {
+          serviceClientId: process.env.SCHEDULER_OAUTH_CLIENT_ID || null,
+          resolve: schedulerResolve,
+          exec: deployAgent
+            ? {
+                db,
+                tickets: schedulerTickets,
+                runner: createAgentExecRunner({ agent: deployAgent }),
+              }
+            : null,
+          picron,
+        },
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
+          ...(picron && schedulerOrigin
+            ? [
+                createSchedulerProvider({
+                  picron,
+                  resolverBaseUrl: schedulerOrigin,
+                }),
+              ]
+            : []),
           createStorageProvider(provisionDeps),
           createSearchProvider(provisionDeps),
           // Sites need the deploy agent; a host without one leaves Deniz.Web

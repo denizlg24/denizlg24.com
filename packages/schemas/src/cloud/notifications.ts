@@ -41,6 +41,10 @@ export const NOTIFICATION_TYPES = [
   // that reached healthy. Both carry the site's resource id and console URL.
   "deployment_failed",
   "production_deployed",
+  // A scheduler job that failed `notify.afterConsecutiveFailures` runs in a
+  // row, once, and its first success after that when the job asks for it.
+  "job_failed",
+  "job_recovered",
   "test",
 ] as const;
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
@@ -131,5 +135,9 @@ export const NOTIFICATION_COOLDOWN_MINUTES: Record<NotificationType, number> = {
   auth_credential_changed: 0,
   deployment_failed: 0,
   production_deployed: 0,
+  // The poller sends one per streak itself; a cooldown on top would only hide a
+  // second job's failure behind the first's key.
+  job_failed: 0,
+  job_recovered: 0,
   test: 0,
 };

@@ -499,6 +499,29 @@ export const tfStateLocks = pgTable("tf_state_locks", {
     .defaultNow(),
 });
 
+/**
+ * What the failure poller has already told the owner about a scheduler job:
+ * the run it last looked at, the failure streak since the last success and
+ * whether that streak has been announced. Picron's history stays the source of
+ * truth; this is only the high-water mark that keeps a streak from being
+ * announced twice.
+ */
+export const rmSchedulerJobStates = pgTable("rm_scheduler_job_states", {
+  resourceId: uuid("resource_id")
+    .primaryKey()
+    .references(() => rmResources.id, { onDelete: "cascade" }),
+  lastRunId: text("last_run_id"),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  lastRunStatus: text("last_run_status"),
+  lastRunDurationMs: integer("last_run_duration_ms"),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  alerting: boolean("alerting").notNull().default(false),
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
 export type TfStateVersionRow = InferSelectModel<typeof tfStateVersions>;
 export type TfStateLockRow = InferSelectModel<typeof tfStateLocks>;
 
@@ -515,3 +538,6 @@ export type NewRmReferenceRow = InferInsertModel<typeof rmReferences>;
 export type RmOperationRow = InferSelectModel<typeof rmOperations>;
 export type RmLockRow = InferSelectModel<typeof rmLocks>;
 export type RmActivityRow = InferSelectModel<typeof rmActivity>;
+export type RmSchedulerJobStateRow = InferSelectModel<
+  typeof rmSchedulerJobStates
+>;

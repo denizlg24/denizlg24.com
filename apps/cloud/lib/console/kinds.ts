@@ -18,6 +18,7 @@ export const KINDS = [
   "identity",
   "network",
   "external",
+  "scheduler",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -30,6 +31,7 @@ const KIND_BY_PROVIDER: Record<ResourceProvider, Kind> = {
   "Deniz.Identity": "identity",
   "Deniz.Network": "network",
   "Deniz.External": "external",
+  "Deniz.Scheduler": "scheduler",
 };
 
 export const KIND_LABEL: Record<Kind, string> = {
@@ -41,6 +43,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   identity: "Identity",
   network: "Network",
   external: "External",
+  scheduler: "Scheduler",
 };
 
 export function kindOf(type: ResourceType): Kind {
@@ -56,6 +59,7 @@ export const PROVIDER_LABEL: Record<ResourceProvider, string> = {
   "Deniz.Identity": "Identity",
   "Deniz.Network": "Network",
   "Deniz.External": "External",
+  "Deniz.Scheduler": "Scheduler",
 };
 
 export const TYPE_LABEL: Record<ResourceType, string> = {
@@ -77,6 +81,8 @@ export const TYPE_LABEL: Record<ResourceType, string> = {
   "Deniz.Identity/servicePrincipals": "service principal",
   "Deniz.Network/dnsRecords": "dns record",
   "Deniz.External/endpoints": "endpoint",
+  "Deniz.Scheduler/jobs": "job",
+  "Deniz.Scheduler/schedulers": "scheduler",
 };
 
 /**
@@ -91,6 +97,7 @@ export type Lane = (typeof LANES)[number];
 export const LANE_OF_KIND: Record<Kind, Lane> = {
   sites: "consumers",
   external: "consumers",
+  scheduler: "consumers",
   data: "data",
   storage: "data",
   search: "data",
@@ -98,6 +105,15 @@ export const LANE_OF_KIND: Record<Kind, Lane> = {
   identity: "secrets",
   network: "secrets",
 };
+
+/**
+ * A kind's map column. Jobs get a column of their own left of the consumers,
+ * so the edge to the site a job calls runs forward instead of arcing inside
+ * one column; it shows only in groups that have jobs.
+ */
+export function laneOf(kind: Kind): number {
+  return kind === "scheduler" ? -1 : LANES.indexOf(LANE_OF_KIND[kind]);
+}
 
 /** Walks a child id up to the top-level resource that owns it. */
 export function topLevelOf(parsed: ParsedResourceId): ParsedResourceId {
