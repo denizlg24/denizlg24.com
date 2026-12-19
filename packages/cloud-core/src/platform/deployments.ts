@@ -91,3 +91,40 @@ export async function listDeploymentFeed(
         : null,
   };
 }
+
+export interface PlatformSiteRef {
+  /** The registry id, `/resourceGroups/{group}/providers/Deniz.Web/sites/{name}`. */
+  resourceId: string;
+  group: string;
+  name: string;
+}
+
+/** The live platform site backed by a deploy target; null for a legacy target with none. */
+export async function findPlatformSiteForTarget(
+  db: Database,
+  targetId: string,
+): Promise<PlatformSiteRef | null> {
+  const [row] = await db
+    .select({ site: rmResources.name, group: rmResourceGroups.name })
+    .from(rmResources)
+    .innerJoin(rmResourceGroups, eq(rmResourceGroups.id, rmResources.groupId))
+    .where(
+      and(
+        eq(rmResources.backingType, SITE_BACKING),
+        eq(rmResources.backingId, targetId),
+        eq(rmResources.type, SITE_TYPE),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    resourceId: formatResourceId({
+      group: row.group,
+      type: SITE_TYPE,
+      names: [row.site],
+    }),
+    group: row.group,
+    name: row.site,
+  };
+}
