@@ -1,7 +1,12 @@
 import { simpleParser } from "mailparser";
 import type { Types } from "mongoose";
 import { EmailAccountModel, type IEmailAccount } from "@/models/EmailAccount";
-import { createImapClient, type FetchedEmailBody, saveEmail } from "./email";
+import {
+  createImapClient,
+  envelopeDate,
+  type FetchedEmailBody,
+  saveEmail,
+} from "./email";
 import { saveEmailBodies } from "./email-body-store";
 import { decryptPassword } from "./safe-email-password";
 
@@ -98,6 +103,7 @@ export async function syncInbox(account: IEmailAccount) {
         messages: true,
       });
 
+      if (!status) throw new Error("IMAP STATUS failed");
       const totalMessages = status.messages || 0;
 
       if (totalMessages === 0) {
@@ -132,7 +138,7 @@ export async function syncInbox(account: IEmailAccount) {
             messageId: msg.envelope.messageId || msg.uid.toString(),
             subject: msg.envelope.subject || "(No Subject)",
             from: msg.envelope.from || [],
-            date: msg.envelope.date || new Date(),
+            date: envelopeDate(msg.envelope.date) ?? new Date(),
             seen,
             uid: msg.uid,
             inReplyTo: msg.envelope.inReplyTo || undefined,
@@ -187,7 +193,7 @@ export async function syncInbox(account: IEmailAccount) {
             messageId: msg.envelope.messageId || msg.uid.toString(),
             subject: msg.envelope.subject || "(No Subject)",
             from: msg.envelope.from || [],
-            date: msg.envelope.date || new Date(),
+            date: envelopeDate(msg.envelope.date) ?? new Date(),
             seen,
             uid: msg.uid,
             inReplyTo: msg.envelope.inReplyTo || undefined,
