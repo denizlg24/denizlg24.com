@@ -1145,8 +1145,9 @@ export const createDeployTargetInputSchema = z.object({
   autoDeploy: z.boolean().default(true),
   previewDeploys: z.boolean().default(true),
   /**
-   * The stable `<hostname>.denizlg24.com` label. Defaults to the project slug
-   * at the route, not here, because the slug is not on the request.
+   * The stable `<hostname>.denizlg24.com` label. Defaults at the route, not
+   * here, because the slug is not on the request: the project slug for a
+   * target named `web`, `<slug>-<name>` for any other.
    */
   hostname: z.string().min(1).max(63).nullish(),
 });

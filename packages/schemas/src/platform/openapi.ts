@@ -1,0 +1,737 @@
+import { z } from "zod";
+
+import {
+  listQuerySchema,
+  listResponseSchema,
+  PLATFORM_API_PREFIX,
+  platformErrorResponseSchema,
+} from "./common";
+import {
+  activityEntrySchema,
+  lockSchema,
+  operationSchema,
+  resourceGroupSchema,
+  roleAssignmentSchema,
+} from "./groups";
+import { referenceQuerySchema, resourceReferenceSchema } from "./references";
+import {
+  childResourceParamsSchema,
+  groupParamsSchema,
+  resourceListQuerySchema,
+  resourceParamsSchema,
+} from "./requests";
+import {
+  bucketSchema,
+  deploymentSchema,
+  dnsRecordSchema,
+  domainSchema,
+  endpointSchema,
+  keySchema,
+  managedIdentitySchema,
+  meiliIndexSchema,
+  meiliSourceSchema,
+  mongoDatabaseSchema,
+  postgresDatabaseSchema,
+  redisCacheSchema,
+  resourceSchema,
+  secretSchema,
+  servicePrincipalSchema,
+  settingsSchema,
+  siteSchema,
+  slotSchema,
+  vaultSchema,
+} from "./resource-types";
+import {
+  putVaultRequestSchema,
+  revealedSecretSchema,
+  revealSecretRequestSchema,
+  rewrapResultSchema,
+  secretParamsSchema,
+  secretVersionParamsSchema,
+  secretVersionSchema,
+  setSecretRequestSchema,
+  updateSecretRequestSchema,
+  updateSecretVersionRequestSchema,
+  vaultParamsSchema,
+} from "./vault";
+import {
+  acceptedWriteSchema,
+  childResourceLockParamsSchema,
+  confirmQuerySchema,
+  groupActivityQuerySchema,
+  groupLockParamsSchema,
+  operationListQuerySchema,
+  operationParamsSchema,
+  propertyDiffSchema,
+  putGroupRequestSchema,
+  putLockRequestSchema,
+  putResourceRequestSchema,
+  resourceActivityQuerySchema,
+  resourceLockParamsSchema,
+  whatIfRequestSchema,
+  whatIfResultSchema,
+} from "./writes";
+
+/** Bump when a change to the wire contract lands; clients pin against it. */
+export const PLATFORM_OPENAPI_VERSION = "1.1.0";
+
+type JsonSchema = z.core.JSONSchema.BaseSchema;
+
+interface OpenApiParameter {
+  name: string;
+  in: "path" | "query";
+  required: boolean;
+  schema: JsonSchema;
+}
+
+interface OpenApiOperation {
+  operationId: string;
+  summary: string;
+  tags: string[];
+  parameters: OpenApiParameter[];
+  requestBody?: Record<string, unknown>;
+  responses: Record<string, unknown>;
+  security: Record<string, string[]>[];
+}
+
+type HttpMethod = "get" | "put" | "patch" | "post" | "delete";
+
+export interface PlatformOpenApiDocument {
+  openapi: "3.1.0";
+  info: { title: string; version: string };
+  servers: { url: string }[];
+  security: Record<string, string[]>[];
+  paths: Record<string, Partial<Record<HttpMethod, OpenApiOperation>>>;
+  components: {
+    schemas: Record<string, JsonSchema>;
+    securitySchemes: Record<string, unknown>;
+  };
+}
+
+const registry = z.registry<{ id: string }>();
+
+const RegisteredResourceList = listResponseSchema(resourceSchema);
+const RegisteredGroupList = listResponseSchema(resourceGroupSchema);
+const RegisteredReferenceList = z.object({
+  value: z.array(resourceReferenceSchema),
+});
+const RegisteredSecretVersionList = z.object({
+  value: z.array(secretVersionSchema),
+});
+
+const components: [string, z.ZodType][] = [
+  ["ResourceGroup", resourceGroupSchema],
+  ["ResourceGroupList", RegisteredGroupList],
+  ["Site", siteSchema],
+  ["SiteSlot", slotSchema],
+  ["SiteDeployment", deploymentSchema],
+  ["SiteSettings", settingsSchema],
+  ["SiteDomain", domainSchema],
+  ["PostgresDatabase", postgresDatabaseSchema],
+  ["MongoDatabase", mongoDatabaseSchema],
+  ["RedisCache", redisCacheSchema],
+  ["Bucket", bucketSchema],
+  ["MeiliIndex", meiliIndexSchema],
+  ["MeiliIndexSource", meiliSourceSchema],
+  ["Vault", vaultSchema],
+  ["VaultSecret", secretSchema],
+  ["VaultKey", keySchema],
+  ["ManagedIdentity", managedIdentitySchema],
+  ["ServicePrincipal", servicePrincipalSchema],
+  ["DnsRecord", dnsRecordSchema],
+  ["Endpoint", endpointSchema],
+  ["Resource", resourceSchema],
+  ["ResourceList", RegisteredResourceList],
+  ["ResourceReference", resourceReferenceSchema],
+  ["ResourceReferenceList", RegisteredReferenceList],
+  ["VaultSecretList", listResponseSchema(secretSchema)],
+  ["VaultSecretVersion", secretVersionSchema],
+  ["VaultSecretVersionList", RegisteredSecretVersionList],
+  ["RevealedSecret", revealedSecretSchema],
+  ["RewrapResult", rewrapResultSchema],
+  ["PutVaultRequest", putVaultRequestSchema],
+  ["SetSecretRequest", setSecretRequestSchema],
+  ["UpdateSecretRequest", updateSecretRequestSchema],
+  ["UpdateSecretVersionRequest", updateSecretVersionRequestSchema],
+  ["RevealSecretRequest", revealSecretRequestSchema],
+  ["Operation", operationSchema],
+  ["Lock", lockSchema],
+  ["RoleAssignment", roleAssignmentSchema],
+  ["ActivityEntry", activityEntrySchema],
+  ["PutResourceRequest", putResourceRequestSchema],
+  ["PutGroupRequest", putGroupRequestSchema],
+  ["PutLockRequest", putLockRequestSchema],
+  ["WhatIfRequest", whatIfRequestSchema],
+  ["WhatIfResult", whatIfResultSchema],
+  ["PropertyDiff", propertyDiffSchema],
+  ["AcceptedWrite", acceptedWriteSchema],
+  ["OperationList", listResponseSchema(operationSchema)],
+  ["LockList", z.object({ value: z.array(lockSchema) })],
+  ["ActivityList", listResponseSchema(activityEntrySchema)],
+  ["Error", platformErrorResponseSchema],
+];
+for (const [id, schema] of components) registry.add(schema, { id });
+
+const SCHEMA_REF_PREFIX = "#/components/schemas/";
+
+function componentSchemas(): Record<string, JsonSchema> {
+  const generated = z.toJSONSchema(registry, {
+    io: "output",
+    target: "draft-2020-12",
+    uri: (id) => `${SCHEMA_REF_PREFIX}${id}`,
+  });
+  const schemas: Record<string, JsonSchema> = {};
+  for (const [id, schema] of Object.entries(generated.schemas)) {
+    // The document declares its own dialect and ids.
+    const { $schema: _dialect, $id: _id, ...rest } = schema;
+    schemas[id] = rest;
+  }
+  return schemas;
+}
+
+function ref(id: string): JsonSchema {
+  return { $ref: `${SCHEMA_REF_PREFIX}${id}` };
+}
+
+function parametersOf(
+  where: "path" | "query",
+  schema: z.ZodObject,
+): OpenApiParameter[] {
+  const json = z.toJSONSchema(schema, {
+    io: "input",
+    target: "draft-2020-12",
+    unrepresentable: "any",
+  });
+  const required = new Set(json.required ?? []);
+  return Object.entries(json.properties ?? {}).map(([name, property]) => {
+    const { $schema: _dialect, ...rest } =
+      typeof property === "object" ? property : {};
+    return {
+      name,
+      in: where,
+      required: where === "path" || required.has(name),
+      schema: rest,
+    };
+  });
+}
+
+function jsonResponse(description: string, schemaId: string) {
+  return {
+    description,
+    content: { "application/json": { schema: ref(schemaId) } },
+  };
+}
+
+const errorResponses = {
+  "401": jsonResponse("Not signed in", "Error"),
+  "403": jsonResponse("Not a superuser", "Error"),
+  "404": jsonResponse("No such group or resource", "Error"),
+};
+
+function operation(
+  input: Pick<OpenApiOperation, "operationId" | "summary" | "parameters"> & {
+    ok: Record<string, unknown>;
+    tag?: string;
+    requestSchemaId?: string;
+    extraResponses?: Record<string, unknown>;
+  },
+): OpenApiOperation {
+  return {
+    operationId: input.operationId,
+    summary: input.summary,
+    tags: [input.tag ?? "Resource Manager"],
+    parameters: input.parameters,
+    ...(input.requestSchemaId === undefined
+      ? {}
+      : {
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": { schema: ref(input.requestSchemaId) },
+            },
+          },
+        }),
+    responses: {
+      "200": input.ok,
+      ...input.extraResponses,
+      ...errorResponses,
+    },
+    security: [{ bearerAuth: [] }],
+  };
+}
+
+const RESOURCE_PATH =
+  "/resourceGroups/{group}/providers/{provider}/{type}/{name}";
+
+const VAULT_PATH =
+  "/resourceGroups/{group}/providers/Deniz.KeyVault/vaults/{vault}";
+const SECRET_PATH = `${VAULT_PATH}/secrets/{secret}`;
+const KEY_VAULT_TAG = "Key Vault";
+
+function vaultPaths(): PlatformOpenApiDocument["paths"] {
+  const vaultParameters = parametersOf("path", vaultParamsSchema);
+  const secretParameters = parametersOf("path", secretParamsSchema);
+  const versionParameters = parametersOf("path", secretVersionParamsSchema);
+  const secretOk = {
+    ...jsonResponse("The secret, without its value", "VaultSecret"),
+    headers: { ETag: { schema: { type: "string" } } },
+  };
+  const vaultErrors = {
+    "409": jsonResponse("ETag mismatch or disabled secret", "Error"),
+    "503": jsonResponse("The KMS root key is not available", "Error"),
+  };
+  const created = {
+    "201": { description: "Created" },
+    ...vaultErrors,
+  };
+  return {
+    [VAULT_PATH]: {
+      put: operation({
+        operationId: "putVault",
+        summary: "Create a vault or update its tags and properties",
+        tag: KEY_VAULT_TAG,
+        parameters: vaultParameters,
+        requestSchemaId: "PutVaultRequest",
+        ok: jsonResponse("The vault", "Vault"),
+        extraResponses: created,
+      }),
+    },
+    [`${VAULT_PATH}/rewrap`]: {
+      post: operation({
+        operationId: "rewrapVault",
+        summary: "Wrap the vault key under the newest KMS root key version",
+        tag: KEY_VAULT_TAG,
+        parameters: vaultParameters,
+        ok: jsonResponse("The wrapping key now in use", "RewrapResult"),
+        extraResponses: vaultErrors,
+      }),
+    },
+    [`${VAULT_PATH}/secrets`]: {
+      get: operation({
+        operationId: "listVaultSecrets",
+        summary: "List the secrets in a vault, without values",
+        tag: KEY_VAULT_TAG,
+        parameters: [
+          ...vaultParameters,
+          ...parametersOf("query", listQuerySchema),
+        ],
+        ok: jsonResponse("Secrets ordered by name", "VaultSecretList"),
+      }),
+    },
+    [SECRET_PATH]: {
+      put: operation({
+        operationId: "setVaultSecret",
+        summary: "Create a secret, or add a version to an existing one",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "SetSecretRequest",
+        ok: secretOk,
+        extraResponses: created,
+      }),
+      patch: operation({
+        operationId: "updateVaultSecret",
+        summary: "Update secret metadata; honours If-Match",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "UpdateSecretRequest",
+        ok: secretOk,
+        extraResponses: vaultErrors,
+      }),
+      delete: operation({
+        operationId: "deleteVaultSecret",
+        summary: "Soft-delete a secret; versions are retained",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        ok: { description: "Deleted" },
+      }),
+    },
+    [`${SECRET_PATH}/versions`]: {
+      get: operation({
+        operationId: "listVaultSecretVersions",
+        summary: "List a secret's versions, without values",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        ok: jsonResponse("Versions, newest first", "VaultSecretVersionList"),
+      }),
+    },
+    [`${SECRET_PATH}/versions/{version}`]: {
+      patch: operation({
+        operationId: "updateVaultSecretVersion",
+        summary: "Enable or disable one version",
+        tag: KEY_VAULT_TAG,
+        parameters: versionParameters,
+        requestSchemaId: "UpdateSecretVersionRequest",
+        ok: jsonResponse("The version", "VaultSecretVersion"),
+        extraResponses: vaultErrors,
+      }),
+    },
+    [`${SECRET_PATH}/reveal`]: {
+      post: operation({
+        operationId: "revealVaultSecret",
+        summary: "Return a secret value; every call is audited",
+        tag: KEY_VAULT_TAG,
+        parameters: secretParameters,
+        requestSchemaId: "RevealSecretRequest",
+        ok: jsonResponse("The value", "RevealedSecret"),
+        extraResponses: vaultErrors,
+      }),
+    },
+  };
+}
+
+const WRITES_TAG = "Writes";
+const LOCKS_TAG = "Locks";
+const OPERATIONS_TAG = "Operations";
+const ACTIVITY_TAG = "Activity";
+const GROUP_PATH = "/resourceGroups/{group}";
+
+const IF_MATCH_NOTE =
+  "Honours If-Match (409 ETAG_MISMATCH when stale); refused with 409 RESOURCE_LOCKED under a lock";
+
+type PathItem = Partial<Record<HttpMethod, OpenApiOperation>>;
+
+function mergePaths(
+  base: PlatformOpenApiDocument["paths"],
+  extra: PlatformOpenApiDocument["paths"],
+): PlatformOpenApiDocument["paths"] {
+  const merged = { ...base };
+  for (const [path, item] of Object.entries(extra)) {
+    merged[path] = { ...merged[path], ...item };
+  }
+  return merged;
+}
+
+function lockPaths(
+  parameters: OpenApiParameter[],
+  levelParameters: OpenApiParameter[],
+  suffix: string,
+): { list: PathItem; item: PathItem } {
+  return {
+    list: {
+      get: operation({
+        operationId: `list${suffix}Locks`,
+        summary: "Locks held directly on this scope",
+        tag: LOCKS_TAG,
+        parameters,
+        ok: jsonResponse("Locks", "LockList"),
+      }),
+    },
+    item: {
+      put: operation({
+        operationId: `put${suffix}Lock`,
+        summary:
+          "Hold a lock at this scope; repeating a level updates its notes",
+        tag: LOCKS_TAG,
+        parameters: levelParameters,
+        requestSchemaId: "PutLockRequest",
+        ok: jsonResponse("The lock", "Lock"),
+        extraResponses: { "201": { description: "Created" } },
+      }),
+      delete: operation({
+        operationId: `delete${suffix}Lock`,
+        summary: "Remove a lock",
+        tag: LOCKS_TAG,
+        parameters: levelParameters,
+        ok: { description: "Removed" },
+        extraResponses: { "204": { description: "Removed" } },
+      }),
+    },
+  };
+}
+
+function writePaths(): PlatformOpenApiDocument["paths"] {
+  const groupParameters = parametersOf("path", groupParamsSchema);
+  const topParameters = parametersOf("path", resourceParamsSchema);
+  const childParameters = parametersOf("path", childResourceParamsSchema);
+  const resourceOk = {
+    ...jsonResponse("The resource", "Resource"),
+    headers: { ETag: { schema: { type: "string" } } },
+  };
+  const accepted = {
+    "202": {
+      description:
+        "Accepted: poll the Operation-Location header until the operation settles",
+      headers: {
+        "Operation-Location": { schema: { type: "string" } },
+        "Retry-After": { schema: { type: "integer" } },
+      },
+      content: { "application/json": { schema: ref("AcceptedWrite") } },
+    },
+  };
+  const writeErrors = {
+    "400": jsonResponse(
+      "Invalid body, property, caller or confirmation: INVALID_PROPERTIES, UNKNOWN_PROPERTY, READ_ONLY_PROPERTY, IMMUTABLE_PROPERTY, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH, or WRITE_NOT_SUPPORTED for a type with no writable provider (Deniz.Web slots and deployments, Deniz.Search sources, and any settings document but default)",
+      "Error",
+    ),
+    "409": jsonResponse(
+      "ETAG_MISMATCH, RESOURCE_LOCKED, OPERATION_IN_PROGRESS, RESOURCE_EXISTS, PHYSICAL_NAME_TAKEN, RESOURCE_REFERENCED, RESOURCE_CONNECTED, DOMAIN_GENERATED or SETTINGS_IN_USE",
+      "Error",
+    ),
+  };
+  const confirm = parametersOf("query", confirmQuerySchema);
+
+  const resourceWrites = (
+    parameters: OpenApiParameter[],
+    suffix: string,
+  ): PathItem => ({
+    put: operation({
+      operationId: `put${suffix}`,
+      summary:
+        "Create or replace; Deniz.Data, Deniz.Search and site or domain creates and site deletes answer 202, other writes complete inline",
+      tag: WRITES_TAG,
+      parameters,
+      requestSchemaId: "PutResourceRequest",
+      ok: resourceOk,
+      extraResponses: {
+        "201": { description: "Created" },
+        ...accepted,
+        ...writeErrors,
+      },
+    }),
+    patch: operation({
+      operationId: `patch${suffix}`,
+      summary: `Merge properties and replace tags; needs If-Match. ${IF_MATCH_NOTE}`,
+      tag: WRITES_TAG,
+      parameters,
+      requestSchemaId: "PutResourceRequest",
+      ok: resourceOk,
+      extraResponses: { ...accepted, ...writeErrors },
+    }),
+    delete: operation({
+      operationId: `delete${suffix}`,
+      summary:
+        "Delete; a data resource is soft-deleted for 14 days, a site or search key is deleted outright; each needs ?confirm=<name>. Buckets, domains and settings delete without confirmation",
+      tag: WRITES_TAG,
+      parameters: [...parameters, ...confirm],
+      ok: { description: "Deleted" },
+      extraResponses: {
+        "204": { description: "Deleted" },
+        ...accepted,
+        ...writeErrors,
+      },
+    }),
+  });
+
+  const groupLocks = lockPaths(
+    groupParameters,
+    parametersOf("path", groupLockParamsSchema),
+    "Group",
+  );
+  const resourceLocks = lockPaths(
+    topParameters,
+    parametersOf("path", resourceLockParamsSchema),
+    "Resource",
+  );
+  const childLocks = lockPaths(
+    childParameters,
+    parametersOf("path", childResourceLockParamsSchema),
+    "ChildResource",
+  );
+  const activityQuery = parametersOf("query", resourceActivityQuerySchema);
+
+  return {
+    [GROUP_PATH]: {
+      put: operation({
+        operationId: "putResourceGroup",
+        summary: "Create a group or replace its tags",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "PutGroupRequest",
+        ok: jsonResponse("The group", "ResourceGroup"),
+        extraResponses: { "201": { description: "Created" }, ...writeErrors },
+      }),
+      patch: operation({
+        operationId: "patchResourceGroup",
+        summary: `Replace tags; needs If-Match. ${IF_MATCH_NOTE}`,
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "PutGroupRequest",
+        ok: jsonResponse("The group", "ResourceGroup"),
+        extraResponses: writeErrors,
+      }),
+      delete: operation({
+        operationId: "deleteResourceGroup",
+        summary: "Delete an empty group (409 GROUP_NOT_EMPTY otherwise)",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        ok: { description: "Deleted" },
+        extraResponses: { "204": { description: "Deleted" }, ...writeErrors },
+      }),
+    },
+    [`${GROUP_PATH}/whatIf`]: {
+      post: operation({
+        operationId: "whatIfResourceGroup",
+        summary: "Plan a set of writes without applying any of them",
+        tag: WRITES_TAG,
+        parameters: groupParameters,
+        requestSchemaId: "WhatIfRequest",
+        ok: jsonResponse("The planned changes", "WhatIfResult"),
+      }),
+    },
+    [`${GROUP_PATH}/locks`]: groupLocks.list,
+    [`${GROUP_PATH}/locks/{level}`]: groupLocks.item,
+    [`${GROUP_PATH}/activity`]: {
+      get: operation({
+        operationId: "listGroupActivity",
+        summary: "Every write in a group, newest first",
+        tag: ACTIVITY_TAG,
+        parameters: [
+          ...groupParameters,
+          ...parametersOf("query", groupActivityQuerySchema),
+        ],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    "/operations": {
+      get: operation({
+        operationId: "listOperations",
+        summary: "Operations, newest first",
+        tag: OPERATIONS_TAG,
+        parameters: parametersOf("query", operationListQuerySchema),
+        ok: jsonResponse("Operations", "OperationList"),
+      }),
+    },
+    "/operations/{operationId}": {
+      get: operation({
+        operationId: "getOperation",
+        summary:
+          "Poll an operation: Accepted, Running, Succeeded, Failed or Canceled",
+        tag: OPERATIONS_TAG,
+        parameters: parametersOf("path", operationParamsSchema),
+        ok: jsonResponse("The operation", "Operation"),
+      }),
+    },
+    [`${RESOURCE_PATH}/locks`]: resourceLocks.list,
+    [`${RESOURCE_PATH}/locks/{level}`]: resourceLocks.item,
+    [`${RESOURCE_PATH}/{childType}/{childName}/locks`]: childLocks.list,
+    [`${RESOURCE_PATH}/{childType}/{childName}/locks/{level}`]: childLocks.item,
+    [`${RESOURCE_PATH}/activity`]: {
+      get: operation({
+        operationId: "listResourceActivity",
+        summary: "Writes to a resource and everything beneath it",
+        tag: ACTIVITY_TAG,
+        parameters: [...topParameters, ...activityQuery],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    [`${RESOURCE_PATH}/{childType}/{childName}/activity`]: {
+      get: operation({
+        operationId: "listChildResourceActivity",
+        summary: "Writes to a child resource",
+        tag: ACTIVITY_TAG,
+        parameters: [...childParameters, ...activityQuery],
+        ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    [`${RESOURCE_PATH}/recover`]: {
+      post: operation({
+        operationId: "recoverResource",
+        summary: "Bring a soft-deleted resource back",
+        tag: WRITES_TAG,
+        parameters: topParameters,
+        ok: resourceOk,
+        extraResponses: writeErrors,
+      }),
+    },
+    [`${RESOURCE_PATH}/purge`]: {
+      post: operation({
+        operationId: "purgeResource",
+        summary:
+          "Destroy a soft-deleted data resource; needs ?confirm=<name>. Answers 202",
+        tag: WRITES_TAG,
+        parameters: [...topParameters, ...confirm],
+        ok: { description: "Purged" },
+        extraResponses: { ...accepted, ...writeErrors },
+      }),
+    },
+    [RESOURCE_PATH]: resourceWrites(topParameters, "Resource"),
+    [`${RESOURCE_PATH}/{childType}/{childName}`]: resourceWrites(
+      childParameters,
+      "ChildResource",
+    ),
+  };
+}
+
+export function buildPlatformOpenApiDocument(
+  version: string = PLATFORM_OPENAPI_VERSION,
+): PlatformOpenApiDocument {
+  const resourceParameters = parametersOf("path", resourceParamsSchema);
+  const resourceOk = {
+    ...jsonResponse("The resource", "Resource"),
+    headers: { ETag: { schema: { type: "string" } } },
+  };
+
+  return {
+    openapi: "3.1.0",
+    info: { title: "Deniz Platform Resource Manager", version },
+    servers: [{ url: PLATFORM_API_PREFIX }],
+    security: [{ bearerAuth: [] }],
+    paths: mergePaths(
+      {
+        "/resourceGroups": {
+          get: operation({
+            operationId: "listResourceGroups",
+            summary: "List resource groups",
+            parameters: parametersOf("query", listQuerySchema),
+            ok: jsonResponse(
+              "Resource groups ordered by name",
+              "ResourceGroupList",
+            ),
+          }),
+        },
+        "/resourceGroups/{group}": {
+          get: operation({
+            operationId: "getResourceGroup",
+            summary: "Get a resource group",
+            parameters: parametersOf("path", groupParamsSchema),
+            ok: jsonResponse("The group", "ResourceGroup"),
+          }),
+        },
+        "/resourceGroups/{group}/resources": {
+          get: operation({
+            operationId: "listResources",
+            summary: "List the resources in a group",
+            parameters: [
+              ...parametersOf("path", groupParamsSchema),
+              ...parametersOf("query", resourceListQuerySchema),
+            ],
+            ok: jsonResponse("Resources ordered by id", "ResourceList"),
+          }),
+        },
+        [RESOURCE_PATH]: {
+          get: operation({
+            operationId: "getResource",
+            summary: "Get a top-level resource",
+            parameters: resourceParameters,
+            ok: resourceOk,
+          }),
+        },
+        [`${RESOURCE_PATH}/{childType}/{childName}`]: {
+          get: operation({
+            operationId: "getChildResource",
+            summary: "Get a child resource",
+            parameters: parametersOf("path", childResourceParamsSchema),
+            ok: resourceOk,
+          }),
+        },
+        [`${RESOURCE_PATH}/references`]: {
+          get: operation({
+            operationId: "listResourceReferences",
+            summary: "What uses this resource",
+            parameters: [
+              ...resourceParameters,
+              ...parametersOf("query", referenceQuerySchema),
+            ],
+            ok: jsonResponse("References", "ResourceReferenceList"),
+          }),
+        },
+        ...vaultPaths(),
+      },
+      writePaths(),
+    ),
+    components: {
+      schemas: componentSchemas(),
+      securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
+    },
+  };
+}
