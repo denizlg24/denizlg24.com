@@ -25,13 +25,14 @@ import {
   signInLinkRefusal,
   signInLinkSkip2faIdentifier,
 } from "./sign-in-link";
+import { parseClientMetadata, tenantOfClientMetadata } from "./tenancy";
 
 /**
  * Origins a link may land on besides the auth app and the authorize endpoint:
  * the trusted origins (wildcards excluded) and the redirect origins of OAuth
  * clients the owner created. A dynamically registered client has no creator,
- * and a tenant admin's client has a creator who is not a superuser, so
- * neither can add an origin.
+ * and a tenant's client is skipped even when the owner created it, because a
+ * tenant admin can edit its redirect URIs.
  */
 export async function signInLinkDestinations(
   db: Database,
@@ -47,6 +48,7 @@ export async function signInLinkDestinations(
       name: authOauthClient.name,
       redirectUris: authOauthClient.redirectUris,
       userId: authOauthClient.userId,
+      metadata: authOauthClient.metadata,
     })
     .from(authOauthClient)
     .where(
@@ -61,6 +63,7 @@ export async function signInLinkDestinations(
   const owners = new Map<string, boolean>();
   for (const client of clients) {
     if (!client.userId) continue;
+    if (tenantOfClientMetadata(parseClientMetadata(client.metadata))) continue;
     let owned = owners.get(client.userId);
     if (owned === undefined) {
       owned = await isActiveSuperuser(db, client.userId);

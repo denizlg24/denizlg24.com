@@ -11,7 +11,8 @@ import { FolderGit2, RefreshCcwIcon, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useMemo } from "react";
-import { ProjectCard } from "@/components/project-card";
+import { useLook } from "@/components/look/use-look";
+import { ParticleMorph } from "@/components/looks/projects/particle-morph";
 import { Button } from "@/components/ui/button";
 import type { ILeanProject } from "@/models/Project";
 
@@ -23,6 +24,7 @@ export const ProjectsSection = ({
   const searchParams = useSearchParams();
   const query = searchParams.get("query") || "";
   const selectedTopics = searchParams.getAll("topics") || [];
+  const look = useLook();
   const projects = useMemo(() => {
     if (!query && selectedTopics.length === 0) return initialProjects;
 
@@ -111,32 +113,28 @@ export const ProjectsSection = ({
       </>
     );
 
+  const summary =
+    query || selectedTopics.length > 0
+      ? `Displaying ${projects.length} project(s) matching your filters.`
+      : `Displaying ${projects.length} active project(s).`;
+
   return (
     <>
-      {query || selectedTopics.length > 0 ? (
-        <p className="col-span-full text-sm text-left">
-          Displaying {projects.length} project(s) matching your filters.
-        </p>
-      ) : (
-        <p className="col-span-full text-sm text-left ">
-          Displaying {projects.length} active project(s).
-        </p>
-      )}
-      {projects.map((project) => (
-        <ProjectCard
-          key={project._id.toString()}
-          className="max-w-full col-span-1"
-          project={{
-            ...project,
-            links: project.links.map((link) => ({
-              _id: link._id.toString(),
-              label: link.label,
-              icon: link.icon,
-              url: link.url,
-            })),
-          }}
+      <p className="text-sm text-left text-muted-foreground">{summary}</p>
+      {look !== "simple" ? (
+        <ParticleMorph
+          className="mt-6 text-left look-simple:hidden"
+          projects={projects.map((project) => ({
+            id: project._id.toString(),
+            title: project.title,
+            subtitle: project.subtitle,
+            image: project.images[0] ?? "",
+            modelUrl: project.modelUrl || undefined,
+            tags: project.tags,
+            href: `/projects/${project._id}`,
+          }))}
         />
-      ))}
+      ) : null}
     </>
   );
 };
