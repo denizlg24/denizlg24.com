@@ -1,10 +1,12 @@
 """route-probe, black box: sheets, stages, output, and every probe kind against local fixtures."""
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import re
 import socket
+import subprocess
 import time
 import unittest
 from typing import Callable, Dict, List, Optional, Sequence
@@ -25,15 +27,18 @@ from route_probe_harness import (
     Scratch,
     ScriptedServer,
     SpoofingDnsServer,
+    StallingDnsServer,
     TlsServer,
     Zone,
     ca_signed_localhost,
     datagram_from_reaches_loopback,
     docker_available,
+    drip,
     env_without_ca_overrides,
     first_present,
     free_port,
     have_openssl,
+    hold,
     mongo_reply,
     not_yet_valid,
     openssl_sets_validity_dates,
@@ -1081,9 +1086,9 @@ class WireReplyTests(ProbeCase):
 
 # =========================================================================== pg / redis / mongo, docker
 
-PG_IMAGES = ("postgres:16-alpine", "postgres:17-alpine", "postgres:17", "postgres:16")
-REDIS_IMAGES = ("redis:7-alpine", "redis:7")
-MONGO_IMAGES = ("mongo:7", "mongo:8", "mongo:8.2")
+PG_IMAGES = ("postgres:16-alpine",)
+REDIS_IMAGES = ("redis:7-alpine",)
+MONGO_IMAGES = ("mongo:8.2.11",)
 
 
 @unittest.skipUnless(docker_available(), "docker unavailable")
@@ -1446,6 +1451,333 @@ class ConcurrencyTests(ProbeCase):
         self.assertEqual([fields[1] for fields in run.text_rows()], ["slow", "fast-open", "fast-closed"], run.output)
         self.assertEqual(run.result(), ("FAIL", "current", 2, 1, 0), run.output)
         self.assert_exit(run, 1)
+
+
+# =========================================================================== one deadline per probe
+
+DEADLINE = 1
+# Each read in a dripping fixture arrives this soon, well inside DEADLINE, so only a budget that spans
+# every stage of a probe (not one that restarts per read or per stage) can stop it in time.
+DRIP = 0.4
+# "Roughly T + 1 s": the deadline itself plus process start-up and scheduling.
+DEADLINE_SLACK = 1.0
+# A probe still running this long after its deadline has no overall deadline at all.
+RUNAWAY = 20
+TIMED_OUT = re.compile(r"(?i)\btimed?[ -]?out\b")
+
+def redis_drip(delay: float) -> Callable[[socket.socket], None]:
+    """Answers PING with +PONG and anything else with -NOAUTH, one byte per `delay` seconds."""
+    def script(conn: socket.socket) -> None:
+        buffered = b""
+        while True:
+            command = resp_command(buffered)
+            if command is None:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buffered += chunk
+                continue
+            buffered = buffered[resp_length(buffered):]
+            name = command[0].upper() if command else b""
+            drip(conn, b"+PONG\r\n" if name == b"PING" else b"-NOAUTH Authentication required.\r\n", delay)
+    return script
+
+
+def mongo_drip(delay: float) -> Callable[[socket.socket], None]:
+    """Answers every request with a well-formed hello reply, one byte per `delay` seconds."""
+    def script(conn: socket.socket) -> None:
+        while True:
+            drip(conn, mongo_reply(read_mongo_request(conn)), delay)
+    return script
+
+
+DB_DRIPS: Dict[str, Callable[[float], Callable[[socket.socket], None]]] = {
+    "redis": redis_drip, "mongo": mongo_drip,
+}
+
+HTTP_HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+
+
+def http_header_drip(delay: float) -> Callable[[socket.socket], None]:
+    """A status line and an endless run of header lines, one byte per `delay` seconds; no blank line in time."""
+    def script(conn: socket.socket) -> None:
+        read_http_request(conn)
+        drip(conn, HTTP_HEAD + b"".join(f"X-Pad-{i}: x\r\n".encode() for i in range(90)), delay)
+        hold(conn)
+    return script
+
+
+def http_body_drip(delay: float) -> Callable[[socket.socket], None]:
+    """Headers and the first body line at once, then the rest of a 4 KiB body one byte per `delay` seconds."""
+    def script(conn: socket.socket) -> None:
+        read_http_request(conn)
+        first = b"all systems healthy\n"
+        conn.sendall(HTTP_HEAD + b"Content-Length: 4096\r\nConnection: close\r\n\r\n" + first)
+        drip(conn, b"a" * (4096 - len(first)), delay)
+    return script
+
+
+def http_chunked_drip(delay: float) -> Callable[[socket.socket], None]:
+    """A chunked 200 whose one-byte chunks keep coming every `delay` seconds and never reach the last chunk."""
+    def script(conn: socket.socket) -> None:
+        read_http_request(conn)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        conn.sendall(HTTP_HEAD + b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                     + b"14\r\nall systems healthy\n\r\n")
+        started = time.monotonic()
+        while time.monotonic() - started < 60:
+            time.sleep(delay)
+            conn.sendall(b"1\r\na\r\n")
+    return script
+
+
+def tls_server_hello_drip(delay: float) -> Callable[[socket.socket], None]:
+    """Reads the ClientHello, then sends a handshake record header and body one byte per `delay` seconds."""
+    def script(conn: socket.socket) -> None:
+        conn.recv(4096)
+        drip(conn, b"\x16\x03\x03\x00\x7a\x02\x00\x00\x76\x03\x03" + b"\x00" * 118, delay)
+        hold(conn)
+    return script
+
+
+class DeadlineCase(ProbeCase):
+    """Every probe has one deadline of --timeout seconds covering all of its stages."""
+
+    def serve(self, script: Callable[[socket.socket], None]) -> int:
+        server = ScriptedServer(script)
+        self.addCleanup(server.stop)
+        return server.port
+
+    def run_deadline(self, rows: Sequence[Row], *extra: str, timeout: float = DEADLINE) -> Run:
+        sheet = self.scratch.sheet(rows)
+        args = (str(sheet), "--stage", "current", "--json", "--timeout", str(timeout), *extra)
+        try:
+            return route_probe(*args, timeout=RUNAWAY)
+        except subprocess.TimeoutExpired:
+            self.fail(f"route-probe with --timeout {timeout} was still running after {RUNAWAY}s: "
+                      f"no overall deadline\nargs: {' '.join(args)}")
+
+    def assert_within_deadline(self, run: Run, timeout: float = DEADLINE) -> None:
+        self.assertLess(run.elapsed, timeout + DEADLINE_SLACK,
+                        f"--timeout {timeout} run took {run.elapsed:.2f}s\n{run.output}")
+
+    def assert_timed_out(self, run: Run, name: str) -> None:
+        self.assert_error_observed(run, name)
+        self.assertRegex(str(run.json_row(name)["observed"]), TIMED_OUT, run.output)
+
+
+class DnsDeadlineTests(DeadlineCase):
+    """dns and txt rows against a local resolver on port 53 that stalls."""
+
+    def resolver(self, mode: str) -> StallingDnsServer:
+        try:
+            server = StallingDnsServer(mode, DRIP)
+        except OSError as error:
+            raise unittest.SkipTest(f"cannot bind port 53 locally: {error}")
+        self.addCleanup(server.stop)
+        return server
+
+    def assert_resolver_timeout(self, mode: str, row_: Row) -> StallingDnsServer:
+        server = self.resolver(mode)
+        run = self.run_deadline([row_], "--resolver", "127.0.0.1")
+        self.assert_exit(run, 1)
+        self.assert_timed_out(run, row_[0])
+        self.assert_within_deadline(run)
+        return server
+
+    def test_dns_row_against_a_resolver_that_never_answers_times_out(self) -> None:
+        self.assert_resolver_timeout("silent", same("d", "dns", "missing.rp.test", "none"))
+
+    def test_txt_row_against_a_resolver_that_never_answers_times_out(self) -> None:
+        self.assert_resolver_timeout("silent", same("t", "txt", "_active-site.rp.test", "home"))
+
+    def test_dns_row_whose_tcp_fallback_is_never_answered_times_out(self) -> None:
+        server = self.assert_resolver_timeout("truncate-hold", same("d", "dns", "missing.rp.test", "none"))
+        self.assertGreaterEqual(server.tcp_connections, 1, "the probe never retried over TCP after TC")
+
+    def test_txt_row_whose_tcp_fallback_is_never_answered_times_out(self) -> None:
+        server = self.assert_resolver_timeout("truncate-hold", same("t", "txt", "_active-site.rp.test", "home"))
+        self.assertGreaterEqual(server.tcp_connections, 1, "the probe never retried over TCP after TC")
+
+    def test_dns_row_whose_tcp_fallback_trickles_times_out(self) -> None:
+        server = self.assert_resolver_timeout("truncate-trickle", same("d", "dns", "missing.rp.test", "none"))
+        self.assertGreaterEqual(server.tcp_connections, 1, "the probe never retried over TCP after TC")
+
+    def test_txt_row_whose_tcp_fallback_trickles_times_out(self) -> None:
+        server = self.assert_resolver_timeout("truncate-trickle", same("t", "txt", "_active-site.rp.test", "home"))
+        self.assertGreaterEqual(server.tcp_connections, 1, "the probe never retried over TCP after TC")
+
+
+class DatabaseDeadlineTests(DeadlineCase):
+    """A database that accepts and stalls is `down` within the deadline, never an error."""
+
+    def assert_down(self, kind: str, target: str, expect: str) -> None:
+        run = self.run_deadline([same("db", kind, target, expect)])
+        if expect == "down":
+            self.assert_exit(run, 0)
+            self.assert_row(run, "db", "PASS", "down")
+        else:
+            self.assert_exit(run, 1)
+            self.assert_row(run, "db", "FAIL", "down")
+        self.assert_within_deadline(run)
+
+    def silent(self) -> str:
+        return f"127.0.0.1:{listener(self).port}"
+
+    def dripping(self, kind: str) -> str:
+        return f"127.0.0.1:{self.serve(DB_DRIPS[kind](DRIP))}"
+
+    def test_silent_postgres_is_down_within_the_deadline(self) -> None:
+        self.assert_down("pg", self.silent(), "down")
+
+    def test_silent_redis_is_down_within_the_deadline(self) -> None:
+        self.assert_down("redis", self.silent(), "down")
+
+    def test_silent_mongo_is_down_within_the_deadline(self) -> None:
+        self.assert_down("mongo", self.silent(), "down")
+
+    def test_silent_postgres_fails_an_up_expectation_within_the_deadline(self) -> None:
+        self.assert_down("pg", self.silent(), "up")
+
+    def test_silent_redis_fails_an_up_expectation_within_the_deadline(self) -> None:
+        self.assert_down("redis", self.silent(), "up")
+
+    def test_silent_mongo_fails_an_up_expectation_within_the_deadline(self) -> None:
+        self.assert_down("mongo", self.silent(), "up")
+
+    def test_redis_dripping_its_reply_is_down(self) -> None:
+        self.assert_down("redis", self.dripping("redis"), "down")
+
+    def test_mongo_dripping_its_hello_reply_is_down(self) -> None:
+        self.assert_down("mongo", self.dripping("mongo"), "down")
+
+    def test_redis_dripping_its_reply_fails_an_up_expectation(self) -> None:
+        self.assert_down("redis", self.dripping("redis"), "up")
+
+    def test_mongo_dripping_its_hello_reply_fails_an_up_expectation(self) -> None:
+        self.assert_down("mongo", self.dripping("mongo"), "up")
+
+    def test_tls_wrapped_redis_whose_handshake_stalls_is_down(self) -> None:
+        self.assert_down("redis", f"tls://{self.silent()}", "down")
+
+    def test_tls_wrapped_mongo_whose_handshake_stalls_is_down(self) -> None:
+        self.assert_down("mongo", f"tls://{self.silent()}", "down")
+
+
+class TlsDeadlineTests(DeadlineCase):
+
+    def test_handshake_that_never_starts_times_out(self) -> None:
+        run = self.run_deadline([same("t", "tls", f"127.0.0.1:{listener(self).port}", "example.test")])
+        self.assert_exit(run, 1)
+        self.assert_timed_out(run, "t")
+        self.assert_within_deadline(run)
+
+    def test_server_hello_dripping_past_the_deadline_times_out(self) -> None:
+        port = self.serve(tls_server_hello_drip(DRIP))
+        run = self.run_deadline([same("t", "tls", f"127.0.0.1:{port}", "example.test")])
+        self.assert_exit(run, 1)
+        self.assert_timed_out(run, "t")
+        self.assert_within_deadline(run)
+
+
+class HttpDeadlineTests(DeadlineCase):
+
+    def assert_http_timeout(self, target: str, expect: str = "200") -> None:
+        run = self.run_deadline([same("h", "https", target, expect)])
+        self.assert_exit(run, 1)
+        self.assert_timed_out(run, "h")
+        self.assert_within_deadline(run)
+
+    def test_http_headers_that_never_arrive_time_out(self) -> None:
+        self.assert_http_timeout(f"http://127.0.0.1:{listener(self).port}/")
+
+    def test_https_handshake_that_never_completes_times_out(self) -> None:
+        self.assert_http_timeout(f"https://127.0.0.1:{listener(self).port}/")
+
+    def test_bare_host_whose_handshake_never_completes_times_out(self) -> None:
+        self.assert_http_timeout(f"127.0.0.1:{listener(self).port}")
+
+    def test_headers_dripping_past_the_deadline_time_out(self) -> None:
+        self.assert_http_timeout(f"http://127.0.0.1:{self.serve(http_header_drip(DRIP))}/")
+
+    def test_body_dripping_past_the_deadline_times_out_even_after_the_substring_arrived(self) -> None:
+        self.assert_http_timeout(f"http://127.0.0.1:{self.serve(http_body_drip(0.1))}/", "200~healthy")
+
+    def test_body_dripping_past_the_deadline_fails_a_code_only_expectation(self) -> None:
+        self.assert_http_timeout(f"http://127.0.0.1:{self.serve(http_body_drip(0.1))}/", "200")
+
+    def test_chunked_body_that_keeps_coming_times_out(self) -> None:
+        self.assert_http_timeout(f"http://127.0.0.1:{self.serve(http_chunked_drip(0.1))}/", "200~healthy")
+
+
+class DeadlineConcurrencyTests(DeadlineCase):
+
+    def test_forty_rows_with_thirty_four_hanging_finish_in_ceil_n_over_16_rounds(self) -> None:
+        silent = listener(self).port
+        header_drip = self.serve(http_header_drip(DRIP))
+        http = HttpServer()
+        self.addCleanup(http.stop)
+        open_port = listener(self).port
+        refused = free_port()
+
+        hanging_fail: List[Row] = (
+            [same(f"h{i}", "https", f"http://127.0.0.1:{silent}/{i}", "200") for i in range(8)]
+            + [same(f"hd{i}", "https", f"http://127.0.0.1:{header_drip}/{i}", "200") for i in range(6)]
+            + [same(f"t{i}", "tls", f"127.0.0.1:{silent}", "example.test") for i in range(6)]
+        )
+        hanging_down: List[Row] = [same(f"{kind}{i}", kind, f"127.0.0.1:{silent}", "down")
+                                   for kind in ("pg", "redis", "mongo") for i in range(4)]
+        blackholed: List[Row] = [same(f"c{i}", "tcp", f"{BLACKHOLE}:{9 + i}", "closed") for i in range(2)]
+        quick: Dict[str, Row] = {
+            "q-open": same("q-open", "tcp", f"127.0.0.1:{open_port}", "open"),
+            "q-refused": same("q-refused", "tcp", f"127.0.0.1:{refused}", "open"),
+            "q-ok": same("q-ok", "https", f"http://127.0.0.1:{http.port}/ok", "200~healthy"),
+            "q-missing": same("q-missing", "https", f"http://127.0.0.1:{http.port}/missing", "200"),
+            "q-closed": same("q-closed", "tcp", f"127.0.0.1:{refused}", "closed"),
+            "q-moved": same("q-moved", "https", f"http://127.0.0.1:{http.port}/redirect", "301"),
+        }
+        slow = hanging_fail + hanging_down + blackholed
+        rows: List[Row] = []
+        quick_rows = list(quick.values())
+        for index, entry in enumerate(slow):
+            rows.append(entry)
+            if index % 6 == 5 and quick_rows:
+                rows.append(quick_rows.pop(0))
+        rows += quick_rows
+        self.assertEqual(len(rows), 40)
+
+        run = self.run_deadline(rows)
+        bound = math.ceil(len(rows) / 16) * (DEADLINE + 0.5)
+        self.assertLess(run.elapsed, bound,
+                        f"{len(rows)} rows with --timeout {DEADLINE} took {run.elapsed:.2f}s (bound {bound}s)\n"
+                        f"{run.output}")
+        self.assert_exit(run, 1)
+        for entry in hanging_fail:
+            self.assert_timed_out(run, entry[0])
+        for entry in hanging_down:
+            self.assert_row(run, entry[0], "PASS", "down")
+        for entry in blackholed:
+            self.assert_row(run, entry[0], "PASS", "closed")
+        self.assert_row(run, "q-open", "PASS", "open")
+        self.assert_row(run, "q-refused", "FAIL", "closed")
+        self.assert_row(run, "q-ok", "PASS", "200 body~found")
+        self.assert_row(run, "q-missing", "FAIL", "404")
+        self.assert_row(run, "q-closed", "PASS", "closed")
+        self.assert_row(run, "q-moved", "PASS", "301")
+        self.assertEqual([r["name"] for r in run.json_rows()], [r[0] for r in rows], run.output)
+
+    def test_one_timed_out_row_makes_the_run_exit_1_while_the_others_pass(self) -> None:
+        silent = listener(self).port
+        open_port = listener(self).port
+        run = self.run_deadline([
+            same("ok", "tcp", f"127.0.0.1:{open_port}", "open"),
+            same("hang", "tls", f"127.0.0.1:{silent}", "example.test"),
+        ])
+        self.assert_exit(run, 1)
+        self.assert_row(run, "ok", "PASS", "open")
+        self.assert_timed_out(run, "hang")
+        top = run.json()
+        self.assertEqual((top["result"], top["passed"], top["failed"]), ("FAIL", 1, 1), run.output)
 
 
 # =========================================================================== composite

@@ -1,5 +1,6 @@
 import {
   DEFAULT_CPU_LIMIT,
+  type DeployCapacity,
   deriveMemoryCeilingMb,
   MAX_MEMORY_MB,
   MIN_MEMORY_MB,
@@ -218,4 +219,28 @@ export function cpuValueText(cores: number, max = DEFAULT_CPU_LIMIT): string {
   if (cores > max)
     return `${formatCores(cores)} · clamped to ${trimmed(max, 2)}`;
   return formatCores(cores);
+}
+
+/**
+ * The share for one site: its own admitted reservation comes out of the same
+ * snapshot's breakdown. Without a breakdown its contribution is unknown, so
+ * no limit applies.
+ */
+export function siteCapacityShare(
+  capacity: DeployCapacity | undefined,
+  siteId: string | null,
+  thisMb: number,
+): CapacityShare {
+  const breakdown = capacity?.siteReservationsMb;
+  const contributionKnown = siteId === null || breakdown !== undefined;
+  return capacityShare(
+    {
+      allocatableMb: contributionKnown
+        ? (capacity?.allocatableMb ?? null)
+        : null,
+      committedMb: capacity?.committedMb ?? 0,
+    },
+    thisMb,
+    siteId === null || !breakdown ? null : (breakdown[siteId] ?? 0),
+  );
 }

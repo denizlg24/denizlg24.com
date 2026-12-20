@@ -714,6 +714,83 @@ class DnsServer:
         self.tcp.close()
 
 
+def truncated_response(query: bytes) -> Optional[bytes]:
+    """An empty NOERROR answer to `query` with the TC bit set: "retry over TCP"."""
+    if len(query) < 12:
+        return None
+    ident, flags, qdcount = struct.unpack("!HHH", query[:6])
+    if qdcount < 1:
+        return None
+    offset = 12
+    while offset < len(query) and query[offset] != 0:
+        offset += 1 + query[offset]
+    question = query[12:offset + 5]
+    out_flags = 0x8000 | 0x0400 | 0x0200 | 0x0080 | (flags & 0x0100)
+    return struct.pack("!HHHHHH", ident, out_flags, 1, 0, 0, 0) + question
+
+
+def drip(conn: socket.socket, data: bytes, delay: float, limit: float = 60.0) -> None:
+    """Sends `data` one byte per `delay` seconds (first byte after one delay), giving up after `limit`."""
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    started = time.monotonic()
+    for index in range(len(data)):
+        if time.monotonic() - started > limit:
+            return
+        time.sleep(delay)
+        conn.sendall(data[index:index + 1])
+
+
+def hold(conn: socket.socket, limit: float = 60.0) -> None:
+    """Keeps `conn` open without sending anything until the peer closes or `limit` passes."""
+    conn.settimeout(limit)
+    try:
+        while conn.recv(4096):
+            pass
+    except OSError:
+        pass
+
+
+class StallingDnsServer(DnsServer):
+    """A resolver on port 53 that stalls, by `mode`:
+
+    - "silent": never answers UDP; TCP connections are accepted and held without a byte.
+    - "truncate-hold": answers UDP with TC set; the TCP fallback is accepted, read, and never answered.
+    - "truncate-trickle": answers UDP with TC set; the TCP fallback gets a 2-byte length then one byte
+      every `delay` seconds, never reaching that length in time.
+    """
+
+    def __init__(self, mode: str, delay: float = 0.2) -> None:
+        if mode not in ("silent", "truncate-hold", "truncate-trickle"):
+            raise ValueError(mode)
+        self.mode = mode
+        self.delay = delay
+        self.tcp_connections = 0
+        super().__init__({})
+
+    def reply(self, data: bytes, addr: Tuple[str, int]) -> None:
+        if self.mode == "silent":
+            return
+        reply = truncated_response(data)
+        if reply is not None:
+            self.udp.sendto(reply, addr)
+
+    def _tcp_serve(self, conn: socket.socket) -> None:
+        self.tcp_connections += 1
+        try:
+            if self.mode == "truncate-trickle":
+                conn.settimeout(5)
+                header = read_exactly(conn, 2)
+                (length,) = struct.unpack("!H", header)
+                query = read_exactly(conn, length)
+                self.queries += 1
+                drip(conn, struct.pack("!H", 512) + query[:2] + b"\x81\x80" + b"\x00" * 508, self.delay)
+            hold(conn)
+        except OSError:
+            return
+        finally:
+            conn.close()
+
+
 def other_local_ipv4() -> Optional[str]:
     """A non-loopback IPv4 address of this machine, or None. Sends nothing."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

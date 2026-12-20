@@ -36,6 +36,17 @@ interface Entry<T> {
   fetchedAt: number;
   /** Bumped by `prime`, so a read that started before a write cannot overwrite it. */
   generation: number;
+  /** Replaced data a mounted reader may still render; released with the next replacement or the last reader. */
+  retired: T[];
+}
+
+export interface QueryLifecycle<T> {
+  /** Frees what a cached answer holds, once nothing renders it. */
+  dispose: (data: T) => void;
+  /** Keys sharing a group supersede one another: only the newest loaded is kept while others are unread. */
+  group?: (key: string) => string;
+  /** Drop an entry as soon as its last reader unmounts. */
+  evictUnused?: boolean;
 }
 
 /** Answers younger than this are served from the cache on mount. */
@@ -50,7 +61,10 @@ const FRESH_MS = 5_000;
 export class QueryFamily<T> {
   private readonly entries = new Map<string, Entry<T>>();
 
-  constructor(private readonly fetcher: (key: string) => Promise<T>) {}
+  constructor(
+    private readonly fetcher: (key: string) => Promise<T>,
+    private readonly lifecycle?: QueryLifecycle<T>,
+  ) {}
 
   private entry(key: string): Entry<T> {
     let entry = this.entries.get(key);
@@ -61,6 +75,7 @@ export class QueryFamily<T> {
         inflight: null,
         fetchedAt: 0,
         generation: 0,
+        retired: [],
       };
       this.entries.set(key, entry);
     }
@@ -69,8 +84,56 @@ export class QueryFamily<T> {
 
   private set(key: string, patch: Partial<QueryState<T>>): void {
     const entry = this.entry(key);
+    const previous = entry.state.data;
     entry.state = { ...entry.state, ...patch };
+    if (
+      this.lifecycle &&
+      previous !== undefined &&
+      previous !== entry.state.data
+    ) {
+      this.releaseRetired(entry);
+      entry.retired.push(previous);
+      if (entry.listeners.size === 0) this.releaseRetired(entry);
+    }
     for (const listener of entry.listeners) listener();
+    if (entry.state.data !== undefined) this.sweep(key);
+  }
+
+  private releaseRetired(entry: Entry<T>): void {
+    for (const data of entry.retired.splice(0)) this.lifecycle?.dispose(data);
+  }
+
+  private release(key: string, entry: Entry<T>): void {
+    this.releaseRetired(entry);
+    if (this.lifecycle?.evictUnused && !entry.inflight) this.evict(key, entry);
+    else this.sweep(key);
+  }
+
+  private evict(key: string, entry: Entry<T>): void {
+    this.releaseRetired(entry);
+    if (entry.state.data !== undefined)
+      this.lifecycle?.dispose(entry.state.data);
+    this.entries.delete(key);
+  }
+
+  /** Evicts unread entries of the key's group that a newer loaded key has superseded. */
+  private sweep(key: string): void {
+    const group = this.lifecycle?.group;
+    if (!group) return;
+    const name = group(key);
+    const members = [...this.entries].filter(
+      ([other, entry]) =>
+        group(other) === name && entry.state.data !== undefined,
+    );
+    const newest = members.reduce<string | null>((best, [other, entry]) => {
+      const current = best === null ? null : this.entries.get(best);
+      return !current || entry.fetchedAt >= current.fetchedAt ? other : best;
+    }, null);
+    for (const [other, entry] of members) {
+      if (other !== newest && entry.listeners.size === 0 && !entry.inflight) {
+        this.evict(other, entry);
+      }
+    }
   }
 
   snapshot = (key: string): QueryState<T> => this.entry(key).state;
@@ -78,7 +141,12 @@ export class QueryFamily<T> {
   subscribe = (key: string, listener: () => void): (() => void) => {
     const entry = this.entry(key);
     entry.listeners.add(listener);
-    return () => entry.listeners.delete(listener);
+    return () => {
+      entry.listeners.delete(listener);
+      if (entry.listeners.size === 0 && this.entries.get(key) === entry) {
+        this.release(key, entry);
+      }
+    };
   };
 
   /** Fetches unless an answer is fresh or a request is already out. */
@@ -91,7 +159,10 @@ export class QueryFamily<T> {
     const startedAt = entry.generation;
     entry.inflight = this.fetcher(key)
       .then((data) => {
-        if (entry.generation !== startedAt) return;
+        if (entry.generation !== startedAt) {
+          this.lifecycle?.dispose(data);
+          return;
+        }
         entry.fetchedAt = Date.now();
         this.set(key, {
           data,
@@ -147,8 +218,11 @@ export class QueryFamily<T> {
   }
 }
 
-export function createQuery<T>(fetcher: (key: string) => Promise<T>) {
-  return new QueryFamily(fetcher);
+export function createQuery<T>(
+  fetcher: (key: string) => Promise<T>,
+  lifecycle?: QueryLifecycle<T>,
+) {
+  return new QueryFamily(fetcher, lifecycle);
 }
 
 const noopSubscribe = () => () => {};

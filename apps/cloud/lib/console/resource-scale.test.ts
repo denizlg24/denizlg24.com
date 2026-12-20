@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { DeployCapacity } from "@repo/schemas/cloud";
 
 import {
   CPU_STEP,
@@ -13,6 +14,7 @@ import {
   RESOURCE_KEYS,
   type ResourceValues,
   reservationSteps,
+  siteCapacityShare,
   stepAt,
   stepIndex,
   stepsWith,
@@ -621,5 +623,175 @@ describe("cpuValueText", () => {
 
   test("a value under a custom max reads as formatted cores", () => {
     expect(cpuValueText(2, 4)).toBe("2 cores");
+  });
+});
+
+const SITE = "/resourceGroups/alpha/providers/Deniz.Web/sites/web";
+const OTHER_SITE = "/resourceGroups/bravo/providers/Deniz.Web/sites/api";
+
+function capacityResponse(
+  input: Pick<DeployCapacity, "allocatableMb" | "committedMb"> & {
+    siteReservationsMb?: Record<string, number>;
+  },
+): DeployCapacity {
+  return { targets: 3, availableMb: null, ...input };
+}
+
+describe("siteCapacityShare", () => {
+  test("takes the site's own breakdown entry out of committed", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 8192,
+        committedMb: 6144,
+        siteReservationsMb: { [SITE]: 1024, [OTHER_SITE]: 2048 },
+      }),
+      SITE,
+      1536,
+    );
+    expect(share).toEqual({
+      allocatableMb: 8192,
+      othersMb: 5120,
+      thisMb: 1536,
+      committedMb: 6656,
+      freeAfterMb: 1536,
+      roomMb: 3072,
+      overMb: 0,
+    });
+  });
+
+  test("a site missing from a present breakdown holds nothing, so every commitment is others", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 8192,
+        committedMb: 3072,
+        siteReservationsMb: { [OTHER_SITE]: 3072 },
+      }),
+      SITE,
+      512,
+    );
+    expect(share.allocatableMb).toBe(8192);
+    expect(share.othersMb).toBe(3072);
+    expect(share.roomMb).toBe(5120);
+    expect(share.freeAfterMb).toBe(4608);
+  });
+
+  test("an empty breakdown is present, not unknown, and keeps the limit", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 4096,
+        committedMb: 0,
+        siteReservationsMb: {},
+      }),
+      SITE,
+      1024,
+    );
+    expect(share.allocatableMb).toBe(4096);
+    expect(share.othersMb).toBe(0);
+    expect(share.roomMb).toBe(4096);
+    expect(share.freeAfterMb).toBe(3072);
+  });
+
+  test("going past the room with a breakdown present reports the overshoot", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 4096,
+        committedMb: 4096,
+        siteReservationsMb: { [SITE]: 512, [OTHER_SITE]: 3584 },
+      }),
+      SITE,
+      1024,
+    );
+    expect(share.othersMb).toBe(3584);
+    expect(share.committedMb).toBe(4608);
+    expect(share.roomMb).toBe(512);
+    expect(share.freeAfterMb).toBe(-512);
+    expect(share.overMb).toBe(512);
+  });
+
+  test("others never go below zero when the site's entry exceeds committed", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 4096,
+        committedMb: 256,
+        siteReservationsMb: { [SITE]: 1024 },
+      }),
+      SITE,
+      512,
+    );
+    expect(share.othersMb).toBe(0);
+    expect(share.roomMb).toBe(4096);
+  });
+
+  test("a site id without a breakdown treats allocatable as unknown: no limit", () => {
+    const share = siteCapacityShare(
+      capacityResponse({ allocatableMb: 8192, committedMb: 6144 }),
+      SITE,
+      4096,
+    );
+    expect(share.allocatableMb).toBeNull();
+    expect(share.roomMb).toBeNull();
+    expect(share.freeAfterMb).toBeNull();
+    expect(share.overMb).toBe(0);
+  });
+
+  test("no site id subtracts nothing, even with a breakdown naming sites", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: 8192,
+        committedMb: 6144,
+        siteReservationsMb: { [SITE]: 1024 },
+      }),
+      null,
+      1024,
+    );
+    expect(share).toEqual({
+      allocatableMb: 8192,
+      othersMb: 6144,
+      thisMb: 1024,
+      committedMb: 7168,
+      freeAfterMb: 1024,
+      roomMb: 2048,
+      overMb: 0,
+    });
+  });
+
+  test("no site id and no breakdown uses allocatable as given", () => {
+    const share = siteCapacityShare(
+      capacityResponse({ allocatableMb: 8192, committedMb: 2048 }),
+      null,
+      1024,
+    );
+    expect(share.allocatableMb).toBe(8192);
+    expect(share.othersMb).toBe(2048);
+    expect(share.roomMb).toBe(6144);
+    expect(share.freeAfterMb).toBe(5120);
+  });
+
+  test("an unknown allocatable stays unknown with a breakdown present", () => {
+    const share = siteCapacityShare(
+      capacityResponse({
+        allocatableMb: null,
+        committedMb: 3072,
+        siteReservationsMb: { [SITE]: 1024 },
+      }),
+      SITE,
+      2048,
+    );
+    expect(share.allocatableMb).toBeNull();
+    expect(share.othersMb).toBe(2048);
+    expect(share.roomMb).toBeNull();
+    expect(share.overMb).toBe(0);
+  });
+
+  test("no capacity answer yet means no limit and nothing committed", () => {
+    for (const siteId of [SITE, null]) {
+      const share = siteCapacityShare(undefined, siteId, 768);
+      expect(share.allocatableMb).toBeNull();
+      expect(share.othersMb).toBe(0);
+      expect(share.committedMb).toBe(768);
+      expect(share.roomMb).toBeNull();
+      expect(share.freeAfterMb).toBeNull();
+      expect(share.overMb).toBe(0);
+    }
   });
 });

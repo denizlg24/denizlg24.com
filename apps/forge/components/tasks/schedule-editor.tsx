@@ -1,13 +1,13 @@
 "use client";
 
 import { InlineEdit } from "@repo/console/inline-edit";
-import { nextCronRuns, parseCron } from "@repo/schemas/platform";
 import { cn } from "@repo/ui/utils";
 import { useState } from "react";
+import { cronError, nextCronRuns } from "@/lib/cron";
 import { CRON_PRESETS, describeCron, formatFireUtc } from "@/lib/schedule";
 
 function NextRuns({ cron, className }: { cron: string; className?: string }) {
-  const runs = nextCronRuns(cron, "UTC", new Date(), 3);
+  const runs = nextCronRuns(cron, new Date(), 3);
   if (runs.length === 0) {
     return (
       <span className={cn("text-xs text-status-warning", className)}>
@@ -32,8 +32,7 @@ function NextRuns({ cron, className }: { cron: string; className?: string }) {
 }
 
 export function validateCron(draft: string): string | null {
-  const parsed = parseCron(draft.trim());
-  return parsed.ok ? null : parsed.error;
+  return cronError(draft);
 }
 
 /**

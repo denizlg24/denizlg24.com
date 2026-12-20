@@ -1,4 +1,5 @@
 import { type ParsedCron, parseCron } from "@repo/schemas/platform";
+import { isValidCron } from "./cron";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const MONTHS = [
@@ -134,6 +135,7 @@ function dayPart(cron: ParsedCron): string | null {
  * `09:00 on Mon–Fri`, `Hourly at :05, day 1`. Null for an invalid expression.
  */
 export function describeCron(expression: string): string | null {
+  if (!isValidCron(expression)) return null;
   const parsed = parseCron(expression);
   if (!parsed.ok) return null;
   const { cron } = parsed;

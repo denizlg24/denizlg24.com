@@ -201,6 +201,35 @@ class VerifyExtraDataset(VerifyCase):
         self.assert_fails(run)
 
 
+class VerifyDigestFormat(unittest.TestCase):
+    """A files dataset whose candidate was hashed in another digest format than H cannot be verified."""
+
+    def setUp(self) -> None:
+        self.scratch = Scratch()
+        self.addCleanup(self.scratch.cleanup)
+        self.dir = self.scratch.path("dir")
+        for index, label in enumerate("BPH"):
+            write_export(self.dir, label, [files_dataset("ns", side_rows(index), digest_format="v2")])
+        ledger = merge3("ledger", str(self.dir))
+        self.assertEqual(ledger.status, 0, ledger.output)
+        self.ledger = self.dir / "ledger"
+
+    def verify(self, digest_format: str) -> Run:
+        write_export(self.dir, "C", [files_dataset("ns", merged_rows(), digest_format=digest_format)])
+        return merge3("verify", str(self.dir), str(self.ledger), "--label", "C")
+
+    def test_the_same_format_as_h_passes(self) -> None:
+        run = self.verify("v2")
+        self.assertEqual(run.status, 0, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT PASS verify", run.output)
+
+    def test_a_candidate_in_another_format_than_h_fails(self) -> None:
+        run = self.verify("v2-noxattr")
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL verify", run.output)
+        self.assertTrue(run.stderr.startswith("merge3: "), run.output)
+
+
 class VerifyUnreadable(unittest.TestCase):
     """B and P read the key; H could not, so the ledger decides `unknown`. C unreadable too is not a pass."""
 

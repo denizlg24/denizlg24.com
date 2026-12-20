@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
+import { isValidCron } from "./cron";
 import {
   describeCron,
   formatFireUtc,
@@ -90,6 +91,53 @@ describe("describeCron", () => {
     expect(describeCron("0 9 * *")).toBeNull();
     expect(describeCron("not cron")).toBeNull();
     expect(describeCron("")).toBeNull();
+  });
+
+  it("is null for every expression the validator rejects", () => {
+    for (const expression of [
+      "60 * * * *",
+      "0 24 * * *",
+      "0 0 32 * *",
+      "0 0 * 13 *",
+      "",
+      "   ",
+      "a b",
+      "0 3 * *",
+    ]) {
+      expect(isValidCron(expression)).toBe(false);
+      expect({ expression, text: describeCron(expression) }).toEqual({
+        expression,
+        text: null,
+      });
+    }
+  });
+
+  it("only describes expressions the validator accepts", () => {
+    for (const expression of [
+      "0 3 * * *",
+      "*/15 * * * *",
+      "0 0 3 * * *",
+      "@daily",
+      "0 3 * * 7",
+      "60 * * * *",
+      "0 60 * * *",
+      "a b",
+      "",
+    ]) {
+      if (describeCron(expression) !== null) {
+        expect({ expression, valid: isValidCron(expression) }).toEqual({
+          expression,
+          valid: true,
+        });
+      }
+    }
+  });
+
+  it("still describes the accepted daily and quarter-hour shapes", () => {
+    expect(isValidCron("0 3 * * *")).toBe(true);
+    expect(describeCron("0 3 * * *")).toBe("Daily at 03:00");
+    expect(isValidCron("*/15 * * * *")).toBe(true);
+    expect(describeCron("*/15 * * * *")).toBe("Every 15 minutes");
   });
 });
 

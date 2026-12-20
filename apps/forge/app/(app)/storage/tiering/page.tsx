@@ -14,7 +14,6 @@ import {
   type TieringConfigPatch,
   type TieringSettings,
 } from "@repo/schemas/cloud";
-import { nextCronRuns, parseCron } from "@repo/schemas/platform";
 import { Skeleton } from "@repo/ui/skeleton";
 import { Switch } from "@repo/ui/switch";
 import { cn } from "@repo/ui/utils";
@@ -22,6 +21,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Ago, Dot, TONE_TEXT, type Tone } from "@/components/marks";
 import { api, errorMessage } from "@/lib/api";
+import { cronError, isValidCron, nextCronRuns } from "@/lib/cron";
 import { ALL, tieringQuery } from "@/lib/queries";
 import { useQuery } from "@/lib/query";
 
@@ -132,7 +132,7 @@ function Tiering() {
   };
 
   const preview = (expression: string) => {
-    const runs = nextCronRuns(expression, "UTC", new Date(), 3);
+    const runs = nextCronRuns(expression, new Date(), 3);
     return runs.length > 0
       ? runs
           .map((at) =>
@@ -203,13 +203,12 @@ function Tiering() {
                       </span>
                     }
                     validate={(draft) => {
-                      const parsed = parseCron(draft.trim());
-                      return parsed.ok ? null : parsed.error;
+                      return cronError(draft);
                     }}
                     onDraftChange={setCronDraft}
                     onCommit={(next) => save({ cronExpression: next.trim() })}
                   />
-                  {cronDraft !== null && parseCron(cronDraft.trim()).ok ? (
+                  {cronDraft !== null && isValidCron(cronDraft) ? (
                     <span className="font-mono text-[11px] text-muted-foreground">
                       next {preview(cronDraft.trim())}
                     </span>

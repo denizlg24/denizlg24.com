@@ -10,7 +10,6 @@ import {
 } from "@repo/console/page";
 import { useUrlState } from "@repo/console/use-url-state";
 import type { TaskType } from "@repo/schemas/cloud";
-import { parseCron } from "@repo/schemas/platform";
 import { Button } from "@repo/ui/button";
 import { Skeleton } from "@repo/ui/skeleton";
 import { ChevronDown, Loader2 } from "lucide-react";
@@ -20,6 +19,7 @@ import { toast } from "sonner";
 import { ConfigFields } from "@/components/tasks/config-fields";
 import { CronEditor } from "@/components/tasks/schedule-editor";
 import { api, errorMessage } from "@/lib/api";
+import { isValidCron } from "@/lib/cron";
 import { ALL, tasksQuery, tieringQuery } from "@/lib/queries";
 import { useQuery } from "@/lib/query";
 import {
@@ -104,7 +104,7 @@ function TaskForm({
           ...draft,
         };
   const check = checkTaskConfig(type, effective);
-  const cronOk = parseCron(cron).ok;
+  const cronOk = isValidCron(cron);
   const labels = new Map<string, string>(
     taskConfigFields(type).map((field) => [field.key, field.label]),
   );

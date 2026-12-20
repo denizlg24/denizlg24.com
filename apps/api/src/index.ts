@@ -184,8 +184,11 @@ async function serverFetch(
   return honoFetch(request);
 }
 
+const hostname = process.env.API_HOSTNAME;
+
 export default Object.assign(app, {
   fetch: serverFetch,
+  ...(hostname ? { hostname } : {}),
   // 0 disables Bun.serve's idle timeout. Any finite value aborts long
   // downloads whenever the client stalls — a paused transfer or a slow link on
   // a multi-GB file trips it, the connection dies mid-stream and the request

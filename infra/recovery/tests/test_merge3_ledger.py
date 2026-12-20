@@ -276,6 +276,35 @@ class LedgerDatasetLevelUnknowns(LedgerCase):
         write_export(self.dir, "H", [files_dataset("ns", self.H_ROWS)])
         self.assert_all_unknown()
 
+    def test_digest_format_differs_between_labels(self) -> None:
+        write_export(self.dir, "B", [files_dataset("ns", self.B_ROWS, digest_format="v2")])
+        write_export(self.dir, "P", [files_dataset("ns", self.P_ROWS, digest_format="v2-noxattr")])
+        write_export(self.dir, "H", [files_dataset("ns", self.H_ROWS, digest_format="v2")])
+        self.assert_all_unknown()
+
+    def test_digest_format_differs_only_in_h(self) -> None:
+        write_export(self.dir, "B", [files_dataset("ns", self.B_ROWS, digest_format="v2-noxattr")])
+        write_export(self.dir, "P", [files_dataset("ns", self.P_ROWS, digest_format="v2-noxattr")])
+        write_export(self.dir, "H", [files_dataset("ns", self.H_ROWS, digest_format="v2")])
+        self.assert_all_unknown()
+
+    def test_the_same_digest_format_on_every_label_is_decided_normally(self) -> None:
+        for label, rows in (("B", self.B_ROWS), ("P", self.P_ROWS), ("H", self.H_ROWS)):
+            write_export(self.dir, label, [files_dataset("ns", rows, digest_format="v2")])
+        self.ledger_ok()
+        self.assertEqual(self.decisions(self.dir / "ledger"), {"edited": "pi-change", "added": "pi-change"})
+
+    def test_a_digest_format_mismatch_leaves_other_datasets_decided(self) -> None:
+        good = {"B": {"k": digest("1")}, "P": {"k": digest("2")}, "H": {"k": digest("1")}}
+        formats = {"B": "v2", "P": "v2", "H": "v2-noxattr"}
+        rows = {"B": self.B_ROWS, "P": self.P_ROWS, "H": self.H_ROWS}
+        for label in "BPH":
+            write_export(self.dir, label, [files_dataset("ns", rows[label], digest_format=formats[label]),
+                                           files_dataset("good", good[label], digest_format="v2")])
+        self.ledger_ok()
+        self.assertEqual(self.decisions(self.dir / "ledger"), {key: "unknown" for key in self.UNION})
+        self.assertEqual(self.decisions(self.dir / "ledger", name="good"), {"k": "pi-change"})
+
     def test_an_incomparable_dataset_leaves_other_datasets_decided(self) -> None:
         good = {"B": {"k": digest("1")}, "P": {"k": digest("2")}, "H": {"k": digest("1")}}
         write_export(self.dir, "B", [files_dataset("ns", self.B_ROWS), files_dataset("good", good["B"])])

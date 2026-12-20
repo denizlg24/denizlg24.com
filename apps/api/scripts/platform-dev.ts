@@ -100,6 +100,7 @@ import { z } from "zod";
 
 import { startDevAgent } from "./lib/platform-dev-agent";
 import { seedEstate } from "./lib/platform-dev-estate";
+import { forwardLoopback } from "./lib/platform-dev-loopback";
 import {
   type Observability,
   startObservability,
@@ -248,6 +249,28 @@ function portInUse(port: number): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Where the dev API binds, never 0.0.0.0. Docker Desktop on macOS forwards
+ * `host.docker.internal` to host loopback; on Linux the containers reach the
+ * host at the docker bridge gateway, so the API binds there and `localhost`
+ * is relayed to it.
+ */
+async function apiBindAddress(): Promise<string> {
+  if (process.platform === "darwin") return "127.0.0.1";
+  const gateways = await must([
+    "docker",
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+  ]);
+  const gateway = gateways
+    .split(/\s+/)
+    .find((address) => /^\d{1,3}(\.\d{1,3}){3}$/.test(address));
+  return gateway ?? fail("the docker bridge network has no IPv4 gateway");
 }
 
 /** A minimal environment: this shell's credentials never reach the API. */
@@ -925,6 +948,10 @@ async function bootApi(
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
   }
   const apiUrl = `http://localhost:${API_PORT}`;
+  const bindAddress = await apiBindAddress();
+  if (bindAddress !== "127.0.0.1") {
+    cleanups.push(forwardLoopback(API_PORT, bindAddress));
+  }
   const kmsDir = join(work, "kms");
   mkdirSync(kmsDir, { mode: 0o700 });
   const keyFile = join(kmsDir, "root-1.key");
@@ -1054,6 +1081,7 @@ async function bootApi(
       cwd: API_DIR,
       env: isolatedEnv({
         PORT: String(API_PORT),
+        API_HOSTNAME: bindAddress,
         DATABASE_URL: databaseUrl(),
         REDIS_ADMIN_URL: `redis://127.0.0.1:${ENGINE_PORTS.redis}`,
         MONGODB_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/platform-dev`,

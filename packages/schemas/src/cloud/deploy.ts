@@ -644,6 +644,12 @@ export const deployCapacitySchema = z.object({
   targets: z.number().int().min(0),
   /** Null when the agent cannot be reached, which is not the same as zero. */
   availableMb: z.number().int().min(0).nullable(),
+  /**
+   * What each registered site contributes to `committedMb`, by site resource
+   * id. A site holding nothing is absent. Optional so a console deployed ahead
+   * of the API reads a missing breakdown as unknown.
+   */
+  siteReservationsMb: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type DeployCapacity = z.infer<typeof deployCapacitySchema>;
 

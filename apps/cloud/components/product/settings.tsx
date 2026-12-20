@@ -210,7 +210,7 @@ function Resources() {
           })
         }
         row={ResourceRow}
-        savedReservationMb={saved.memoryReservationMb}
+        siteId={resource.id}
         disabled={!writer || applying}
         issues={issues}
       />

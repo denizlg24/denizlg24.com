@@ -3,9 +3,11 @@ import {
   type DeploymentKind,
   deriveMemoryCeilingMb,
 } from "@repo/schemas/cloud";
+import { formatResourceId } from "@repo/schemas/platform";
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
+import { rmResourceGroups, rmResources } from "../db/platform-schema";
 import {
   type DeployTargetRow,
   deployEnvironments,
@@ -13,6 +15,9 @@ import {
   deployTargets,
 } from "../db/schema";
 import { ValidationError } from "../errors";
+
+const SITE_TYPE = "Deniz.Web/sites";
+const SITE_BACKING = "deploy_target";
 
 type CapacityDatabase =
   | Database
@@ -107,7 +112,11 @@ export async function committedReservationMb(
     excludeKind?: DeploymentKind;
     excludeEnvironmentId?: string | null;
   } = {},
-): Promise<{ committedMb: number; targets: number }> {
+): Promise<{
+  committedMb: number;
+  targets: number;
+  byTargetMb: Map<string, number>;
+}> {
   const excludesSlot =
     options.excludeTargetId !== undefined && options.excludeKind !== undefined;
   const rows = await db
@@ -146,9 +155,14 @@ export async function committedReservationMb(
       )!,
     );
 
+  const byTargetMb = new Map<string, number>();
+  for (const row of rows) {
+    byTargetMb.set(row.id, (byTargetMb.get(row.id) ?? 0) + row.reservation);
+  }
   return {
     committedMb: rows.reduce((total, row) => total + row.reservation, 0),
-    targets: new Set(rows.map((row) => row.id)).size,
+    targets: byTargetMb.size,
+    byTargetMb,
   };
 }
 
@@ -189,12 +203,49 @@ export async function deployCapacity(
   db: CapacityDatabase,
   allocatableMb: number | null,
 ): Promise<DeployCapacity> {
-  const { committedMb, targets } = await committedReservationMb(db);
+  const { committedMb, targets, byTargetMb } = await committedReservationMb(db);
   return {
     allocatableMb,
     committedMb,
     targets,
     availableMb:
       allocatableMb === null ? null : Math.max(allocatableMb - committedMb, 0),
+    siteReservationsMb: await siteReservationsMb(db, byTargetMb),
   };
+}
+
+async function siteReservationsMb(
+  db: CapacityDatabase,
+  byTargetMb: Map<string, number>,
+): Promise<Record<string, number>> {
+  if (byTargetMb.size === 0) return {};
+  const sites = await db
+    .select({
+      backingId: rmResources.backingId,
+      name: rmResources.name,
+      group: rmResourceGroups.name,
+    })
+    .from(rmResources)
+    .innerJoin(rmResourceGroups, eq(rmResourceGroups.id, rmResources.groupId))
+    .where(
+      and(
+        eq(rmResources.type, SITE_TYPE),
+        eq(rmResources.backingType, SITE_BACKING),
+        inArray(rmResources.backingId, [...byTargetMb.keys()]),
+        isNull(rmResources.deletedAt),
+      ),
+    );
+  const bySite: Record<string, number> = {};
+  for (const site of sites) {
+    const reservationMb = byTargetMb.get(site.backingId ?? "");
+    if (reservationMb === undefined) continue;
+    bySite[
+      formatResourceId({
+        group: site.group,
+        type: SITE_TYPE,
+        names: [site.name],
+      })
+    ] = reservationMb;
+  }
+  return bySite;
 }

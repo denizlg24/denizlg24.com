@@ -32,9 +32,23 @@ async function objectUrl(load: () => Promise<Blob>): Promise<string | null> {
   }
 }
 
+function revokeObjectUrl(url: string | null): void {
+  if (url !== null) URL.revokeObjectURL(url);
+}
+
+const BLOB_LIFECYCLE = { dispose: revokeObjectUrl };
+
+/** The subject an icon key is for: every hash of it supersedes the last. */
+function iconSubject(key: string): string {
+  return key.split("|")[0] ?? "";
+}
+
+const ICON_LIFECYCLE = { ...BLOB_LIFECYCLE, group: iconSubject };
+
 /** Key: the site id. The current production capture; null when none exists. */
-export const siteScreenshotQuery = createQuery<string | null>((siteId) =>
-  objectUrl(() => screenshots.site(siteId)),
+export const siteScreenshotQuery = createQuery<string | null>(
+  (siteId) => objectUrl(() => screenshots.site(siteId)),
+  BLOB_LIFECYCLE,
 );
 
 export function deploymentShotKey(siteId: string, deploymentId: string) {
@@ -42,29 +56,36 @@ export function deploymentShotKey(siteId: string, deploymentId: string) {
 }
 
 /** Key: `deploymentShotKey`. Captures are immutable, so one read per session. */
-export const deploymentScreenshotQuery = createQuery<string | null>((key) => {
-  const [siteId = "", deploymentId = ""] = key.split("|");
-  return objectUrl(() => screenshots.deployment(siteId, deploymentId));
-});
+export const deploymentScreenshotQuery = createQuery<string | null>(
+  (key) => {
+    const [siteId = "", deploymentId = ""] = key.split("|");
+    return objectUrl(() => screenshots.deployment(siteId, deploymentId));
+  },
+  { ...BLOB_LIFECYCLE, evictUnused: true },
+);
 
 export function iconKey(subject: string, hash: string) {
   return `${subject}|${hash}`;
 }
 
 /** Key: `iconKey(group, hash)`. The hash changes with the icon, so a stale object URL is never reused. */
-export const groupIconQuery = createQuery<string | null>((key) =>
-  objectUrl(() => {
-    const [group = "", hash = ""] = key.split("|");
-    return icons.group(group, hash);
-  }),
+export const groupIconQuery = createQuery<string | null>(
+  (key) =>
+    objectUrl(() => {
+      const [group = "", hash = ""] = key.split("|");
+      return icons.group(group, hash);
+    }),
+  ICON_LIFECYCLE,
 );
 
 /** Key: `iconKey(siteId, hash)`. */
-export const siteIconQuery = createQuery<string | null>((key) =>
-  objectUrl(() => {
-    const [siteId = "", hash = ""] = key.split("|");
-    return icons.site(siteId, hash);
-  }),
+export const siteIconQuery = createQuery<string | null>(
+  (key) =>
+    objectUrl(() => {
+      const [siteId = "", hash = ""] = key.split("|");
+      return icons.site(siteId, hash);
+    }),
+  ICON_LIFECYCLE,
 );
 
 /** Key: a legacy resource kind. Every legacy resource of that kind. */
