@@ -211,6 +211,7 @@ export function RepositoryPicker() {
           syncing={syncing}
           syncError={syncError}
           onRetry={reload}
+          group={group || null}
         />
       ) : (
         <div className="flex flex-col gap-3">

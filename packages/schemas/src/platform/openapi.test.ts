@@ -145,6 +145,19 @@ describe("buildPlatformOpenApiDocument", () => {
     expect(methodsOf(`${SITE_PATH}/deploy`)).toEqual(["post"]);
   });
 
+  test("documents a 503 response on the site icon refresh", () => {
+    const item = doc.paths[`${SITE_PATH}/icon`];
+    expect(item).toBeDefined();
+    const refreshes = METHODS.filter(
+      (method) => method !== "get" && item?.[method] !== undefined,
+    ).flatMap((method) => {
+      const operation = item?.[method];
+      return operation === undefined ? [] : [operation];
+    });
+    expect(refreshes).toHaveLength(1);
+    expect(Object.keys(refreshes[0]?.responses ?? {})).toContain("503");
+  });
+
   test("documents the GitHub connection as GET", () => {
     expect(methodsOf("/github/connection")).toContain("get");
   });

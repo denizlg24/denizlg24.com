@@ -13,7 +13,9 @@ import argparse
 import concurrent.futures
 import datetime
 import ipaddress
+import http.client
 import json
+import math
 import os
 import random
 import re
@@ -21,6 +23,7 @@ import socket
 import ssl
 import struct
 import sys
+import time
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
@@ -30,6 +33,7 @@ COLUMNS = 7
 MIN_CERT_DAYS = 14
 MAX_BODY = 1 << 20
 MAX_WORKERS = 16
+MAX_WIRE_REPLY = 1 << 20
 
 HOSTNAME_RE = re.compile(r"^(\*\.)?[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?\.?$")
 
@@ -166,6 +170,8 @@ def parse_sheet(path: str) -> List[Row]:
             lines = handle.read().splitlines()
     except OSError as exc:
         raise SheetError("%s: %s" % (path, exc.strerror or exc))
+    except UnicodeDecodeError as exc:
+        raise SheetError("%s: not valid UTF-8 (%s)" % (path, exc.reason))
     rows: List[Row] = []
     seen: Dict[str, int] = {}
     for number, raw in enumerate(lines, start=1):
@@ -240,6 +246,9 @@ def read_name(packet: bytes, pos: int) -> Tuple[str, int]:
 
 
 QTYPE_A, QTYPE_CNAME, QTYPE_TXT, QTYPE_AAAA = 1, 5, 16, 28
+NEGATIVE_GAI_ERRORS = {
+    getattr(socket, name) for name in ("EAI_NONAME", "EAI_NODATA") if hasattr(socket, name)
+}
 
 
 def parse_response(packet: bytes, ident: int) -> Tuple[int, bool, List[Tuple[int, str]]]:
@@ -264,13 +273,16 @@ def parse_response(packet: bytes, ident: int) -> Tuple[int, bool, List[Tuple[int
             target, _ = read_name(packet, pos)
             records.append((rtype, normalize_name(target)))
         elif rtype == QTYPE_TXT:
-            chunks = b""
+            strings: List[bytes] = []
             cursor = 0
             while cursor < rdlen:
                 size = rdata[cursor]
-                chunks += rdata[cursor + 1 : cursor + 1 + size]
+                strings.append(rdata[cursor + 1 : cursor + 1 + size])
                 cursor += 1 + size
-            records.append((rtype, chunks.decode("utf-8", "replace")))
+            for text in strings:
+                records.append((rtype, text.decode("utf-8", "replace")))
+            if len(strings) > 1:
+                records.append((rtype, b"".join(strings).decode("utf-8", "replace")))
         pos += rdlen
     return flags & 0x000F, bool(flags & 0x0200), records
 
@@ -281,14 +293,27 @@ def dns_query(name: str, qtype: int, server: str, timeout: float) -> Tuple[int, 
     ident, query = build_query(name, qtype)
     last: Optional[Exception] = None
     for _ in range(2):
+        data: Optional[bytes] = None
         with socket.socket(family, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(timeout)
-            try:
-                sock.sendto(query, (server, 53))
-                data, _addr = sock.recvfrom(4096)
-            except socket.timeout as exc:
-                last = exc
-                continue
+            deadline = time.monotonic() + timeout
+            sock.sendto(query, (server, 53))
+            while data is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last = socket.timeout("no reply from %s" % server)
+                    break
+                sock.settimeout(remaining)
+                try:
+                    reply, addr = sock.recvfrom(4096)
+                except socket.timeout as exc:
+                    last = exc
+                    break
+                if addr[1] != 53 or ipaddress.ip_address(str(addr[0]).split("%")[0]) != ipaddress.ip_address(server.split("%")[0]):
+                    last = OSError("DNS reply from unexpected source %s" % addr[0])
+                    continue
+                data = reply
+        if data is None:
+            continue
         rcode, truncated, records = parse_response(data, ident)
         if not truncated:
             return rcode, records
@@ -361,8 +386,9 @@ def probe_dns(row: Row, expected: str, resolver: Optional[str], timeout: float) 
         try:
             for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
                 ips.add(ipaddress.ip_address(str(info[4][0]).split("%")[0]).compressed)
-        except socket.gaierror:
-            pass
+        except socket.gaierror as exc:
+            if exc.errno not in NEGATIVE_GAI_ERRORS:
+                raise
         if exp_names:
             rcode, records = query_any(host, QTYPE_A, None, timeout)
             names.update(value for rtype, value in records if rtype == QTYPE_CNAME)
@@ -387,9 +413,23 @@ def probe_txt(row: Row, expected: str, resolver: Optional[str], timeout: float) 
     return Outcome("|".join(sorted(values)) if values else "none", expected in values, "")
 
 
-def probe_https(row: Row, expected: str, timeout: float) -> Outcome:
-    import http.client
+def read_body(response: http.client.HTTPResponse, deadline: float) -> bytes:
+    declared = response.getheader("Content-Length")
+    expected = min(int(declared), MAX_BODY) if declared and declared.isdigit() else None
+    body = b""
+    while len(body) < MAX_BODY:
+        if time.monotonic() > deadline:
+            raise TimeoutError("response body not complete before the deadline")
+        chunk = response.read(min(65536, MAX_BODY - len(body)))
+        if not chunk:
+            break
+        body += chunk
+    if expected is not None and len(body) < expected:
+        raise OSError("response body ended after %d of %d bytes" % (len(body), expected))
+    return body
 
+
+def probe_https(row: Row, expected: str, timeout: float) -> Outcome:
     code, substring = parse_https_expectation(expected)
     parts = urlsplit(row.target if "://" in row.target else "https://" + row.target)
     host = parts.hostname or ""
@@ -403,7 +443,7 @@ def probe_https(row: Row, expected: str, timeout: float) -> Outcome:
     try:
         conn.request("GET", path, headers={"User-Agent": "route-probe", "Connection": "close"})
         response = conn.getresponse()
-        body = response.read(MAX_BODY) if substring is not None else b""
+        body = read_body(response, time.monotonic() + timeout)
     finally:
         conn.close()
     observed = str(response.status)
@@ -453,8 +493,8 @@ def der_time(buf: bytes, tag: int, start: int, end: int) -> datetime.datetime:
     return datetime.datetime.strptime(text[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
 
 
-def parse_certificate(der: bytes) -> Tuple[List[str], datetime.datetime]:
-    """Return (dNSName SANs, notAfter) from a DER certificate."""
+def parse_certificate(der: bytes) -> Tuple[List[str], datetime.datetime, datetime.datetime]:
+    """Return (dNSName SANs, notBefore, notAfter) from a DER certificate."""
     _, cert_start, cert_end = read_der(der, 0)
     _, tbs_start, tbs_end = der_children(der, cert_start, cert_end)[0]
     fields = der_children(der, tbs_start, tbs_end)
@@ -462,6 +502,7 @@ def parse_certificate(der: bytes) -> Tuple[List[str], datetime.datetime]:
         fields = fields[1:]
     validity = fields[3]
     times = der_children(der, validity[1], validity[2])
+    not_before = der_time(der, times[0][0], times[0][1], times[0][2])
     not_after = der_time(der, times[1][0], times[1][1], times[1][2])
     sans: List[str] = []
     for tag, start, end in fields[6:]:
@@ -477,11 +518,11 @@ def parse_certificate(der: bytes) -> Tuple[List[str], datetime.datetime]:
             for name_tag, name_start, name_end in der_children(der, names_start, names_end):
                 if name_tag == 0x82:
                     sans.append(der[name_start:name_end].decode("ascii", "replace"))
-    return sans, not_after
+    return sans, not_before, not_after
 
 
 def san_matches(san: str, wanted: str) -> bool:
-    san, wanted = san.lower(), wanted.lower()
+    san, wanted = san.lower().rstrip("."), wanted.lower().rstrip(".")
     if san == wanted:
         return True
     if san.startswith("*."):
@@ -500,11 +541,14 @@ def probe_tls(row: Row, expected: str, timeout: float) -> Outcome:
             der = secured.getpeercert(binary_form=True)
     if not der:
         raise ssl.SSLError("no certificate presented")
-    sans, not_after = parse_certificate(der)
-    days = int((not_after - datetime.datetime.now(datetime.timezone.utc)).total_seconds() // 86400)
+    sans, not_before, not_after = parse_certificate(der)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    days = int((not_after - now).total_seconds() // 86400)
     shown = ",".join(sans[:5]) + ("+%d" % (len(sans) - 5) if len(sans) > 5 else "")
     observed = "days=%d san=%s" % (days, shown or "none")
-    ok = days >= MIN_CERT_DAYS and any(san_matches(san, expected) for san in sans)
+    if not_before > now:
+        observed += " not-yet-valid"
+    ok = not_before <= now and days >= MIN_CERT_DAYS and any(san_matches(san, expected) for san in sans)
     return Outcome(observed, ok, "")
 
 
@@ -528,7 +572,13 @@ def pg_handshake(sock: socket.socket) -> bool:
 
 def redis_handshake(sock: socket.socket) -> bool:
     sock.sendall(b"PING\r\n")
-    reply = sock.recv(128)
+    deadline = time.monotonic() + (sock.gettimeout() or 5.0)
+    reply = b""
+    while b"\r\n" not in reply and len(reply) < 128 and time.monotonic() < deadline:
+        chunk = sock.recv(128 - len(reply))
+        if not chunk:
+            break
+        reply += chunk
     return reply.startswith(b"+PONG") or reply.startswith(b"-NOAUTH")
 
 
@@ -542,7 +592,10 @@ def mongo_handshake(sock: socket.socket) -> bool:
     sock.sendall(struct.pack("<iiii", 16 + len(payload), 1, 0, 2013) + payload)
     header = read_exact(sock, 16)
     length, _, _, opcode = struct.unpack("<iiii", header)
-    return length >= 16 and opcode in (2013, 1)
+    if not 16 <= length <= MAX_WIRE_REPLY or opcode not in (2013, 1):
+        return False
+    read_exact(sock, length - 16)
+    return True
 
 
 HANDSHAKES: Dict[str, Callable[[socket.socket], bool]] = {
@@ -561,6 +614,10 @@ def probe_wire(row: Row, expected: str, timeout: float) -> Outcome:
         up = False
     state = "up" if up else "down"
     return Outcome(state, state == expected, "")
+
+
+def one_line(text: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", lambda match: "\\x%02x" % ord(match.group()), text)
 
 
 def run_probe(row: Row, stage: str, resolver: Optional[str], timeout: float) -> Tuple[str, Outcome]:
@@ -593,14 +650,14 @@ def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(prog="route-probe", description=__doc__.splitlines()[0])
     parser.add_argument("sheet")
     parser.add_argument("--stage", required=True, choices=STAGES)
-    parser.add_argument("--only", default="", help="comma-separated row names")
+    parser.add_argument("--only", default=None, help="comma-separated row names")
     parser.add_argument("--resolver", default=None, help="DNS server IP for dns/txt rows")
     parser.add_argument("--timeout", type=float, default=5.0)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
 
-    if args.timeout <= 0:
-        print("route-probe: --timeout must be positive", file=sys.stderr)
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("route-probe: --timeout must be a finite positive number", file=sys.stderr)
         return 2
     if args.resolver:
         try:
@@ -613,8 +670,11 @@ def main(argv: List[str]) -> int:
     except SheetError as exc:
         print("route-probe: %s" % exc, file=sys.stderr)
         return 2
-    if args.only:
+    if args.only is not None:
         wanted = [name.strip() for name in args.only.split(",") if name.strip()]
+        if not wanted:
+            print("route-probe: --only names no rows", file=sys.stderr)
+            return 2
         unknown = [name for name in wanted if name not in {row.name for row in rows}]
         if unknown:
             print("route-probe: unknown row name(s): %s" % ", ".join(unknown), file=sys.stderr)
@@ -661,8 +721,9 @@ def main(argv: List[str]) -> int:
             max([len(getter(row)) for row in rows] or [0])
             for getter in (lambda r: r.name, lambda r: r.kind, lambda r: r.target)
         ]
-        obs_width = max([len(outcome.observed) for _, outcome in results] or [0])
-        for row, (status, outcome) in zip(rows, results):
+        shown = [one_line(outcome.observed) for _, outcome in results]
+        obs_width = max([len(text) for text in shown] or [0])
+        for row, (status, outcome), observed in zip(rows, results, shown):
             print(
                 "%s  %s  %s  %s  %s  (%s)"
                 % (
@@ -670,7 +731,7 @@ def main(argv: List[str]) -> int:
                     row.name.ljust(widths[0]),
                     row.kind.ljust(widths[1]),
                     row.target.ljust(widths[2]),
-                    outcome.observed.ljust(obs_width),
+                    observed.ljust(obs_width),
                     row.expect[args.stage],
                 )
             )

@@ -113,10 +113,20 @@ export const github = {
 export const sites = {
   /**
    * Creates a site with its first settings document (B1.3). `If-None-Match: *`
-   * makes a name that was taken meanwhile fail instead of overwriting.
+   * makes a name that was taken meanwhile fail instead of overwriting;
+   * `replaceFailed` drops it to resume this caller's own failed create.
    */
-  create: (siteId: string, body: CreateSiteRequest): Promise<WriteResult> =>
-    sendWrite("PUT", siteId, body, { ifNoneMatch: "*" }),
+  create: (
+    siteId: string,
+    body: CreateSiteRequest,
+    options: { replaceFailed?: boolean } = {},
+  ): Promise<WriteResult> =>
+    sendWrite(
+      "PUT",
+      siteId,
+      body,
+      options.replaceFailed ? {} : { ifNoneMatch: "*" },
+    ),
   /** Enqueues a production deployment of `ref` (default: the production branch). */
   deploy: (siteId: string, ref?: string): Promise<DeploySiteResponse> =>
     request(
@@ -129,17 +139,20 @@ export const sites = {
     ),
 };
 
-async function image(path: string): Promise<Blob> {
-  const response = await sendRequest(path, { headers: CALLER_HEADERS });
+async function image(path: string, hash?: string): Promise<Blob> {
+  const response = await sendRequest(path, {
+    query: hash === undefined ? undefined : { hash },
+    headers: CALLER_HEADERS,
+  });
   return response.blob();
 }
 
 export const icons = {
   /** The group's icon; 404 when none of its sites has one. */
-  group: (group: string): Promise<Blob> =>
-    image(`${PLATFORM_API_PREFIX}/resourceGroups/${group}/icon`),
-  site: (siteId: string): Promise<Blob> =>
-    image(`${PLATFORM_API_PREFIX}${siteId}/icon`),
+  group: (group: string, hash: string): Promise<Blob> =>
+    image(`${PLATFORM_API_PREFIX}/resourceGroups/${group}/icon`, hash),
+  site: (siteId: string, hash: string): Promise<Blob> =>
+    image(`${PLATFORM_API_PREFIX}${siteId}/icon`, hash),
 };
 
 export const screenshots = {

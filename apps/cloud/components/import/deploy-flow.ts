@@ -41,15 +41,24 @@ export interface DeployRequest {
   body: CreateSiteRequest;
   /** Steps already finished by an earlier attempt. */
   done: ReadonlySet<DeployStep>;
+  /** How a retry picks the site step back up; null for a first attempt. */
+  siteRetry: SiteRetry | null;
 }
+
+export type SiteRetry =
+  | { kind: "resume"; operationId: string }
+  | { kind: "replace" };
 
 const POLL_MS = 1_500;
 /** How long to wait for the create's own first deployment before asking for one. */
 const FIRST_DEPLOYMENT_WAIT_MS = 15_000;
 
+/** How long status reads may keep failing before the user is handed back control. */
+const STATUS_UNREADABLE_MS = 30_000;
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function isOpen(operation: Operation): boolean {
+export function isOpen(operation: Operation): boolean {
   return operation.status === "Accepted" || operation.status === "Running";
 }
 
@@ -62,6 +71,22 @@ class StepError extends Error {
   }
 }
 
+async function readOperation(id: string, lastRead: number): Promise<Operation> {
+  for (;;) {
+    try {
+      return (await platform.operations.get(id)).data;
+    } catch {
+      if (Date.now() - lastRead > STATUS_UNREADABLE_MS) {
+        throw new StepError("site", {
+          code: "STATUS_UNREADABLE",
+          message: "Could not read the operation's status",
+        });
+      }
+    }
+    await wait(POLL_MS);
+  }
+}
+
 async function follow(
   operation: Operation,
   onUpdate: (operation: Operation) => void,
@@ -70,12 +95,8 @@ async function follow(
   onUpdate(current);
   while (isOpen(current)) {
     await wait(POLL_MS);
-    try {
-      current = (await platform.operations.get(current.id)).data;
-      onUpdate(current);
-    } catch {
-      // A dropped poll is retried; the operation itself carries on.
-    }
+    current = await readOperation(current.id, Date.now() - POLL_MS);
+    onUpdate(current);
   }
   operationsQuery.invalidate(ALL);
   return current;
@@ -99,6 +120,18 @@ async function firstDeployment(
     await wait(POLL_MS);
   }
   return (await sites.deploy(siteId)).deploymentId;
+}
+
+/** The site's write operation: resumed, or created (replacing a failed attempt on retry). */
+async function startSite(request: DeployRequest): Promise<Operation | null> {
+  const retry = request.siteRetry;
+  if (retry?.kind === "resume") {
+    return readOperation(retry.operationId, Date.now());
+  }
+  const result = await sites.create(request.siteId, request.body, {
+    replaceFailed: retry?.kind === "replace",
+  });
+  return result.kind === "accepted" ? result.operation : null;
 }
 
 /**
@@ -151,9 +184,9 @@ export async function runImportDeploy(
     }
     if (steps.site !== "done") {
       await run("site", async () => {
-        const result = await sites.create(request.siteId, request.body);
-        if (result.kind === "accepted") {
-          const finished = await follow(result.operation, (next) => {
+        const accepted = await startSite(request);
+        if (accepted) {
+          const finished = await follow(accepted, (next) => {
             operation = next;
             emit();
           });

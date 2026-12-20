@@ -93,6 +93,12 @@ const TEXT_LIMITS: Record<(typeof TEXT_FILTERS)[number], number> = {
   ip: 64,
 };
 
+/** A page number from untrusted text: a safe integer of at least 1. */
+export function activityPage(raw: string | number): number {
+  const page = Math.floor(Number(raw));
+  return Number.isSafeInteger(page) && page >= 1 ? page : 1;
+}
+
 /**
  * The page's URL state reduced to a canonical key: known filters only, list
  * values deduplicated and sorted, text trimmed and capped at the API's limits, the range
@@ -114,7 +120,7 @@ export function activityKey(url: UrlReader, page: number): string {
     if (value) params.set(name, value);
   }
   params.set("range", activityRange(url.get("range")));
-  params.set("page", String(Math.max(1, Math.floor(page) || 1)));
+  params.set("page", String(activityPage(page)));
   return params.toString();
 }
 
@@ -136,7 +142,7 @@ export function activityQueryFromKey(
   const status = activityStatusClassSchema.safeParse(params.get("statusClass"));
   const range = activityRange(params.get("range") ?? "");
   return {
-    page: Math.max(1, Number(params.get("page")) || 1),
+    page: activityPage(params.get("page") ?? ""),
     limit: ACTIVITY_PAGE_SIZE,
     category: list(pick("category", ACTIVITY_CATEGORIES)),
     severity: list(pick("severity", ACTIVITY_SEVERITIES)),

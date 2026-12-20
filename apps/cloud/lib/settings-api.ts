@@ -43,12 +43,11 @@ async function request<T extends z.ZodType>(
   return schema.parse(await response.json());
 }
 
+export const NOTIFICATIONS_NOT_CONFIGURED = "NOTIFICATIONS_NOT_CONFIGURED";
+
 /** The host runs no notification dispatcher: channels and test sends answer this. */
 export function isNotificationsNotConfigured(error: unknown): boolean {
-  return (
-    isApiError(error) &&
-    (error.code === "NOTIFICATIONS_NOT_CONFIGURED" || error.status === 503)
-  );
+  return isApiError(error) && error.code === NOTIFICATIONS_NOT_CONFIGURED;
 }
 
 export const accessTokens = {

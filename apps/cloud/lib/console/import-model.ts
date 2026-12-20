@@ -196,10 +196,17 @@ export function createSiteBody(
 export function siteIssues(form: ImportForm): Record<string, string> {
   const issues: Record<string, string> = {};
   const parsed = siteImportProperties.safeParse(importProperties(form));
-  if (parsed.success) return issues;
-  for (const issue of parsed.error.issues) {
-    const path = issue.path.map(String).join(".") || "properties";
-    issues[path] ??= issue.message;
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const path = issue.path.map(String).join(".") || "properties";
+      issues[path] ??= issue.message;
+    }
+  }
+  if (
+    form.memoryLimitMb !== null &&
+    form.memoryLimitMb < form.memoryReservationMb
+  ) {
+    issues.memoryLimitMb ??= "Below the reservation";
   }
   return issues;
 }

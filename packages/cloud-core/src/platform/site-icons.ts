@@ -33,19 +33,131 @@ const MAX_HTML_SCAN = 512 * 1024;
 
 export const FAVICON_PATH = "/favicon.ico";
 
-const ATTRIBUTE =
-  /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const RAW_TEXT_ELEMENTS = new Set(["script", "style", "textarea", "title"]);
+const TAG_NAME = /[a-z][^\s/>]*/iy;
+const ATTRIBUTE_NAME = /[^\s"'<>/=]+/y;
+const UNQUOTED_VALUE = /[^\s"'=<>`]+/y;
+const WHITESPACE = /\s*/y;
+const CHARACTER_REFERENCE = /&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi;
+const NAMED_REFERENCES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
 
-function attributesOf(tag: string): Map<string, string> {
-  const attributes = new Map<string, string>();
-  const body = tag.replace(/^<\s*[a-z]+/i, "").replace(/\/?>$/, "");
-  for (const match of body.matchAll(ATTRIBUTE)) {
-    const name = match[1]?.toLowerCase();
-    if (name && !attributes.has(name)) {
-      attributes.set(name, match[2] ?? match[3] ?? match[4] ?? "");
+function decodeCharacterReferences(value: string): string {
+  return value.replace(CHARACTER_REFERENCE, (match, reference: string) => {
+    const lower = reference.toLowerCase();
+    if (!lower.startsWith("#")) return NAMED_REFERENCES[lower] ?? match;
+    const codePoint = lower.startsWith("#x")
+      ? Number.parseInt(lower.slice(2), 16)
+      : Number.parseInt(lower.slice(1), 10);
+    return codePoint > 0 && codePoint <= 0x10ffff
+      ? String.fromCodePoint(codePoint)
+      : match;
+  });
+}
+
+function skipWhitespace(html: string, from: number): number {
+  WHITESPACE.lastIndex = from;
+  WHITESPACE.test(html);
+  return WHITESPACE.lastIndex;
+}
+
+interface ScannedTag {
+  name: string;
+  attributes: Map<string, string>;
+}
+
+/**
+ * Start tags in one linear pass. Comments, doctypes, end tags and the
+ * contents of raw-text elements (`<script>`, `<style>`, ...) yield nothing;
+ * unterminated input ends the scan instead of being rescanned.
+ */
+function scanTags(html: string): ScannedTag[] {
+  const tags: ScannedTag[] = [];
+  let index = 0;
+  while (index < html.length) {
+    const open = html.indexOf("<", index);
+    if (open === -1) break;
+    if (html.startsWith("<!--", open)) {
+      const close = html.indexOf("-->", open + 4);
+      if (close === -1) break;
+      index = close + 3;
+      continue;
+    }
+    TAG_NAME.lastIndex = open + 1;
+    if (!TAG_NAME.test(html)) {
+      const next = html.charAt(open + 1);
+      if (next === "!" || next === "?" || next === "/") {
+        const close = html.indexOf(">", open);
+        if (close === -1) break;
+        index = close + 1;
+      } else {
+        index = open + 1;
+      }
+      continue;
+    }
+    const name = html.slice(open + 1, TAG_NAME.lastIndex).toLowerCase();
+    const attributes = new Map<string, string>();
+    let position = TAG_NAME.lastIndex;
+    let terminated = false;
+    while (position < html.length) {
+      position = skipWhitespace(html, position);
+      const char = html.charAt(position);
+      if (char === ">") {
+        terminated = true;
+        position += 1;
+        break;
+      }
+      if (char === "/") {
+        position += 1;
+        continue;
+      }
+      ATTRIBUTE_NAME.lastIndex = position;
+      if (!ATTRIBUTE_NAME.test(html)) {
+        position += 1;
+        continue;
+      }
+      const attributeName = html
+        .slice(position, ATTRIBUTE_NAME.lastIndex)
+        .toLowerCase();
+      position = skipWhitespace(html, ATTRIBUTE_NAME.lastIndex);
+      let value = "";
+      if (html.charAt(position) === "=") {
+        position = skipWhitespace(html, position + 1);
+        const quote = html.charAt(position);
+        if (quote === '"' || quote === "'") {
+          const close = html.indexOf(quote, position + 1);
+          if (close === -1) return tags;
+          value = html.slice(position + 1, close);
+          position = close + 1;
+        } else {
+          UNQUOTED_VALUE.lastIndex = position;
+          if (UNQUOTED_VALUE.test(html)) {
+            value = html.slice(position, UNQUOTED_VALUE.lastIndex);
+            position = UNQUOTED_VALUE.lastIndex;
+          }
+        }
+      }
+      if (!attributes.has(attributeName)) {
+        attributes.set(attributeName, decodeCharacterReferences(value));
+      }
+    }
+    if (!terminated) break;
+    tags.push({ name, attributes });
+    index = position;
+    if (RAW_TEXT_ELEMENTS.has(name)) {
+      const closing = new RegExp(`</${name}[\\s/>]`, "gi");
+      closing.lastIndex = index;
+      const found = closing.exec(html);
+      if (!found) break;
+      index = found.index;
     }
   }
-  return attributes;
+  return tags;
 }
 
 function resolveUrl(href: string, base: string): string | null {
@@ -103,13 +215,14 @@ function candidateOf(
  * are not http(s) (data:, javascript:) are dropped.
  */
 export function parseIconLinks(html: string, pageUrl: string): ParsedIconLinks {
-  const scanned = html.slice(0, MAX_HTML_SCAN).replace(/<!--[\s\S]*?-->/g, "");
-  const tags = scanned.match(/<(?:link|base)\b[^>]*>/gi) ?? [];
+  const tags = scanTags(html.slice(0, MAX_HTML_SCAN)).filter(
+    (tag) => tag.name === "link" || tag.name === "base",
+  );
 
   let base = pageUrl;
   for (const tag of tags) {
-    if (!/^<base\b/i.test(tag)) continue;
-    const href = attributesOf(tag).get("href");
+    if (tag.name !== "base") continue;
+    const href = tag.attributes.get("href");
     const resolved = href ? resolveUrl(href, pageUrl) : null;
     if (resolved) {
       base = resolved;
@@ -120,8 +233,8 @@ export function parseIconLinks(html: string, pageUrl: string): ParsedIconLinks {
   const candidates: IconCandidate[] = [];
   const manifests: string[] = [];
   for (const tag of tags) {
-    if (!/^<link\b/i.test(tag)) continue;
-    const attributes = attributesOf(tag);
+    if (tag.name !== "link") continue;
+    const { attributes } = tag;
     const href = attributes.get("href");
     if (!href) continue;
     const rels = (attributes.get("rel") ?? "").toLowerCase().split(/\s+/);

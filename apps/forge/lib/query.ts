@@ -31,6 +31,9 @@ interface Entry<T> {
   listeners: Set<() => void>;
   inflight: Promise<void> | null;
   fetchedAt: number;
+  /** Bumped by every write; a read that began under an older one is dropped. */
+  version: number;
+  refetchAfterInflight: boolean;
 }
 
 /** Answers younger than this are served from the cache on mount. */
@@ -55,6 +58,8 @@ export class QueryFamily<T> {
         listeners: new Set(),
         inflight: null,
         fetchedAt: 0,
+        version: 0,
+        refetchAfterInflight: false,
       };
       this.entries.set(key, entry);
     }
@@ -82,8 +87,10 @@ export class QueryFamily<T> {
     if (!force && Date.now() - entry.fetchedAt < FRESH_MS) {
       return Promise.resolve();
     }
+    const startedAt = entry.version;
     entry.inflight = this.fetcher(key)
       .then((data) => {
+        if (entry.version !== startedAt) return;
         entry.fetchedAt = Date.now();
         this.set(key, {
           data,
@@ -94,6 +101,7 @@ export class QueryFamily<T> {
         });
       })
       .catch((error: unknown) => {
+        if (entry.version !== startedAt) return;
         entry.fetchedAt = Date.now();
         const gone = isApiError(error) && error.status === 404;
         this.set(key, {
@@ -108,6 +116,10 @@ export class QueryFamily<T> {
       })
       .finally(() => {
         entry.inflight = null;
+        if (entry.refetchAfterInflight) {
+          entry.refetchAfterInflight = false;
+          void this.load(key, true);
+        }
       });
     return entry.inflight;
   }
@@ -115,6 +127,7 @@ export class QueryFamily<T> {
   /** Replaces a key's data with a fresh answer a write already returned. */
   prime(key: string, data: T): void {
     const entry = this.entry(key);
+    entry.version += 1;
     entry.fetchedAt = Date.now();
     this.set(key, {
       data,
@@ -129,7 +142,14 @@ export class QueryFamily<T> {
   invalidate(key?: string): void {
     const keys = key === undefined ? [...this.entries.keys()] : [key];
     for (const each of keys) {
-      if (this.entries.has(each)) void this.load(each, true);
+      const entry = this.entries.get(each);
+      if (!entry) continue;
+      if (entry.inflight) {
+        entry.version += 1;
+        entry.refetchAfterInflight = true;
+      } else {
+        void this.load(each, true);
+      }
     }
   }
 }

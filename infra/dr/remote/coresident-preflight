@@ -89,24 +89,37 @@ done
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   block "docker is not usable on the target"
 else
-  while read -r name project; do
-    case "$name" in
-      deniz-cloud-* | markets-relay-* | deniz-dr-mongo-restore-* | deniz-dr-redis-seed-*) block "container ${name} already exists" ;;
-      *) case "$project" in deniz-cloud | markets-relay | nutrition-api) block "container ${name} belongs to Compose project ${project}" ;; esac ;;
-    esac
-  done < <(docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project"}}')
-  while read -r network; do
-    case "$network" in deniz-cloud_* | markets-relay_*) block "docker network ${network} already exists" ;; esac
-  done < <(docker network ls --format '{{.Name}}')
-  while read -r volume; do
-    case "$volume" in deniz-cloud_* | markets-relay_*) block "docker volume ${volume} already exists" ;; esac
-  done < <(docker volume ls --format '{{.Name}}')
+  if ! containers="$(docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project"}}')"; then
+    block "docker container inventory failed"
+  else
+    while read -r name project; do
+      [[ -n "$name" ]] || continue
+      case "$name" in
+        deniz-cloud-* | markets-relay-* | deniz-dr-mongo-restore-* | deniz-dr-redis-seed-*) block "container ${name} already exists" ;;
+        *) case "$project" in deniz-cloud | markets-relay | nutrition-api) block "container ${name} belongs to Compose project ${project}" ;; esac ;;
+      esac
+    done <<< "$containers"
+  fi
+  if ! networks="$(docker network ls --format '{{.Name}}')"; then
+    block "docker network inventory failed"
+  else
+    while read -r network; do
+      case "$network" in deniz-cloud_* | markets-relay_*) block "docker network ${network} already exists" ;; esac
+    done <<< "$networks"
+  fi
+  if ! volumes="$(docker volume ls --format '{{.Name}}')"; then
+    block "docker volume inventory failed"
+  else
+    while read -r volume; do
+      case "$volume" in deniz-cloud_* | markets-relay_*) block "docker volume ${volume} already exists" ;; esac
+    done <<< "$volumes"
+  fi
 fi
 
 # Published by docker-compose.pi.yml and docker-compose.markets.yml at their
 # default bindings, plus the cloud terminal and the storage SMB listener.
 listening="$(ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}' | sort -u)"
-for port in 3001 3003 3004 5433 6380 7700 27018; do
+for port in 3001 3003 3004 5433 6380 6381 7700 27018; do
   grep -qx "$port" <<< "$listening" && block "TCP port ${port} is already listening"
 done
 
@@ -116,7 +129,7 @@ runtime_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-pl
 additive_packages=(restic fuse3)
 for package in "${runtime_packages[@]}" "${additive_packages[@]}"; do
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' <<< "$packages")"
-  installed="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
+  installed="$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' "$package" 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ {print $2}' || true)"
   runtime=false
   [[ " ${runtime_packages[*]} " == *" ${package} "* ]] && runtime=true
   if [[ -z "$recorded" ]]; then

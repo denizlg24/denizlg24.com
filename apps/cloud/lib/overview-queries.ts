@@ -53,12 +53,18 @@ export function iconKey(subject: string, hash: string) {
 
 /** Key: `iconKey(group, hash)`. The hash changes with the icon, so a stale object URL is never reused. */
 export const groupIconQuery = createQuery<string | null>((key) =>
-  objectUrl(() => icons.group(key.split("|")[0] ?? "")),
+  objectUrl(() => {
+    const [group = "", hash = ""] = key.split("|");
+    return icons.group(group, hash);
+  }),
 );
 
 /** Key: `iconKey(siteId, hash)`. */
 export const siteIconQuery = createQuery<string | null>((key) =>
-  objectUrl(() => icons.site(key.split("|")[0] ?? "")),
+  objectUrl(() => {
+    const [siteId = "", hash = ""] = key.split("|");
+    return icons.site(siteId, hash);
+  }),
 );
 
 /** Key: a legacy resource kind. Every legacy resource of that kind. */

@@ -131,7 +131,7 @@ if [[ -n "$preview_mode" ]]; then
   if [[ "$source_kind" == drive ]]; then use_drive_source; fi
   coresident_args=()
   [[ "$coresident" == false ]] || coresident_args+=(--coresident)
-  exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode" "${coresident_args[@]}"
+  exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode" ${coresident_args[@]+"${coresident_args[@]}"}
 fi
 set -a
 # shellcheck disable=SC1090

@@ -58,6 +58,7 @@ export function CronEditor({
   return (
     <div className="flex flex-col gap-2">
       <InlineEdit
+        key={cron}
         label="Cron expression"
         value={cron}
         mono
@@ -90,6 +91,7 @@ export function CronEditor({
             key={preset.cron}
             type="button"
             disabled={disabled || pending}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               setPending(true);
               void onCommit(preset.cron)

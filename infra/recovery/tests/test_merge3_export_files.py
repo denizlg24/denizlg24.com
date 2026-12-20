@@ -208,6 +208,59 @@ class FilesExportUnreadable(FilesExportCase):
                 self.assertEqual(after[key], before[key])
 
 
+@unittest.skipUnless(unprivileged(), "root lists every directory; an unlistable one cannot be arranged")
+class FilesExportUnlistable(FilesExportCase):
+    def unlistable_tree(self) -> Path:
+        tree = self.scratch.path("tree")
+        build_tree(tree, stamp=1_700_000_000)
+        (tree / "sub").chmod(0o000)
+        self.addCleanup((tree / "sub").chmod, DIR_MODE)
+        return tree
+
+    def test_a_directory_that_cannot_be_listed_fails_the_export(self) -> None:
+        run, _ = self.export(self.unlistable_tree())
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL export", run.output)
+        self.assertTrue(run.stderr.startswith("merge3: "), run.output)
+
+    def test_a_failed_export_leaves_no_manifest(self) -> None:
+        run, out = self.export(self.unlistable_tree())
+        self.assertNotEqual(run.status, 0, run.output)
+        self.assertFalse((out / "B" / "manifest.json").exists(), run.output)
+
+    def test_a_failed_export_over_an_earlier_one_leaves_no_manifest(self) -> None:
+        tree = self.scratch.path("tree")
+        build_tree(tree, stamp=1_700_000_000)
+        out = self.scratch.path("reused")
+        first = merge3("export", "--label", "B", "--out", str(out), "--files", f"ns={tree}")
+        self.assertEqual(first.status, 0, first.output)
+        self.assertTrue((out / "B" / "manifest.json").is_file(), first.output)
+        (tree / "sub").chmod(0o000)
+        self.addCleanup((tree / "sub").chmod, DIR_MODE)
+        second = merge3("export", "--label", "B", "--out", str(out), "--files", f"ns={tree}")
+        self.assertEqual(second.status, 1, second.output)
+        self.assertFalse((out / "B" / "manifest.json").exists(), second.output)
+
+
+class FilesExportDatasetNames(FilesExportCase):
+    def test_a_slash_and_its_percent_encoding_are_different_datasets_in_different_files(self) -> None:
+        slash, encoded = self.scratch.path("slash"), self.scratch.path("encoded")
+        for root, name in ((slash, "only-in-slash"), (encoded, "only-in-encoded")):
+            root.mkdir()
+            (root / name).write_bytes(name.encode())
+        out = self.scratch.path("out")
+        run = merge3("export", "--label", "B", "--out", str(out),
+                     "--files", f"ns/x={slash}", "--files", f"ns%2Fx={encoded}")
+        self.assertEqual(run.status, 0, run.output)
+        manifest = json.loads((out / "B" / "manifest.json").read_text())
+        self.assertIn("files/-/ns/x", manifest["datasets"], manifest)
+        self.assertIn("files/-/ns%2Fx", manifest["datasets"], manifest)
+        tsvs = sorted(path for path in (out / "B").rglob("*.tsv"))
+        self.assertEqual(len(tsvs), 2, tsvs)
+        keys = {frozenset(key for key, _ in read_tsv(path)) for path in tsvs}
+        self.assertEqual(keys, {frozenset({".", "only-in-slash"}), frozenset({".", "only-in-encoded"})}, tsvs)
+
+
 class FilesExportRejectsBadLabel(FilesExportCase):
     def test_a_label_outside_b_p_h_c_fails_and_writes_nothing(self) -> None:
         tree = self.scratch.path("tree")

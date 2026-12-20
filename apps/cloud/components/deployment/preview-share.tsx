@@ -9,7 +9,7 @@ import {
 import { Button } from "@repo/ui/button";
 import { useCopy } from "@repo/ui/copy-button";
 import { Check, Copy, ExternalLink, Loader2, Share2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Combobox } from "@/components/console/combobox";
 import { api } from "@/lib/api";
 
@@ -37,6 +37,13 @@ export function PreviewShare({ deployment }: { deployment: Deployment }) {
   const [link, setLink] = useState<{ url: string; label: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const { copied, failed, copy } = useCopy(2_000);
+  const activeDeployment = useRef<string | null>(deployment.id);
+  useEffect(() => {
+    activeDeployment.current = deployment.id;
+    return () => {
+      activeDeployment.current = null;
+    };
+  }, [deployment.id]);
 
   if (deployment.kind !== "preview" || deployment.status !== "ready") {
     return null;
@@ -47,6 +54,7 @@ export function PreviewShare({ deployment }: { deployment: Deployment }) {
     setFailure(null);
     try {
       const { token } = await api.previews.share(deployment.id, expiresIn);
+      if (activeDeployment.current !== deployment.id) return;
       const url = previewShareUrl(deployment.hostname, token);
       setLink({
         url,
@@ -54,9 +62,11 @@ export function PreviewShare({ deployment }: { deployment: Deployment }) {
       });
       await copy(url);
     } catch (error) {
-      setFailure(errorMessage(error));
+      if (activeDeployment.current === deployment.id) {
+        setFailure(errorMessage(error));
+      }
     } finally {
-      setPending(false);
+      if (activeDeployment.current === deployment.id) setPending(false);
     }
   };
 

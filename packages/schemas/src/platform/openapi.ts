@@ -761,6 +761,7 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
             "Error",
           ),
           "502": jsonResponse("No icon could be fetched", "Error"),
+          "503": jsonResponse("This host does not fetch site icons", "Error"),
         },
       }),
     },

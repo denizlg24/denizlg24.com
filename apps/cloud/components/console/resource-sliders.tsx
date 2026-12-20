@@ -29,6 +29,8 @@ import { ALL } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { RulerSlider } from "./ruler-slider";
 
+const CAPACITY_REFRESH_MS = 30_000;
+
 export type ResourceRow = ComponentType<{
   field: ResourceKey;
   label: string;
@@ -125,7 +127,9 @@ export function ResourceSliders({
   issues?: Partial<Record<ResourceKey, string | undefined>>;
 }) {
   const autoId = useId();
-  const capacity = useQuery(deployCapacityQuery, ALL);
+  const capacity = useQuery(deployCapacityQuery, ALL, {
+    intervalMs: CAPACITY_REFRESH_MS,
+  });
   const share = capacityShare(
     {
       allocatableMb: capacity.data?.allocatableMb ?? null,

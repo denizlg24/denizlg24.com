@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 import unittest
@@ -48,6 +49,13 @@ insert into stamped values (1, 's1', '2026-01-01T00:00:00Z'), (2, 's2', '2026-01
 """
 STAMPED_PI = "update stamped set payload = 's1-pi' where id = 1;"
 STAMPED_LIVE = "update stamped set touched = '2026-06-01T00:00:00Z' where id = 2;"
+IDENTITY_EXCLUDE = "app3.public.ident.id"
+IDENTITY_SEED = """
+create table ident (id int generated always as identity, code int primary key, v text not null);
+insert into ident (code, v) values (1, 'i1'), (2, 'i2');
+"""
+IDENTITY_PI = "insert into ident (code, v) values (3, 'i3-pi');"
+PREVIOUS_PLAN = "-- an earlier plan, still under review\nselect 1;\n"
 DRIFT_BY_ID = "create table drift (id int not null, code int not null, v text, primary key (id));"
 DRIFT_BY_CODE = "create table drift (id int not null, code int not null, v text, primary key (code));"
 SEED = """
@@ -140,6 +148,12 @@ class PostgresMerge(unittest.TestCase):
     race_plan: Path
     stamped_dir: Path
     stamped_plan: Path
+    only_dir: Path
+    nowhere_dir: Path
+    failed_plan: Path
+    kept_plan: Path
+    identity_dir: Path
+    identity_plan: Path
 
     # --- Docker plumbing -------------------------------------------------------------------------
 
@@ -292,6 +306,43 @@ class PostgresMerge(unittest.TestCase):
                    "--candidate-dsn", cls.dsn("h", "app2"), "--out", str(cls.stamped_plan),
                    "--tool-image-pg", IMAGE)
         cls.invoke("stamped-apply", "apply", str(cls.stamped_plan), "--candidate-dsn", cls.dsn("h", "app2"),
+                   "--execute", "--tool-image-pg", IMAGE)
+
+        # --pg-db across several servers: `only_b` exists on B alone.
+        cls.psql("b", "create database only_b;")
+        cls.psql("b", "create table t (id int primary key, v text); insert into t values (1, 'x');", db="only_b")
+        cls.only_dir = cls.scratch.path("only")
+        cls.invoke("export-db-on-one-server", "export", "--label", "B", "--out", str(cls.only_dir),
+                   "--pg", cls.dsn("b"), "--pg", cls.dsn("h2"), "--pg-db", "only_b", "--tool-image-pg", IMAGE)
+        cls.nowhere_dir = cls.scratch.path("nowhere")
+        cls.invoke("export-db-on-no-server", "export", "--label", "B", "--out", str(cls.nowhere_dir),
+                   "--pg", cls.dsn("b"), "--pg", cls.dsn("h2"), "--pg-db", "not_anywhere", "--tool-image-pg", IMAGE)
+
+        # A plan whose Pi side cannot be read: nothing may be published at --out.
+        wrong_pi = f"postgresql://postgres:not-{cls.password}@{cls.containers['p']}:5432/app"
+        cls.failed_plan = cls.scratch.path("failed.sql")
+        cls.invoke("plan-fails", "plan", str(cls.ledger), "--pi-dsn", wrong_pi, "--candidate-dsn", cls.dsn("h"),
+                   "--out", str(cls.failed_plan), "--tool-image-pg", IMAGE)
+        cls.kept_plan = cls.scratch.path("kept.sql")
+        cls.kept_plan.write_text(PREVIOUS_PLAN)
+        cls.kept_plan.chmod(0o600)
+        cls.invoke("plan-fails-over-previous", "plan", str(cls.ledger), "--pi-dsn", wrong_pi,
+                   "--candidate-dsn", cls.dsn("h"), "--out", str(cls.kept_plan), "--tool-image-pg", IMAGE)
+
+        # An excluded GENERATED ALWAYS identity column, inserted for a Pi-added row.
+        for role, edits in (("b", ""), ("p", IDENTITY_PI), ("h", "")):
+            cls.psql(role, "create database app3;")
+            cls.psql(role, IDENTITY_SEED + edits, db="app3")
+        cls.identity_dir = cls.scratch.path("identity")
+        for label in "BPH":
+            cls.export(f"identity-export-{label}", label, label.lower(), cls.identity_dir,
+                       "--exclude", IDENTITY_EXCLUDE, db="app3")
+        cls.invoke("identity-ledger", "ledger", str(cls.identity_dir))
+        cls.identity_plan = cls.scratch.path("identity.sql")
+        cls.invoke("identity-plan", "plan", str(cls.identity_dir / "ledger"), "--pi-dsn", cls.dsn("p", "app3"),
+                   "--candidate-dsn", cls.dsn("h", "app3"), "--out", str(cls.identity_plan),
+                   "--tool-image-pg", IMAGE)
+        cls.invoke("identity-apply", "apply", str(cls.identity_plan), "--candidate-dsn", cls.dsn("h", "app3"),
                    "--execute", "--tool-image-pg", IMAGE)
 
     @classmethod
@@ -591,6 +642,68 @@ class PostgresMerge(unittest.TestCase):
         live = self.query("h", "select row_to_json(t)::text from stamped t where id = 1;", db="app2")
         pi = self.query("p", "select row_to_json(t)::text from stamped t where id = 1;", db="app2")
         self.assertEqual(live, pi)
+
+    # --- --pg-db over several servers ----------------------------------------------------------
+
+    def test_a_pg_db_on_only_one_of_several_servers_passes(self) -> None:
+        self.assert_passed("export-db-on-one-server")
+        self.assertIn("pg/only_b/public.t", self.manifest(self.only_dir, "B"))
+
+    def test_a_pg_db_on_no_server_fails_naming_the_problem(self) -> None:
+        run = self.runs["export-db-on-no-server"]
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL export", run.output)
+        self.assertIn("not on any server", run.stderr, run.output)
+
+    def test_a_pg_db_on_no_server_leaves_no_manifest(self) -> None:
+        self.assertFalse((self.nowhere_dir / "B" / "manifest.json").exists(), self.runs["export-db-on-no-server"].output)
+
+    # --- plan publication -----------------------------------------------------------------------
+
+    def test_a_plan_is_written_owner_read_write_only(self) -> None:
+        self.assert_passed("plan")
+        self.assertEqual(stat.S_IMODE(self.plan_file.stat().st_mode), 0o600)
+
+    def test_a_failed_plan_fails(self) -> None:
+        for name in ("plan-fails", "plan-fails-over-previous"):
+            with self.subTest(run=name):
+                run = self.runs[name]
+                self.assertEqual(run.status, 1, run.output)
+                self.assertEqual(run.last_stdout_line, "RESULT FAIL plan", run.output)
+
+    def test_a_failed_plan_leaves_no_file_at_out(self) -> None:
+        self.assertFalse(self.failed_plan.exists(), self.runs["plan-fails"].output)
+        self.assertEqual(sorted(p.name for p in self.failed_plan.parent.glob(f"{self.failed_plan.name}*")), [],
+                         self.runs["plan-fails"].output)
+
+    def test_a_failed_plan_leaves_a_previous_plan_untouched(self) -> None:
+        self.assertEqual(self.kept_plan.read_text(), PREVIOUS_PLAN, self.runs["plan-fails-over-previous"].output)
+        self.assertEqual(stat.S_IMODE(self.kept_plan.stat().st_mode), 0o600)
+
+    # --- excluded identity column -----------------------------------------------------------------
+
+    def test_identity_ledger_plans_the_pi_added_row(self) -> None:
+        self.assert_passed("identity-ledger")
+        self.assertEqual({canonical_key(str(e["key"])): e["decision"]
+                          for e in read_jsonl(self.identity_dir / "ledger", "pg", "app3", "public.ident")},
+                         {"[3]": "pi-change"})
+
+    def test_inserting_an_excluded_generated_always_identity_column_overrides_system_value(self) -> None:
+        self.assert_passed("identity-plan")
+        text = self.identity_plan.read_text()
+        sql = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+        inserts = [statement for statement in sql.split(";") if re.search(r"\binsert\s+into\b", statement, re.I)]
+        self.assertTrue(inserts, text)
+        for statement in inserts:
+            with self.subTest(statement=statement.strip()):
+                self.assertRegex(statement, re.compile(r"overriding\s+system\s+value", re.IGNORECASE))
+
+    def test_the_identity_insert_applies_and_copies_pis_row(self) -> None:
+        self.assert_passed("identity-apply")
+        live = self.query("h", "select row_to_json(t)::text from ident t where code = 3;", db="app3")
+        pi = self.query("p", "select row_to_json(t)::text from ident t where code = 3;", db="app3")
+        self.assertEqual(live, pi)
+        self.assertEqual(len(pi), 1)
 
     # --- verify -----------------------------------------------------------------------------------
 

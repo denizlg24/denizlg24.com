@@ -4,9 +4,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import socket
 import time
 import unittest
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 from route_probe_harness import (
     BLACKHOLE,
@@ -22,20 +23,30 @@ from route_probe_harness import (
     Row,
     Run,
     Scratch,
+    ScriptedServer,
+    SpoofingDnsServer,
     TlsServer,
     Zone,
     ca_signed_localhost,
+    datagram_from_reaches_loopback,
     docker_available,
     env_without_ca_overrides,
     first_present,
     free_port,
     have_openssl,
+    mongo_reply,
+    not_yet_valid,
+    openssl_sets_validity_dates,
+    other_local_ipv4,
+    read_http_request,
+    read_mongo_request,
     route_probe,
     row,
     same,
     self_signed,
     ssl_cert_file_is_honoured,
     start_container,
+    txt_strings,
     wait_until,
 )
 
@@ -195,6 +206,17 @@ class SheetValidationTests(ProbeCase):
         self.assert_exit(run, 2)
         self.assertIn(f"route-probe: {sheet}:7: ", run.stderr, run.output)
 
+    def test_invalid_utf8_in_the_sheet_is_exit_2(self) -> None:
+        watched = listener(self)
+        sheet = self.scratch.root / "latin1.tsv"
+        sheet.write_bytes(f"ok\ttcp\t127.0.0.1:{watched.port}\topen\topen\topen\tcaf".encode() + b"\xe9\n")
+        run = route_probe(str(sheet), "--stage", "current")
+        time.sleep(0.4)
+        self.assert_exit(run, 2)
+        self.assertTrue(run.stderr.startswith("route-probe:"), run.output)
+        self.assertNotIn("RESULT", run.stdout, run.output)
+        self.assertEqual(watched.accepted, 0, run.output)
+
     def test_missing_sheet_file_is_exit_2(self) -> None:
         missing = self.scratch.root / "does-not-exist.tsv"
         run = route_probe(str(missing), "--stage", "current")
@@ -290,6 +312,23 @@ class UsageTests(ProbeCase):
         self.assert_exit(run, 2)
         self.assertNotIn("RESULT", run.stdout, run.output)
         self.assertEqual(watched.accepted, 0, run.output)
+
+    def assert_usage_error(self, *extra: str) -> None:
+        watched = listener(self)
+        run = route_probe(str(self.sheet(watched)), "--stage", "current", *extra)
+        time.sleep(0.4)
+        self.assert_exit(run, 2)
+        self.assertNotIn("RESULT", run.stdout, run.output)
+        self.assertEqual(watched.accepted, 0, run.output)
+
+    def test_only_naming_no_row_at_all_is_exit_2(self) -> None:
+        self.assert_usage_error("--only", ",")
+
+    def test_timeout_nan_is_exit_2(self) -> None:
+        self.assert_usage_error("--timeout", "nan")
+
+    def test_timeout_inf_is_exit_2(self) -> None:
+        self.assert_usage_error("--timeout", "inf")
 
 
 # =========================================================================== output
@@ -563,6 +602,52 @@ class HttpTests(ProbeCase):
         self.assertLess(run.elapsed, 8, run.output)
 
 
+def http_reply(body: bytes, content_length: int) -> Callable[[socket.socket], None]:
+    """A 200 whose headers announce `content_length` bytes, followed by `body`, then the connection closes."""
+    def script(conn: socket.socket) -> None:
+        read_http_request(conn)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                     + f"Content-Length: {content_length}\r\nConnection: close\r\n\r\n".encode() + body)
+    return script
+
+
+class HttpBodyLengthTests(ProbeCase):
+    """A body that ends before its Content-Length is a failed probe, not a short success."""
+
+    BODY = b"all systems healthy\n"
+
+    def serve(self, content_length: int) -> int:
+        server = ScriptedServer(http_reply(self.BODY, content_length))
+        self.addCleanup(server.stop)
+        return server.port
+
+    def test_complete_body_passes(self) -> None:
+        port = self.serve(len(self.BODY))
+        run = self.run_json([same("h", "https", f"http://127.0.0.1:{port}/", "200~healthy")])
+        self.assert_exit(run, 0)
+        self.assert_row(run, "h", "PASS", "200 body~found")
+
+    def test_body_shorter_than_content_length_fails_even_when_the_substring_arrived(self) -> None:
+        port = self.serve(len(self.BODY) + 80)
+        run = self.run_json([same("h", "https", f"http://127.0.0.1:{port}/", "200~healthy")], "current",
+                            "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "h", "FAIL")
+
+    def test_body_shorter_than_content_length_fails_a_code_only_expectation(self) -> None:
+        port = self.serve(len(self.BODY) + 80)
+        run = self.run_json([same("h", "https", f"http://127.0.0.1:{port}/", "200")], "current", "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "h", "FAIL")
+
+    def test_body_one_byte_short_fails(self) -> None:
+        port = self.serve(len(self.BODY) + 1)
+        run = self.run_json([same("h", "https", f"http://127.0.0.1:{port}/", "200~healthy")], "current",
+                            "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "h", "FAIL")
+
+
 # =========================================================================== https over tls
 
 @unittest.skipUnless(have_openssl(), "openssl not installed")
@@ -637,6 +722,7 @@ class TlsTests(ProbeCase):
             "fourteen": (14, ["short.rp.test"]),
             "fifteen": (15, ["enough.rp.test"]),
             "one": (1, ["tiny.rp.test"]),
+            "dotted": (30, ["dotted.rp.test."]),
         }
         cls.cert: Dict[str, Cert] = {}
         cls.port: Dict[str, int] = {}
@@ -695,6 +781,26 @@ class TlsTests(ProbeCase):
 
     def test_wildcard_san_does_not_match_the_bare_parent(self) -> None:
         run = self.run_tls([self.tls_row("t", "wild", "wild.rp.test")])
+        self.assert_exit(run, 1)
+        self.assert_row(run, "t", "FAIL")
+
+    def test_expectation_with_a_trailing_dot_matches_a_san_without_one(self) -> None:
+        run = self.run_tls([self.tls_row("t", "multi", "beta.rp.test.")])
+        self.assert_exit(run, 0)
+        self.assert_row(run, "t", "PASS")
+
+    def test_expectation_without_a_trailing_dot_matches_a_san_with_one(self) -> None:
+        run = self.run_tls([self.tls_row("t", "dotted", "dotted.rp.test")])
+        self.assert_exit(run, 0)
+        self.assert_row(run, "t", "PASS")
+
+    def test_trailing_dot_on_both_sides_matches(self) -> None:
+        run = self.run_tls([self.tls_row("t", "dotted", "dotted.rp.test.")])
+        self.assert_exit(run, 0)
+        self.assert_row(run, "t", "PASS")
+
+    def test_a_trailing_dot_does_not_make_another_name_match(self) -> None:
+        run = self.run_tls([self.tls_row("t", "multi", "gamma.rp.test.")])
         self.assert_exit(run, 1)
         self.assert_row(run, "t", "FAIL")
 
@@ -775,6 +881,37 @@ class TlsTests(ProbeCase):
         self.assert_row(run, "t", "PASS")
 
 
+@unittest.skipUnless(openssl_sets_validity_dates(), "openssl cannot set a future notBefore (needs 3.4+)")
+class TlsNotYetValidTests(ProbeCase):
+    """A certificate whose notBefore is still ahead fails, whatever its SANs and remaining days."""
+
+    def test_future_not_before_fails_and_shows_not_yet_valid(self) -> None:
+        certs = Scratch()
+        self.addCleanup(certs.cleanup)
+        cert = not_yet_valid(certs.root, "future", starts_in_days=2, lasts_days=90, sans=["future.rp.test"])
+        server = TlsServer(cert.cert, cert.key)
+        self.addCleanup(server.stop)
+        run = self.run_json([same("t", "tls", f"127.0.0.1:{server.port}", "future.rp.test")])
+        self.assert_exit(run, 1)
+        entry = self.assert_row(run, "t", "FAIL")
+        observed = entry["observed"]
+        self.assertIsInstance(observed, str, run.output)
+        assert isinstance(observed, str)
+        self.assertIn("not-yet-valid", observed, run.output)
+
+    def test_text_mode_shows_not_yet_valid(self) -> None:
+        certs = Scratch()
+        self.addCleanup(certs.cleanup)
+        cert = not_yet_valid(certs.root, "future", starts_in_days=1, lasts_days=90, sans=["future.rp.test"])
+        server = TlsServer(cert.cert, cert.key)
+        self.addCleanup(server.stop)
+        run = self.run_sheet([same("t", "tls", f"127.0.0.1:{server.port}", "future.rp.test")])
+        self.assert_exit(run, 1)
+        fields = run.text_row("t")
+        self.assertEqual(fields[0], "FAIL", run.output)
+        self.assertIn("not-yet-valid", fields[4], run.output)
+
+
 # =========================================================================== pg / redis / mongo, no server
 
 class DatabaseDownTests(ProbeCase):
@@ -819,6 +956,127 @@ class DatabaseDownTests(ProbeCase):
         port = free_port()
         run = self.run_sheet([same("p", "pg", f"127.0.0.1:{port}", "up")])
         self.assertEqual(run.text_row("p"), ["FAIL", "p", "pg", f"127.0.0.1:{port}", "down", "(up)"], run.output)
+
+
+def mongo_server(cut: Callable[[bytes], bytes]) -> Callable[[socket.socket], None]:
+    """Answers every request with `cut` applied to a well-formed hello reply."""
+    def script(conn: socket.socket) -> None:
+        while True:
+            request = read_mongo_request(conn)
+            reply = cut(mongo_reply(request))
+            conn.sendall(reply)
+            if len(reply) < len(mongo_reply(request)):
+                return
+    return script
+
+
+def resp_command(data: bytes) -> Optional[List[bytes]]:
+    """The first complete command in `data` (RESP array or inline), or None if more bytes are needed."""
+    if not data.startswith(b"*"):
+        if b"\r\n" not in data:
+            return None
+        return data.split(b"\r\n", 1)[0].split()
+    head, sep, rest = data.partition(b"\r\n")
+    if not sep:
+        return None
+    parts: List[bytes] = []
+    for _ in range(int(head[1:])):
+        size_line, sep, rest = rest.partition(b"\r\n")
+        if not sep:
+            return None
+        size = int(size_line[1:])
+        if len(rest) < size + 2:
+            return None
+        parts.append(rest[:size])
+        rest = rest[size + 2:]
+    return parts
+
+
+def resp_length(data: bytes) -> int:
+    """Byte length of the first command in `data`, which resp_command already found complete."""
+    if not data.startswith(b"*"):
+        return data.index(b"\r\n") + 2
+    head, _, rest = data.partition(b"\r\n")
+    used = len(head) + 2
+    for _ in range(int(head[1:])):
+        size_line, _, rest = rest.partition(b"\r\n")
+        size = int(size_line[1:])
+        used += len(size_line) + 2 + size + 2
+        rest = rest[size + 2:]
+    return used
+
+
+def redis_server(piece_size: int) -> Callable[[socket.socket], None]:
+    """Answers PING with +PONG and anything else with -NOAUTH, `piece_size` bytes per write, 50 ms apart."""
+    def script(conn: socket.socket) -> None:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        buffered = b""
+        while True:
+            command = resp_command(buffered)
+            if command is None:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buffered += chunk
+                continue
+            buffered = buffered[resp_length(buffered):]
+            name = command[0].upper() if command else b""
+            reply = b"+PONG\r\n" if name == b"PING" else b"-NOAUTH Authentication required.\r\n"
+            for start in range(0, len(reply), piece_size):
+                conn.sendall(reply[start:start + piece_size])
+                time.sleep(0.05)
+    return script
+
+
+class WireReplyTests(ProbeCase):
+    """Hand-built mongo and redis replies: complete, truncated, or delivered in pieces."""
+
+    def serve(self, script: Callable[[socket.socket], None]) -> str:
+        server = ScriptedServer(script)
+        self.addCleanup(server.stop)
+        return f"127.0.0.1:{server.port}"
+
+    def test_complete_mongo_hello_reply_is_up(self) -> None:
+        target = self.serve(mongo_server(lambda reply: reply))
+        run = self.run_json([same("m", "mongo", target, "up")], "current", "--timeout", "3")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "m", "PASS", "up")
+
+    def test_mongo_reply_cut_in_half_is_down(self) -> None:
+        target = self.serve(mongo_server(lambda reply: reply[:len(reply) // 2]))
+        run = self.run_json([same("m", "mongo", target, "up")], "current", "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "m", "FAIL", "down")
+
+    def test_mongo_reply_missing_its_last_byte_is_down(self) -> None:
+        target = self.serve(mongo_server(lambda reply: reply[:-1]))
+        run = self.run_json([same("m", "mongo", target, "up")], "current", "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "m", "FAIL", "down")
+
+    def test_mongo_reply_cut_inside_the_header_is_down(self) -> None:
+        target = self.serve(mongo_server(lambda reply: reply[:10]))
+        run = self.run_json([same("m", "mongo", target, "up")], "current", "--timeout", "3")
+        self.assert_exit(run, 1)
+        self.assert_row(run, "m", "FAIL", "down")
+
+    def test_redis_reply_in_one_piece_is_up(self) -> None:
+        target = self.serve(redis_server(piece_size=1 << 16))
+        run = self.run_json([same("r", "redis", target, "up")], "current", "--timeout", "3")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "r", "PASS", "up")
+
+    def test_redis_reply_arriving_a_byte_at_a_time_is_read_in_full(self) -> None:
+        target = self.serve(redis_server(piece_size=1))
+        run = self.run_json([same("r", "redis", target, "up")], "current", "--timeout", "5")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "r", "PASS", "up")
+
+    def test_redis_reply_arriving_three_bytes_at_a_time_is_read_in_full(self) -> None:
+        target = self.serve(redis_server(piece_size=3))
+        run = self.run_json([same("r", "redis", target, "up")], "current", "--timeout", "5")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "r", "PASS", "up")
 
 
 # =========================================================================== pg / redis / mongo, docker
@@ -911,6 +1169,9 @@ ZONE: Zone = {
     "host.rp.test": [("A", "10.0.0.5")],
     "textonly.rp.test": [("TXT", "hello")],
     "_active-site.rp.test": [("TXT", "v=spf1 -all"), ("TXT", "home")],
+    "split.rp.test": [("TXT", txt_strings("part-one", "part-two"))],
+    "dkim.rp.test": [("TXT", txt_strings("v=DKIM1;k=rsa;", "p=MIGfMA0GCSqGSIb3")), ("TXT", "other")],
+    "newline.rp.test": [("TXT", "line1\nline2")],
 }
 
 
@@ -1041,6 +1302,92 @@ class TxtTests(DnsCase):
                 run = self.resolve(rows, stage, json=False)
                 self.assertEqual(run.text_row("active-site")[0], status, run.output)
                 self.assert_exit(run, code)
+
+
+class TxtStringsTests(DnsCase):
+    """One TXT record of several character-strings: each string, or all of them concatenated, matches."""
+
+    def txt_case(self, name: str, expect: str, status: str) -> None:
+        run = self.resolve([same("t", "txt", name, expect)])
+        self.assert_row(run, "t", status)
+        self.assert_exit(run, 0 if status == "PASS" else 1)
+
+    def test_the_first_string_alone_matches(self) -> None:
+        self.txt_case("split.rp.test", "part-one", "PASS")
+
+    def test_the_second_string_alone_matches(self) -> None:
+        self.txt_case("split.rp.test", "part-two", "PASS")
+
+    def test_the_concatenation_of_the_strings_matches(self) -> None:
+        self.txt_case("split.rp.test", "part-onepart-two", "PASS")
+
+    def test_the_strings_joined_with_a_space_do_not_match(self) -> None:
+        self.txt_case("split.rp.test", "part-one part-two", "FAIL")
+
+    def test_the_strings_concatenated_out_of_order_do_not_match(self) -> None:
+        self.txt_case("split.rp.test", "part-twopart-one", "FAIL")
+
+    def test_a_long_record_split_into_strings_matches_whole(self) -> None:
+        self.txt_case("dkim.rp.test", "v=DKIM1;k=rsa;p=MIGfMA0GCSqGSIb3", "PASS")
+
+    def test_strings_of_different_records_are_not_concatenated(self) -> None:
+        self.txt_case("dkim.rp.test", "p=MIGfMA0GCSqGSIb3other", "FAIL")
+
+
+class ObservedEscapingTests(DnsCase):
+    """An observed value holding a newline stays on one text line; JSON keeps the real character."""
+
+    ROW = same("t", "txt", "newline.rp.test", "something-else")
+
+    def test_text_mode_renders_an_embedded_newline_as_backslash_x0a(self) -> None:
+        run = self.resolve([self.ROW], json=False)
+        self.assert_exit(run, 1)
+        self.assertEqual(len(run.text_lines()), 2, run.output)
+        self.assertEqual(run.text_row("t"), ["FAIL", "t", "txt", "newline.rp.test", "line1\\x0aline2",
+                                             "(something-else)"], run.output)
+
+    def test_json_mode_keeps_the_newline(self) -> None:
+        run = self.resolve([self.ROW])
+        self.assert_exit(run, 1)
+        self.assert_row(run, "t", "FAIL", "line1\nline2")
+
+
+class DnsReplySourceTests(ProbeCase):
+    """A UDP reply that does not come from the resolver's address is not taken as the answer."""
+
+    server: SpoofingDnsServer
+    REAL: Zone = {"spoof.rp.test": [("A", "10.0.0.1")], "_site.rp.test": [("TXT", "home")]}
+    FORGED: Zone = {"spoof.rp.test": [("A", "10.6.6.6")], "_site.rp.test": [("TXT", "forged")]}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = other_local_ipv4()
+        if source is None:
+            raise unittest.SkipTest("no non-loopback IPv4 address to send a forged reply from")
+        if not datagram_from_reaches_loopback(source):
+            raise unittest.SkipTest(f"datagrams from {source} do not reach 127.0.0.1 here")
+        try:
+            cls.server = SpoofingDnsServer(cls.REAL, cls.FORGED, source)
+        except OSError as error:
+            raise unittest.SkipTest(f"cannot bind port 53 locally: {error}")
+        cls.addClassCleanup(cls.server.stop)
+
+    def resolve(self, rows: Sequence[Row]) -> Run:
+        return self.run_json(rows, "current", "--resolver", "127.0.0.1", "--timeout", "3")
+
+    def test_dns_answer_comes_from_the_resolver_not_the_forged_reply(self) -> None:
+        sent = self.server.spoofed
+        run = self.resolve([same("d", "dns", "spoof.rp.test", "10.0.0.1")])
+        self.assertGreater(self.server.spoofed, sent, "no forged reply was sent")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "d", "PASS", "10.0.0.1")
+
+    def test_txt_answer_comes_from_the_resolver_not_the_forged_reply(self) -> None:
+        sent = self.server.spoofed
+        run = self.resolve([same("t", "txt", "_site.rp.test", "home")])
+        self.assertGreater(self.server.spoofed, sent, "no forged reply was sent")
+        self.assert_exit(run, 0)
+        self.assert_row(run, "t", "PASS", "home")
 
 
 class ResolverFailureTests(ProbeCase):

@@ -14,6 +14,7 @@ import {
   type ConfigDraft,
   checkTaskConfig,
   DEFAULT_SOURCE_PATHS,
+  DISRUPTIVE_TASK_TYPES,
   defaultTaskConfig,
   draftFromConfig,
   durationInput,
@@ -1044,5 +1045,17 @@ describe("parseEnvLine", () => {
     expect(parseEnvLine("x")).toBeNull();
     expect(parseEnvLine(" =x")).toBeNull();
     expect(parseEnvLine("")).toBeNull();
+  });
+});
+
+describe("DISRUPTIVE_TASK_TYPES", () => {
+  it("holds exactly the types that reboot, restart or run arbitrary commands", () => {
+    const expected: TaskType[] = [
+      "forge_reboot",
+      "reboot_server",
+      "restart_container",
+      "run_command",
+    ];
+    expect([...DISRUPTIVE_TASK_TYPES].sort()).toEqual([...expected].sort());
   });
 });

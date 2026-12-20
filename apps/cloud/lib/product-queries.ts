@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createQuery } from "./platform-store";
 import { github } from "./product-api";
 import type {
@@ -23,17 +24,27 @@ export const githubBranchesQuery = createQuery<GithubBranch[]>((key) => {
   return github.branches(owner, repo);
 });
 
+const keyFields = z.array(z.string());
+
+function encodeKey(fields: readonly string[]): string {
+  return JSON.stringify(fields);
+}
+
+function decodeKey(key: string): string[] {
+  return keyFields.parse(JSON.parse(key));
+}
+
 export function treeKey(
   owner: string,
   repo: string,
   ref: string,
   path: string,
 ): string {
-  return [owner, repo, ref, path].join("|");
+  return encodeKey([owner, repo, ref, path]);
 }
 
 export const githubTreeQuery = createQuery<GithubTreeEntry[]>((key) => {
-  const [owner = "", repo = "", ref = "", path = ""] = key.split("|");
+  const [owner = "", repo = "", ref = "", path = ""] = decodeKey(key);
   return github.tree(owner, repo, {
     ref: ref || undefined,
     path: path || undefined,
@@ -47,12 +58,12 @@ export function detectKey(
   dir: string,
   framework: string | null,
 ): string {
-  return [owner, repo, ref, dir, framework ?? ""].join("|");
+  return encodeKey([owner, repo, ref, dir, framework ?? ""]);
 }
 
 export const githubDetectQuery = createQuery<DetectBuildResponse>((key) => {
   const [owner = "", repo = "", ref = "", dir = "", framework = ""] =
-    key.split("|");
+    decodeKey(key);
   return github.detect(owner, repo, {
     ref: ref || undefined,
     dir: dir || undefined,

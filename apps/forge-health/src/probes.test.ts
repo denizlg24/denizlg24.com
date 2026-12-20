@@ -4,8 +4,11 @@ import type { ForgeHealthConfig } from "./config";
 import {
   classifyAgentResponse,
   createProbes,
+  dockerProbe,
   type FetchLike,
+  httpProbe,
   type Probe,
+  type ProbeSpec,
   runProbe,
 } from "./probes";
 import {
@@ -375,4 +378,182 @@ describe("tunnel probe", () => {
       expect(outcome.kind).toBe("hard");
     });
   }
+});
+
+const HTTP_SPEC: ProbeSpec = { timeoutMs: 2_000, budgetMs: 1_000 };
+
+/** A loopback server whose `/moved-*` paths redirect to a `/landing-*` path that records each hit. */
+function redirectingServer(): {
+  base: string;
+  landed: string[];
+  stop: () => void;
+} {
+  const landed: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/moved-301") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: "/landing-500" },
+        });
+      }
+      if (pathname === "/moved-308") {
+        return new Response(null, {
+          status: 308,
+          headers: { location: "/landing-500" },
+        });
+      }
+      if (pathname === "/moved-301-to-ok") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: "/landing-200" },
+        });
+      }
+      if (pathname === "/moved-308-to-ok") {
+        return new Response(null, {
+          status: 308,
+          headers: { location: "/landing-200" },
+        });
+      }
+      landed.push(pathname);
+      if (pathname === "/landing-500") {
+        return new Response("boom", { status: 500 });
+      }
+      return new Response("fine", { status: 200 });
+    },
+  });
+  return {
+    base: `http://127.0.0.1:${server.port}`,
+    landed,
+    stop: () => server.stop(true),
+  };
+}
+
+describe("httpProbe redirects", () => {
+  for (const status of [301, 308]) {
+    it(`judges a ${status} by its own status, up under a maxStatus of 500`, async () => {
+      const server = redirectingServer();
+      try {
+        const outcome = await httpProbe(
+          `${server.base}/moved-${status}`,
+          HTTP_SPEC,
+          500,
+        )();
+        expect(outcome.kind).toBe("ok");
+        expect(server.landed).toEqual([]);
+      } finally {
+        server.stop();
+      }
+    });
+
+    it(`judges a ${status} by its own status, a hard failure under a maxStatus of 300`, async () => {
+      const server = redirectingServer();
+      try {
+        const outcome = await httpProbe(
+          `${server.base}/moved-${status}-to-ok`,
+          HTTP_SPEC,
+          300,
+        )();
+        expect(outcome.kind).toBe("hard");
+        expect(server.landed).toEqual([]);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
+  it("hands a redirect response to the caller's fetch untouched", async () => {
+    const { fetch } = fakeFetch(
+      async () =>
+        new Response(null, {
+          status: 308,
+          headers: { location: "http://127.0.0.1:1/elsewhere" },
+        }),
+    );
+    expect(
+      (await httpProbe("http://edge/", HTTP_SPEC, 500, fetch)()).kind,
+    ).toBe("ok");
+    expect(
+      (await httpProbe("http://edge/", HTTP_SPEC, 300, fetch)()).kind,
+    ).toBe("hard");
+  });
+});
+
+/** A response whose body sends one chunk and then never ends; records cancellation. */
+function endlessBody(status: number): {
+  response: () => Response;
+  cancelled: () => boolean;
+} {
+  let wasCancelled = false;
+  return {
+    cancelled: () => wasCancelled,
+    response: () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("O"));
+          },
+          cancel() {
+            wasCancelled = true;
+          },
+        }),
+        { status },
+      ),
+  };
+}
+
+async function settled(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+describe("dockerProbe with a body that never finishes", () => {
+  it("reads a 200 as ok without waiting for the body", async () => {
+    const body = endlessBody(200);
+    const { fetch } = fakeFetch(async () => body.response());
+    const started = performance.now();
+    const outcome = await dockerProbe("/var/run/docker.sock", fetch)();
+    expect(outcome.kind).toBe("ok");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  }, 15_000);
+
+  it("cancels the body of a 200", async () => {
+    const body = endlessBody(200);
+    const { fetch } = fakeFetch(async () => body.response());
+    await dockerProbe("/var/run/docker.sock", fetch)();
+    await settled();
+    expect(body.cancelled()).toBe(true);
+  }, 15_000);
+
+  for (const status of [201, 204, 299]) {
+    it(`reads HTTP ${status} as ok without waiting for the body`, async () => {
+      const body = endlessBody(status);
+      const { fetch } = fakeFetch(async () => body.response());
+      const started = performance.now();
+      const outcome = await dockerProbe("/var/run/docker.sock", fetch)();
+      expect(outcome.kind).toBe("ok");
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }, 15_000);
+  }
+
+  for (const status of [301, 404, 500, 503]) {
+    it(`reads HTTP ${status} as a hard failure without waiting for the body`, async () => {
+      const body = endlessBody(status);
+      const { fetch } = fakeFetch(async () => body.response());
+      const started = performance.now();
+      const outcome = await dockerProbe("/var/run/docker.sock", fetch)();
+      expect(outcome.kind).toBe("hard");
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }, 15_000);
+  }
+
+  it("cancels the body of a non-200", async () => {
+    const body = endlessBody(500);
+    const { fetch } = fakeFetch(async () => body.response());
+    await dockerProbe("/var/run/docker.sock", fetch)();
+    await settled();
+    expect(body.cancelled()).toBe(true);
+  }, 15_000);
 });

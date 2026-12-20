@@ -132,6 +132,7 @@ function Browser({
             <button
               type="button"
               onClick={() => setPath(parentDirectory(path))}
+              aria-label="Go to parent directory"
               className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-2 text-left text-xs text-muted-foreground hover:bg-surface/60"
             >
               <CornerLeftUp aria-hidden className="size-3.5" />

@@ -81,7 +81,9 @@ import {
   DEPLOY_STEPS,
   type DeployProgress,
   type DeployStep,
+  isOpen,
   runImportDeploy,
+  type SiteRetry,
   STEP_LABEL,
   type StepStatus,
 } from "./deploy-flow";
@@ -142,12 +144,14 @@ function OverrideRow({
   field,
   override,
   detected,
+  prefill,
   loading,
   onChange,
 }: {
   field: OverrideField;
   override: Override;
   detected: string | null;
+  prefill: string | null;
   loading: boolean;
   onChange: (override: Override) => void;
 }) {
@@ -168,7 +172,7 @@ function OverrideRow({
               enabled,
               value:
                 enabled && override.value === ""
-                  ? (detected ?? "")
+                  ? (prefill ?? "")
                   : override.value,
             })
           }
@@ -324,10 +328,16 @@ export function ConfigureImport({
   });
   const [progress, setProgress] = useState<DeployProgress | null>(null);
   const [deploying, setDeploying] = useState(false);
+  const [submitted, setSubmitted] = useState<{
+    group: string;
+    siteId: string;
+    name: string;
+  } | null>(null);
   const [finished, setFinished] = useState<ReadonlySet<DeployStep>>(
     () => new Set(),
   );
 
+  const siteCreated = finished.has("site");
   const group = groupDraft ?? (url.get("group") || deriveGroupName(repo));
   const groupValid = groupNameSchema.safeParse(group).success;
   const groupExists = (groups.data ?? []).some((entry) => entry.name === group);
@@ -348,7 +358,7 @@ export function ConfigureImport({
     branches.error !== null ||
     (githubState.kind !== "loading" && githubState.kind !== "ready");
   const branch =
-    branchDraft ?? meta?.defaultBranch ?? branches.data?.[0]?.name ?? "main";
+    branchDraft ?? meta?.defaultBranch ?? branches.data?.[0]?.name ?? "";
 
   const autoKey = branchKnown
     ? detectKey(owner, repo, branch, rootDirectory, null)
@@ -388,6 +398,7 @@ export function ConfigureImport({
     ...resources,
   };
   const issues = siteIssues(form);
+  if (!branchKnown) delete issues["repository.productionBranch"];
   const envIssues = envRowIssues(envRows);
   const { targets } = useReferenceCatalog(group);
   const unresolved = new Set(
@@ -404,30 +415,43 @@ export function ConfigureImport({
   const envCount = envRows.filter((row) => !isBlankRow(row)).length;
   const blockers = [
     !groupValid ? "group" : null,
-    nameCheck.status !== "ok" ? "name" : null,
+    nameCheck.status !== "ok" && !siteCreated ? "name" : null,
+    !branchKnown ? "branch" : null,
     ...Object.keys(issues),
     Object.keys(envIssues).length > 0 ? "environment" : null,
     unresolved.size > 0 ? "references" : null,
   ].filter((entry): entry is string => entry !== null);
-  const siteCreated = finished.has("site");
   const ready = blockers.length === 0 && !deploying;
   const siteId = formatResourceId({
     group,
     type: "Deniz.Web/sites",
     names: [name],
   });
+  const created = siteCreated && submitted ? submitted : null;
+  const siteRetry: SiteRetry | null = (() => {
+    const last = progress?.steps.site === "failed" ? progress.operation : null;
+    if (!last) return null;
+    return isOpen(last)
+      ? { kind: "resume", operationId: last.id }
+      : { kind: "replace" };
+  })();
 
   const deploy = async () => {
     if (!ready) return;
     setDeploying(true);
+    const target = created ?? { group, siteId, name };
+    setSubmitted(target);
+    const done = new Set(finished);
+    if (submitted?.group !== target.group) done.delete("group");
     const result = await runImportDeploy(
       {
-        group,
-        newGroupTags: groupExists ? null : groupTagsFromName(group),
-        siteId,
-        site: name,
+        group: target.group,
+        newGroupTags: groupExists ? null : groupTagsFromName(target.group),
+        siteId: target.siteId,
+        site: target.name,
         body: createSiteBody(form, envValues(envRows)),
-        done: finished,
+        done,
+        siteRetry,
       },
       (next) => {
         setProgress(next);
@@ -437,8 +461,10 @@ export function ConfigureImport({
       },
     );
     if ("deploymentId" in result) {
-      const href = deploymentHref(siteId, result.deploymentId);
-      router.push(href ? `${href}?import=1` : (resourceHref(siteId) ?? "/"));
+      const href = deploymentHref(target.siteId, result.deploymentId);
+      router.push(
+        href ? `${href}?import=1` : (resourceHref(target.siteId) ?? "/"),
+      );
       return;
     }
     setDeploying(false);
@@ -739,6 +765,7 @@ export function ConfigureImport({
                 field={field}
                 override={overrides[field]}
                 detected={detectedValue(detect, field)}
+                prefill={detectedValue(chosen.data, field)}
                 loading={detect === undefined && detecting}
                 onChange={(next) =>
                   setOverrides((current) => ({ ...current, [field]: next }))
@@ -809,6 +836,7 @@ export function ConfigureImport({
                   value={resources}
                   onChange={setResources}
                   row={ResourceFieldRow}
+                  disabled={locked}
                   issues={{
                     memoryReservationMb: issues.memoryReservationMb,
                     memoryLimitMb: issues.memoryLimitMb,
@@ -902,12 +930,12 @@ export function ConfigureImport({
                 to fix: {blockers.join(", ")}
               </p>
             ) : null}
-            {siteCreated && error ? (
+            {created && error ? (
               <Link
-                href={resourceHref(siteId) ?? "/"}
+                href={resourceHref(created.siteId) ?? "/"}
                 className="text-xs text-muted-foreground hover:text-accent-strong"
               >
-                Open {name}
+                Open {created.name}
               </Link>
             ) : null}
           </div>

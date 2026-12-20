@@ -472,6 +472,77 @@ describeDb("site icon routes", () => {
       expect(await expectOk(response)).toEqual(PNG_A);
     });
 
+    async function etagOf(path: string): Promise<string> {
+      const response = await get(path);
+      await expectOk(response);
+      const etag = response.headers.get("etag");
+      if (etag === null) throw new Error("no ETag");
+      return etag;
+    }
+
+    function weak(etag: string): string {
+      return `W/${etag.startsWith("W/") ? etag.slice(2) : etag}`;
+    }
+
+    test("answers 304 for If-None-Match: *", async () => {
+      const response = await get(`${sitePath("alpha", "alpha-app")}/icon`, {
+        ifNoneMatch: "*",
+      });
+      expect(response.status).toBe(304);
+      expect((await bytesOf(response)).length).toBe(0);
+    });
+
+    test("answers 304 for the weak form of the current ETag", async () => {
+      const path = `${sitePath("alpha", "alpha-app")}/icon`;
+      const etag = await etagOf(path);
+      const response = await get(path, { ifNoneMatch: weak(etag) });
+      expect(response.status).toBe(304);
+      expect((await bytesOf(response)).length).toBe(0);
+    });
+
+    test("answers 304 when a comma-separated list contains the current ETag", async () => {
+      const path = `${sitePath("alpha", "alpha-app")}/icon`;
+      const etag = await etagOf(path);
+      const response = await get(path, {
+        ifNoneMatch: `"stale-one", ${etag}, "stale-two"`,
+      });
+      expect(response.status).toBe(304);
+      expect((await bytesOf(response)).length).toBe(0);
+    });
+
+    test("answers 304 when the current ETag ends a list without spaces", async () => {
+      const path = `${sitePath("alpha", "alpha-app")}/icon`;
+      const etag = await etagOf(path);
+      const response = await get(path, {
+        ifNoneMatch: `"stale-one",${etag}`,
+      });
+      expect(response.status).toBe(304);
+    });
+
+    test("answers 200 with the image for an unrelated tag", async () => {
+      const response = await get(`${sitePath("alpha", "alpha-app")}/icon`, {
+        ifNoneMatch: '"not-this-icon"',
+      });
+      expect(await expectOk(response)).toEqual(PNG_A);
+      expect(response.headers.get("content-type")).toBe("image/png");
+    });
+
+    test("answers 200 with the image for a list none of whose tags match", async () => {
+      const other = await etagOf(`${sitePath("alpha", "alpha-web")}/icon`);
+      const response = await get(`${sitePath("alpha", "alpha-app")}/icon`, {
+        ifNoneMatch: `"stale-one", ${other}, W/"stale-two"`,
+      });
+      expect(await expectOk(response)).toEqual(PNG_A);
+    });
+
+    test("the group icon route also answers 304 for its site's ETag in a list", async () => {
+      const etag = await etagOf("/resourceGroups/alpha/icon");
+      const response = await get("/resourceGroups/alpha/icon", {
+        ifNoneMatch: `"stale", ${weak(etag)}`,
+      });
+      expect(response.status).toBe(304);
+    });
+
     test("answers 404 ICON_NOT_FOUND for a site with no icon", async () => {
       await expectError(
         await get(`${sitePath("charlie", "charlie-web")}/icon`),

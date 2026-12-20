@@ -293,6 +293,7 @@ export async function listAllResources(
   const conditions: (SQL | undefined)[] = [
     isNull(rmResources.deletedAt),
     isNull(rmResourceGroups.deletedAt),
+    isNull(parentResources.deletedAt),
   ];
   if (query.type !== undefined) {
     conditions.push(eq(rmResources.type, query.type));

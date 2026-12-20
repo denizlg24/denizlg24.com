@@ -107,7 +107,8 @@ install_staged() {
   local name="$1" destination="$2" mode="$3" changed=1
   [ -f "$STAGING_DIR/$name" ] || return 1
   if cmp -s "$STAGING_DIR/$name" "$destination"; then changed=0; fi
-  install -D -m "$mode" -o root -g root "$STAGING_DIR/$name" "$destination"
+  install -D -m "$mode" -o root -g root "$STAGING_DIR/$name" "$destination" \
+    || return 2
   rm -f "$STAGING_DIR/$name"
   [ "$changed" = "1" ]
 }
@@ -221,15 +222,19 @@ install_forge_health() {
   # Kept beside the binary so a failed gate restores the units it replaced; a
   # unit that did not exist before is removed instead.
   local unit
-  for unit in forge-health.slice forge-health.service; do
+  for unit in forge.slice forge-health.slice forge-health.service; do
     if [ -f "/etc/systemd/system/$unit" ]; then
       cp -f "/etc/systemd/system/$unit" "/var/lib/forge-agent/$unit.prev"
     else
       rm -f "/var/lib/forge-agent/$unit.prev"
     fi
   done
-  install_staged forge-health.slice /etc/systemd/system/forge-health.slice 0644 || true
-  install_staged forge-health.service /etc/systemd/system/forge-health.service 0644 || true
+  install_staged forge.slice /etc/systemd/system/forge.slice 0644 \
+    || [ "$?" -eq 1 ] || { echo "could not install forge.slice" >&2; exit 1; }
+  install_staged forge-health.slice /etc/systemd/system/forge-health.slice 0644 \
+    || [ "$?" -eq 1 ] || { echo "could not install forge-health.slice" >&2; exit 1; }
+  install_staged forge-health.service /etc/systemd/system/forge-health.service 0644 \
+    || [ "$?" -eq 1 ] || { echo "could not install forge-health.service" >&2; exit 1; }
 
   local first_install=0
   if [ -f "$target" ]; then
@@ -261,8 +266,10 @@ install_forge_health() {
 
   # A 503 is a sentinel that is up and reporting the host down, which is not
   # an install failure; only silence or a foreign body is.
+  local url_host="$host"
+  case "$host" in *:*) url_host="[$host]" ;; esac
   forge_health_answers() {
-    curl -sS --max-time 3 "http://${host}:${port}/healthz" 2>/dev/null \
+    curl -sS --max-time 3 "http://${url_host}:${port}/healthz" 2>/dev/null \
       | grep -q '"service":"forge-health"'
   }
 
@@ -287,7 +294,7 @@ install_forge_health() {
       install -m 0755 -o root -g root "$previous" "${target}.new"
       mv -f "${target}.new" "$target"
     fi
-    for unit in forge-health.slice forge-health.service; do
+    for unit in forge.slice forge-health.slice forge-health.service; do
       if [ -f "/var/lib/forge-agent/$unit.prev" ]; then
         install -m 0644 -o root -g root "/var/lib/forge-agent/$unit.prev" \
           "/etc/systemd/system/$unit"

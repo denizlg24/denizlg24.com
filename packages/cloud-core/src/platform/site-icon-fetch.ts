@@ -169,6 +169,21 @@ export const guardedHttpsGet: IconTransport = (url, { maxBytes, signal }) =>
     req.end();
   });
 
+/** Settles on abort even when the transport ignores its signal. */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 async function getFollowing(
   transport: IconTransport,
   start: URL,
@@ -177,7 +192,10 @@ async function getFollowing(
 ): Promise<{ response: IconHttpResponse; finalUrl: URL } | null> {
   let url = start;
   for (let hop = 0; hop <= ICON_MAX_REDIRECTS; hop++) {
-    const response = await transport(url, { maxBytes, signal });
+    const response = await abortable(
+      transport(url, { maxBytes, signal }),
+      signal,
+    );
     if (response.status >= 300 && response.status < 400) {
       if (!response.location) return null;
       let next: URL;
@@ -280,10 +298,14 @@ export async function fetchSiteIcon(
     start,
     signal,
   );
-  const ranked = rankIconCandidates(candidates, pageUrl).slice(
-    0,
-    MAX_CANDIDATES_TRIED,
+  const everyCandidate = rankIconCandidates(candidates, pageUrl);
+  const favicon = everyCandidate.find(
+    (candidate) => candidate.source === "default",
   );
+  const ranked = everyCandidate.slice(0, MAX_CANDIDATES_TRIED);
+  if (favicon && !ranked.includes(favicon)) {
+    ranked[ranked.length - 1] = favicon;
+  }
   for (const candidate of ranked) {
     if (signal.aborted) return null;
     const icon = await attempt(async () => {

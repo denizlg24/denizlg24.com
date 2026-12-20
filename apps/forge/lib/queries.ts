@@ -153,10 +153,16 @@ export const taskRunsQuery = createQuery<Paginated<SafeTaskRun>>((key) => {
   });
 });
 
+/** An activity page with the filters it was fetched under, `from` included. */
+export type ActivityResult = Paginated<SafeActivityEntry> & {
+  filters: ReturnType<typeof activityQueryFromKey>;
+};
+
 /** Key: a serialized activity query (`URLSearchParams` of it). */
-export const activityQuery = createQuery<Paginated<SafeActivityEntry>>((key) =>
-  api.activity.list(activityQueryFromKey(key)),
-);
+export const activityQuery = createQuery<ActivityResult>(async (key) => {
+  const filters = activityQueryFromKey(key);
+  return { ...(await api.activity.list(filters)), filters };
+});
 /** Key: the facet window in days. */
 export const activityFacetsQuery = createQuery<ActivityFacets>((days) =>
   api.activity.facets(Number(days) || 7),

@@ -58,7 +58,7 @@ def qual(schema: str, table: str) -> str:
 
 
 def fname(part: str) -> str:
-    return part.replace("/", "%2F")
+    return part.replace("%", "%25").replace("/", "%2F")
 
 
 def text_array(values: Sequence[str]) -> str:
@@ -326,13 +326,11 @@ def parse_excludes(values: Iterable[str]) -> Dict[Tuple[str, str], Set[str]]:
     return out
 
 
-def export_pg_server(tools: Tools, dsn: str, only_dbs: Sequence[str], excludes: Dict[Tuple[str, str], Set[str]], label_dir: str, manifest: Dict[str, Any]) -> None:
+def export_pg_server(tools: Tools, dsn: str, only_dbs: Sequence[str], excludes: Dict[Tuple[str, str], Set[str]], label_dir: str, manifest: Dict[str, Any]) -> Set[str]:
     conn = parse_pg_dsn(dsn)
     dbs = psql_lines(tools, conn, None, DB_SQL, "pg server")
+    available = set(dbs)
     if only_dbs:
-        missing = [d for d in only_dbs if d not in dbs]
-        if missing:
-            print("merge3: --pg-db not on this server: %s" % ", ".join(missing), file=sys.stderr)
         dbs = [d for d in dbs if d in only_dbs]
     for db in dbs:
         for name, t in pg_catalog(tools, conn, db).items():
@@ -364,6 +362,7 @@ def export_pg_server(tools: Tools, dsn: str, only_dbs: Sequence[str], excludes: 
             atomic_close(f, path)
             entry["rows"] = count_lines(path)
             print("pg/%s/%s rows=%d" % (db, name, entry["rows"]))
+    return available
 
 
 def count_lines(path: str) -> int:
@@ -525,8 +524,8 @@ def export_tree(name: str, root: str, label_dir: str, manifest: Dict[str, Any]) 
             if st is not None and stat.S_ISDIR(st.st_mode):
                 try:
                     stack.extend(os.path.join(rel, n) if rel else n for n in os.listdir(full))
-                except OSError:
-                    unreadable += 1
+                except OSError as exc:
+                    raise Merge3Error("files/%s: cannot list %s: %s" % (name, full, exc))
     sort_file(raw, path)
     os.unlink(raw)
     entry: Dict[str, Any] = {"kind": "files", "db": "-", "name": name, "rows": rows, "key_columns": ["path"], "excluded_columns": []}
@@ -540,7 +539,7 @@ def load_config(path: Optional[str]) -> Dict[str, Any]:
     if not path:
         return {}
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
     except (OSError, ValueError) as exc:
         raise Merge3Error("config %s: %s" % (path, exc))
@@ -570,15 +569,23 @@ def cmd_export(args: argparse.Namespace) -> None:
         raise Merge3Error("nothing to export: give --pg, --mongo or --files")
     label_dir = os.path.join(args.out, args.label)
     os.makedirs(label_dir, exist_ok=True)
+    try:
+        os.unlink(os.path.join(label_dir, "manifest.json"))
+    except FileNotFoundError:
+        pass
     manifest: Dict[str, Any] = {"tool": "merge3", "version": VERSION, "label": args.label, "started_at": now_iso(), "datasets": {}}
+    available_dbs: Set[str] = set()
     for dsn in dsns:
-        export_pg_server(tools, dsn, pg_dbs, excludes, label_dir, manifest)
+        available_dbs |= export_pg_server(tools, dsn, pg_dbs, excludes, label_dir, manifest)
+    missing_dbs = [d for d in pg_dbs if d not in available_dbs]
+    if dsns and missing_dbs:
+        raise Merge3Error("--pg-db not on any server: %s" % ", ".join(missing_dbs))
     if mongo:
         export_mongo(tools, mongo, label_dir, manifest)
     for name, root in sorted(files.items()):
         export_tree(name, root, label_dir, manifest)
     manifest["finished_at"] = now_iso()
-    with open(os.path.join(label_dir, "manifest.json"), "w") as f:
+    with open(os.path.join(label_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
         f.write("\n")
 
@@ -624,7 +631,7 @@ def merge_join(streams: Sequence[Iterator[Tuple[bytes, Any]]]) -> Iterator[Tuple
 def read_manifest(root: str, label: str) -> Dict[str, Any]:
     path = os.path.join(root, label, "manifest.json")
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError) as exc:
         raise Merge3Error("manifest %s: %s" % (path, exc))
@@ -696,11 +703,11 @@ def cmd_ledger(args: argparse.Namespace) -> None:
         atomic_close(f, lpath)
         summary.append([kind, db, name] + [counts[d] for d in DECISIONS] + [total])
     header = ["kind", "db", "name"] + list(DECISIONS) + ["total_keys"]
-    with open(os.path.join(out_root, "summary.tsv"), "w") as sf:
+    with open(os.path.join(out_root, "summary.tsv"), "w", encoding="utf-8") as sf:
         sf.write("\t".join(header) + "\n")
         for r in summary:
             sf.write("\t".join(str(c) for c in r) + "\n")
-    with open(os.path.join(out_root, "datasets.json"), "w") as mf:
+    with open(os.path.join(out_root, "datasets.json"), "w", encoding="utf-8") as mf:
         json.dump(meta, mf, indent=2, sort_keys=True)
         mf.write("\n")
     print_table(header, summary)
@@ -709,7 +716,7 @@ def cmd_ledger(args: argparse.Namespace) -> None:
 def read_summary(ledger_dir: str) -> List[Dict[str, Any]]:
     path = os.path.join(ledger_dir, "summary.tsv")
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError as exc:
         raise Merge3Error("ledger summary %s: %s" % (path, exc))
@@ -756,8 +763,12 @@ def cmd_files_list(args: argparse.Namespace) -> None:
         raise Merge3Error("no ledger for dataset %s" % args.dataset)
     copies: List[bytes] = []
     deletes: List[bytes] = []
+    root_changed = False
     for rec in read_ledger(path):
-        if rec["decision"] not in ("pi-change", "pi-delete") or rec["key"] == ".":
+        if rec["key"] == ".":
+            root_changed = root_changed or rec["decision"] in PLANNABLE
+            continue
+        if rec["decision"] not in PLANNABLE:
             continue
         rel = unescape_path(rec["key"])
         if rel.startswith(b"/") or b".." in rel.split(b"/") or not rel:
@@ -770,8 +781,10 @@ def cmd_files_list(args: argparse.Namespace) -> None:
             f.write(item + b"\0")
         atomic_close(f, target)
     print("%s copy=%d delete=%d" % (args.dataset, len(copies), len(deletes)))
-    print("copy:   rsync -aHAXR --checksum --numeric-ids --from0 --files-from=%s -- PI_ROOT/ CANDIDATE_ROOT/" % args.out)
+    print("copy:   rsync -aHAXR --no-implied-dirs --checksum --numeric-ids --from0 --files-from=%s -- PI_ROOT/ CANDIDATE_ROOT/" % args.out)
     print("delete: review %s, then remove each path from the candidate after checking its live hash" % deletes_out)
+    if root_changed:
+        print("root:   the tree root's own mode/owner differs on the Pi; it is not in the copy list, so set it on CANDIDATE_ROOT by hand or verify will stay pending")
 
 
 # ------------------------------------------------------------------------ plan
@@ -830,7 +843,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
             if w not in known:
                 raise Merge3Error("dataset not in ledger (or not postgres): %s" % w)
         summary = [r for r in summary if dataset_id(r["kind"], r["db"], r["name"]) in wanted]
-    with open(os.path.join(args.ledger, "datasets.json")) as f:
+    with open(os.path.join(args.ledger, "datasets.json"), encoding="utf-8") as f:
         meta = json.load(f)
 
     header: List[str] = ["-- merge3 plan %s" % now_iso()]
@@ -846,10 +859,19 @@ def cmd_plan(args: argparse.Namespace) -> None:
     for r in planned:
         by_db.setdefault(r["db"], []).append(r["name"])
 
-    with open(args.out, "w") as out:
-        out.write("\n".join(header) + "\n\\set ON_ERROR_STOP on\n")
-        for db in sorted(by_db):
-            plan_database(tools, pi, cand, db, by_db[db], meta, args.ledger, decisions, out)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(args.out) + ".", suffix=".tmp", dir=os.path.dirname(os.path.abspath(args.out)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write("\n".join(header) + "\n\\set ON_ERROR_STOP on\n")
+            for db in sorted(by_db):
+                plan_database(tools, pi, cand, db, by_db[db], meta, args.ledger, decisions, out)
+        os.replace(tmp, args.out)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def plan_database(tools: Tools, pi: PgConn, cand: PgConn, db: str, names: List[str], meta: Dict[str, Any], ledger_dir: str, decisions: List[str], out: IO[str]) -> None:
@@ -900,7 +922,7 @@ def plan_upserts(tools: Tools, pi: PgConn, db: str, name: str, cand_cat: Dict[st
     # excluded NOT NULL column would otherwise refuse the insert.
     insert_names = [c["name"] for c in t["columns"] if not c["generated"] and c["name"] in pi_cols]
     setcols = [c for c in names if c not in keycols]
-    always = any(c["identity"] == "a" for c in cols)
+    always = any(c["identity"] == "a" and c["name"] in insert_names for c in t["columns"])
     table = qual(t["schema"], t["table"])
     emitted = 0
     batch: List[Dict[str, Any]] = []
@@ -1031,7 +1053,13 @@ def cmd_verify(args: argparse.Namespace) -> None:
     mh, mc = read_manifest(root, "H"), read_manifest(root, label)
     table: List[List[Any]] = []
     failed = False
-    for r in read_summary(args.ledger):
+    summary = read_summary(args.ledger)
+    known = {dataset_id(r["kind"], r["db"], r["name"]) for r in summary}
+    for ident, entry in sorted(mc["datasets"].items()):
+        if present(entry) and ident not in known:
+            print("merge3: %s: dataset exists in %s but not in the ledger" % (ident, label), file=sys.stderr)
+            failed = True
+    for r in summary:
         kind, db, name = r["kind"], r["db"], r["name"]
         ident = dataset_id(kind, db, name)
         eh, ec = mh["datasets"].get(ident), mc["datasets"].get(ident)
@@ -1060,7 +1088,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
                     applied += 1
                 else:
                     pending += 1
-            elif h != c:
+            elif h != c or h == UNREADABLE:
                 unexpected += 1
         table.append([kind, db, name, applied, pending, unexpected])
         if pending or unexpected:

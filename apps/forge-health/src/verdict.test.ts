@@ -397,4 +397,56 @@ describe("overallStatus", () => {
   it("stays ok two intervals old", () => {
     expect(overall({ docker: "ok", agent: "ok" }, 2 * INTERVAL)).toBe("ok");
   });
+
+  it("is only degraded when docker is down but the snapshot is stale", () => {
+    expect(overall({ docker: "down", agent: "ok" }, 3 * INTERVAL + 1)).toBe(
+      "degraded",
+    );
+  });
+
+  it("is only degraded when the agent is down but the snapshot is stale", () => {
+    expect(overall({ docker: "ok", agent: "down" }, 3 * INTERVAL + 1)).toBe(
+      "degraded",
+    );
+  });
+
+  it("is only degraded when both critical checks are down in a stale snapshot", () => {
+    expect(overall({ docker: "down", agent: "down" }, 10 * INTERVAL)).toBe(
+      "degraded",
+    );
+  });
+
+  it("is still down when docker is down exactly three intervals old", () => {
+    expect(overall({ docker: "down", agent: "ok" }, 3 * INTERVAL)).toBe("down");
+  });
+
+  it("is still down when the agent is down exactly three intervals old", () => {
+    expect(overall({ docker: "ok", agent: "down" }, 3 * INTERVAL)).toBe("down");
+  });
+
+  it("is still down when docker is down two intervals old", () => {
+    expect(overall({ docker: "down", agent: "ok" }, 2 * INTERVAL)).toBe("down");
+  });
+
+  it("measures staleness in the configured interval", () => {
+    const input = (ageMs: number, sampleIntervalMs: number): OverallInput => ({
+      checks: checks({ docker: "down", agent: "ok" }),
+      sampledAtMs: NOW - ageMs,
+      nowMs: NOW,
+      sampleIntervalMs,
+    });
+    expect(overallStatus(input(60_000, 20_000))).toBe("down");
+    expect(overallStatus(input(60_001, 20_000))).toBe("degraded");
+  });
+
+  it("is starting before anything was sampled even with a down check", () => {
+    expect(
+      overallStatus({
+        checks: checks({ docker: "down", agent: "down" }),
+        sampledAtMs: null,
+        nowMs: NOW,
+        sampleIntervalMs: INTERVAL,
+      }),
+    ).toBe("starting");
+  });
 });

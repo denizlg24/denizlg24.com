@@ -123,6 +123,7 @@ function ImportSection({ group }: { group: string }) {
           syncing={syncing}
           syncError={syncError}
           onRetry={reload}
+          group={group || null}
           compact
         />
       )}

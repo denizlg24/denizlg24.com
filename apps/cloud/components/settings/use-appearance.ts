@@ -12,6 +12,8 @@ import {
 
 const listeners = new Set<() => void>();
 let cached: { raw: string | null; value: Appearance } | null = null;
+/** Storage refused the last write: the cache is the truth until another tab writes. */
+let sessionOnly = false;
 
 function readRaw(): string | null {
   try {
@@ -22,6 +24,7 @@ function readRaw(): string | null {
 }
 
 export function readAppearance(): Appearance {
+  if (sessionOnly && cached !== null) return cached.value;
   const raw = readRaw();
   if (cached === null || cached.raw !== raw) {
     cached = { raw, value: parseAppearance(raw) };
@@ -39,8 +42,10 @@ function apply(appearance: Appearance): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  apply(readAppearance());
   const onStorage = (event: StorageEvent) => {
     if (event.key !== APPEARANCE_STORAGE_KEY) return;
+    sessionOnly = false;
     apply(readAppearance());
     listener();
   };
@@ -56,7 +61,10 @@ export function setAppearance(patch: Partial<Appearance>): void {
   const raw = serializeAppearance(next);
   try {
     window.localStorage.setItem(APPEARANCE_STORAGE_KEY, raw);
-  } catch {}
+    sessionOnly = false;
+  } catch {
+    sessionOnly = true;
+  }
   cached = { raw, value: next };
   apply(next);
   for (const listener of listeners) listener();
@@ -68,4 +76,9 @@ export function useAppearance(): Appearance {
     readAppearance,
     () => DEFAULT_APPEARANCE,
   );
+}
+
+export function AppearanceSync(): null {
+  useAppearance();
+  return null;
 }

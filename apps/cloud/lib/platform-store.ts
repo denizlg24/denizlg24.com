@@ -12,6 +12,8 @@ export interface QueryState<T> {
   error: string | null;
   /** HTTP status of the last failure, so a page can tell 404 from 500. */
   status: number | null;
+  /** API error code of the last failure. */
+  code: string | null;
   /** The API answered nothing at all; stale data stays on screen. */
   unreachable: boolean;
   /** True only until the first answer for this key, never on refresh. */
@@ -22,6 +24,7 @@ const IDLE: QueryState<never> = {
   data: undefined,
   error: null,
   status: null,
+  code: null,
   unreachable: false,
   loading: true,
 };
@@ -31,6 +34,8 @@ interface Entry<T> {
   listeners: Set<() => void>;
   inflight: Promise<void> | null;
   fetchedAt: number;
+  /** Bumped by `prime`, so a read that started before a write cannot overwrite it. */
+  generation: number;
 }
 
 /** Answers younger than this are served from the cache on mount. */
@@ -55,6 +60,7 @@ export class QueryFamily<T> {
         listeners: new Set(),
         inflight: null,
         fetchedAt: 0,
+        generation: 0,
       };
       this.entries.set(key, entry);
     }
@@ -82,18 +88,22 @@ export class QueryFamily<T> {
     if (!force && Date.now() - entry.fetchedAt < FRESH_MS) {
       return Promise.resolve();
     }
+    const startedAt = entry.generation;
     entry.inflight = this.fetcher(key)
       .then((data) => {
+        if (entry.generation !== startedAt) return;
         entry.fetchedAt = Date.now();
         this.set(key, {
           data,
           error: null,
           status: null,
+          code: null,
           unreachable: false,
           loading: false,
         });
       })
       .catch((error: unknown) => {
+        if (entry.generation !== startedAt) return;
         entry.fetchedAt = Date.now();
         const gone = isApiError(error) && error.status === 404;
         this.set(key, {
@@ -102,6 +112,7 @@ export class QueryFamily<T> {
           ...(gone ? { data: undefined } : {}),
           error: errorMessage(error),
           status: isApiError(error) ? error.status : null,
+          code: isApiError(error) ? error.code : null,
           unreachable: isUnreachable(error),
           loading: false,
         });
@@ -115,11 +126,13 @@ export class QueryFamily<T> {
   /** Replaces a key's data with a fresh answer a write already returned. */
   prime(key: string, data: T): void {
     const entry = this.entry(key);
+    entry.generation += 1;
     entry.fetchedAt = Date.now();
     this.set(key, {
       data,
       error: null,
       status: null,
+      code: null,
       unreachable: false,
       loading: false,
     });

@@ -26,7 +26,7 @@ PI_ROOTS = (
 )
 RETIRED_SAMBA_PATHS = ('/etc/samba/deniz-cloud-personal', '/etc/samba/deniz-cloud-storage.conf')
 FORGE_UNITS = ('forge-agent', 'forge-caddy', 'forge-buildkit')
-COLLIDING_PORTS = (3001, 3003, 3004, 5433, 6380, 7700, 27018)
+COLLIDING_PORTS = (3001, 3003, 3004, 5433, 6380, 6381, 7700, 27018)
 DR_TEMPLATES = ('backup', 'heartbeat', 'r2-sync', 'r2-retention')
 RUNTIME_PACKAGES = {
     'docker-ce': '5:27.3.1-1~ubuntu.24.04~noble',
@@ -132,6 +132,108 @@ ok = {'lt': c < 0, 'le': c <= 0, 'eq': c == 0, 'ne': c != 0, 'ge': c >= 0, 'gt':
 sys.exit(0 if ok else 1)
 '''
 
+# dpkg-query as it behaves on Ubuntu: -W/--show honours -f/--showformat (default
+# '${binary:Package}\t${Version}\n'), -s/--status prints the status stanza, and a
+# package the database has never heard of is "no packages found" with exit 1. A
+# removed package whose configuration remains (`rc`) is still in the database:
+# -W shows it, with its version, and only its status says it is not installed.
+# The state file holds one `name version abbrev` line per package dpkg knows.
+DPKG_QUERY = r'''
+import os
+import re
+import sys
+
+STATUS = {'ii': ('install', 'ok', 'installed'), 'rc': ('deinstall', 'ok', 'config-files')}
+DEFAULT_FORMAT = '${binary:Package}\t${Version}\n'
+ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\'}
+
+
+def database():
+    known = {}
+    with open(os.path.join(os.environ['DR_TEST_STATE'], 'installed')) as handle:
+        for line in handle:
+            parts = line.split()
+            if parts:
+                known[parts[0]] = (parts[1], parts[2])
+    return known
+
+
+def unescape(text):
+    return re.sub(r'\\(.)', lambda m: ESCAPES.get(m.group(1), '\\' + m.group(1)), text)
+
+
+def fields(name, version, abbrev):
+    want, eflag, status = STATUS[abbrev]
+    return {'Package': name, 'binary:Package': name, 'Version': version, 'Architecture': 'amd64',
+            'Status': f'{want} {eflag} {status}', 'db:Status-Abbrev': abbrev + ' ',
+            'db:Status-Want': want, 'db:Status-Status': status, 'db:Status-Eflag': eflag}
+
+
+def render(template, values):
+    def field(match):
+        value = values.get(match.group(1), '')
+        if match.group(2):
+            width = int(match.group(2))
+            value = value.ljust(-width) if width < 0 else value.rjust(width)
+        return value
+    return re.sub(r'\$\{([^};]+)(?:;(-?\d+))?\}', field, unescape(template))
+
+
+def main(argv):
+    mode, template, packages, index = None, DEFAULT_FORMAT, [], 0
+    while index < len(argv):
+        arg = argv[index]
+        index += 1
+        if arg == '--':
+            packages += argv[index:]
+            break
+        if arg in ('-W', '--show'):
+            mode = 'show'
+        elif arg in ('-s', '--status'):
+            mode = 'status'
+        elif arg in ('-f', '--showformat'):
+            template = argv[index]
+            index += 1
+        elif arg.startswith('--showformat='):
+            template = arg.split('=', 1)[1]
+        elif arg.startswith('-f') and len(arg) > 2:
+            # dpkg's option parser takes `-f=X` as `-f X` (lib/dpkg/options.c).
+            template = arg[3:] if arg[2] == '=' else arg[2:]
+        elif arg == '--no-pager':
+            pass
+        elif arg.startswith('-'):
+            sys.stderr.write(f'dpkg-query: error: unknown option {arg}\n')
+            return 2
+        else:
+            packages.append(arg)
+    if mode is None:
+        sys.stderr.write('dpkg-query: error: need an action option\n')
+        return 2
+    known = database()
+    if mode == 'show' and not packages:
+        packages = sorted(known)
+    code = 0
+    for package in packages:
+        if package not in known:
+            if mode == 'show':
+                sys.stderr.write(f'dpkg-query: no packages found matching {package}\n')
+            else:
+                sys.stderr.write(f"dpkg-query: package '{package}' is not installed and no information "
+                                 'is available\n')
+            code = 1
+            continue
+        values = fields(package, *known[package])
+        if mode == 'show':
+            sys.stdout.write(render(template, values))
+        else:
+            sys.stdout.write(f"Package: {package}\nStatus: {values['Status']}\nArchitecture: amd64\n"
+                             f"Version: {values['Version']}\n\n")
+    return code
+
+
+sys.exit(main(sys.argv[1:]))
+'''
+
 STUBS = {
     'systemctl': r'''#!/usr/bin/env bash
 printf 'systemctl %s\n' "$*" >> "$DR_TEST_LOG"
@@ -163,6 +265,16 @@ if [[ -e "$DR_TEST_STATE/docker-broken" ]]; then
   exit 1
 fi
 case "$1 ${2:-}" in
+  ps* | 'container ls'*) listing=containers ;;
+  'network ls'*) listing=networks ;;
+  'volume ls'*) listing=volumes ;;
+  *) listing='' ;;
+esac
+if [[ -n "$listing" && -e "$DR_TEST_STATE/docker-fail-$listing" ]]; then
+  echo "Error response from daemon: listing $listing failed" >&2
+  exit 1
+fi
+case "$1 ${2:-}" in
   info*) echo 'Server Version: 27.3.1' ;;
   ps* | 'container ls'*)
     if [[ "$*" == *Label* ]]; then cat "$DR_TEST_STATE/containers"
@@ -179,16 +291,8 @@ while read -r address; do
 done < "$DR_TEST_STATE/listening"
 exit 0
 ''',
-    'dpkg-query': r'''#!/usr/bin/env bash
-printf 'dpkg-query %s\n' "$*" >> "$DR_TEST_LOG"
-package="${*: -1}"
-version="$(awk -v p="$package" '$1 == p {print $2}' "$DR_TEST_STATE/installed")"
-if [[ -z "$version" ]]; then
-  echo "dpkg-query: no packages found matching ${package}" >&2
-  exit 1
-fi
-printf '%s' "$version"
-''',
+    'dpkg-query': '#!/usr/bin/env bash\nprintf \'dpkg-query %s\\n\' "$*" >> "$DR_TEST_LOG"\n'
+                  'exec "$DR_TEST_PYTHON" "$DR_TEST_STATE/../dpkg_query.py" "$@"\n',
     'dpkg': '#!/usr/bin/env bash\nprintf \'dpkg %s\\n\' "$*" >> "$DR_TEST_LOG"\n'
             '[[ "$1" == --compare-versions ]] || exit 2\n'
             'exec "$DR_TEST_PYTHON" "$DR_TEST_STATE/../compare.py" "$@"\n',
@@ -212,6 +316,7 @@ class Host:
         for directory in (self.fs, self.state, self.bin):
             directory.mkdir()
         (work / 'compare.py').write_text(DEBIAN_COMPARE)
+        (work / 'dpkg_query.py').write_text(DPKG_QUERY)
         for name, body in STUBS.items():
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
@@ -225,8 +330,11 @@ class Host:
         self.listening = ['0.0.0.0:22', '[::]:22', '0.0.0.0:80', '0.0.0.0:443', '[::]:443',
                           '127.0.0.1:4010', '127.0.0.53%lo:53']
         self.installed = dict(RUNTIME_PACKAGES)
+        # Removed with their configuration left behind: dpkg status `rc`.
+        self.config_remaining = {}
         self.recorded = {**RUNTIME_PACKAGES, **PI_ONLY_PACKAGES}
         self.docker_broken = False
+        self.docker_failing = set()
         self.mountpoints = {'/mnt/ssd', '/mnt/hdd'}
         for directory in ('/etc/forge', '/mnt/ssd/forge-data', '/mnt/hdd/forge-archive', '/mnt/storage',
                           '/var/lib/deniz-dr/repositories/forge', '/opt/forge', '/srv/forge'):
@@ -244,16 +352,24 @@ class Host:
             'active': sorted(self.active), 'enabled': sorted(self.enabled),
             'containers': self.containers, 'networks': self.networks, 'volumes': self.volumes,
             'listening': self.listening,
-            'installed': [f'{name} {version}' for name, version in self.installed.items()],
+            'installed': [f'{name} {version} ii' for name, version in self.installed.items()]
+                         + [f'{name} {version} rc' for name, version in self.config_remaining.items()],
             'mountpoints': sorted(str(self.fs) + path for path in self.mountpoints),
         }
+        overlap = set(self.installed) & set(self.config_remaining)
+        if overlap:
+            raise AssertionError(f'a package cannot be both installed and rc: {sorted(overlap)}')
         for name, lines in files.items():
             (self.state / name).write_text(''.join(f'{line}\n' for line in lines))
-        broken = self.state / 'docker-broken'
-        if self.docker_broken:
-            broken.write_text('')
-        elif broken.exists():
-            broken.unlink()
+        flags = {'docker-broken': self.docker_broken}
+        flags.update({f'docker-fail-{listing}': listing in self.docker_failing
+                      for listing in ('containers', 'networks', 'volumes')})
+        for name, wanted in flags.items():
+            flag = self.state / name
+            if wanted:
+                flag.write_text('')
+            elif flag.exists():
+                flag.unlink()
 
     def snapshot(self):
         entries = {}
@@ -483,6 +599,33 @@ class CoresidentPreflightTests(unittest.TestCase):
         report = self.probe()
         self.assertTrue([b for b in report['blockers'] if 'docker' in b.lower()], report['blockers'])
 
+    def test_each_failing_docker_listing_is_a_blocker(self):
+        # `docker info` still answers: only the one inventory command fails.
+        for listing in ('containers', 'networks', 'volumes'):
+            with self.subTest(listing=listing):
+                self.host.docker_failing = {listing}
+                try:
+                    report = self.probe()
+                    self.assertNotEqual(report['blockers'], [], f'a failing {listing} listing went unnoticed')
+                finally:
+                    self.host.docker_failing = set()
+
+    def test_empty_docker_inventory_is_not_a_blocker(self):
+        self.host.containers = []
+        self.host.networks = []
+        self.host.volumes = []
+        self.assert_clean()
+
+    def test_each_empty_docker_listing_alone_is_not_a_blocker(self):
+        for listing in ('containers', 'networks', 'volumes'):
+            with self.subTest(listing=listing):
+                saved = getattr(self.host, listing)
+                setattr(self.host, listing, [])
+                try:
+                    self.assert_clean()
+                finally:
+                    setattr(self.host, listing, saved)
+
     # Ports
 
     def assert_port_blocked(self, port, address):
@@ -583,6 +726,41 @@ class CoresidentPreflightTests(unittest.TestCase):
                     self.assertTrue(mentions(report['notes'], package), report['notes'])
                 finally:
                     self.host.recorded[package] = recorded
+
+    # A package removed with its configuration left (`rc`) is not installed.
+
+    def test_runtime_package_in_rc_state_is_a_blocker(self):
+        for package in RUNTIME_PACKAGES:
+            with self.subTest(package=package):
+                version = self.host.installed.pop(package)
+                self.host.config_remaining[package] = version
+                try:
+                    self.assert_blocked_by(package)
+                finally:
+                    del self.host.config_remaining[package]
+                    self.host.installed[package] = version
+
+    def test_runtime_package_in_rc_state_reports_as_if_absent(self):
+        version = self.host.installed.pop('docker-ce')
+        absent = self.probe()
+        self.host.config_remaining['docker-ce'] = version
+        self.assertEqual(self.probe(), absent)
+
+    def test_additive_package_in_rc_state_reports_as_if_absent(self):
+        for package, newer in (('fuse3', '3.14.0-5build2'), ('restic', '0.17.3-1')):
+            with self.subTest(package=package):
+                self.assertNotIn(package, self.host.installed)
+                absent = self.probe()
+                self.host.config_remaining[package] = newer
+                try:
+                    report = self.probe()
+                finally:
+                    del self.host.config_remaining[package]
+                self.assertEqual(report, absent)
+
+    def test_additive_package_in_rc_state_at_an_older_version_is_not_a_blocker(self):
+        self.host.config_remaining['restic'] = '0.15.0-1'
+        self.assert_clean()
 
     def test_additive_package_installed_but_not_recorded_is_only_a_note(self):
         del self.host.recorded['fuse3']

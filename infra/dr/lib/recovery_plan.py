@@ -66,6 +66,21 @@ def plan(catalogs, items, mode, coresident=False):
     bootstrap_phase = ("verify the target already runs Forge, that no Pi-profile root, unit, container, network or port exists, "
                        "and that its installed runtime is not older than the reviewed baseline; bootstrap only the Pi additions"
                        if coresident else "provision target and bootstrap pinned packages over Tailscale")
+    if coresident:
+        execution_phases = [
+            bootstrap_phase,
+            "restore Pi databases, storage and configuration",
+            "pull immutable GHCR images for the Pi profile",
+            "verify database semantics, file hashes and local services"]
+    else:
+        execution_phases = [
+            bootstrap_phase,
+            "restore databases, storage and configuration",
+            "pull immutable GHCR images and restore Forge environments",
+            "verify database semantics, file hashes and local services",
+            "fence sources and prove dedicated DR tunnel probes",
+            "switch reviewed DNS, active-site leases and backup ownership",
+            "verify public applications and exercise rollback"]
     return {"schemaVersion": 1, "mode": mode, "source": os.environ.get("DR_RECOVERY_SOURCE", "r2"), "writes": False, "coresident": coresident,
             "metadataVerified": True, "restoreVerified": False, "liveRehearsalPassed": False,
             "createdAt": now.isoformat(), "snapshots": snapshots, "blockers": blockers,
@@ -77,14 +92,7 @@ def plan(catalogs, items, mode, coresident=False):
             "phases": [
                 {"name": "select and authenticate compatible snapshots", "status": "verified"},
                 {"name": "verify signed capacity, package and image inventories", "status": "verified"},
-                *[{"name": name, "status": "not-executed"} for name in [
-                    bootstrap_phase,
-                    "restore databases, storage and configuration",
-                    "pull immutable GHCR images and restore Forge environments",
-                    "verify database semantics, file hashes and local services",
-                    "fence sources and prove dedicated DR tunnel probes",
-                    "switch reviewed DNS, active-site leases and backup ownership",
-                    "verify public applications and exercise rollback"]]],
+                *[{"name": name, "status": "not-executed"} for name in execution_phases]],
             "remainingGates": ["full repository data read", "payload restore and semantic verification",
                                "GHCR pull credentials and image availability", "provider capacity and target networking",
                                "source isolation, cutover and rollback", "measured live RTO and both live rehearsals"]}

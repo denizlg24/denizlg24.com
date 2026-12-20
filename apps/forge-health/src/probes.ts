@@ -95,6 +95,7 @@ export function dockerProbe(
         unix: socketPath,
         signal,
       });
+      await response.body?.cancel();
       return response.ok
         ? { kind: "ok" }
         : {
@@ -203,7 +204,10 @@ export function httpProbe(
 ): Probe {
   return () =>
     runProbe(spec.timeoutMs, async (signal) => {
-      const response = await fetchImplementation(url, { signal });
+      const response = await fetchImplementation(url, {
+        signal,
+        redirect: "manual",
+      });
       await response.body?.cancel();
       return response.status < maxStatus
         ? { kind: "ok" }

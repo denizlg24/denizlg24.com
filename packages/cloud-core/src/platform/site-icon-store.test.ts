@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { SITE_ICON_CONTENT_TYPES } from "@repo/schemas/platform";
 
-import { type IconSiteCandidate, pickGroupIconSite } from "./site-icon-store";
+import {
+  type IconSiteCandidate,
+  iconEtag,
+  pickGroupIconSite,
+} from "./site-icon-store";
 
 function at(iso: string): Date {
   return new Date(iso);
@@ -109,5 +114,43 @@ describe("pickGroupIconSite", () => {
     const before = candidates.map((candidate) => candidate.site);
     pickGroupIconSite(candidates, undefined);
     expect(candidates.map((candidate) => candidate.site)).toEqual(before);
+  });
+});
+
+describe("iconEtag", () => {
+  const HASH =
+    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+  test("identical bytes and content type give an identical ETag", () => {
+    expect(iconEtag({ hash: HASH, contentType: "image/png" })).toBe(
+      iconEtag({ hash: HASH, contentType: "image/png" }),
+    );
+  });
+
+  test("the same bytes in a different content type give a different ETag", () => {
+    expect(iconEtag({ hash: HASH, contentType: "image/png" })).not.toBe(
+      iconEtag({ hash: HASH, contentType: "image/x-icon" }),
+    );
+  });
+
+  test("the two icon MIME types for .ico give different ETags", () => {
+    expect(iconEtag({ hash: HASH, contentType: "image/x-icon" })).not.toBe(
+      iconEtag({ hash: HASH, contentType: "image/vnd.microsoft.icon" }),
+    );
+  });
+
+  test("different bytes in the same content type give a different ETag", () => {
+    const other =
+      "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752";
+    expect(iconEtag({ hash: HASH, contentType: "image/png" })).not.toBe(
+      iconEtag({ hash: other, contentType: "image/png" }),
+    );
+  });
+
+  test("every accepted content type gives a distinct ETag for the same bytes", () => {
+    const etags = SITE_ICON_CONTENT_TYPES.map((contentType) =>
+      iconEtag({ hash: HASH, contentType }),
+    );
+    expect(new Set(etags).size).toBe(SITE_ICON_CONTENT_TYPES.length);
   });
 });

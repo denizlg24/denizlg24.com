@@ -4,7 +4,8 @@ from __future__ import annotations
 import unittest
 from typing import Dict, Optional
 
-from merge3_harness import Dataset, Run, Scratch, digest, files_dataset, merge3, parse_table, write_export
+from merge3_harness import (UNREADABLE, Dataset, Run, Scratch, digest, files_dataset, merge3, parse_table,
+                            write_export)
 
 # key -> (B, P, H); None is absent.
 CASES: Dict[str, tuple[Optional[str], Optional[str], Optional[str]]] = {
@@ -182,6 +183,52 @@ class VerifyMissingDataset(VerifyCase):
         run = self.verify(None)
         self.assertEqual(run.status, 1, run.output)
         self.assertIn("ns", run.stderr, run.output)
+
+
+class VerifyExtraDataset(VerifyCase):
+    def test_a_dataset_in_the_candidate_but_not_in_the_ledger_fails(self) -> None:
+        datasets = [files_dataset("ns", merged_rows()), Dataset("pg", "app", "public.t", PG_MERGED),
+                    files_dataset("stray", {".": digest("root"), "x": digest("x")})]
+        write_export(self.dir, "C", datasets)
+        run = merge3("verify", str(self.dir), str(self.ledger), "--label", "C")
+        self.assert_fails(run)
+
+    def test_a_pg_table_in_the_candidate_but_not_in_the_ledger_fails(self) -> None:
+        datasets = [files_dataset("ns", merged_rows()), Dataset("pg", "app", "public.t", PG_MERGED),
+                    Dataset("pg", "app", "public.stray", {"[1]": digest("s")})]
+        write_export(self.dir, "C", datasets)
+        run = merge3("verify", str(self.dir), str(self.ledger), "--label", "C")
+        self.assert_fails(run)
+
+
+class VerifyUnreadable(unittest.TestCase):
+    """B and P read the key; H could not, so the ledger decides `unknown`. C unreadable too is not a pass."""
+
+    def setUp(self) -> None:
+        self.scratch = Scratch()
+        self.addCleanup(self.scratch.cleanup)
+        self.dir = self.scratch.path("dir")
+        sides = {"B": {"k-same": digest("x"), "k-blind": digest("v")},
+                 "P": {"k-same": digest("x"), "k-blind": digest("v")},
+                 "H": {"k-same": digest("x"), "k-blind": UNREADABLE}}
+        for label, rows in sides.items():
+            write_export(self.dir, label, [files_dataset("ns", rows)])
+        ledger = merge3("ledger", str(self.dir))
+        self.assertEqual(ledger.status, 0, ledger.output)
+        self.ledger = self.dir / "ledger"
+
+    def verify(self, blind: str) -> Run:
+        write_export(self.dir, "C", [files_dataset("ns", {"k-same": digest("x"), "k-blind": blind})])
+        return merge3("verify", str(self.dir), str(self.ledger), "--label", "C")
+
+    def test_a_path_unreadable_in_both_h_and_c_is_unexpected(self) -> None:
+        run = self.verify(UNREADABLE)
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL verify", run.output)
+        table = parse_table(run.stdout)
+        self.assertIsNotNone(table, run.output)
+        assert table is not None
+        self.assertEqual(table["files/-/ns"]["unexpected"], 1, run.output)
 
 
 if __name__ == "__main__":

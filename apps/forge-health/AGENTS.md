@@ -66,6 +66,9 @@ down: forge" 18 times.
   memory (`MemoryLow=256M`, `MemoryMax=512M`) and carries max CPU/IO weight; the unit has `OOMScoreAdjust=-900`
   and deliberately no `Requires=` on docker or the agent. Keep this process
   free of anything that does work on the host.
+- **`infra/systemd/forge.slice` must stay.** `forge-health.slice` nests under
+  it by name and cgroup v2 caps a child's memory protection at its parent's, so
+  without it the reservation above does nothing.
 - **Config is validated at start** (`src/config.ts`): `FORGE_HEALTH_HOST` must
   be loopback or Tailscale CGNAT. Example env in
   `infra/systemd/forge-health.env.example`, installed by hand to

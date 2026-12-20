@@ -162,7 +162,12 @@ function TaskForm({
                   options={TYPE_OPTIONS}
                   value={[type]}
                   onChange={([next]) => {
-                    if (next && isTaskType(next) && next !== type) {
+                    if (
+                      !creating &&
+                      next &&
+                      isTaskType(next) &&
+                      next !== type
+                    ) {
                       onTypeChange(next);
                     }
                   }}
@@ -171,6 +176,7 @@ function TaskForm({
                   trigger={
                     <button
                       type="button"
+                      disabled={creating}
                       className="-mx-1.5 inline-flex min-h-7 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-accent-strong transition-colors hover:bg-surface"
                     >
                       {TASK_TYPE_META[type].label}

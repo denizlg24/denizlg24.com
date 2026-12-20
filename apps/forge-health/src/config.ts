@@ -95,7 +95,7 @@ export function forgeHealthConfigFromEnv(
       "SAMPLE_INTERVAL_MS",
       10_000,
       PROBE_SPECS.agent.timeoutMs,
-      300_000,
+      20_000,
     ),
   };
 }

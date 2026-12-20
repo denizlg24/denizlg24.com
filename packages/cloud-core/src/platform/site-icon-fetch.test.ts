@@ -474,6 +474,77 @@ describe("fetchSiteIcon", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  test("resolves null at its time budget when the transport never settles and ignores the abort signal", async () => {
+    let calls = 0;
+    const transport: IconTransport = () => {
+      calls += 1;
+      return new Promise<IconHttpResponse>(() => {});
+    };
+    const started = Date.now();
+    const result = await Promise.race([
+      fetchSiteIcon("example.com", { transport, timeoutMs: 50 }),
+      new Promise<"hung">((resolve) =>
+        setTimeout(() => resolve("hung"), 3_000),
+      ),
+    ]);
+    expect(result).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(calls).toBeGreaterThan(0);
+  }, 10_000);
+
+  test("does not resolve before its time budget when the transport hangs", async () => {
+    const transport: IconTransport = () =>
+      new Promise<IconHttpResponse>(() => {});
+    const started = Date.now();
+    expect(
+      await fetchSiteIcon("example.com", { transport, timeoutMs: 200 }),
+    ).toBeNull();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+  }, 10_000);
+
+  test("still tries /favicon.ico after six linked icons fail", async () => {
+    const linked = [1, 2, 3, 4, 5, 6].map((n) => `/broken-${n}.png`);
+    const { transport, requested } = fakeTransport({
+      [PAGE]: html(
+        linked
+          .map(
+            (href, index) =>
+              `<link rel="icon" href="${href}" type="image/png" sizes="${16 * (index + 1)}x${16 * (index + 1)}">`,
+          )
+          .join("\n"),
+      ),
+      [`${SITE}/favicon.ico`]: ok("image/x-icon", bytes(0, 0, 1, 0)),
+    });
+    expect(await fetchSiteIcon("example.com", { transport })).toEqual({
+      contentType: "image/x-icon",
+      bytes: bytes(0, 0, 1, 0),
+      sourceUrl: `${SITE}/favicon.ico`,
+    });
+    expect(requested).toContain(`${SITE}/favicon.ico`);
+  });
+
+  test("still tries /favicon.ico after six linked icons that throw", async () => {
+    const routes: Record<string, Route> = {
+      [PAGE]: html(
+        [1, 2, 3, 4, 5, 6]
+          .map(
+            (n) =>
+              `<link rel="icon" href="/throws-${n}.png" type="image/png" sizes="${n * 16}x${n * 16}">`,
+          )
+          .join(""),
+      ),
+      [`${SITE}/favicon.ico`]: ok("image/x-icon", bytes(7)),
+    };
+    for (let n = 1; n <= 6; n++) {
+      routes[`${SITE}/throws-${n}.png`] = () => {
+        throw new Error("reset by peer");
+      };
+    }
+    const { transport } = fakeTransport(routes);
+    const icon = await fetchSiteIcon("example.com", { transport });
+    expect(icon?.sourceUrl).toBe(`${SITE}/favicon.ico`);
+  });
+
   test("passes the transport a byte limit of at least 256 KB for icons", async () => {
     const limits: number[] = [];
     const transport: IconTransport = async (url, { maxBytes }) => {
