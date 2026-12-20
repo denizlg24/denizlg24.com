@@ -1,4 +1,4 @@
-DELETE FROM "scheduled_tasks" WHERE "type" = 'alert_evaluation';--> statement-breakpoint
+DELETE FROM "scheduled_tasks" WHERE "type"::text = 'alert_evaluation';--> statement-breakpoint
 DROP TABLE "alert_rules" CASCADE;--> statement-breakpoint
 ALTER TABLE "scheduled_tasks" ALTER COLUMN "type" SET DATA TYPE text;--> statement-breakpoint
 DROP TYPE "public"."task_type";--> statement-breakpoint
