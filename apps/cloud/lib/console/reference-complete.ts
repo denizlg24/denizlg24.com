@@ -118,3 +118,24 @@ export function completeReference(
 
   return null;
 }
+
+/**
+ * `completeReference` limited to what a site create resolves: `@vault(...)`
+ * only. `@resource(` is never offered, and text inside one completes nothing.
+ */
+export function completeVaultReference(
+  text: string,
+  caret: number,
+  catalog: ReferenceCatalog,
+): Completion | null {
+  if (/@resource\([^)]*\)?\.?[a-zA-Z]*$/.test(text.slice(0, caret))) {
+    return null;
+  }
+  const completion = completeReference(text, caret, {
+    vaults: catalog.vaults,
+    resources: [],
+  });
+  if (!completion) return null;
+  const items = completion.items.filter((item) => item.insert !== "@resource(");
+  return items.length === 0 ? null : { ...completion, items };
+}
