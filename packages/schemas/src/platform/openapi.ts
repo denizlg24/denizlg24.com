@@ -7,6 +7,10 @@ import {
   platformErrorResponseSchema,
 } from "./common";
 import {
+  deploymentFeedItemSchema,
+  deploymentFeedQuerySchema,
+} from "./deployments";
+import {
   activityEntrySchema,
   lockSchema,
   operationSchema,
@@ -170,6 +174,8 @@ const components: [string, z.ZodType][] = [
   ["OperationList", listResponseSchema(operationSchema)],
   ["LockList", z.object({ value: z.array(lockSchema) })],
   ["ActivityList", listResponseSchema(activityEntrySchema)],
+  ["DeploymentFeedItem", deploymentFeedItemSchema],
+  ["DeploymentFeed", listResponseSchema(deploymentFeedItemSchema)],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -591,6 +597,15 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
         tag: ACTIVITY_TAG,
         parameters: parametersOf("query", activityQuerySchema),
         ok: jsonResponse("Activity", "ActivityList"),
+      }),
+    },
+    "/deployments": {
+      get: operation({
+        operationId: "listDeployments",
+        summary: "Deploy runs of every site, newest first",
+        tag: ACTIVITY_TAG,
+        parameters: parametersOf("query", deploymentFeedQuerySchema),
+        ok: jsonResponse("Deployments", "DeploymentFeed"),
       }),
     },
     "/operations": {
