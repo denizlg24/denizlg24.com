@@ -8,6 +8,12 @@
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-calistoga: var(--font-calistoga);
+}
+
+::selection {
+  background-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  color: var(--accent-strong);
 }
 
 /* Nerd Font glyphs for the terminal only — powerline separators and icons in
