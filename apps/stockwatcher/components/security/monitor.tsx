@@ -33,6 +33,7 @@ import {
 } from "@/lib/terminal";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { AltMonitor } from "../alt/views";
+import { OptionsFlowBoard } from "../options/options-view";
 import {
   Correlation,
   CrossRates,
@@ -484,6 +485,7 @@ export function Monitor({
           </button>
         ))}
       </nav>
+      {fn === "OFLO" ? <OptionsFlowBoard select={select} /> : null}
       {fn === "MOST" ? <MostActive select={select} /> : null}
       {fn === "WEI" ? <WorldIndices select={select} refresh={refresh} /> : null}
       {fn === "ECO" ? <Economics /> : null}

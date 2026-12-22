@@ -62,6 +62,10 @@ const ComparePanel = dynamic(() => import("./comparison"), {
   ssr: false,
   loading: () => <Loading />,
 });
+const MarketsView = dynamic(
+  () => import("./markets/markets-view").then((mod) => mod.MarketsView),
+  { loading: () => <Loading /> },
+);
 const Portfolio = dynamic(
   () => import("./portfolio").then((module) => module.Portfolio),
   { loading: () => <Loading /> },
@@ -643,51 +647,77 @@ export function Dashboard({
             />
           ) : null}
           {view === "markets" ? (
-            <div className="stack-layout">
-              {viewState?.symbols?.length === 0 && !universe ? null : (
-                <ChartPanel
-                  key={ticker}
-                  ticker={ticker}
-                  refresh={refresh}
-                  watch={watched}
-                  onWatch={toggleWatch}
-                  onResearch={() =>
-                    link({ view: "research", ticker, researchTab: "company" })
-                  }
-                  onFunction={(fn) => link({ view: "security", ticker, fn })}
-                  preferences={workspace.settings.chart}
-                  savePreferences={savePreferences}
-                  since={since}
-                  clearSince={() => link({ ...marketState, since: undefined })}
-                  drawings={workspace.drawings}
-                  saveDrawings={saveDrawings}
-                  alerts={workspace.alerts}
-                  createAlert={createAlert}
-                  templates={workspace.chartTemplates}
-                  saveTemplates={saveTemplates}
-                />
-              )}
-              <MarketMap
-                universe={universe}
-                setUniverse={(next: Universe) =>
-                  link({ view: "markets", ticker, universe: next, since })
-                }
-                custom={custom}
-                excluded={viewState?.excluded}
-                since={since}
-                select={choose}
-                refresh={refresh}
-              />
-              <FearGreedPanel refresh={refresh} />
-              <ComparePanel
-                key={custom.length > 1 ? custom.join(",") : "empty"}
-                symbols={custom.slice(0, 6)}
-                apply={(symbols) =>
-                  link({ view: "markets", ticker: symbols[0], symbols, since })
-                }
-                since={since}
-              />
-            </div>
+            <MarketsView
+              state={marketState}
+              setTab={(fn) => link({ ...marketState, fn })}
+              workspace={workspace}
+              save={save}
+              select={(symbol) =>
+                link({ view: "security", ticker: symbol, fn: "GP" })
+              }
+              notify={notify}
+              refresh={refresh}
+              map={
+                <div className="stack-layout">
+                  {viewState?.symbols?.length === 0 && !universe ? null : (
+                    <ChartPanel
+                      key={ticker}
+                      ticker={ticker}
+                      refresh={refresh}
+                      watch={watched}
+                      onWatch={toggleWatch}
+                      onResearch={() =>
+                        link({
+                          view: "research",
+                          ticker,
+                          researchTab: "company",
+                        })
+                      }
+                      onFunction={(fn) =>
+                        link({ view: "security", ticker, fn })
+                      }
+                      preferences={workspace.settings.chart}
+                      savePreferences={savePreferences}
+                      since={since}
+                      clearSince={() =>
+                        link({ ...marketState, since: undefined })
+                      }
+                      drawings={workspace.drawings}
+                      saveDrawings={saveDrawings}
+                      alerts={workspace.alerts}
+                      createAlert={createAlert}
+                      templates={workspace.chartTemplates}
+                      saveTemplates={saveTemplates}
+                    />
+                  )}
+                  <MarketMap
+                    universe={universe}
+                    setUniverse={(next: Universe) =>
+                      link({ view: "markets", ticker, universe: next, since })
+                    }
+                    custom={custom}
+                    excluded={viewState?.excluded}
+                    since={since}
+                    select={choose}
+                    refresh={refresh}
+                  />
+                  <FearGreedPanel refresh={refresh} />
+                  <ComparePanel
+                    key={custom.length > 1 ? custom.join(",") : "empty"}
+                    symbols={custom.slice(0, 6)}
+                    apply={(symbols) =>
+                      link({
+                        view: "markets",
+                        ticker: symbols[0],
+                        symbols,
+                        since,
+                      })
+                    }
+                    since={since}
+                  />
+                </div>
+              }
+            />
           ) : null}
           {view === "security" ? (
             <SecurityView
@@ -717,6 +747,16 @@ export function Dashboard({
               relations={workspace.relations}
               saveRelations={(relations) =>
                 void save((current) => ({ ...current, relations })).catch(
+                  (error: Error) => notify(error.message, true),
+                )
+              }
+              beta={workspace.settings.beta}
+              saveBeta={(beta) =>
+                save((current) => ({
+                  ...current,
+                  settings: { ...current.settings, beta },
+                })).then(
+                  () => notify("Beta study saved."),
                   (error: Error) => notify(error.message, true),
                 )
               }

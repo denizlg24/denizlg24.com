@@ -321,6 +321,7 @@ export function ChartPanel({
   const current: ChartPreferences = {
     style,
     range,
+    interval: preferences.interval,
     studies,
     log,
     scale,

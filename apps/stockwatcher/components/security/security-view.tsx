@@ -14,6 +14,7 @@ import {
   signed,
   Tick,
 } from "@/components/shared";
+import type { BetaConfig } from "@/lib/beta-config";
 import type {
   ChartPreferences,
   ChartTemplate,
@@ -39,10 +40,15 @@ import {
 } from "@/lib/terminal";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { AltSecurity } from "../alt/views";
+import { ImpliedVolatility, OptionsPanel } from "../options/options-view";
+import { BetaStudio } from "./beta";
+import { DebtRating } from "./credit";
 import { FunctionBar } from "./functions";
-import { Backtest, BetaView, SeasonalityView, Volatility } from "./quant";
+import { FundFlows } from "./fund-flows";
+import { Backtest, SeasonalityView, Volatility } from "./quant";
 import { RelationshipsView } from "./relationships";
 import { SupplyChain } from "./supply-chain";
+import { VolumeAnalysis } from "./volume";
 
 type Fetch<T> = {
   data?: T;
@@ -1015,6 +1021,8 @@ export function SecurityView({
   saveHiddenLinks,
   templates,
   saveTemplates,
+  beta,
+  saveBeta,
 }: {
   ticker: string;
   fn: SecurityFunction;
@@ -1041,6 +1049,8 @@ export function SecurityView({
   saveHiddenLinks?: (next: string[]) => void;
   templates?: ChartTemplate[];
   saveTemplates?: (next: ChartTemplate[]) => void;
+  beta: BetaConfig;
+  saveBeta: (next: BetaConfig) => Promise<void>;
 }) {
   if (fn === "GP")
     return (
@@ -1082,7 +1092,21 @@ export function SecurityView({
         <RelationshipsView ticker={ticker} select={select} />
       ) : null}
       {fn === "HVT" ? <Volatility ticker={ticker} /> : null}
-      {fn === "BETA" ? <BetaView ticker={ticker} /> : null}
+      {fn === "BETA" ? (
+        <BetaStudio
+          key={ticker}
+          ticker={ticker}
+          config={beta}
+          saveConfig={saveBeta}
+        />
+      ) : null}
+      {fn === "OMON" ? <OptionsPanel key={ticker} ticker={ticker} /> : null}
+      {fn === "IVOL" ? (
+        <ImpliedVolatility key={ticker} ticker={ticker} />
+      ) : null}
+      {fn === "CRPR" ? <DebtRating ticker={ticker} /> : null}
+      {fn === "FLOW" ? <FundFlows ticker={ticker} /> : null}
+      {fn === "VOLU" ? <VolumeAnalysis ticker={ticker} /> : null}
       {fn === "SEAS" ? <SeasonalityView ticker={ticker} /> : null}
       {fn === "BTST" ? <Backtest ticker={ticker} /> : null}
       {isAltSecurityFunction(fn) ? (

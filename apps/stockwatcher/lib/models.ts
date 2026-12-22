@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { dashboardSchema } from "./assistant-types";
+import { betaConfigSchema, defaultBetaConfig } from "./beta-config";
 import { deskSchema } from "./desk";
 import { studyKeySchema } from "./indicators";
 import { overlayRanges, overlaySpecSchema } from "./overlay";
 import { screenSchema } from "./screens";
 import { defaultTicker, maxTickerSymbols } from "./ticker";
-import { rangeKeys, symbolPattern } from "./universes";
+import { savedUniverseSchema } from "./universe";
+import { chartIntervals, rangeKeys, symbolPattern } from "./universes";
 
 export const symbolSchema = z
   .string()
@@ -85,6 +87,8 @@ export type ChartScale = (typeof chartScales)[number];
 export const chartPreferencesSchema = z.object({
   style: z.enum(chartStyles).default("area"),
   range: z.enum(rangeKeys).default("1M"),
+  /** Bar size; `auto` picks the densest the range supports. */
+  interval: z.enum(chartIntervals).default("auto"),
   studies: z.array(studyKeySchema).max(12).default([]),
   log: z.boolean().default(false),
   scale: z.enum(chartScales).optional(),
@@ -144,6 +148,7 @@ export type ChartPreferences = z.infer<typeof chartPreferencesSchema>;
 export const defaultChartPreferences: ChartPreferences = {
   style: "area",
   range: "1M",
+  interval: "auto",
   studies: [],
   log: false,
   averages: [],
@@ -151,6 +156,17 @@ export const defaultChartPreferences: ChartPreferences = {
   appearance: defaultAppearance,
 };
 const title = z.string().trim().min(1).max(120);
+
+export const watchPositionSchema = z.object({
+  side: z.enum(["long", "short"]),
+  since: z.iso.date(),
+  price: z.number().positive().max(1e12),
+});
+export type WatchPosition = z.infer<typeof watchPositionSchema>;
+
+/** `short` sells shares the book does not hold; `cover` buys them back. */
+export const tradeSides = ["buy", "sell", "short", "cover"] as const;
+export type TradeSide = (typeof tradeSides)[number];
 
 export const brokerBookSchema = z.object({
   provider: z.literal("ibkr"),
@@ -343,7 +359,16 @@ export type Routine = z.infer<typeof routineSchema>;
 export const workspaceSchema = z.object({
   watchlists: z
     .array(
-      z.object({ id, name: title, symbols: z.array(symbolSchema).max(120) }),
+      z.object({
+        id,
+        name: title,
+        symbols: z.array(symbolSchema).max(120),
+        /** Paper positions: the side, date and price each symbol is tracked from. */
+        positions: z
+          .record(symbolSchema, watchPositionSchema)
+          .refine((value) => Object.keys(value).length <= 120)
+          .optional(),
+      }),
     )
     .max(30),
   books: z
@@ -366,7 +391,7 @@ export const workspaceSchema = z.object({
         id,
         bookId: id,
         symbol: symbolSchema,
-        side: z.enum(["buy", "sell"]),
+        side: z.enum(tradeSides),
         quantity: z.number().positive().max(1e12),
         price: z.number().positive().max(1e12),
         fees: z.number().min(0).max(1e12),
@@ -405,6 +430,9 @@ export const workspaceSchema = z.object({
     .default([]),
   drawings: z.array(drawingSchema).max(600).default([]),
   screens: z.array(screenSchema).max(20).default([]),
+  universes: z.array(savedUniverseSchema).max(20).default([]),
+  /** The saved universe Markets and the screener use; null is the default filter. */
+  activeUniverse: z.uuid().nullable().default(null),
   relations: z.array(relationNoteSchema).max(400).default([]),
   /** Supply-chain links the user hid: owner|role|ticker-or-name keys. */
   hiddenLinks: z.array(z.string().max(200)).max(1000).default([]),
@@ -447,6 +475,7 @@ export const workspaceSchema = z.object({
       .regex(/^[A-Z]{3}$/)
       .default("USD"),
     chart: chartPreferencesSchema.default(defaultChartPreferences),
+    beta: betaConfigSchema.default(defaultBetaConfig),
     ticker: z
       .array(symbolSchema)
       .max(maxTickerSymbols)
