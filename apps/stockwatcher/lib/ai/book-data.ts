@@ -4,6 +4,7 @@ import { unitFactor } from "@/lib/fx-rates";
 import { holdingProfiles } from "@/lib/holding-profiles";
 import { quotes } from "@/lib/market";
 import type { Workspace } from "@/lib/models";
+import { exposureOf } from "@/lib/portfolio";
 import {
   activeWeights,
   attribution,
@@ -52,8 +53,8 @@ async function bookHoldings(workspace: Workspace, bookId?: string) {
   }
   const ranked = [...byCurrency.entries()].sort(
     (a, b) =>
-      b[1].reduce((sum, item) => sum + item.marketValue, 0) -
-      a[1].reduce((sum, item) => sum + item.marketValue, 0),
+      exposureOf(b[1].map((item) => item.marketValue)).gross -
+      exposureOf(a[1].map((item) => item.marketValue)).gross,
   );
   const [main] = ranked;
   if (!main) throw new Error("There are no priced open positions to analyse.");
@@ -90,6 +91,8 @@ export async function portfolioAnalytics(
     ]),
   );
   const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
+  const exposure = exposureOf(holdings.map((item) => item.marketValue));
+  const { gross } = exposure;
   const shape = concentration(holdings);
   const beta = weighted(holdings, (symbol) => profiles.get(symbol)?.beta);
   const dividend = weighted(
@@ -103,12 +106,23 @@ export async function portfolioAnalytics(
     exposures(holdings, profiles, key).map((item) => ({
       name: item.key,
       weightPercent: round(item.weight),
+      netPercent: round(item.net),
       value: round(item.value),
       symbols: item.symbols,
     }));
   return {
     currency,
     marketValue: round(nav),
+    grossAndNet: {
+      long: round(exposure.long),
+      short: round(exposure.short),
+      gross: round(exposure.gross),
+      net: round(exposure.net),
+      note: "Weights, beta and yield are per unit of gross exposure; bucket weightPercent counts longs and shorts alike while netPercent subtracts shorts; shorts carry negative beta and income.",
+    },
+    shortPositions: holdings
+      .filter((item) => item.quantity < 0)
+      .map((item) => item.symbol),
     positions: holdings.length,
     excludedCurrencies: excluded,
     concentration: {
@@ -131,7 +145,7 @@ export async function portfolioAnalytics(
     estimatedAnnualIncome:
       dividend.value == null
         ? null
-        : round(nav * dividend.value * (dividend.coverage / 100)),
+        : round(gross * dividend.value * (dividend.coverage / 100)),
     activeSectorWeightsVsSp500: benchmark
       ? {
           asOf: benchmark.asOf,
@@ -196,19 +210,17 @@ export async function rebalancePlan(
   if (input.bookId && !book) throw new Error("That portfolio does not exist.");
   const { currency, holdings, excluded, priceSource, pricesAsOf } =
     await bookHoldings(workspace, book?.id);
-  const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
+  const longs = holdings.filter((item) => item.quantity > 0);
+  const nav = longs.reduce((sum, item) => sum + item.marketValue, 0);
   const targets =
     input.targets ??
     (input.scheme === "equal"
       ? Object.fromEntries(
-          holdings.map((item) => [item.symbol, 100 / holdings.length]),
+          longs.map((item) => [item.symbol, 100 / longs.length]),
         )
       : input.scheme === "current"
         ? Object.fromEntries(
-            holdings.map((item) => [
-              item.symbol,
-              (item.marketValue / nav) * 100,
-            ]),
+            longs.map((item) => [item.symbol, (item.marketValue / nav) * 100]),
           )
         : (book?.targets ?? {}));
   if (!Object.keys(targets).length)
@@ -265,14 +277,15 @@ export async function rebalancePlan(
     sells: round(plan.sells),
     turnoverPercent: round(plan.turnover),
     cashLeft: round(plan.cashLeft),
+    shortPositionsLeftOut: plan.shorts,
     impact: {
-      beta: { before: betaOf(holdings), after: betaOf(after) },
+      beta: { before: betaOf(longs), after: betaOf(after) },
       effectivePositions: {
-        before: round(concentration(holdings).effective, 1),
+        before: round(concentration(longs).effective, 1),
         after: round(concentration(after).effective, 1),
       },
       top5Percent: {
-        before: round(concentration(holdings).top5),
+        before: round(concentration(longs).top5),
         after: round(concentration(after).top5),
       },
     },
