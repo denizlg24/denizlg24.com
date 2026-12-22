@@ -1,5 +1,6 @@
 export * from "./activity";
 export * from "./alert-rules";
+export * from "./alertmanager";
 export * from "./auth";
 export * from "./common";
 export * from "./deploy";
