@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import urllib.request
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,17 +62,29 @@ def r2_env():
     return env
 
 
+def drive_env():
+    env = dict(os.environ)
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", env.get("DR_OFFSITE_URL", "")):
+        raise ValueError("DR_OFFSITE_URL must be a bare http(s) origin")
+    return env
+
+
 class Catalog:
     def __init__(self, profile, work, *, no_cache=True):
         self.profile = profile
         self.host = HOSTS[profile]
         self.work = Path(work) / self.host
         self.work.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.env = r2_env()
+        self.source = os.environ.get("DR_RECOVERY_SOURCE", "r2")
+        self.env = drive_env() if self.source == "drive" else r2_env()
         suffix = "PI" if profile == "pi" else "FORGE"
         password = self.env.get(f"DR_RESTIC_PASSWORD_FILE_{suffix}") or self.env.get("DR_RESTIC_PASSWORD_FILE", "")
         self.env["RESTIC_PASSWORD_FILE"] = str(private_file(password))
-        self.repository = f"s3:{self.env['R2_ENDPOINT']}/{self.env['R2_BUCKET']}/{self.host}"
+        if self.source == "drive":
+            self.drive_base = f"{self.env['DR_OFFSITE_URL']}/{profile}"
+            self.repository = f"rest:{self.drive_base}/"
+        else:
+            self.repository = f"s3:{self.env['R2_ENDPOINT']}/{self.env['R2_BUCKET']}/{self.host}"
         self.env["RESTIC_REPOSITORY"] = self.repository
         self.signer = self.env.get(f"DR_HOST_SIGNER_{suffix}", self.host)
         self.signers = self.env.get("DR_ALLOWED_SIGNERS", "")
@@ -99,7 +112,29 @@ class Catalog:
         return json.loads(self.restic(*args))
 
     def objects(self):
+        if self.source == "drive":
+            # The drive keeps every generation in one repository and prefixes
+            # READY names with the generation; present them as R2 keys.
+            with urllib.request.urlopen(f"{self.drive_base}/ready/", timeout=30) as response:
+                names = json.loads(response.read())
+            lines = []
+            for name in names:
+                match = re.fullmatch(r"([0-9]{4}-Q[1-4])\.(.+\.json)", name)
+                if match:
+                    lines.append(f"0\t{self.host}/{match[1]}/ready/{match[2]}")
+            return lines
         return run([str(ROOT / "lib/r2-object"), "list", f"{self.host}/"], env=self.env).decode().splitlines()
+
+    def fetch(self, key, dest):
+        if self.source != "drive":
+            run([str(ROOT / "lib/r2-object"), "get", key, dest], env=self.env)
+            return
+        _, generation, _, name = key.split("/", 3)
+        with urllib.request.urlopen(f"{self.drive_base}/ready/{generation}.{name}", timeout=30) as response:
+            body = response.read(16 * 1024 * 1024 + 1)
+        if len(body) > 16 * 1024 * 1024:
+            raise ValueError("READY exceeds 16 MiB metadata limit")
+        Path(dest).write_bytes(body)
 
     def load(self):
         pattern = rf"{self.host}/([0-9]{{4}}-Q[1-4])/ready/({self.host}-[0-9]{{8}}T[0-9]{{6}}Z)\.json"
@@ -113,7 +148,7 @@ class Catalog:
             generation, snapshot_id = match.groups()
             path = self.work / f"{snapshot_id}.json"
             for remote, dest in [(key, path), (key + ".sig", Path(str(path) + ".sig"))]:
-                run([str(ROOT / "lib/r2-object"), "get", remote, dest], env=self.env)
+                self.fetch(remote, dest)
             run(["ssh-keygen", "-q", "-Y", "verify", "-f", self.signers, "-I", self.signer,
                  "-n", "deniz-dr-ready", "-s", str(path) + ".sig"], input=path.read_bytes())
             ready = json.loads(path.read_bytes())

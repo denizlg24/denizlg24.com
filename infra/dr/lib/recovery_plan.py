@@ -63,7 +63,7 @@ def plan(catalogs, items, mode):
     restored = sum(s["totals"]["restoredBytes"] for s in snapshots)
     images = sum(s["totals"]["imageBytes"] for s in snapshots)
     required = max(300_000_000_000, (restored * 225 + 99) // 100 + images + 30_000_000_000)
-    return {"schemaVersion": 1, "mode": mode, "source": "r2", "writes": False,
+    return {"schemaVersion": 1, "mode": mode, "source": os.environ.get("DR_RECOVERY_SOURCE", "r2"), "writes": False,
             "metadataVerified": True, "restoreVerified": False, "liveRehearsalPassed": False,
             "createdAt": now.isoformat(), "snapshots": snapshots, "blockers": blockers,
             "preflightCompatible": not blockers, "targetPackages": target_packages,
@@ -107,7 +107,7 @@ def main():
                 (destination / "ready").mkdir(parents=True, mode=0o700)
                 for suffix in ("", ".sig"):
                     shutil.copyfile(item["path"] + suffix, destination / "ready" / (ready["snapshotId"] + ".json" + suffix))
-                output.append({"hydrated": True, "verified": True, "source": "r2", "host": catalog.host,
+                output.append({"hydrated": True, "verified": True, "source": catalog.source, "host": catalog.host,
                                "snapshotId": ready["snapshotId"], "generation": ready["generation"],
                                "path": str(destination), "repository": catalog.repository,
                                "resticSnapshotId": item["snapshot"]["id"],

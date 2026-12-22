@@ -51,7 +51,7 @@ export const monitoringSchema = z.object({
 });
 export const backupReportSchema = z
   .object({
-    job: z.enum(["backup", "r2-sync", "r2-retention", "icloud"]),
+    job: z.enum(["backup", "r2-sync", "r2-retention", "offsite", "icloud"]),
     runId: z.string().min(1).max(160),
     status: z.enum(["pending", "running", "completed", "failed"]),
     startedAt: date,
@@ -82,3 +82,36 @@ export const backupReportSchema = z
         message: "Completion precedes start",
       });
   });
+
+const isoTime = z.iso.datetime({ offset: true });
+// The Recovery Drive app's diagnostics document, posted every five minutes.
+export const driveReportSchema = z.object({
+  app: z.literal("recovery-drive"),
+  version: z.string().max(64),
+  os: z.string().max(64),
+  state: z.object({
+    phase: z.enum([
+      "no-drive",
+      "not-a-recovery-drive",
+      "connecting",
+      "connected",
+      "problem",
+    ]),
+    problem: z.string().max(500).optional(),
+    driveId: z.string().regex(/^[a-z0-9][a-z0-9-]{2,62}$/),
+    health: z.string().max(40).optional(),
+    server: z
+      .object({
+        mode: z.enum(["append-only", "maintenance"]),
+        maintenanceUntil: isoTime.optional(),
+        lastSnapshot: z.partialRecord(
+          z.enum(["pi", "forge", "pi-archive"]),
+          isoTime,
+        ),
+        freeBytes: z.number().int().nonnegative(),
+        totalBytes: z.number().int().nonnegative(),
+      })
+      .optional(),
+    checkedAt: isoTime,
+  }),
+});

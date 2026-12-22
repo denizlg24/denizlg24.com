@@ -55,7 +55,12 @@ def main():
     destination = root / args.host
     try:
         secrets = json.loads(credentials.read_text())
-        allowed = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "RESTIC_PASSWORD"}
+        # Object storage needs its credentials; the recovery drive (rest:)
+        # needs only the repository password.
+        if args.repository.startswith("rest:"):
+            allowed = {"RESTIC_PASSWORD"}
+        else:
+            allowed = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "RESTIC_PASSWORD"}
         if set(secrets) != allowed or any(not isinstance(v, str) or not v for v in secrets.values()):
             raise ValueError("invalid restore credentials")
         env = os.environ.copy()

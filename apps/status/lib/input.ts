@@ -59,7 +59,7 @@ export const calendarInput = z
 export const backupCommandInput = z
   .object({
     profile: z.enum(["pi", "forge", "mac"]),
-    job: z.enum(["backup", "r2-sync", "r2-retention", "icloud"]),
+    job: z.enum(["backup", "r2-sync", "r2-retention", "offsite", "icloud"]),
     action: z.enum(["run", "schedule"]),
     schedule: calendarInput.nullable(),
     enabled: z.boolean().nullable(),

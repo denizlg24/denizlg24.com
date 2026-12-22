@@ -1,0 +1,32 @@
+[Unit]
+Description=Copy published Deniz DR snapshots to the recovery drive (%i)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+ConditionPathExists=/etc/deniz-dr/%i.env
+ConditionPathExists=/etc/deniz-dr/offsite.env
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/deniz-dr/%i.env
+EnvironmentFile=/etc/deniz-dr/offsite.env
+EnvironmentFile=-/etc/deniz-dr/offsite-%i.env
+ExecStart=/opt/deniz-cloud/infra/dr/offsite-sync --profile %i --execute
+# Same posture as the R2 mirror: pure throughput with hours of slack, so it
+# yields to everything the host does for real.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+RuntimeDirectory=deniz-dr-offsite-%i
+Environment=RESTIC_CACHE_DIR=/var/cache/deniz-dr-restic
+CacheDirectory=deniz-dr-restic
+CacheDirectoryMode=0700
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+# A big upload day crosses a home uplink overnight; the next run resumes.
+TimeoutStartSec=12h
+
+[Install]
+WantedBy=multi-user.target
