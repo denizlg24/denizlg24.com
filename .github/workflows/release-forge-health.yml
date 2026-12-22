@@ -7,6 +7,7 @@ on:
       - "apps/forge-health/**"
       - "infra/systemd/forge-health.service"
       - "infra/systemd/forge-health.slice"
+      - "infra/systemd/forge.slice"
       - "packages/schemas/src/cloud/forge-health.ts"
       - ".github/workflows/release-forge-health.yml"
       - "packages/schemas/package.json"
@@ -119,6 +120,7 @@ jobs:
             dist/forge-health \
             infra/systemd/forge-health.service \
             infra/systemd/forge-health.slice \
+            infra/systemd/forge.slice \
             "denizlg24@${FORGE_ADDR}:/var/lib/forge-agent/staging/"
 
       - name: Verify the staged checksum
@@ -151,14 +153,19 @@ jobs:
               "denizlg24@${FORGE_ADDR}" \
               "awk -F= '\$1==\"FORGE_HEALTH_HOST\"{h=\$2} \$1==\"FORGE_HEALTH_PORT\"{p=\$2} END{print h, (p==\"\"?4011:p)}' /etc/forge/health.env"
           )
-          [[ "$HEALTH_HOST" =~ ^[0-9.]+$ && "$HEALTH_PORT" =~ ^[0-9]+$ ]]
+          [[ "$HEALTH_HOST" =~ ^[0-9a-f.:]+$ && "$HEALTH_PORT" =~ ^[0-9]+$ ]]
+          URL_HOST="$HEALTH_HOST"
+          [[ "$URL_HOST" == *:* ]] && URL_HOST="[$URL_HOST]"
           for _ in {1..20}; do
             # A 503 is the sentinel up and reporting the host down; that is a
             # healthy deploy of the sentinel, so the body decides, not the status.
-            if curl --silent --show-error --max-time 5 \
-              "http://${HEALTH_HOST}:${HEALTH_PORT}/healthz" -o /tmp/health.json \
-              && grep -q '"service":"forge-health"' /tmp/health.json; then
-              cat /tmp/health.json
+            # Fetched on the host itself: a loopback FORGE_HEALTH_HOST is
+            # unreachable from the runner.
+            if body="$(ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              "denizlg24@${FORGE_ADDR}" \
+              "curl --silent --show-error --max-time 5 'http://${URL_HOST}:${HEALTH_PORT}/healthz'")" \
+              && grep -q '"service":"forge-health"' <<<"$body"; then
+              echo "$body"
               exit 0
             fi
             sleep 3
@@ -174,4 +181,4 @@ jobs:
         run: |
           ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
             "denizlg24@${FORGE_ADDR}" \
-            "rm -f /var/lib/forge-agent/staging/forge-health /var/lib/forge-agent/staging/forge-health.service /var/lib/forge-agent/staging/forge-health.slice"
+            "rm -f /var/lib/forge-agent/staging/forge-health /var/lib/forge-agent/staging/forge-health.service /var/lib/forge-agent/staging/forge-health.slice /var/lib/forge-agent/staging/forge.slice"

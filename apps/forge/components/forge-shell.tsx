@@ -23,9 +23,8 @@ import {
   Users,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { toast } from "sonner";
 import { useSession } from "@/components/session-provider";
-import { api, errorMessage } from "@/lib/api";
+import { runTask } from "@/components/tasks/actions";
 import {
   containerCondition,
   mergeContainers,
@@ -53,7 +52,11 @@ import {
   tasksQuery,
 } from "@/lib/queries";
 import { useQuery } from "@/lib/query";
-import { latestRunByTask, TASK_TYPE_META } from "@/lib/tasks";
+import {
+  DISRUPTIVE_TASK_TYPES,
+  latestRunByTask,
+  TASK_TYPE_META,
+} from "@/lib/tasks";
 import { CHECK_TONE, CONDITION_TONE, Dot, RUN_TONE } from "./marks";
 
 function Badge({ count }: { count: number }) {
@@ -253,16 +256,6 @@ export function ForgeShell({ children }: { children: ReactNode }) {
     },
   ];
 
-  const runTask = async (id: string, name: string) => {
-    try {
-      await api.tasks.run(id);
-      toast.success(`Running ${name}`);
-      tasksQuery.invalidate();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  };
-
   const commands: PaletteCommand[] = [
     {
       id: "cloud",
@@ -307,14 +300,18 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           keywords,
           href: `/operations/${task.id}`,
         },
-        {
-          id: `task-run:${task.id}`,
-          label: `Run ${task.name}`,
-          group: "Run now",
-          icon: <Play />,
-          keywords: ["run", ...keywords],
-          onSelect: () => void runTask(task.id, task.name),
-        },
+        ...(DISRUPTIVE_TASK_TYPES.has(task.type)
+          ? []
+          : [
+              {
+                id: `task-run:${task.id}`,
+                label: `Run ${task.name}`,
+                group: "Run now",
+                icon: <Play />,
+                keywords: ["run", ...keywords],
+                onSelect: () => void runTask(task),
+              },
+            ]),
       ];
     }),
     ...[...Map.groupBy(firing, (alert) => alert.name)].map(([name, group]) => {

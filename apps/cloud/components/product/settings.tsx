@@ -169,12 +169,13 @@ function ResourceRow({
  */
 function Resources() {
   const { resource, writer } = useResourceEdit();
-  const [draft, setDraft] = useState<ResourceValues | null>(null);
+  const [edits, setEdits] = useState<Partial<ResourceValues>>({});
+  const [applying, setApplying] = useState(false);
   const specs = new Map(
     editableFields(resource.type).map((field) => [fieldKey(field.path), field]),
   );
   const saved = savedResources(resource.properties);
-  const shown = draft ?? saved;
+  const shown: ResourceValues = { ...saved, ...edits };
   const properties: Record<string, unknown> = {};
   const issues: Partial<Record<ResourceKey, string>> = {};
   for (const key of RESOURCE_KEYS) {
@@ -193,17 +194,33 @@ function Resources() {
     <div className="flex flex-col">
       <ResourceSliders
         value={shown}
-        onChange={setDraft}
+        onChange={(next) =>
+          setEdits((current) => {
+            const touched = { ...current };
+            if (next.memoryReservationMb !== shown.memoryReservationMb) {
+              touched.memoryReservationMb = next.memoryReservationMb;
+            }
+            if (next.memoryLimitMb !== shown.memoryLimitMb) {
+              touched.memoryLimitMb = next.memoryLimitMb;
+            }
+            if (next.cpuLimit !== shown.cpuLimit) {
+              touched.cpuLimit = next.cpuLimit;
+            }
+            return touched;
+          })
+        }
         row={ResourceRow}
-        savedReservationMb={saved.memoryReservationMb}
-        disabled={!writer}
+        siteId={resource.id}
+        disabled={!writer || applying}
         issues={issues}
       />
       {change ? (
         <StagedPick
           change={change}
+          onPendingChange={setApplying}
           onDone={() => {
-            setDraft(null);
+            setEdits({});
+            setApplying(false);
             deployCapacityQuery.invalidate(ALL);
           }}
         />

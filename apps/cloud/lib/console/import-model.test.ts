@@ -384,4 +384,37 @@ describe("siteIssues", () => {
       "memoryReservationMb",
     ]);
   });
+
+  test("a memory limit below the reservation is an issue at memoryLimitMb", () => {
+    const issues = siteIssues(
+      form({ memoryReservationMb: 1024, memoryLimitMb: 512 }),
+    );
+    expect(Object.keys(issues)).toEqual(["memoryLimitMb"]);
+    expect((issues.memoryLimitMb ?? "").length).toBeGreaterThan(0);
+  });
+
+  test("a memory limit one MB below the reservation is still an issue", () => {
+    const issues = siteIssues(
+      form({ memoryReservationMb: 512, memoryLimitMb: 511 }),
+    );
+    expect(Object.keys(issues)).toEqual(["memoryLimitMb"]);
+  });
+
+  test("a memory limit equal to the reservation is valid", () => {
+    expect(
+      siteIssues(form({ memoryReservationMb: 512, memoryLimitMb: 512 })),
+    ).toEqual({});
+  });
+
+  test("a memory limit above the reservation is valid", () => {
+    expect(
+      siteIssues(form({ memoryReservationMb: 512, memoryLimitMb: 2048 })),
+    ).toEqual({});
+  });
+
+  test("no memory limit adds no memoryLimitMb issue whatever the reservation", () => {
+    expect(
+      siteIssues(form({ memoryReservationMb: 4096, memoryLimitMb: null })),
+    ).toEqual({});
+  });
 });

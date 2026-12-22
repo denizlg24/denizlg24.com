@@ -27,6 +27,8 @@ export class SiteIconHostUnavailableError extends Error {
 
 /** Reads a site's favicon from its public page and keeps one per site. */
 export class SiteIcons {
+  private readonly inFlight = new Map<string, Promise<unknown>>();
+
   constructor(private readonly options: SiteIconsOptions) {}
 
   /**
@@ -34,7 +36,22 @@ export class SiteIcons {
    * none, in which case an existing icon is kept. Throws
    * `SiteIconHostUnavailableError` for a site that has never been ready.
    */
-  async refresh(targetId: string): Promise<StoredSiteIcon | null> {
+  refresh(targetId: string): Promise<StoredSiteIcon | null> {
+    const previous = this.inFlight.get(targetId) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(() => this.fetchAndStore(targetId));
+    this.inFlight.set(targetId, run);
+    const release = () => {
+      if (this.inFlight.get(targetId) === run) this.inFlight.delete(targetId);
+    };
+    run.then(release, release);
+    return run;
+  }
+
+  private async fetchAndStore(
+    targetId: string,
+  ): Promise<StoredSiteIcon | null> {
     const hostname = await resolveIconHostname(this.options.db, targetId);
     if (!hostname) throw new SiteIconHostUnavailableError();
     const fetched = await (this.options.fetchIcon ?? fetchSiteIcon)(hostname);

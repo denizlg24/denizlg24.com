@@ -9,6 +9,7 @@ on:
       - "apps/api/**"
       - "apps/deploy-agent/**"
       - "infra/dr/**"
+      - "infra/recovery/**"
       - "infra/status/**"
       - "infra/scripts/ddns-update.sh"
       - "infra/scripts/posix-namespace-*.sh"
@@ -24,6 +25,7 @@ on:
       - "apps/api/**"
       - "apps/deploy-agent/**"
       - "infra/dr/**"
+      - "infra/recovery/**"
       - "infra/status/**"
       - "infra/scripts/ddns-update.sh"
       - "infra/scripts/posix-namespace-*.sh"
@@ -71,16 +73,17 @@ jobs:
           bunzip2 restic.bz2
           sudo install -m 755 restic /usr/local/bin/restic
           restic version
+      - name: Pull the database images the contracts use
+        run: |
+          docker pull postgres:16-alpine
+          docker pull mongo:8.2.11
+          docker pull redis:7-alpine
       - name: Validate scripts, signatures, schemas, and dry-run safety
         run: bun run dr:test
       - name: Restore a namespace snapshot into disposable filesystems
         run: sudo TMPDIR="$RUNNER_TEMP" ./infra/dr/tests/namespace-roundtrip.sh
       - name: Restore database snapshots into disposable containers
-        run: |
-          docker pull postgres:16-alpine
-          docker pull mongo:8.2.11
-          docker pull redis:7-alpine
-          TMPDIR="$RUNNER_TEMP" ./infra/dr/tests/database-roundtrip.sh
+        run: TMPDIR="$RUNNER_TEMP" ./infra/dr/tests/database-roundtrip.sh
       - name: Validate external control-plane configuration
         working-directory: infra/dr/opentofu
         run: |

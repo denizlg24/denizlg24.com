@@ -78,7 +78,7 @@ install_exact_or_stop() {
   local package="$1" recorded candidate
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' "$packages")"
   [[ -n "$recorded" ]] || { echo "STOP: snapshot did not record ${package}" >&2; return 1; }
-  if [[ "$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)" == "$recorded" ]]; then return; fi
+  if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' "$package" 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ {print $2}' || true)" == "$recorded" ]]; then return; fi
   candidate="$(apt-cache madison "$package" | awk '{print $3}' | grep -Fx "$recorded" | head -1 || true)"
   if [[ -z "$candidate" && "$package" == cloudflared ]]; then
     # Cloudflare's APT index retains only its latest release. Bind an older
@@ -112,7 +112,7 @@ install_coresident_package() {
   local package="$1" recorded installed
   recorded="$(jq -r --arg package "$package" '.[$package] // empty' "$packages")"
   [[ -n "$recorded" ]] || { echo "STOP: snapshot did not record ${package}" >&2; return 1; }
-  installed="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
+  installed="$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' "$package" 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ {print $2}' || true)"
   if [[ -n "$installed" ]] && dpkg --compare-versions "$installed" ge "$recorded"; then return; fi
   if [[ " ${forge_runtime_packages[*]} " == *" ${package} "* ]]; then
     echo "STOP: Forge runtime package ${package} is ${installed:-missing}, older than the reviewed baseline ${recorded}" >&2
@@ -131,8 +131,12 @@ if [[ "$profile" == pi || "$profile" == all ]]; then
      "$mergerfs_url" == "https://github.com/trapexit/mergerfs/releases/download/${mergerfs_version}/mergerfs_${mergerfs_version}.ubuntu-noble_amd64.deb" &&
      "$mergerfs_sha256" =~ ^[0-9a-f]{64}$ ]] \
     || { echo "STOP: mergerfs recovery artifact contract is invalid" >&2; exit 1; }
-  mergerfs_installed="$(dpkg-query -W -f='${Version}' mergerfs 2>/dev/null || true)"
-  if [[ "$coresident" == true && -n "$mergerfs_installed" ]] && dpkg --compare-versions "$mergerfs_installed" ge "$mergerfs_version"; then
+  mergerfs_installed="$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' mergerfs 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ {print $2}' || true)"
+  if [[ "$coresident" == true && -n "$mergerfs_installed" && "$mergerfs_installed" != "$mergerfs_version"* ]] \
+      && dpkg --compare-versions "$mergerfs_installed" ge "$mergerfs_version"; then
+    echo "STOP: mergerfs ${mergerfs_installed} is newer than the ${mergerfs_version} the storage host requires" >&2
+    exit 1
+  elif [[ "$coresident" == true && "$mergerfs_installed" == "$mergerfs_version"* ]]; then
     echo "mergerfs ${mergerfs_installed} already installed; left as is" >&2
   else
     mergerfs_deb="$(mktemp /tmp/mergerfs.XXXXXX.deb)"
@@ -201,6 +205,8 @@ if [[ "$profile" == pi || "$profile" == all ]]; then
     /mnt/hdd-disks/d1/deniz-cloud/internal/.capacity \
     /mnt/hdd-disks/d2/deniz-cloud/internal/.capacity \
     /srv/deniz-cloud/internal/.capacity
+  mkdir -p /mnt/ssd/deniz-cloud/namespace /mnt/ssd/deniz-cloud/internal/.capacity \
+    /mnt/hdd/deniz-cloud/namespace /mnt/hdd/deniz-cloud/internal/.capacity /mnt/hdd/backups
   chmod 0755 /mnt/ssd/deniz-cloud/internal/.capacity /mnt/hdd/deniz-cloud/internal/.capacity
 fi
 if [[ "$coresident" == true ]]; then

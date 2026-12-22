@@ -127,14 +127,15 @@ export interface OverallInput {
 /** Only docker and the agent can take the host down; the rest degrade it. */
 export function overallStatus(input: OverallInput): ForgeHealthStatus {
   if (input.sampledAtMs === null) return "starting";
+  const stale =
+    input.nowMs - input.sampledAtMs > STALE_INTERVALS * input.sampleIntervalMs;
   if (
-    input.checks.docker?.status === "down" ||
-    input.checks.agent?.status === "down"
+    !stale &&
+    (input.checks.docker?.status === "down" ||
+      input.checks.agent?.status === "down")
   ) {
     return "down";
   }
-  const stale =
-    input.nowMs - input.sampledAtMs > STALE_INTERVALS * input.sampleIntervalMs;
   const anyNotOk = Object.values(input.checks).some(
     (check) => check !== undefined && check.status !== "ok",
   );

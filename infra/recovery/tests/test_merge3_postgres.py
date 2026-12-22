@@ -6,6 +6,11 @@ tool containers join through MERGE3_DOCKER_NETWORK. `docker` on merge3's PATH is
 pass-through that records argv and runs the real binary, so the test can check that the
 password never travels in argv. Skipped when Docker is unavailable.
 
+merge3 refuses a DSN carrying a password on its own argv, so every DSN reaches it as `env:NAME`
+(the env var set in the environment merge3 runs with) or through a `--config` file. T is a fifth
+server with trust auth, for a password-less DSN on argv. The `g_*` databases hold the cascade-guard
+scenarios, one database per scenario because a failure rolls back a whole database.
+
 Expected decisions are worked out by hand from the edits below, not read from merge3.
 """
 from __future__ import annotations
@@ -15,14 +20,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 import unittest
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from merge3_harness import (DECISIONS, Run, Scratch, merge3, parse_table, read_jsonl, read_summary,
-                            read_tsv)
+                            read_tsv, staging_dirs, tree_snapshot)
 
 IMAGE = os.environ.get("MERGE3_TEST_PG_IMAGE", "postgres:16-alpine")
 DOCKER = shutil.which("docker")
@@ -48,6 +54,13 @@ insert into stamped values (1, 's1', '2026-01-01T00:00:00Z'), (2, 's2', '2026-01
 """
 STAMPED_PI = "update stamped set payload = 's1-pi' where id = 1;"
 STAMPED_LIVE = "update stamped set touched = '2026-06-01T00:00:00Z' where id = 2;"
+IDENTITY_EXCLUDE = "app3.public.ident.id"
+IDENTITY_SEED = """
+create table ident (id int generated always as identity, code int primary key, v text not null);
+insert into ident (code, v) values (1, 'i1'), (2, 'i2');
+"""
+IDENTITY_PI = "insert into ident (code, v) values (3, 'i3-pi');"
+PREVIOUS_PLAN = "-- an earlier plan, still under review\nselect 1;\n"
 DRIFT_BY_ID = "create table drift (id int not null, code int not null, v text, primary key (id));"
 DRIFT_BY_CODE = "create table drift (id int not null, code int not null, v text, primary key (code));"
 SEED = """
@@ -101,6 +114,84 @@ EXPECTED_DECISIONS: Dict[str, Dict[str, str]] = {
     "public.drift": {"[1]": "unknown", "[2]": "unknown"},
 }
 
+GUARD_PARENT = "create table parent (id int primary key, name text not null);"
+# db -> (schema, seed, Pi edits, live edits); each a cascade-guard scenario of its own.
+GUARD_SCENARIOS: Dict[str, Tuple[str, str, str, str]] = {
+    # An H-only child of a parent the plan deletes, ON DELETE CASCADE; a pi-change rides along.
+    "g_cascade": (
+        GUARD_PARENT + "create table kid (id int primary key, parent_id int not null "
+                       "references parent(id) on delete cascade, label text not null);",
+        "insert into parent values (1, 'p1'), (2, 'p2');",
+        "update parent set name = 'p1-pi' where id = 1; delete from parent where id = 2;",
+        "insert into kid values (10, 2, 'h-only');",
+    ),
+    # The plan deletes the child too; an H-only child of a parent the plan keeps.
+    "g_cascade_ok": (
+        GUARD_PARENT + "create table kid (id int primary key, parent_id int not null "
+                       "references parent(id) on delete cascade, label text not null);",
+        "insert into parent values (1, 'p1'), (2, 'p2'); insert into kid values (10, 2, 'k10');",
+        "delete from kid where id = 10; delete from parent where id = 2;",
+        "insert into kid values (11, 1, 'h-only');",
+    ),
+    "g_setnull": (
+        GUARD_PARENT + "create table kid (id int primary key, parent_id int "
+                       "references parent(id) on delete set null, label text not null);",
+        "insert into parent values (1, 'p1'), (2, 'p2');",
+        "delete from parent where id = 2;",
+        "insert into kid values (10, 2, 'h-only');",
+    ),
+    "g_setdefault": (
+        GUARD_PARENT + "create table kid (id int primary key, parent_id int not null default 1 "
+                       "references parent(id) on delete set default, label text not null);",
+        "insert into parent values (1, 'p1'), (2, 'p2');",
+        "delete from parent where id = 2;",
+        "insert into kid values (10, 2, 'h-only');",
+    ),
+    # NO ACTION and RESTRICT dependents everywhere except on the rows the plan deletes.
+    "g_noaction_ok": (
+        GUARD_PARENT + "create table kid_na (id int primary key, parent_id int not null references parent(id));"
+                       "create table kid_r (id int primary key, parent_id int not null "
+                       "references parent(id) on delete restrict);",
+        "insert into parent values (1, 'p1'), (2, 'p2'), (3, 'p3');"
+        "insert into kid_na values (20, 1), (22, 3); insert into kid_r values (30, 1);",
+        "delete from kid_na where id = 22; delete from parent where id in (2, 3);",
+        "insert into kid_na values (21, 1); insert into kid_r values (31, 1);",
+    ),
+    # H-only NO ACTION and RESTRICT dependents of the deleted parent: Postgres refuses, not the guard.
+    "g_noaction_blocked": (
+        GUARD_PARENT + "create table kid_na (id int primary key, parent_id int not null references parent(id));"
+                       "create table kid_r (id int primary key, parent_id int not null "
+                       "references parent(id) on delete restrict);",
+        "insert into parent values (1, 'p1'), (2, 'p2');",
+        "delete from parent where id = 2;",
+        "insert into kid_na values (21, 2); insert into kid_r values (31, 2);",
+    ),
+}
+# Worked out from each scenario's edits; keys absent here are unchanged.
+GUARD_DECISIONS: Dict[str, Dict[str, Dict[str, str]]] = {
+    "g_cascade": {"public.parent": {"[1]": "pi-change", "[2]": "pi-delete"}, "public.kid": {}},
+    "g_cascade_ok": {"public.parent": {"[2]": "pi-delete"}, "public.kid": {"[10]": "pi-delete"}},
+    "g_setnull": {"public.parent": {"[2]": "pi-delete"}, "public.kid": {}},
+    "g_setdefault": {"public.parent": {"[2]": "pi-delete"}, "public.kid": {}},
+    "g_noaction_ok": {"public.parent": {"[2]": "pi-delete", "[3]": "pi-delete"},
+                      "public.kid_na": {"[22]": "pi-delete"}, "public.kid_r": {}},
+    "g_noaction_blocked": {"public.parent": {"[2]": "pi-delete"}, "public.kid_na": {}, "public.kid_r": {}},
+}
+GUARD_MARKER = "-- merge3:guard"
+CASCADE_MESSAGE = re.compile(r"would cascade-delete rows of(.*?)that the plan does not delete", re.DOTALL)
+
+# Runs refused for a password on argv: run name -> the flag that carried it.
+REFUSALS: Dict[str, str] = {
+    "refuse-export-pg-uri": "--pg",
+    "refuse-export-pg-keyword": "--pg",
+    "refuse-export-pg-query": "--pg",
+    "refuse-plan-pi": "--pi-dsn",
+    "refuse-plan-candidate": "--candidate-dsn",
+    "refuse-apply-candidate": "--candidate-dsn",
+}
+UNSET_VAR = "MERGE3_TEST_NEVER_SET_DSN"
+EMPTY_VAR = "MERGE3_TEST_EMPTY_DSN"
+
 
 def canonical_key(text: str) -> str:
     return json.dumps(json.loads(text))
@@ -140,6 +231,23 @@ class PostgresMerge(unittest.TestCase):
     race_plan: Path
     stamped_dir: Path
     stamped_plan: Path
+    only_dir: Path
+    nowhere_dir: Path
+    failed_plan: Path
+    kept_plan: Path
+    identity_dir: Path
+    identity_plan: Path
+    refs: Dict[str, str]
+    config_dir: Path
+    config_plan: Path
+    refused_out: Dict[str, Path]
+    kept_export: Path
+    dir_snapshots: Dict[str, Dict[str, Tuple[str, bytes, int]]]
+    guard_dir: Path
+    guard_plans: Dict[str, Path]
+    guard_before: Dict[str, Dict[str, List[str]]]
+    guard_after: Dict[str, Dict[str, List[str]]]
+    unguarded_plan: Path
 
     # --- Docker plumbing -------------------------------------------------------------------------
 
@@ -154,7 +262,28 @@ class PostgresMerge(unittest.TestCase):
 
     @classmethod
     def dsn(cls, role: str, db: str = "app") -> str:
+        """The literal DSN, password included: only for config files and the argv-refusal runs."""
         return f"postgresql://postgres:{cls.password}@{cls.containers[role]}:5432/{db}"
+
+    @classmethod
+    def ref(cls, role: str, db: str = "app") -> str:
+        """`env:NAME` for the role's DSN, NAME set in the environment merge3 runs with."""
+        name = f"MERGE3_TEST_DSN_{role.upper()}_{db.upper()}"
+        cls.env[name] = cls.dsn(role, db)
+        return f"env:{name}"
+
+    @classmethod
+    def config(cls, name: str, values: Mapping[str, str]) -> Path:
+        path = cls.config_dir / f"{name}.json"
+        path.write_text(json.dumps(dict(values)))
+        path.chmod(0o600)
+        return path
+
+    @classmethod
+    def guard_snapshot(cls, db: str) -> Dict[str, List[str]]:
+        tables = cls.query("h", "select tablename from pg_tables where schemaname = 'public' order by 1;", db=db)
+        return {table: cls.query("h", f"select row_to_json(t)::text from {table} t order by 1;", db=db)
+                for table in tables}
 
     @classmethod
     def wait_ready(cls, role: str) -> None:
@@ -185,7 +314,7 @@ class PostgresMerge(unittest.TestCase):
 
     @classmethod
     def export(cls, name: str, label: str, role: str, out: Path, *extra: str, db: str = "app") -> Run:
-        return cls.invoke(name, "export", "--label", label, "--out", str(out), "--pg", cls.dsn(role, db),
+        return cls.invoke(name, "export", "--label", label, "--out", str(out), "--pg", cls.ref(role, db),
                           "--pg-db", db, "--tool-image-pg", IMAGE, *extra)
 
     # --- the whole pipeline, run once ------------------------------------------------------------
@@ -196,20 +325,26 @@ class PostgresMerge(unittest.TestCase):
         cls.addClassCleanup(cls.scratch.cleanup)
         suffix = uuid.uuid4().hex[:8]
         cls.network = f"merge3-test-{suffix}"
-        cls.containers = {role: f"merge3-test-{suffix}-{role}" for role in ("b", "p", "h", "h2")}
+        cls.containers = {role: f"merge3-test-{suffix}-{role}" for role in ("b", "p", "h", "h2", "t")}
         cls.password = f"pw{uuid.uuid4().hex}"
         cls.runs = {}
         cls.snapshots = {}
         cls.sequences = {}
+        cls.refused_out = {}
+        cls.dir_snapshots = {}
+        cls.guard_plans = {}
+        cls.guard_before = {}
+        cls.guard_after = {}
 
         if docker("image", "inspect", IMAGE, check=False).returncode != 0:
             docker("pull", IMAGE)
         docker("network", "create", cls.network)
         cls.addClassCleanup(docker, "network", "rm", cls.network, check=False)
-        for container in cls.containers.values():
+        for role, container in cls.containers.items():
             cls.addClassCleanup(docker, "rm", "-f", "-v", container, check=False)
+            trust = ["-e", "POSTGRES_HOST_AUTH_METHOD=trust"] if role == "t" else []
             subprocess.run([str(DOCKER), "run", "-d", "--name", container, "--network", cls.network,
-                            "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=app", IMAGE],
+                            "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=app", *trust, IMAGE],
                            env={**os.environ, "POSTGRES_PASSWORD": cls.password},
                            capture_output=True, text=True, check=True, timeout=600)
         for role in cls.containers:
@@ -219,6 +354,7 @@ class PostgresMerge(unittest.TestCase):
         cls.psql("p", SCHEMA + DRIFT_BY_ID + SEED + PI_EDITS)
         for role in ("h", "h2"):
             cls.psql(role, SCHEMA + DRIFT_BY_CODE + SEED + LIVE_EDITS)
+        cls.psql("t", SCHEMA + DRIFT_BY_ID + SEED)
 
         shim_dir = cls.scratch.path("shim")
         shim_dir.mkdir()
@@ -227,7 +363,10 @@ class PostgresMerge(unittest.TestCase):
         shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{cls.argv_log}"\nexec "{DOCKER}" "$@"\n')
         shim.chmod(0o755)
         cls.env = {**os.environ, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                   "MERGE3_DOCKER_NETWORK": cls.network}
+                   "MERGE3_DOCKER_NETWORK": cls.network, EMPTY_VAR: ""}
+        cls.env.pop(UNSET_VAR, None)
+        cls.config_dir = cls.scratch.path("config")
+        cls.config_dir.mkdir()
 
         cls.dir = cls.scratch.path("dir")
         cls.export("export-B", "B", "b", cls.dir, "--exclude", EXCLUDE)
@@ -242,22 +381,24 @@ class PostgresMerge(unittest.TestCase):
         cls.plan_file = cls.scratch.path("merge.sql")
         cls.snapshots["h-before-plan"] = cls.snapshot("h")
         cls.sequences["h-before-plan"] = cls.sequence_state("h")
-        cls.invoke("plan", "plan", str(cls.ledger), "--pi-dsn", cls.dsn("p"), "--candidate-dsn", cls.dsn("h"),
+        cls.invoke("plan", "plan", str(cls.ledger), "--pi-dsn", cls.ref("p"), "--candidate-dsn", cls.ref("h"),
                 "--out", str(cls.plan_file), "--tool-image-pg", IMAGE)
         cls.snapshots["h-after-plan"] = cls.snapshot("h")
         cls.sequences["h-after-plan"] = cls.sequence_state("h")
 
-        cls.invoke("apply-dry", "apply", str(cls.plan_file), "--candidate-dsn", cls.dsn("h"),
+        cls.secrets_and_config_runs()
+
+        cls.invoke("apply-dry", "apply", str(cls.plan_file), "--candidate-dsn", cls.ref("h"),
                 "--tool-image-pg", IMAGE)
         cls.snapshots["h-after-dry-apply"] = cls.snapshot("h")
         cls.sequences["h-after-dry-apply"] = cls.sequence_state("h")
 
-        cls.invoke("apply", "apply", str(cls.plan_file), "--candidate-dsn", cls.dsn("h"), "--execute",
+        cls.invoke("apply", "apply", str(cls.plan_file), "--candidate-dsn", cls.ref("h"), "--execute",
                 "--tool-image-pg", IMAGE)
         cls.snapshots["h-after-apply"] = cls.snapshot("h")
         cls.snapshots["p"] = cls.snapshot("p")
 
-        cls.invoke("reapply", "apply", str(cls.plan_file), "--candidate-dsn", cls.dsn("h"), "--execute",
+        cls.invoke("reapply", "apply", str(cls.plan_file), "--candidate-dsn", cls.ref("h"), "--execute",
                 "--tool-image-pg", IMAGE)
         cls.snapshots["h-after-reapply"] = cls.snapshot("h")
 
@@ -271,11 +412,11 @@ class PostgresMerge(unittest.TestCase):
         }
 
         cls.race_plan = cls.scratch.path("merge-h2.sql")
-        cls.invoke("plan-h2", "plan", str(cls.ledger), "--pi-dsn", cls.dsn("p"), "--candidate-dsn", cls.dsn("h2"),
+        cls.invoke("plan-h2", "plan", str(cls.ledger), "--pi-dsn", cls.ref("p"), "--candidate-dsn", cls.ref("h2"),
                 "--out", str(cls.race_plan), "--tool-image-pg", IMAGE)
         cls.psql("h2", "update pair set val = 'v1-raced' where a = 1 and b = 'a';")
         cls.snapshots["h2-after-race-edit"] = cls.snapshot("h2")
-        cls.invoke("apply-h2", "apply", str(cls.race_plan), "--candidate-dsn", cls.dsn("h2"), "--execute",
+        cls.invoke("apply-h2", "apply", str(cls.race_plan), "--candidate-dsn", cls.ref("h2"), "--execute",
                 "--tool-image-pg", IMAGE)
         cls.snapshots["h2-after-apply"] = cls.snapshot("h2")
 
@@ -288,11 +429,158 @@ class PostgresMerge(unittest.TestCase):
                        "--exclude", STAMPED_EXCLUDE, db="app2")
         cls.invoke("stamped-ledger", "ledger", str(cls.stamped_dir))
         cls.stamped_plan = cls.scratch.path("stamped.sql")
-        cls.invoke("stamped-plan", "plan", str(cls.stamped_dir / "ledger"), "--pi-dsn", cls.dsn("p", "app2"),
-                   "--candidate-dsn", cls.dsn("h", "app2"), "--out", str(cls.stamped_plan),
+        cls.invoke("stamped-plan", "plan", str(cls.stamped_dir / "ledger"), "--pi-dsn", cls.ref("p", "app2"),
+                   "--candidate-dsn", cls.ref("h", "app2"), "--out", str(cls.stamped_plan),
                    "--tool-image-pg", IMAGE)
-        cls.invoke("stamped-apply", "apply", str(cls.stamped_plan), "--candidate-dsn", cls.dsn("h", "app2"),
+        wrong_candidate = cls.config("stamped-apply-wrong-candidate", {
+            "candidate_dsn": f"postgresql://postgres:not-{cls.password}@{cls.containers['h']}:5432/app2",
+            "tool_image_pg": IMAGE})
+        cls.invoke("stamped-apply", "apply", str(cls.stamped_plan), "--config", str(wrong_candidate),
+                   "--candidate-dsn", cls.ref("h", "app2"), "--execute")
+
+        # --pg-db across several servers: `only_b` exists on B alone.
+        cls.psql("b", "create database only_b;")
+        cls.psql("b", "create table t (id int primary key, v text); insert into t values (1, 'x');", db="only_b")
+        cls.only_dir = cls.scratch.path("only")
+        cls.invoke("export-db-on-one-server", "export", "--label", "B", "--out", str(cls.only_dir),
+                   "--pg", cls.ref("b"), "--pg", cls.ref("h2"), "--pg-db", "only_b", "--tool-image-pg", IMAGE)
+        cls.nowhere_dir = cls.scratch.path("nowhere")
+        cls.invoke("export-db-on-no-server", "export", "--label", "B", "--out", str(cls.nowhere_dir),
+                   "--pg", cls.ref("b"), "--pg", cls.ref("h2"), "--pg-db", "not_anywhere", "--tool-image-pg", IMAGE)
+        cls.kept_export = cls.scratch.path("kept-export")
+        cls.export("export-kept-first", "B", "b", cls.kept_export, "--exclude", EXCLUDE)
+        cls.dir_snapshots["kept-before"] = tree_snapshot(cls.kept_export / "B")
+        cls.invoke("export-nowhere-over-previous", "export", "--label", "B", "--out", str(cls.kept_export),
+                   "--pg", cls.ref("b"), "--pg-db", "not_anywhere", "--tool-image-pg", IMAGE)
+        cls.dir_snapshots["kept-after"] = tree_snapshot(cls.kept_export / "B")
+
+        # A plan whose Pi side cannot be read: nothing may be published at --out.
+        cls.env["MERGE3_TEST_WRONG_PI"] = f"postgresql://postgres:not-{cls.password}@{cls.containers['p']}:5432/app"
+        wrong_pi = "env:MERGE3_TEST_WRONG_PI"
+        cls.failed_plan = cls.scratch.path("failed.sql")
+        cls.invoke("plan-fails", "plan", str(cls.ledger), "--pi-dsn", wrong_pi, "--candidate-dsn", cls.ref("h"),
+                   "--out", str(cls.failed_plan), "--tool-image-pg", IMAGE)
+        cls.kept_plan = cls.scratch.path("kept.sql")
+        cls.kept_plan.write_text(PREVIOUS_PLAN)
+        cls.kept_plan.chmod(0o600)
+        cls.invoke("plan-fails-over-previous", "plan", str(cls.ledger), "--pi-dsn", wrong_pi,
+                   "--candidate-dsn", cls.ref("h"), "--out", str(cls.kept_plan), "--tool-image-pg", IMAGE)
+
+        # An excluded GENERATED ALWAYS identity column, inserted for a Pi-added row.
+        for role, edits in (("b", ""), ("p", IDENTITY_PI), ("h", "")):
+            cls.psql(role, "create database app3;")
+            cls.psql(role, IDENTITY_SEED + edits, db="app3")
+        cls.identity_dir = cls.scratch.path("identity")
+        for label in "BPH":
+            cls.export(f"identity-export-{label}", label, label.lower(), cls.identity_dir,
+                       "--exclude", IDENTITY_EXCLUDE, db="app3")
+        cls.invoke("identity-ledger", "ledger", str(cls.identity_dir))
+        cls.identity_plan = cls.scratch.path("identity.sql")
+        cls.invoke("identity-plan", "plan", str(cls.identity_dir / "ledger"), "--pi-dsn", cls.ref("p", "app3"),
+                   "--candidate-dsn", cls.ref("h", "app3"), "--out", str(cls.identity_plan),
+                   "--tool-image-pg", IMAGE)
+        identity_config = cls.config("identity-apply", {"candidate_dsn": cls.dsn("h", "app3"), "tool_image_pg": IMAGE})
+        cls.invoke("identity-apply", "apply", str(cls.identity_plan), "--config", str(identity_config), "--execute")
+
+        cls.guard_runs()
+
+    @classmethod
+    def secrets_and_config_runs(cls) -> None:
+        """Runs against the main ledger and plan, after `plan` and before any apply touches H."""
+        cls.config_plan = cls.scratch.path("merge-config.sql")
+        cls.invoke("plan-config", "plan", str(cls.ledger), "--config", str(cls.config("plan", {
+            "pi_dsn": cls.dsn("p"), "candidate_dsn": cls.dsn("h"), "tool_image_pg": IMAGE})),
+            "--out", str(cls.config_plan))
+        cls.invoke("plan-config-env", "plan", str(cls.ledger), "--config", str(cls.config("plan-env", {
+            "pi_dsn": cls.ref("p"), "candidate_dsn": cls.ref("h"), "tool_image_pg": IMAGE})),
+            "--out", str(cls.scratch.path("merge-config-env.sql")))
+        wrong_pi = cls.config("plan-wrong-pi", {
+            "pi_dsn": f"postgresql://postgres:not-{cls.password}@{cls.containers['p']}:5432/app",
+            "candidate_dsn": cls.dsn("h"), "tool_image_pg": IMAGE})
+        cls.invoke("plan-config-wrong-pi", "plan", str(cls.ledger), "--config", str(wrong_pi),
+                   "--out", str(cls.scratch.path("merge-config-wrong.sql")))
+        cls.invoke("plan-config-overridden", "plan", str(cls.ledger), "--config", str(wrong_pi),
+                   "--pi-dsn", cls.ref("p"), "--out", str(cls.scratch.path("merge-config-overridden.sql")))
+        cls.refused_out["plan-config-missing-candidate"] = cls.scratch.path("merge-no-candidate.sql")
+        cls.invoke("plan-config-missing-candidate", "plan", str(cls.ledger), "--config", str(cls.config(
+            "plan-no-candidate", {"pi_dsn": cls.dsn("p"), "tool_image_pg": IMAGE})),
+            "--out", str(cls.refused_out["plan-config-missing-candidate"]))
+        cls.refused_out["plan-config-unset-env"] = cls.scratch.path("merge-unset-env.sql")
+        cls.invoke("plan-config-unset-env", "plan", str(cls.ledger), "--config", str(cls.config(
+            "plan-unset-env", {"pi_dsn": cls.dsn("p"), "candidate_dsn": f"env:{UNSET_VAR}", "tool_image_pg": IMAGE})),
+            "--out", str(cls.refused_out["plan-config-unset-env"]))
+        cls.refused_out["plan-argv-unset-env"] = cls.scratch.path("merge-argv-unset.sql")
+        cls.invoke("plan-argv-unset-env", "plan", str(cls.ledger), "--pi-dsn", f"env:{UNSET_VAR}",
+                   "--candidate-dsn", cls.ref("h"), "--out", str(cls.refused_out["plan-argv-unset-env"]),
+                   "--tool-image-pg", IMAGE)
+
+        host, password = cls.containers["b"], cls.password
+        for name, value in (("refuse-export-pg-uri", cls.dsn("b")),
+                            ("refuse-export-pg-keyword",
+                             f"host={host} port=5432 user=postgres password={password} dbname=app"),
+                            ("refuse-export-pg-query", f"postgresql://postgres@{host}:5432/app?password={password}")):
+            cls.refused_out[name] = cls.scratch.path(f"out-{name}")
+            cls.invoke(name, "export", "--label", "B", "--out", str(cls.refused_out[name]), "--pg", value,
+                       "--pg-db", "app", "--tool-image-pg", IMAGE)
+        cls.refused_out["refuse-plan-pi"] = cls.scratch.path("refused-pi.sql")
+        cls.invoke("refuse-plan-pi", "plan", str(cls.ledger), "--pi-dsn", cls.dsn("p"), "--candidate-dsn",
+                   cls.ref("h"), "--out", str(cls.refused_out["refuse-plan-pi"]), "--tool-image-pg", IMAGE)
+        cls.refused_out["refuse-plan-candidate"] = cls.scratch.path("refused-candidate.sql")
+        cls.invoke("refuse-plan-candidate", "plan", str(cls.ledger), "--pi-dsn", cls.ref("p"), "--candidate-dsn",
+                   cls.dsn("h"), "--out", str(cls.refused_out["refuse-plan-candidate"]), "--tool-image-pg", IMAGE)
+
+        cls.snapshots["h-before-refused-apply"] = cls.snapshot("h")
+        cls.invoke("refuse-apply-candidate", "apply", str(cls.plan_file), "--candidate-dsn", cls.dsn("h"),
                    "--execute", "--tool-image-pg", IMAGE)
+        cls.invoke("apply-empty-env", "apply", str(cls.plan_file), "--candidate-dsn", f"env:{EMPTY_VAR}",
+                   "--execute", "--tool-image-pg", IMAGE)
+        cls.invoke("apply-config-missing-candidate", "apply", str(cls.plan_file), "--config",
+                   str(cls.config("apply-no-candidate", {"tool_image_pg": IMAGE})), "--execute")
+        cls.invoke("apply-config-dry", "apply", str(cls.plan_file), "--config",
+                   str(cls.config("apply-dry", {"candidate_dsn": cls.dsn("h"), "tool_image_pg": IMAGE})))
+        cls.snapshots["h-after-refused-apply"] = cls.snapshot("h")
+
+        cls.refused_out["export-no-password"] = cls.scratch.path("trust")
+        cls.invoke("export-no-password", "export", "--label", "B", "--out", str(cls.refused_out["export-no-password"]),
+                   "--pg", f"postgresql://postgres@{cls.containers['t']}:5432/app", "--pg-db", "app",
+                   "--tool-image-pg", IMAGE)
+
+    @classmethod
+    def guard_runs(cls) -> None:
+        cls.guard_dir = cls.scratch.path("guard")
+        for db, (schema, seed, pi, live) in GUARD_SCENARIOS.items():
+            for role, edits in (("b", ""), ("p", pi), ("h", live)):
+                cls.psql(role, f"create database {db};")
+                cls.psql(role, schema + seed + edits, db=db)
+            out = cls.guard_dir / db
+            for label in "BPH":
+                cls.export(f"{db}-export-{label}", label, label.lower(), out, db=db)
+            cls.invoke(f"{db}-ledger", "ledger", str(out))
+            plan = cls.guard_dir / f"{db}.sql"
+            cls.guard_plans[db] = plan
+            cls.invoke(f"{db}-plan", "plan", str(out / "ledger"), "--pi-dsn", cls.ref("p", db),
+                       "--candidate-dsn", cls.ref("h", db), "--out", str(plan), "--tool-image-pg", IMAGE)
+            cls.guard_before[db] = cls.guard_snapshot(db)
+            if db == "g_cascade_ok":
+                cls.unguarded_runs(db, plan)
+            cls.invoke(f"{db}-apply", "apply", str(plan), "--candidate-dsn", cls.ref("h", db), "--execute",
+                       "--tool-image-pg", IMAGE)
+            cls.guard_after[db] = cls.guard_snapshot(db)
+
+    @classmethod
+    def unguarded_runs(cls, db: str, plan: Path) -> None:
+        """The same plan with its guard marker lines removed, as an older merge3 would have written it."""
+        cls.unguarded_plan = cls.guard_dir / f"{db}-unguarded.sql"
+        if not plan.is_file():
+            return
+        lines = plan.read_text().splitlines(keepends=True)
+        cls.unguarded_plan.write_text("".join(line for line in lines if not line.startswith(GUARD_MARKER)))
+        cls.unguarded_plan.chmod(0o600)
+        cls.invoke("unguarded-apply-dry", "apply", str(cls.unguarded_plan), "--candidate-dsn", cls.ref("h", db),
+                   "--tool-image-pg", IMAGE)
+        cls.invoke("unguarded-apply", "apply", str(cls.unguarded_plan), "--candidate-dsn", cls.ref("h", db),
+                   "--execute", "--tool-image-pg", IMAGE)
+        cls.guard_before[f"{db}-after-unguarded"] = cls.guard_snapshot(db)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -592,6 +880,68 @@ class PostgresMerge(unittest.TestCase):
         pi = self.query("p", "select row_to_json(t)::text from stamped t where id = 1;", db="app2")
         self.assertEqual(live, pi)
 
+    # --- --pg-db over several servers ----------------------------------------------------------
+
+    def test_a_pg_db_on_only_one_of_several_servers_passes(self) -> None:
+        self.assert_passed("export-db-on-one-server")
+        self.assertIn("pg/only_b/public.t", self.manifest(self.only_dir, "B"))
+
+    def test_a_pg_db_on_no_server_fails_naming_the_problem(self) -> None:
+        run = self.runs["export-db-on-no-server"]
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL export", run.output)
+        self.assertIn("not on any server", run.stderr, run.output)
+
+    def test_a_pg_db_on_no_server_leaves_no_manifest(self) -> None:
+        self.assertFalse((self.nowhere_dir / "B" / "manifest.json").exists(), self.runs["export-db-on-no-server"].output)
+
+    # --- plan publication -----------------------------------------------------------------------
+
+    def test_a_plan_is_written_owner_read_write_only(self) -> None:
+        self.assert_passed("plan")
+        self.assertEqual(stat.S_IMODE(self.plan_file.stat().st_mode), 0o600)
+
+    def test_a_failed_plan_fails(self) -> None:
+        for name in ("plan-fails", "plan-fails-over-previous"):
+            with self.subTest(run=name):
+                run = self.runs[name]
+                self.assertEqual(run.status, 1, run.output)
+                self.assertEqual(run.last_stdout_line, "RESULT FAIL plan", run.output)
+
+    def test_a_failed_plan_leaves_no_file_at_out(self) -> None:
+        self.assertFalse(self.failed_plan.exists(), self.runs["plan-fails"].output)
+        self.assertEqual(sorted(p.name for p in self.failed_plan.parent.glob(f"{self.failed_plan.name}*")), [],
+                         self.runs["plan-fails"].output)
+
+    def test_a_failed_plan_leaves_a_previous_plan_untouched(self) -> None:
+        self.assertEqual(self.kept_plan.read_text(), PREVIOUS_PLAN, self.runs["plan-fails-over-previous"].output)
+        self.assertEqual(stat.S_IMODE(self.kept_plan.stat().st_mode), 0o600)
+
+    # --- excluded identity column -----------------------------------------------------------------
+
+    def test_identity_ledger_plans_the_pi_added_row(self) -> None:
+        self.assert_passed("identity-ledger")
+        self.assertEqual({canonical_key(str(e["key"])): e["decision"]
+                          for e in read_jsonl(self.identity_dir / "ledger", "pg", "app3", "public.ident")},
+                         {"[3]": "pi-change"})
+
+    def test_inserting_an_excluded_generated_always_identity_column_overrides_system_value(self) -> None:
+        self.assert_passed("identity-plan")
+        text = self.identity_plan.read_text()
+        sql = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+        inserts = [statement for statement in sql.split(";") if re.search(r"\binsert\s+into\b", statement, re.I)]
+        self.assertTrue(inserts, text)
+        for statement in inserts:
+            with self.subTest(statement=statement.strip()):
+                self.assertRegex(statement, re.compile(r"overriding\s+system\s+value", re.IGNORECASE))
+
+    def test_the_identity_insert_applies_and_copies_pis_row(self) -> None:
+        self.assert_passed("identity-apply")
+        live = self.query("h", "select row_to_json(t)::text from ident t where code = 3;", db="app3")
+        pi = self.query("p", "select row_to_json(t)::text from ident t where code = 3;", db="app3")
+        self.assertEqual(live, pi)
+        self.assertEqual(len(pi), 1)
+
     # --- verify -----------------------------------------------------------------------------------
 
     def test_verify_of_the_merged_candidate_passes(self) -> None:
@@ -606,6 +956,227 @@ class PostgresMerge(unittest.TestCase):
             with self.subTest(table=name):
                 self.assertEqual({c: table[f"pg/app/{name}"][c] for c in ("applied", "pending", "unexpected")},
                                  {"applied": planned, "pending": 0, "unexpected": 0})
+
+
+    # --- secrets off argv -------------------------------------------------------------------------
+
+    def assert_failed(self, name: str) -> Run:
+        run = self.runs[name]
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, f"RESULT FAIL {run.args[0]}", run.output)
+        return run
+
+    def test_a_password_dsn_on_argv_is_refused(self) -> None:
+        for name in REFUSALS:
+            with self.subTest(run=name):
+                self.assert_failed(name)
+
+    def test_the_refusal_names_the_flag_and_the_password_on_the_command_line(self) -> None:
+        for name, flag in REFUSALS.items():
+            with self.subTest(run=name):
+                run = self.runs[name]
+                message = run.stderr.lower()
+                self.assertIn(flag, run.stderr, run.output)
+                self.assertIn("password", message, run.output)
+                self.assertIn("command line", message, run.output)
+
+    def test_a_refused_export_writes_nothing(self) -> None:
+        for name in ("refuse-export-pg-uri", "refuse-export-pg-keyword", "refuse-export-pg-query"):
+            with self.subTest(run=name):
+                out = self.refused_out[name]
+                self.assertFalse((out / "B").exists(), self.runs[name].output)
+                self.assertEqual(staging_dirs(out), [], self.runs[name].output)
+
+    def test_a_refused_plan_writes_nothing(self) -> None:
+        for name in ("refuse-plan-pi", "refuse-plan-candidate"):
+            with self.subTest(run=name):
+                out = self.refused_out[name]
+                self.assertEqual(sorted(p.name for p in out.parent.glob(f"{out.name}*")), [], self.runs[name].output)
+
+    def test_a_refused_apply_changes_nothing_on_the_candidate(self) -> None:
+        self.assert_failed("refuse-apply-candidate")
+        self.assertEqual(self.snapshots["h-after-refused-apply"], self.snapshots["h-before-refused-apply"])
+
+    def test_a_dsn_without_a_password_is_accepted_on_argv(self) -> None:
+        self.assert_passed("export-no-password")
+        self.assertIn("pg/app/public.parent", self.manifest(self.refused_out["export-no-password"], "B"))
+
+    def test_env_dsns_run_the_whole_pipeline(self) -> None:
+        for name in ("export-B", "export-P", "export-H", "plan", "apply"):
+            with self.subTest(run=name):
+                run = self.assert_passed(name)
+                self.assertTrue(any(arg.startswith("env:") for arg in run.args), run.args)
+
+    def test_an_unset_env_variable_on_argv_fails_naming_it(self) -> None:
+        run = self.assert_failed("plan-argv-unset-env")
+        self.assertIn(UNSET_VAR, run.stderr, run.output)
+        self.assertFalse(self.refused_out["plan-argv-unset-env"].exists(), run.output)
+
+    def test_an_empty_env_variable_fails_naming_it(self) -> None:
+        run = self.assert_failed("apply-empty-env")
+        self.assertIn(EMPTY_VAR, run.stderr, run.output)
+
+    def test_an_unset_env_variable_in_a_config_fails_naming_it(self) -> None:
+        run = self.assert_failed("plan-config-unset-env")
+        self.assertIn(UNSET_VAR, run.stderr, run.output)
+        self.assertFalse(self.refused_out["plan-config-unset-env"].exists(), run.output)
+
+    def test_the_failed_env_and_config_applies_change_nothing(self) -> None:
+        self.assert_failed("apply-empty-env")
+        self.assert_failed("apply-config-missing-candidate")
+        self.assertEqual(self.snapshots["h-after-refused-apply"], self.snapshots["h-before-refused-apply"])
+
+    # --- --config ---------------------------------------------------------------------------------
+
+    def statements(self, path: Path) -> List[str]:
+        return [line for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith("--")]
+
+    def test_plan_reads_both_dsns_and_the_tool_image_from_a_config_with_passwords(self) -> None:
+        self.assert_passed("plan-config")
+        self.assert_passed("plan")
+        self.assertEqual(self.statements(self.config_plan), self.statements(self.plan_file))
+
+    def test_plan_accepts_env_references_inside_a_config(self) -> None:
+        self.assert_passed("plan-config-env")
+
+    def test_plan_uses_the_configs_pi_dsn(self) -> None:
+        self.assert_failed("plan-config-wrong-pi")
+
+    def test_an_argv_pi_dsn_overrides_the_config(self) -> None:
+        self.assert_passed("plan-config-overridden")
+
+    def test_plan_without_a_candidate_dsn_anywhere_fails_naming_it(self) -> None:
+        run = self.assert_failed("plan-config-missing-candidate")
+        self.assertTrue("--candidate-dsn" in run.stderr or "candidate_dsn" in run.stderr, run.output)
+        self.assertFalse(self.refused_out["plan-config-missing-candidate"].exists(), run.output)
+
+    def test_apply_without_a_candidate_dsn_anywhere_fails_naming_it(self) -> None:
+        run = self.assert_failed("apply-config-missing-candidate")
+        self.assertTrue("--candidate-dsn" in run.stderr or "candidate_dsn" in run.stderr, run.output)
+
+    def test_a_dry_apply_reads_its_candidate_from_a_config(self) -> None:
+        self.assert_passed("apply-config-dry")
+
+    def test_apply_execute_reads_candidate_dsn_and_tool_image_from_a_config(self) -> None:
+        self.assert_passed("identity-apply")
+        self.assertNotIn("--candidate-dsn", self.runs["identity-apply"].args)
+        self.assertNotIn("--tool-image-pg", self.runs["identity-apply"].args)
+
+    def test_an_argv_candidate_dsn_overrides_the_config_for_apply(self) -> None:
+        self.assert_passed("stamped-apply")
+
+    # --- staged export ------------------------------------------------------------------------------
+
+    def test_an_export_of_an_unknown_pg_db_leaves_the_previous_export_byte_identical(self) -> None:
+        self.assert_passed("export-kept-first")
+        self.assert_failed("export-nowhere-over-previous")
+        self.assertIn("manifest.json", self.dir_snapshots["kept-before"])
+        self.assertEqual(self.dir_snapshots["kept-after"], self.dir_snapshots["kept-before"],
+                         self.runs["export-nowhere-over-previous"].output)
+
+    def test_a_failed_pg_export_leaves_no_staging(self) -> None:
+        for out in (self.kept_export, self.nowhere_dir):
+            with self.subTest(out=out.name):
+                self.assertEqual(staging_dirs(out), [])
+
+    def test_a_failed_first_pg_export_leaves_no_label_directory(self) -> None:
+        self.assertFalse((self.nowhere_dir / "B").exists(), self.runs["export-db-on-no-server"].output)
+
+    def test_a_successful_pg_export_leaves_no_staging(self) -> None:
+        self.assertEqual(staging_dirs(self.dir), [])
+
+    # --- cascade guard ------------------------------------------------------------------------------
+
+    def guard_rows(self, snapshot: Mapping[str, List[str]], table: str) -> Dict[int, Dict[str, object]]:
+        rows: Dict[int, Dict[str, object]] = {}
+        for text in snapshot[table]:
+            row = json.loads(text)
+            self.assertIsInstance(row, dict)
+            ident = row["id"]
+            self.assertIsInstance(ident, int)
+            rows[ident] = row
+        return rows
+
+    def test_guard_scenario_ledgers_decide_as_worked_out_by_hand(self) -> None:
+        for db, tables in GUARD_DECISIONS.items():
+            self.assert_passed(f"{db}-ledger")
+            for table, expected in tables.items():
+                with self.subTest(db=db, table=table):
+                    written = {canonical_key(str(e["key"])): str(e["decision"])
+                               for e in read_jsonl(self.guard_dir / db / "ledger", "pg", db, table)}
+                    self.assertEqual(written, {canonical_key(k): v for k, v in expected.items()})
+
+    def test_guard_scenario_plans_pass(self) -> None:
+        for db in GUARD_SCENARIOS:
+            with self.subTest(db=db):
+                self.assert_passed(f"{db}-plan")
+
+    def test_a_plan_with_deletes_carries_a_guard_line_for_its_database(self) -> None:
+        for path, db in [(self.plan_file, "app"), *((self.guard_plans[d], d) for d in GUARD_SCENARIOS)]:
+            with self.subTest(db=db):
+                self.assertIn(f"{GUARD_MARKER}\t{db}", path.read_text().splitlines(), path.read_text())
+
+    def test_an_h_only_cascade_child_of_a_deleted_parent_fails_apply(self) -> None:
+        self.assert_failed("g_cascade-apply")
+
+    def test_the_cascade_failure_says_what_would_be_deleted(self) -> None:
+        run = self.runs["g_cascade-apply"]
+        self.assertRegex(run.stderr, CASCADE_MESSAGE, run.output)
+
+    def test_the_cascade_failure_names_the_dependent_table(self) -> None:
+        run = self.runs["g_cascade-apply"]
+        match = CASCADE_MESSAGE.search(run.stderr)
+        self.assertIsNotNone(match, run.output)
+        assert match is not None
+        self.assertIn("kid", match.group(1), run.output)
+
+    def test_a_cascade_guard_failure_commits_nothing_in_that_database(self) -> None:
+        before, after = self.guard_before["g_cascade"], self.guard_after["g_cascade"]
+        self.assertEqual(after, before)
+        self.assertEqual(self.guard_rows(after, "parent"), {1: {"id": 1, "name": "p1"}, 2: {"id": 2, "name": "p2"}})
+        self.assertEqual(self.guard_rows(after, "kid"), {10: {"id": 10, "parent_id": 2, "label": "h-only"}})
+
+    def test_a_cascade_child_the_plan_also_deletes_lets_apply_pass(self) -> None:
+        self.assert_passed("g_cascade_ok-apply")
+
+    def test_a_planned_child_and_its_parent_are_both_gone(self) -> None:
+        after = self.guard_after["g_cascade_ok"]
+        self.assertEqual(self.guard_rows(after, "parent"), {1: {"id": 1, "name": "p1"}})
+        self.assertEqual(self.guard_rows(after, "kid"), {11: {"id": 11, "parent_id": 1, "label": "h-only"}})
+
+    def test_a_set_null_dependent_aborts_apply_and_commits_nothing(self) -> None:
+        self.assert_failed("g_setnull-apply")
+        self.assertEqual(self.guard_after["g_setnull"], self.guard_before["g_setnull"])
+        self.assertEqual(self.guard_rows(self.guard_after["g_setnull"], "kid")[10]["parent_id"], 2)
+
+    def test_a_set_default_dependent_aborts_apply_and_commits_nothing(self) -> None:
+        self.assert_failed("g_setdefault-apply")
+        self.assertEqual(self.guard_after["g_setdefault"], self.guard_before["g_setdefault"])
+        self.assertEqual(self.guard_rows(self.guard_after["g_setdefault"], "kid")[10]["parent_id"], 2)
+
+    def test_no_action_and_restrict_dependents_do_not_trip_the_guard(self) -> None:
+        self.assert_passed("g_noaction_ok-apply")
+        after = self.guard_after["g_noaction_ok"]
+        self.assertEqual(sorted(self.guard_rows(after, "parent")), [1])
+        self.assertEqual(sorted(self.guard_rows(after, "kid_na")), [20, 21])
+        self.assertEqual(sorted(self.guard_rows(after, "kid_r")), [30, 31])
+
+    def test_an_h_only_no_action_dependent_fails_in_postgres_not_in_the_guard(self) -> None:
+        run = self.assert_failed("g_noaction_blocked-apply")
+        self.assertNotIn("would cascade-delete", run.stdout + run.stderr, run.output)
+        self.assertEqual(self.guard_after["g_noaction_blocked"], self.guard_before["g_noaction_blocked"])
+
+    def test_a_plan_with_deletes_but_no_guard_marker_is_refused_even_dry(self) -> None:
+        run = self.assert_failed("unguarded-apply-dry")
+        self.assertIn("regenerate", run.stderr.lower(), run.output)
+
+    def test_a_plan_with_deletes_but_no_guard_marker_is_refused_on_execute(self) -> None:
+        run = self.assert_failed("unguarded-apply")
+        self.assertIn("regenerate", run.stderr.lower(), run.output)
+
+    def test_a_refused_unguarded_plan_changes_nothing(self) -> None:
+        self.assertNotIn(GUARD_MARKER, self.unguarded_plan.read_text())
+        self.assertEqual(self.guard_before["g_cascade_ok-after-unguarded"], self.guard_before["g_cascade_ok"])
 
 
 if __name__ == "__main__":

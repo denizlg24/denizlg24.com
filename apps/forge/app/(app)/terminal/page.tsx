@@ -110,20 +110,37 @@ function SessionTab({
 }
 
 export default function TerminalPage() {
-  const sessions = useQuery(terminalSessionsQuery, ALL, { intervalMs: 15_000 });
   const [active, setActive] = useState<string | null>(null);
   const [resolved, setResolved] = useState(false);
   // A view keyed by this; bumping it opens a new session.
   const [generation, setGeneration] = useState(0);
   const [minting, setMinting] = useState(false);
+  const sessions = useQuery(terminalSessionsQuery, ALL, {
+    intervalMs: minting ? 2_000 : 15_000,
+  });
+  const [fetched, setFetched] = useState(false);
 
-  // Visiting must never mint a session: attach to the most recent one, or wait.
-  if (!resolved && sessions.data) {
+  useEffect(() => {
+    let live = true;
+    void terminalSessionsQuery.load(ALL, true).then(() => {
+      if (live) setFetched(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Visiting must never mint a session: attach to the most recent one, or
+  // wait. A cached list can still name a session killed since the last visit.
+  if (!resolved && fetched && sessions.data && !sessions.error) {
     setResolved(true);
     setActive(mostRecentSession(sessions.data)?.id ?? null);
   }
 
   const list = sessions.data ?? [];
+  if (minting && active !== null && list.some((item) => item.id === active)) {
+    setMinting(false);
+  }
   const showView = resolved && (active !== null || minting);
   const pendingTab = minting && !list.some((session) => session.id === active);
 
@@ -207,10 +224,7 @@ export default function TerminalPage() {
           key={generation}
           sessionId={active}
           onSession={(id) => setActive(id)}
-          onConnected={() => {
-            setMinting(false);
-            terminalSessionsQuery.invalidate();
-          }}
+          onConnected={() => terminalSessionsQuery.invalidate()}
         />
       ) : (
         <div className="px-4 pt-6 md:px-6">

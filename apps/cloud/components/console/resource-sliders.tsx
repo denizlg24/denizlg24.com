@@ -7,7 +7,6 @@ import type { ComponentType, ReactNode } from "react";
 import { useId } from "react";
 import {
   type CapacityShare,
-  capacityShare,
   ceilingSteps,
   cpuSteps,
   cpuValueText,
@@ -16,6 +15,7 @@ import {
   type ResourceKey,
   type ResourceValues,
   reservationSteps,
+  siteCapacityShare,
   withReservation,
 } from "@/lib/console/resource-scale";
 import {
@@ -28,6 +28,8 @@ import { deployCapacityQuery } from "@/lib/overview-queries";
 import { ALL } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { RulerSlider } from "./ruler-slider";
+
+const CAPACITY_REFRESH_MS = 30_000;
 
 export type ResourceRow = ComponentType<{
   field: ResourceKey;
@@ -106,33 +108,33 @@ function CapacityLine({
 /**
  * Reservation, ceiling and CPU as ruler sliders, each with one line of what
  * it does. The reservation's ruler runs to the host's capacity with what the
- * other sites hold hatched. `savedReservationMb` is this site's reservation as
- * the host already counts it; null for a site that does not exist yet.
+ * other sites hold hatched. `siteId` is the site being edited, whose admitted
+ * reservation is taken out of the host's committed total; null for a site that
+ * does not exist yet.
  */
 export function ResourceSliders({
   value,
   onChange,
   row: Row,
-  savedReservationMb = null,
+  siteId = null,
   disabled = false,
   issues = {},
 }: {
   value: ResourceValues;
   onChange: (next: ResourceValues) => void;
   row: ResourceRow;
-  savedReservationMb?: number | null;
+  siteId?: string | null;
   disabled?: boolean;
   issues?: Partial<Record<ResourceKey, string | undefined>>;
 }) {
   const autoId = useId();
-  const capacity = useQuery(deployCapacityQuery, ALL);
-  const share = capacityShare(
-    {
-      allocatableMb: capacity.data?.allocatableMb ?? null,
-      committedMb: capacity.data?.committedMb ?? 0,
-    },
+  const capacity = useQuery(deployCapacityQuery, ALL, {
+    intervalMs: CAPACITY_REFRESH_MS,
+  });
+  const share = siteCapacityShare(
+    capacity.data,
+    siteId,
     value.memoryReservationMb,
-    capacity.data ? savedReservationMb : null,
   );
   const auto = value.memoryLimitMb === null;
   const ceiling = effectiveCeilingMb(value);

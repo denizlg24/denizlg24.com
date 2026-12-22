@@ -4,6 +4,7 @@ import {
   ACTIVITY_PAGE_SIZE,
   type ActivityRange,
   activityKey,
+  activityPage,
   activityQueryFromKey,
   activityRange,
   facetDays,
@@ -73,6 +74,23 @@ describe("statusClassOf", () => {
     expect(statusClassOf(301)).toBe("success");
     expect(statusClassOf(200)).toBe("success");
     expect(statusClassOf(101)).toBe("success");
+  });
+});
+
+describe("activityPage", () => {
+  it("floors a fractional page", () => {
+    expect(activityPage("1.5")).toBe(1);
+    expect(activityPage("2.9")).toBe(2);
+  });
+
+  it("keeps a whole page", () => {
+    expect(activityPage("7")).toBe(7);
+  });
+
+  it("falls back to 1 for anything that is not a finite page of at least 1", () => {
+    for (const raw of ["Infinity", "NaN", "", "-3", "0", "1e300"]) {
+      expect(activityPage(raw)).toBe(1);
+    }
   });
 });
 
@@ -172,6 +190,18 @@ describe("activityKey", () => {
   it("clamps the page to at least 1", () => {
     expect(key("", 0)).toBe(key("", 1));
     expect(key("", -4)).toBe(key("", 1));
+  });
+
+  it("keys an infinite page as page 1", () => {
+    expect(key("", Number.POSITIVE_INFINITY)).toBe(key("", 1));
+    expect(
+      activityQueryFromKey(key("", Number.POSITIVE_INFINITY), NOW).page,
+    ).toBe(1);
+  });
+
+  it("keys a fractional page 1.5 as page 1", () => {
+    expect(key("", 1.5)).toBe(key("", 1));
+    expect(activityQueryFromKey(key("", 1.5), NOW).page).toBe(1);
   });
 });
 

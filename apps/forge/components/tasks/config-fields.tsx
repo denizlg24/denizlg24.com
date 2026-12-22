@@ -225,6 +225,7 @@ function ListEditor({
   validateItem,
   onChange,
   render = (item) => item,
+  verbatim = false,
 }: {
   label: string;
   items: readonly string[];
@@ -232,30 +233,38 @@ function ListEditor({
   validateItem: (item: string) => string | null;
   onChange: (items: string[]) => Promise<void>;
   render?: (item: string) => ReactNode;
+  /** Keep whitespace in an entry: arguments and environment values are exact. */
+  verbatim?: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState(prefill);
   const [failure, setFailure] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const entry = (raw: string) => (verbatim ? raw : raw.trim());
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (adding) inputRef.current?.focus();
   }, [adding]);
-  const issue = adding && text.trim() ? validateItem(text.trim()) : null;
+  const issue = adding && entry(text) ? validateItem(entry(text)) : null;
   const message = issue ?? failure;
 
   const commit = async (next: string[]) => {
+    if (pending) return false;
     setFailure(null);
+    setPending(true);
     try {
       await onChange(next);
       return true;
     } catch (error) {
       setFailure(error instanceof Error ? error.message : "Request failed");
       return false;
+    } finally {
+      setPending(false);
     }
   };
 
   const add = async () => {
-    const value = text.trim();
+    const value = entry(text);
     if (!value) {
       setAdding(false);
       return;
@@ -274,8 +283,13 @@ function ListEditor({
           <Chip
             key={`${item}-${index}`}
             label={item}
-            onRemove={() =>
-              void commit(items.filter((_, position) => position !== index))
+            onRemove={
+              pending
+                ? undefined
+                : () =>
+                    void commit(
+                      items.filter((_, position) => position !== index),
+                    )
             }
           >
             {render(item)}
@@ -286,6 +300,7 @@ function ListEditor({
             ref={inputRef}
             aria-label={`Add to ${label}`}
             value={text}
+            disabled={pending}
             aria-invalid={message !== null}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
@@ -299,7 +314,7 @@ function ListEditor({
               }
             }}
             onBlur={() => {
-              if (!text.trim() || text === prefill) {
+              if (!entry(text) || text === prefill) {
                 setAdding(false);
                 setText(prefill);
               }
@@ -309,6 +324,7 @@ function ListEditor({
         ) : (
           <button
             type="button"
+            disabled={pending}
             onClick={() => setAdding(true)}
             className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface hover:text-accent-strong"
           >
@@ -343,6 +359,7 @@ function PickerEditor({
   onChange: (value: string[]) => Promise<void>;
 }) {
   const [failure, setFailure] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const known = new Set(options.map((option) => option.value));
   const all: ComboboxOption[] = [
     ...options,
@@ -351,10 +368,14 @@ function PickerEditor({
       .map((value) => ({ value, label: value, hint: "not found" })),
   ];
   const change = (value: string[]) => {
+    if (pending) return;
     setFailure(null);
-    void onChange(value).catch((error: unknown) =>
-      setFailure(error instanceof Error ? error.message : "Request failed"),
-    );
+    setPending(true);
+    void onChange(value)
+      .catch((error: unknown) =>
+        setFailure(error instanceof Error ? error.message : "Request failed"),
+      )
+      .finally(() => setPending(false));
   };
   return (
     <div className="flex min-w-0 flex-col gap-1.5 py-0.5">
@@ -364,7 +385,7 @@ function PickerEditor({
             key={value}
             label={value}
             onRemove={
-              multiple
+              multiple && !pending
                 ? () => change(selected.filter((entry) => entry !== value))
                 : undefined
             }
@@ -381,6 +402,7 @@ function PickerEditor({
           trigger={
             <button
               type="button"
+              disabled={pending}
               aria-label={`Choose ${label.toLowerCase()}`}
               className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-surface hover:text-accent-strong"
             >
@@ -526,6 +548,7 @@ export function ConfigFields({
             validateItem={(item) =>
               issueFor(type, draft, field.key, [...items, item])
             }
+            verbatim={field.key === "args"}
             onChange={listCommit(field)}
           />
         );
@@ -546,6 +569,7 @@ export function ConfigFields({
             label={field.label}
             items={lines}
             prefill="KEY="
+            verbatim
             validateItem={(line) =>
               parseEnvLine(line) === null ? "KEY=value" : null
             }

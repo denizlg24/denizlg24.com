@@ -324,7 +324,7 @@ export function RunList({
   onActiveChange,
 }: {
   taskId: string;
-  onActiveChange?: (active: boolean) => void;
+  onActiveChange?: (active: boolean, total: number) => void;
 }) {
   const [pages, setPages] = useState(1);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -370,8 +370,13 @@ export function RunList({
             onLoaded={
               index === 0
                 ? ({ total: count, activeId }) => {
+                    if (total !== null && count !== total) {
+                      for (let page = 2; page <= pages; page++) {
+                        taskRunsQuery.invalidate(runsKey(taskId, page));
+                      }
+                    }
                     setTotal(count);
-                    onActiveChange?.(activeId !== null);
+                    onActiveChange?.(activeId !== null, count);
                     if (activeId) {
                       setOpen((current) =>
                         current.has(activeId)

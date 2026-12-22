@@ -137,11 +137,11 @@ export function envRowIssues(
 export function envValues(
   rows: readonly EnvRow[],
 ): Record<string, SettingValue> {
-  const values: Record<string, SettingValue> = {};
-  for (const row of rows) {
-    if (!isBlankRow(row)) values[row.name] = parseSettingValue(row.raw);
-  }
-  return values;
+  return Object.fromEntries(
+    rows
+      .filter((row) => !isBlankRow(row))
+      .map((row) => [row.name, parseSettingValue(row.raw)]),
+  );
 }
 
 /** A vault secret's name as an environment variable: `jwt-secret` → `JWT_SECRET`. */

@@ -1,0 +1,9 @@
+[Unit]
+Description=Forge host services
+
+[Slice]
+# forge-health.slice, forge-apps.slice and forge-build.slice nest under this
+# slice by name. cgroup v2 caps a child's effective memory protection at its
+# parent's, so the sentinel's reservation only holds if this one covers it.
+MemoryMin=64M
+MemoryLow=256M

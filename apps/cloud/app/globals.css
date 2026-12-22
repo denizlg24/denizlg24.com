@@ -42,7 +42,8 @@
   --spacing: 0.215rem;
 }
 
-/* Unlayered, so it outranks every Tailwind utility without !important. */
+/* Unlayered, so it outranks every Tailwind utility without !important.
+   "System" follows the OS preference. */
 [data-motion="reduce"] *,
 [data-motion="reduce"] *::before,
 [data-motion="reduce"] *::after {
@@ -50,6 +51,17 @@
   animation-iteration-count: 1;
   transition-duration: 0.01ms;
   scroll-behavior: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-motion="system"] *,
+  [data-motion="system"] *::before,
+  [data-motion="system"] *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
 }
 
 /* Theme previews in Settings → Appearance draw one theme inside the other,

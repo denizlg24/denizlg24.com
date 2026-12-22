@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
+import { isValidCron } from "./cron";
 import {
   describeCron,
   formatFireUtc,
@@ -53,10 +54,90 @@ describe("describeCron", () => {
     expect(describeCron("7,19 3-5 */2 1,6 *") ?? "").not.toMatch(/^Daily/);
   });
 
+  it("does not call an hour list that wraps unevenly past midnight every 5 hours", () => {
+    const cases: Array<[string, number[]]> = [
+      ["0 1,6,11,16,21 * * *", [1, 6, 11, 16, 21]],
+      ["0 0,5,10,15,20 * * *", [0, 5, 10, 15, 20]],
+    ];
+    for (const [cron, hours] of cases) {
+      const text = describeCron(cron);
+      if (text === null) throw new Error(`${cron} was not described`);
+      expect(text).not.toMatch(/every 5 hours/i);
+      for (const hour of hours) {
+        expect(text).toMatch(new RegExp(`(^|\\D)0?${hour}(\\D|$)`));
+      }
+    }
+  });
+
+  it("reads an hour list that divides the day evenly as Every N hours", () => {
+    expect(describeCron("0 0,3,6,9,12,15,18,21 * * *")).toBe(
+      "Every 3 hours at :00",
+    );
+  });
+
+  it("reads a full day-of-month range with one weekday as daily", () => {
+    expect(describeCron("0 9 1-31 * MON")).toBe("Daily at 09:00");
+  });
+
+  it("names a weekday given by name", () => {
+    expect(describeCron("0 9 * * MON")).toBe("09:00 on Mon");
+  });
+
+  it("reads a day of the month with every weekday as daily", () => {
+    expect(describeCron("0 9 1 * 0-6")).toBe("Daily at 09:00");
+  });
+
   it("is null for an invalid expression", () => {
     expect(describeCron("0 9 * *")).toBeNull();
     expect(describeCron("not cron")).toBeNull();
     expect(describeCron("")).toBeNull();
+  });
+
+  it("is null for every expression the validator rejects", () => {
+    for (const expression of [
+      "60 * * * *",
+      "0 24 * * *",
+      "0 0 32 * *",
+      "0 0 * 13 *",
+      "",
+      "   ",
+      "a b",
+      "0 3 * *",
+    ]) {
+      expect(isValidCron(expression)).toBe(false);
+      expect({ expression, text: describeCron(expression) }).toEqual({
+        expression,
+        text: null,
+      });
+    }
+  });
+
+  it("only describes expressions the validator accepts", () => {
+    for (const expression of [
+      "0 3 * * *",
+      "*/15 * * * *",
+      "0 0 3 * * *",
+      "@daily",
+      "0 3 * * 7",
+      "60 * * * *",
+      "0 60 * * *",
+      "a b",
+      "",
+    ]) {
+      if (describeCron(expression) !== null) {
+        expect({ expression, valid: isValidCron(expression) }).toEqual({
+          expression,
+          valid: true,
+        });
+      }
+    }
+  });
+
+  it("still describes the accepted daily and quarter-hour shapes", () => {
+    expect(isValidCron("0 3 * * *")).toBe(true);
+    expect(describeCron("0 3 * * *")).toBe("Daily at 03:00");
+    expect(isValidCron("*/15 * * * *")).toBe(true);
+    expect(describeCron("*/15 * * * *")).toBe("Every 15 minutes");
   });
 });
 

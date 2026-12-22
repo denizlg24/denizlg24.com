@@ -127,6 +127,8 @@ instance runs beside the first when it also sets `PLATFORM_DEV_API_PORT`,
 `PLATFORM_DEV_AGENT_PORT` (random by default). Stop an instance by its own
 pid; never `pkill -f platform-dev`, which stops everyone's.
 
+`API_HOSTNAME` (optional) sets the interface the API binds; unset keeps Bun's all-interfaces default. platform-dev sets it to `127.0.0.1` on macOS and the docker bridge gateway on Linux, relaying `localhost` to it.
+
 Deployment screenshots: `BROWSER_URL` plus `BROWSER_SCREENSHOT_TOKEN` (or
 `BROWSER_MCP_TOKEN`) turn on capture; unset, nothing is captured and the
 re-capture route answers 503. platform-dev starts `apps/browser/scripts/dev-server.ts`

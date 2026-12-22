@@ -7,6 +7,8 @@ import { groupIconQuery, iconKey, siteIconQuery } from "@/lib/overview-queries";
 import { ALL, iconIndexQuery } from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 
+const ICON_INDEX_REFRESH_MS = 60_000;
+
 const TILE = {
   sm: {
     box: "size-5 rounded-[3px]",
@@ -32,7 +34,9 @@ export type GroupIconSize = keyof typeof TILE;
 
 /** The icon the index lists for the group, or null while unknown or when it has none. */
 function useGroupIconSrc(group: string | null): string | null {
-  const index = useQuery(iconIndexQuery, ALL);
+  const index = useQuery(iconIndexQuery, ALL, {
+    intervalMs: ICON_INDEX_REFRESH_MS,
+  });
   const entry =
     group === null
       ? undefined
@@ -101,7 +105,9 @@ export function SiteFavicon({
   name: string;
   className?: string;
 }) {
-  const index = useQuery(iconIndexQuery, ALL);
+  const index = useQuery(iconIndexQuery, ALL, {
+    intervalMs: ICON_INDEX_REFRESH_MS,
+  });
   const entry = index.data?.sites.find(
     (candidate) => candidate.group === group && candidate.site === name,
   );

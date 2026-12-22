@@ -33,7 +33,7 @@ StateDirectory=forge-health
 # FORGE_HEALTH_HOST is a Tailscale address, and tailscaled being started does
 # not mean its interface is up. Waiting is quieter than crash-looping, and
 # bounded so a genuinely wrong address still fails.
-ExecStartPre=/bin/bash -c 'for _ in $(seq 1 90); do ip -4 -o addr show | grep -qF "$FORGE_HEALTH_HOST" && exit 0; sleep 1; done; echo "FORGE_HEALTH_HOST $FORGE_HEALTH_HOST never appeared on any interface" >&2; exit 1'
+ExecStartPre=/bin/bash -c 'case "$FORGE_HEALTH_HOST" in 127.*|::1) exit 0;; esac; for _ in $(seq 1 90); do ip -4 -o addr show | grep -qF "$FORGE_HEALTH_HOST" && exit 0; sleep 1; done; echo "FORGE_HEALTH_HOST $FORGE_HEALTH_HOST never appeared on any interface" >&2; exit 1'
 ExecStart=/usr/local/bin/forge-health
 
 Restart=always

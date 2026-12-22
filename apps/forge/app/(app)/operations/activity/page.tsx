@@ -28,7 +28,7 @@ import {
   ACTIVITY_RANGES,
   ACTOR_TYPE_LABELS,
   activityKey,
-  activityQueryFromKey,
+  activityPage,
   activityRange,
   facetDays,
   SEVERITY_TONE,
@@ -272,7 +272,7 @@ function ActivitySkeleton() {
 
 function Activity() {
   const url = useUrlState();
-  const page = Math.max(1, Number(url.get("page")) || 1);
+  const page = activityPage(url.get("page"));
   const key = activityKey(url, page);
   const range = activityRange(url.get("range"));
   const entries = useQuery(activityQuery, key, {
@@ -288,13 +288,11 @@ function Activity() {
     url.set({ ...update, page: null });
 
   const exportNdjson = async () => {
+    const shown = entries.data?.filters;
+    if (!shown) return;
     setExporting(true);
     try {
-      const {
-        page: _page,
-        limit: _limit,
-        ...filters
-      } = activityQueryFromKey(key);
+      const { page: _page, limit: _limit, ...filters } = shown;
       await api.activity.exportNdjson(filters);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -318,6 +316,35 @@ function Activity() {
   const total = pagination?.total ?? 0;
   const first = total === 0 ? 0 : (page - 1) * ACTIVITY_PAGE_SIZE + 1;
   const last = Math.min(total, page * ACTIVITY_PAGE_SIZE);
+
+  const pager = (
+    <div className="flex items-center justify-end gap-2 pt-3 text-xs text-muted-foreground">
+      <span className="tabular-nums">
+        {first.toLocaleString("en-US")}–{last.toLocaleString("en-US")} of{" "}
+        {total.toLocaleString("en-US")}
+      </span>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Newer"
+        disabled={page <= 1}
+        onClick={() =>
+          url.set({ page: page - 1 > 1 ? String(page - 1) : null })
+        }
+      >
+        <ChevronLeft />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Older"
+        disabled={!pagination || page >= pagination.totalPages}
+        onClick={() => url.set({ page: String(page + 1) })}
+      >
+        <ChevronRight />
+      </Button>
+    </div>
+  );
 
   return (
     <ConsolePage className="gap-6">
@@ -516,7 +543,10 @@ function Activity() {
           />
         )
       ) : data.items.length === 0 ? (
-        <EmptyLine label="No entries" />
+        <div className="flex flex-col">
+          <EmptyLine label="No entries" />
+          {page > 1 ? pager : null}
+        </div>
       ) : (
         <div className="flex flex-col">
           <div className={cn(ROW, "h-8 min-h-0 border-b")}>
@@ -609,32 +639,7 @@ function Activity() {
               );
             })}
           </ul>
-          <div className="flex items-center justify-end gap-2 pt-3 text-xs text-muted-foreground">
-            <span className="tabular-nums">
-              {first.toLocaleString("en-US")}–{last.toLocaleString("en-US")} of{" "}
-              {total.toLocaleString("en-US")}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Newer"
-              disabled={page <= 1}
-              onClick={() =>
-                url.set({ page: page - 1 > 1 ? String(page - 1) : null })
-              }
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Older"
-              disabled={!pagination || page >= pagination.totalPages}
-              onClick={() => url.set({ page: String(page + 1) })}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
+          {pager}
         </div>
       )}
     </ConsolePage>

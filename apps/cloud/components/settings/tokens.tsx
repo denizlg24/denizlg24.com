@@ -135,7 +135,11 @@ function CreateForm({
     setFailure(null);
     try {
       const created = await accessTokens.create(validation.request);
-      accessTokensQuery.prime(SINGLE, [created.accessToken, ...existing]);
+      const current = accessTokensQuery.snapshot(SINGLE).data ?? existing;
+      accessTokensQuery.prime(SINGLE, [
+        created.accessToken,
+        ...current.filter((entry) => entry.id !== created.accessToken.id),
+      ]);
       void accessTokensQuery.load(SINGLE, true);
       setDraft(EMPTY_DRAFT);
       setTouched(false);
@@ -276,7 +280,7 @@ function CreatedSecret({
         <CopyButton value={created.token} label="Copy token" />
       </div>
       <CodeBlock
-        label="Terraform provider · dz tofu"
+        label="Terraform provider"
         language="shell"
         prompt="$"
         code={tokenEnvLine(API_BASE_URL, created.token)}
@@ -441,6 +445,7 @@ function RevokeDialog({
 
   return (
     <TypedConfirm
+      key={token?.id}
       open={token !== null}
       onOpenChange={(open) => {
         if (!open) {

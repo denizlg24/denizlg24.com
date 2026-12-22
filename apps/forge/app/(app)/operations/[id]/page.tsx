@@ -82,6 +82,8 @@ export default function TaskPage() {
   );
   const [active, setActive] = useState(false);
   const wasActive = useRef(false);
+  const knownRuns = useRef<number | null>(null);
+  const configWrites = useRef<Promise<unknown>>(Promise.resolve());
 
   const current = task.data;
   if (!current) {
@@ -224,17 +226,24 @@ export default function TaskPage() {
               ),
             },
           ]}
-          onCommit={async (key, value) => {
-            const check = checkTaskConfig(
-              current.type,
-              withConfigValue(draft, key, value),
-            );
-            if (!check.ok) {
-              throw new Error(
-                check.issues[key] ?? Object.values(check.issues)[0],
-              );
-            }
-            await updateTask(current, { config: check.config });
+          onCommit={(key, value) => {
+            const write = configWrites.current
+              .catch(() => {})
+              .then(async () => {
+                const latest = taskQuery.snapshot(current.id).data ?? current;
+                const check = checkTaskConfig(
+                  latest.type,
+                  withConfigValue(draftFromConfig(latest.config), key, value),
+                );
+                if (!check.ok) {
+                  throw new Error(
+                    check.issues[key] ?? Object.values(check.issues)[0],
+                  );
+                }
+                await updateTask(latest, { config: check.config });
+              });
+            configWrites.current = write;
+            return write;
           }}
         />
       </ConsoleSection>
@@ -242,13 +251,17 @@ export default function TaskPage() {
       <ConsoleSection label="Runs">
         <RunList
           taskId={current.id}
-          onActiveChange={(next) => {
+          onActiveChange={(next, runs) => {
             setActive(next);
-            if (wasActive.current && !next) {
+            const finished = wasActive.current && !next;
+            const startedAndEnded =
+              knownRuns.current !== null && runs > knownRuns.current && !next;
+            if (finished || startedAndEnded) {
               void task.reload();
               tasksQuery.invalidate();
             }
             wasActive.current = next;
+            knownRuns.current = runs;
           }}
         />
       </ConsoleSection>

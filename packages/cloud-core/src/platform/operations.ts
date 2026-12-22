@@ -5,7 +5,17 @@ import type {
   PlatformErrorDetail,
 } from "@repo/schemas/platform";
 import { operationSchema } from "@repo/schemas/platform";
-import { and, desc, eq, inArray, like, lt, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  like,
+  lt,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 
 import type { Database } from "../db";
 import {
@@ -14,7 +24,7 @@ import {
   rmResources,
 } from "../db/platform-schema";
 import { NotFoundError } from "../errors";
-import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
+import { cursorTimestamp, decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
 import type { Page } from "./registry";
 
@@ -122,16 +132,23 @@ export async function listOperations(
       : undefined,
   ];
   if (query.cursor !== undefined) {
-    const { ts, id } = decodeTimeCursor(query.cursor);
+    const { iso, id } = decodeTimeCursor(query.cursor);
+    const cursorTs = sql`${iso}::timestamptz`;
     conditions.push(
       or(
-        lt(rmOperations.startedAt, ts),
-        and(eq(rmOperations.startedAt, ts), lt(rmOperations.id, id)),
+        sql`${rmOperations.startedAt} < ${cursorTs}`,
+        and(
+          sql`${rmOperations.startedAt} = ${cursorTs}`,
+          lt(rmOperations.id, id),
+        ),
       ),
     );
   }
   const rows = await db
-    .select()
+    .select({
+      row: rmOperations,
+      cursorTs: cursorTimestamp(rmOperations.startedAt),
+    })
     .from(rmOperations)
     .where(and(...conditions))
     .orderBy(desc(rmOperations.startedAt), desc(rmOperations.id))
@@ -139,10 +156,10 @@ export async function listOperations(
   const slice = rows.slice(0, query.limit);
   const last = slice.at(-1);
   return {
-    value: slice.map(toOperation),
+    value: slice.map(({ row }) => toOperation(row)),
     nextCursor:
       rows.length > query.limit && last
-        ? encodeTimeCursor(last.startedAt, last.id)
+        ? encodeTimeCursor(last.cursorTs, last.row.id)
         : null,
   };
 }

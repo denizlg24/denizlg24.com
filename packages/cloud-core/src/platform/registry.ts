@@ -44,7 +44,7 @@ import {
   rmResources,
 } from "../db/platform-schema";
 import { NotFoundError, ValidationError } from "../errors";
-import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
+import { cursorTimestamp, decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
 import { escapeLike } from "./like";
 import { servedJobProperties } from "./scheduler/served";
@@ -280,8 +280,6 @@ export async function listResources(
   };
 }
 
-const resourceMillis = sql`date_trunc('milliseconds', ${rmResources.lastModifiedAt})`;
-
 /**
  * Live resources of every group, most recently modified first. Top-level only
  * unless `type` names a child type, as in the per-group list.
@@ -293,6 +291,7 @@ export async function listAllResources(
   const conditions: (SQL | undefined)[] = [
     isNull(rmResources.deletedAt),
     isNull(rmResourceGroups.deletedAt),
+    isNull(parentResources.deletedAt),
   ];
   if (query.type !== undefined) {
     conditions.push(eq(rmResources.type, query.type));
@@ -316,19 +315,29 @@ export async function listAllResources(
     }
   }
   if (query.cursor !== undefined) {
-    const { ts, id } = decodeTimeCursor(query.cursor);
-    const cursorTs = sql`${ts.toISOString()}::timestamptz`;
+    const { iso, id } = decodeTimeCursor(query.cursor);
+    const cursorTs = sql`${iso}::timestamptz`;
     conditions.push(
       or(
-        sql`${resourceMillis} < ${cursorTs}`,
-        and(sql`${resourceMillis} = ${cursorTs}`, lt(rmResources.id, id)),
+        sql`${rmResources.lastModifiedAt} < ${cursorTs}`,
+        and(
+          sql`${rmResources.lastModifiedAt} = ${cursorTs}`,
+          lt(rmResources.id, id),
+        ),
       ),
     );
   }
 
-  const records = await recordSource(db)
+  const records = await db
+    .select({
+      ...resourceSelection,
+      cursorTs: cursorTimestamp(rmResources.lastModifiedAt),
+    })
+    .from(rmResources)
+    .innerJoin(rmResourceGroups, eq(rmResources.groupId, rmResourceGroups.id))
+    .leftJoin(parentResources, eq(rmResources.parentId, parentResources.id))
     .where(and(...conditions))
-    .orderBy(desc(resourceMillis), desc(rmResources.id))
+    .orderBy(desc(rmResources.lastModifiedAt), desc(rmResources.id))
     .limit(query.limit + 1);
 
   const page = records.slice(0, query.limit);
@@ -337,7 +346,7 @@ export async function listAllResources(
     value: await toResources(db, page),
     nextCursor:
       records.length > query.limit && last
-        ? encodeTimeCursor(last.row.lastModifiedAt, last.row.id)
+        ? encodeTimeCursor(last.cursorTs, last.row.id)
         : null,
   };
 }

@@ -109,6 +109,14 @@ function imageResponse(
   });
 }
 
+function matchesIfNoneMatch(presented: string | undefined, etag: string) {
+  if (presented === undefined) return false;
+  const opaque = (tag: string) => tag.trim().replace(/^W\//, "");
+  return presented
+    .split(",")
+    .some((tag) => opaque(tag) === "*" || opaque(tag) === etag);
+}
+
 const ICON_CACHE = "private, max-age=3600";
 
 function iconResponse(context: Context, icon: StoredSiteIcon) {
@@ -120,8 +128,7 @@ function iconResponse(context: Context, icon: StoredSiteIcon) {
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
   };
-  const presented = context.req.header("if-none-match");
-  if (presented?.split(",").some((tag) => tag.trim() === etag)) {
+  if (matchesIfNoneMatch(context.req.header("if-none-match"), etag)) {
     return context.body(null, 304, headers);
   }
   return context.body(new Uint8Array(icon.bytes), 200, {

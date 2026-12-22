@@ -33,8 +33,13 @@ export interface SiteIconInput {
   sourceUrl: string;
 }
 
-export function iconEtag(icon: Pick<StoredSiteIcon, "hash">): string {
-  return `"${icon.hash.slice(0, 32)}"`;
+export function iconEtag(
+  icon: Pick<StoredSiteIcon, "hash" | "contentType">,
+): string {
+  const digest = createHash("sha256")
+    .update(`${icon.hash}:${icon.contentType}`)
+    .digest("hex");
+  return `"${digest.slice(0, 32)}"`;
 }
 
 /** A later fetch replaces the earlier icon; the hash changes only with the bytes. */

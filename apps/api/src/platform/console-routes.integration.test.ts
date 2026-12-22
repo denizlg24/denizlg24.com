@@ -382,6 +382,8 @@ const ACT = {
   a9: uuid("0003", 9),
   a10: uuid("0003", 10),
   a11: uuid("0003", 11),
+  a12: uuid("0003", 12),
+  a13: uuid("0003", 13),
 };
 
 const ACTIVITY: SeedActivity[] = [
@@ -475,9 +477,29 @@ const ACTIVITY: SeedActivity[] = [
     resourceId: ID.bravoDb,
     groupName: "bravo",
   },
+  {
+    id: ACT.a12,
+    ts: "2026-02-01T00:00:00.000750Z",
+    caller: "agent",
+    action: "platform/maintenance",
+    resourceId: null,
+    groupName: null,
+  },
+  {
+    id: ACT.a13,
+    ts: "2026-02-01T00:00:00.000250Z",
+    caller: "agent",
+    action: "platform/maintenance",
+    resourceId: null,
+    groupName: null,
+  },
 ];
 
-/** Newest first; a7..a9 share one instant, a10 is later within that millisecond. */
+/**
+ * Newest first; a7..a9 share one instant, a10 is later within that millisecond.
+ * a12 and a13 fall in one millisecond with a12 later but holding the smaller id,
+ * so a cursor that rounds to milliseconds or leans on id order skips or repeats.
+ */
 const ALL_ACTIVITY = [
   ACT.a10,
   ACT.a9,
@@ -489,6 +511,8 @@ const ALL_ACTIVITY = [
   ACT.a3,
   ACT.a2,
   ACT.a1,
+  ACT.a12,
+  ACT.a13,
   ACT.a11,
 ];
 
@@ -1107,6 +1131,98 @@ describeDb("console reads under /platform/v1", () => {
     test("accepts limit 500", async () => {
       expect(ids((await resources("?limit=500")).value)).toEqual(ALL_TOP_LEVEL);
     });
+
+    describe("a later write holding a smaller id within one millisecond", () => {
+      const ECHO_LATE =
+        "/resourceGroups/charlie/providers/Deniz.External/endpoints/echo-late";
+      const ECHO_EARLY =
+        "/resourceGroups/charlie/providers/Deniz.External/endpoints/echo-early";
+
+      /**
+       * Both sit in the charlie trio's millisecond with ids below all three:
+       * echo-late lands between charlie-b and charlie-c, echo-early before
+       * charlie-a, so only full-precision time with id as the tiebreak orders
+       * them.
+       */
+      const ECHO_ROWS = [
+        {
+          id: uuid("0002", 500),
+          name: "echo-late",
+          lastModifiedAt: "2026-01-01T00:00:06.000250Z",
+        },
+        {
+          id: uuid("0002", 600),
+          name: "echo-early",
+          lastModifiedAt: "2026-01-01T00:00:06.000050Z",
+        },
+      ];
+
+      const WITH_ECHO = [
+        ID.alphaWeb,
+        ID.alphaDb,
+        ID.alphaRelay,
+        ID.bravoRelay,
+        ID.bravoCache,
+        ID.bravoDb,
+        ID.charlieC,
+        ECHO_LATE,
+        ID.charlieB,
+        ID.charlieA,
+        ECHO_EARLY,
+        ID.alphaMedia,
+      ];
+
+      beforeAll(async () => {
+        for (const row of ECHO_ROWS) {
+          await db.insert(rmResources).values({
+            id: row.id,
+            groupId: GROUPS.charlie,
+            type: "Deniz.External/endpoints",
+            name: row.name,
+            parentId: null,
+            properties: ENDPOINT_PROPERTIES,
+            tags: {},
+            provisioningState: "Succeeded",
+            createdAt: new Date("2025-12-01T00:00:00.000Z"),
+            createdBy: "portal",
+            lastModifiedAt: at(row.lastModifiedAt),
+            lastModifiedBy: "portal",
+            deletedAt: null,
+          });
+        }
+      });
+
+      afterAll(async () => {
+        for (const row of ECHO_ROWS) {
+          await db.delete(rmResources).where(eq(rmResources.id, row.id));
+        }
+      });
+
+      test("a single request puts the later write first despite its smaller id", async () => {
+        const page = await resources();
+        expect(ids(page.value)).toEqual(WITH_ECHO);
+        expect(page.nextCursor).toBeNull();
+      });
+
+      test("the pair alone reads later first", async () => {
+        const page = await resources("?q=echo");
+        expect(ids(page.value)).toEqual([ECHO_LATE, ECHO_EARLY]);
+      });
+
+      for (const limit of [1, 2, 3]) {
+        test(`following cursors at limit ${limit} visits every resource once in the single-request order`, async () => {
+          expect(
+            await followPages("/resources", "", limit, resourcePageSchema),
+          ).toEqual(WITH_ECHO);
+        });
+      }
+
+      test("following cursors at limit 1 over the pair alone keeps later first", async () => {
+        expect(
+          await followPages("/resources", "q=echo", 1, resourcePageSchema),
+        ).toEqual([ECHO_LATE, ECHO_EARLY]);
+      });
+    });
   });
 
   describe("GET /activity", () => {
@@ -1284,6 +1400,24 @@ describeDb("console reads under /platform/v1", () => {
       expect(
         await followPages("/activity", "group=charlie", 1, activityPageSchema),
       ).toEqual([ACT.a10, ACT.a9, ACT.a8, ACT.a7]);
+    });
+
+    test("following cursors one at a time orders a sub-millisecond pair by time, not id", async () => {
+      expect(
+        await followPages("/activity", "caller=agent", 1, activityPageSchema),
+      ).toEqual([ACT.a6, ACT.a12, ACT.a13]);
+    });
+
+    test("a page ending on the later of a sub-millisecond pair resumes at the earlier", async () => {
+      const boundary = ALL_ACTIVITY.indexOf(ACT.a12) + 1;
+      const first = await activity(`?limit=${boundary}`);
+      expect(ids(first.value)).toEqual(ALL_ACTIVITY.slice(0, boundary));
+      expect(first.nextCursor).not.toBeNull();
+      const rest = await activity(
+        `?limit=${boundary}&cursor=${encodeURIComponent(first.nextCursor ?? "")}`,
+      );
+      expect(ids(rest.value)).toEqual([ACT.a13, ACT.a11]);
+      expect(rest.nextCursor).toBeNull();
     });
 
     test("answers 400 for a malformed cursor", async () => {

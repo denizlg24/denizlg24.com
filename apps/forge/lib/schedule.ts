@@ -1,4 +1,5 @@
 import { type ParsedCron, parseCron } from "@repo/schemas/platform";
+import { isValidCron } from "./cron";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const MONTHS = [
@@ -74,7 +75,9 @@ function clockPart(cron: ParsedCron): { text: string; daily: boolean } {
   if (minutes.length === 1) {
     const minute = minutes[0] ?? 0;
     const step = stepOf(hours, hours[0] ?? 0);
-    if (step !== null && step > 1 && hours.length > LIST_MAX) {
+    const wrapsEvenly =
+      (hours[0] ?? 0) + 24 - (hours[hours.length - 1] ?? 0) === step;
+    if (step !== null && step > 1 && hours.length > LIST_MAX && wrapsEvenly) {
       return {
         text: `Every ${step} hours at :${pad(minute)}`,
         daily: false,
@@ -108,6 +111,13 @@ function clockPart(cron: ParsedCron): { text: string; daily: boolean } {
 }
 
 function dayPart(cron: ParsedCron): string | null {
+  const orRule = !cron.dayOfMonthWildcard && !cron.dayOfWeekWildcard;
+  if (
+    orRule &&
+    (cron.daysOfMonth.length === 31 || cron.daysOfWeek.length === 7)
+  ) {
+    return null;
+  }
   const weekdays =
     cron.dayOfWeekWildcard || cron.daysOfWeek.length === 7
       ? null
@@ -125,6 +135,7 @@ function dayPart(cron: ParsedCron): string | null {
  * `09:00 on Mon–Fri`, `Hourly at :05, day 1`. Null for an invalid expression.
  */
 export function describeCron(expression: string): string | null {
+  if (!isValidCron(expression)) return null;
   const parsed = parseCron(expression);
   if (!parsed.ok) return null;
   const { cron } = parsed;

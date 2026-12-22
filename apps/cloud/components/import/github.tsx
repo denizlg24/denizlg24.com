@@ -53,6 +53,10 @@ export function useGithub() {
       await github.syncInstallations();
       await githubConnectionQuery.load(ALL, true);
       await githubRepositoriesQuery.load(ALL, true);
+      const refreshError =
+        githubConnectionQuery.snapshot(ALL).error ??
+        githubRepositoriesQuery.snapshot(ALL).error;
+      if (refreshError) setSyncError(refreshError);
     } catch (error) {
       setSyncError(errorMessage(error));
     } finally {
@@ -106,6 +110,7 @@ export function GithubBlocked({
   syncing,
   syncError,
   onRetry,
+  group = null,
   compact = false,
 }: {
   state: Exclude<GithubState, { kind: "ready" } | { kind: "loading" }>;
@@ -113,6 +118,7 @@ export function GithubBlocked({
   syncing: boolean;
   syncError: string | null;
   onRetry: () => void;
+  group?: string | null;
   compact?: boolean;
 }) {
   const title =
@@ -172,7 +178,9 @@ export function GithubBlocked({
           </Button>
         ) : null}
         <Button asChild variant="ghost" size="sm">
-          <Link href={createFormHref("Deniz.Web/sites")}>Site from form</Link>
+          <Link href={createFormHref("Deniz.Web/sites", group)}>
+            Site from form
+          </Link>
         </Button>
       </div>
       {syncError ? (

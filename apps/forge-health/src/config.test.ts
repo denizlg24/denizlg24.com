@@ -117,6 +117,25 @@ describe("forgeHealthConfigFromEnv", () => {
     ).toBe(8000);
   });
 
+  it("accepts a sample interval of exactly 20000 ms", () => {
+    expect(
+      forgeHealthConfigFromEnv(env({ SAMPLE_INTERVAL_MS: "20000" }))
+        .sampleIntervalMs,
+    ).toBe(20_000);
+  });
+
+  it("refuses a sample interval of 20001 ms", () => {
+    expect(() =>
+      forgeHealthConfigFromEnv(env({ SAMPLE_INTERVAL_MS: "20001" })),
+    ).toThrow();
+  });
+
+  it("refuses a sample interval far above 20000 ms", () => {
+    expect(() =>
+      forgeHealthConfigFromEnv(env({ SAMPLE_INTERVAL_MS: "60000" })),
+    ).toThrow();
+  });
+
   it("refuses a non-numeric sample interval", () => {
     expect(() =>
       forgeHealthConfigFromEnv(env({ SAMPLE_INTERVAL_MS: "soon" })),

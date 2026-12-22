@@ -11,7 +11,7 @@ import { and, desc, eq, gte, like, lt, or, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { type RmActivityRow, rmActivity } from "../db/platform-schema";
-import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
+import { cursorTimestamp, decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Executor } from "./executor";
 import { escapeLike } from "./like";
 import { findGroupRow, type Page } from "./registry";
@@ -55,11 +55,6 @@ function toEntry(row: RmActivityRow): ActivityEntry {
   });
 }
 
-// The cursor carries milliseconds while a row written with now() has
-// microseconds; comparing raw would skip siblings sharing the cursor row's
-// millisecond.
-const activityMillis = sql`date_trunc('milliseconds', ${rmActivity.ts})`;
-
 async function page(
   db: Database,
   conditions: (SQL | undefined)[],
@@ -67,27 +62,29 @@ async function page(
   cursor: string | undefined,
 ): Promise<Page<ActivityEntry>> {
   if (cursor !== undefined) {
-    const { ts, id } = decodeTimeCursor(cursor);
-    const cursorTs = sql`${ts.toISOString()}::timestamptz`;
+    const { iso, id } = decodeTimeCursor(cursor);
+    const cursorTs = sql`${iso}::timestamptz`;
     conditions.push(
       or(
-        sql`${activityMillis} < ${cursorTs}`,
-        and(sql`${activityMillis} = ${cursorTs}`, lt(rmActivity.id, id)),
+        sql`${rmActivity.ts} < ${cursorTs}`,
+        and(sql`${rmActivity.ts} = ${cursorTs}`, lt(rmActivity.id, id)),
       ),
     );
   }
   const rows = await db
-    .select()
+    .select({ row: rmActivity, micros: cursorTimestamp(rmActivity.ts) })
     .from(rmActivity)
     .where(and(...conditions))
-    .orderBy(desc(activityMillis), desc(rmActivity.id))
+    .orderBy(desc(rmActivity.ts), desc(rmActivity.id))
     .limit(limit + 1);
   const slice = rows.slice(0, limit);
   const last = slice.at(-1);
   return {
-    value: slice.map(toEntry),
+    value: slice.map(({ row }) => toEntry(row)),
     nextCursor:
-      rows.length > limit && last ? encodeTimeCursor(last.ts, last.id) : null,
+      rows.length > limit && last
+        ? encodeTimeCursor(last.micros, last.row.id)
+        : null,
   };
 }
 

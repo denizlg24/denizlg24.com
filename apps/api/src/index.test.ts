@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
+import { z } from "zod";
+
 import pkg from "../package.json";
 import app from "./index";
 
@@ -77,5 +79,62 @@ describe("GET /healthz", () => {
         process.env.APP_VERSION = previousVersion;
       }
     }
+  });
+});
+
+/**
+ * The server options are read when the module loads, so each case imports the
+ * entry point in a fresh Bun process with its own environment.
+ */
+const loadedServerSchema = z.object({
+  present: z.boolean(),
+  value: z.string().nullable(),
+});
+
+function loadedHostname(
+  apiHostname: string | undefined,
+): z.infer<typeof loadedServerSchema> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && key !== "API_HOSTNAME") env[key] = value;
+  }
+  if (apiHostname !== undefined) env.API_HOSTNAME = apiHostname;
+  const script = [
+    `const mod = await import(${JSON.stringify(`${import.meta.dir}/index.ts`)});`,
+    "const server = mod.default;",
+    "console.log(JSON.stringify({ present: 'hostname' in server, value: server.hostname ?? null }));",
+    "process.exit(0);",
+  ].join("\n");
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "--no-env-file", "-e", script],
+    cwd: `${import.meta.dir}/..`,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const lines = result.stdout.toString().trim().split("\n");
+  const last = lines.at(-1) ?? "";
+  if (result.exitCode !== 0 || !last.startsWith("{")) {
+    throw new Error(
+      `importing the entry point failed (${result.exitCode}): ${result.stderr.toString()}`,
+    );
+  }
+  return loadedServerSchema.parse(JSON.parse(last));
+}
+
+describe("server hostname", () => {
+  it("binds the interface named by API_HOSTNAME", () => {
+    expect(loadedHostname("127.0.0.1")).toEqual({
+      present: true,
+      value: "127.0.0.1",
+    });
+  });
+
+  it("carries no hostname when API_HOSTNAME is unset", () => {
+    expect(loadedHostname(undefined).present).toBe(false);
+  });
+
+  it("carries no hostname when API_HOSTNAME is empty", () => {
+    expect(loadedHostname("").present).toBe(false);
   });
 });

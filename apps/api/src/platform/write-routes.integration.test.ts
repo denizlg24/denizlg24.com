@@ -1284,6 +1284,99 @@ describeDb("Resource Manager write pipeline under /platform/v1", () => {
         expect(seen).toEqual(all.map((op) => op.id));
       });
     });
+
+    describe("listing order below one millisecond", () => {
+      const G = "opsubms";
+      const TARGET = indexId(G, "srch");
+      const opId = (n: number): string =>
+        `0b5e0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+      /**
+       * `latest` is the newest row but holds the smallest id, 0.5 ms after
+       * `tieHigh`/`tieLow`, which share one exact instant; `prior` sits in the
+       * previous millisecond. A millisecond-rounded cursor or an id-first
+       * order skips or repeats one of them.
+       */
+      const ROWS = {
+        latest: { id: opId(1), startedAt: "2026-04-01T00:00:00.000800Z" },
+        tieLow: { id: opId(2), startedAt: "2026-04-01T00:00:00.000300Z" },
+        tieHigh: { id: opId(3), startedAt: "2026-04-01T00:00:00.000300Z" },
+        middle: { id: opId(4), startedAt: "2026-04-01T00:00:00.000550Z" },
+        prior: { id: opId(5), startedAt: "2026-03-31T23:59:59.999900Z" },
+      };
+      const NEWEST_FIRST = [
+        ROWS.latest.id,
+        ROWS.middle.id,
+        ROWS.tieHigh.id,
+        ROWS.tieLow.id,
+        ROWS.prior.id,
+      ];
+
+      beforeAll(async () => {
+        for (const row of Object.values(ROWS)) {
+          await db.insert(rmOperations).values({
+            id: row.id,
+            target: TARGET,
+            groupName: G,
+            action: "Deniz.Search/indexes/write",
+            status: "Succeeded",
+            caller: "system",
+            startedAt: sql<Date>`${row.startedAt}::timestamptz`,
+            endedAt: sql<Date>`${row.startedAt}::timestamptz`,
+          });
+        }
+      });
+
+      afterAll(async () => {
+        await db.delete(rmOperations).where(eq(rmOperations.groupName, G));
+      });
+
+      test("a single request orders by full-precision start time, ties by id descending", async () => {
+        const page = operationPageSchema.parse(
+          await (await call(`/operations?group=${G}`)).json(),
+        );
+        expect(page.value.map((op) => op.id)).toEqual(NEWEST_FIRST);
+        expect(page.nextCursor).toBeNull();
+      });
+
+      test("following cursors at limit 1 visits every operation once in the single-request order", async () => {
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        for (let pages = 0; pages < 20; pages += 1) {
+          const query: string =
+            cursor === null
+              ? `/operations?group=${G}&limit=1`
+              : `/operations?group=${G}&limit=1&cursor=${encodeURIComponent(cursor)}`;
+          const response = await call(query);
+          expect(response.status).toBe(200);
+          const page = operationPageSchema.parse(await response.json());
+          expect(page.value.length).toBeLessThanOrEqual(1);
+          seen.push(...page.value.map((op) => op.id));
+          cursor = page.nextCursor;
+          if (cursor === null) break;
+        }
+        expect(cursor).toBeNull();
+        expect(seen).toEqual(NEWEST_FIRST);
+      });
+
+      test("following cursors at limit 2 splits the exact tie across pages without loss", async () => {
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        for (let pages = 0; pages < 20; pages += 1) {
+          const query: string =
+            cursor === null
+              ? `/operations?group=${G}&limit=2`
+              : `/operations?group=${G}&limit=2&cursor=${encodeURIComponent(cursor)}`;
+          const page = operationPageSchema.parse(
+            await (await call(query)).json(),
+          );
+          seen.push(...page.value.map((op) => op.id));
+          cursor = page.nextCursor;
+          if (cursor === null) break;
+        }
+        expect(seen).toEqual(NEWEST_FIRST);
+      });
+    });
   });
 
   describe("what-if", () => {

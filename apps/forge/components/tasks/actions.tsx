@@ -8,6 +8,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { runsKey, taskQuery, taskRunsQuery, tasksQuery } from "@/lib/queries";
+import { DISRUPTIVE_TASK_TYPES } from "@/lib/tasks";
 
 /** Writes a task and refreshes every read of it. Throws after a toast. */
 export async function updateTask(
@@ -51,8 +52,15 @@ export function RunNowButton({
   className?: string;
 }) {
   const [pending, setPending] = useState(false);
+  const [armed, setArmed] = useState(false);
   const busy = pending || active;
+  const disruptive = DISRUPTIVE_TASK_TYPES.has(task.type);
   const run = async () => {
+    if (disruptive && !armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
     setPending(true);
     try {
       await runTask(task);
@@ -69,7 +77,12 @@ export function RunNowButton({
       title={active ? "Running" : "Run now"}
       disabled={busy}
       onClick={() => void run()}
-      className={cn("text-muted-foreground", className)}
+      onBlur={() => setArmed(false)}
+      className={cn(
+        "text-muted-foreground",
+        armed && "bg-destructive text-white hover:bg-destructive",
+        className,
+      )}
     >
       {icon}
     </Button>
@@ -78,12 +91,15 @@ export function RunNowButton({
       variant="outline"
       size="sm"
       disabled={busy}
-      aria-label={active ? "Running" : "Run now"}
+      aria-label={active ? "Running" : armed ? "Confirm run" : "Run now"}
       onClick={() => void run()}
-      className={className}
+      onBlur={() => setArmed(false)}
+      className={cn(armed && "bg-destructive text-white", className)}
     >
       {icon}
-      <span className="hidden sm:inline">{active ? "Running" : "Run now"}</span>
+      <span className="hidden sm:inline">
+        {active ? "Running" : armed ? "Confirm" : "Run now"}
+      </span>
     </Button>
   );
 }

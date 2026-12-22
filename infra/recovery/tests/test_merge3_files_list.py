@@ -172,6 +172,42 @@ class FilesListEmpty(FilesListCase):
         self.assertEqual(deletes_of(self.out).read_bytes(), b"")
 
 
+class FilesListRoot(FilesListCase):
+    """The root (`.`) is never a list entry; a change to it is reported as a note instead."""
+
+    @staticmethod
+    def root_notes(run: Run) -> List[str]:
+        return [line for line in (run.stdout + run.stderr).splitlines() if line.strip().startswith("root:")]
+
+    def test_a_change_only_to_the_root_prints_a_root_note(self) -> None:
+        self.export_cases({".": ("root", "root-pi", "root"), "same": ("x", "x", "x")})
+        run = self.files_list_ok()
+        self.assertEqual(len(self.root_notes(run)), 1, run.output)
+
+    def test_a_change_only_to_the_root_writes_nothing_to_the_list(self) -> None:
+        self.export_cases({".": ("root", "root-pi", "root"), "same": ("x", "x", "x")})
+        run = self.files_list_ok()
+        self.assertEqual(self.out.read_bytes(), b"")
+        self.assertEqual(deletes_of(self.out).read_bytes(), b"")
+        self.assertEqual(self.counts(run), {"copy": 0, "delete": 0})
+
+    def test_no_root_note_when_the_root_is_unchanged(self) -> None:
+        self.export_cases({".": ("root", "root", "root"), "new": (None, "x", None)})
+        run = self.files_list_ok()
+        self.assertEqual(self.root_notes(run), [], run.output)
+
+
+class FilesListRsyncCommand(FilesListCase):
+    def test_the_printed_rsync_command_does_not_create_implied_directories(self) -> None:
+        self.export_cases({"new": (None, "x", None)})
+        run = self.files_list_ok()
+        commands = [line for line in run.stdout.splitlines() if "rsync" in line]
+        self.assertTrue(commands, f"no rsync command printed\n{run.output}")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn("--no-implied-dirs", command.split(), run.output)
+
+
 class FilesListFailures(FilesListCase):
     def setUp(self) -> None:
         super().setUp()

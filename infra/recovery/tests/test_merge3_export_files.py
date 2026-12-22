@@ -7,7 +7,8 @@ from pathlib import Path
 import unittest
 from typing import Dict
 
-from merge3_harness import Run, Scratch, UNREADABLE, byte_sorted, merge3, read_tsv, unprivileged
+from merge3_harness import (Run, Scratch, UNREADABLE, byte_sorted, merge3, read_tsv, staging_dirs, tree_snapshot,
+                            unprivileged)
 
 FILE_MODE = 0o644
 DIR_MODE = 0o755
@@ -206,6 +207,152 @@ class FilesExportUnreadable(FilesExportCase):
         for key in TREE_KEYS - {"b.txt"}:
             with self.subTest(key=key):
                 self.assertEqual(after[key], before[key])
+
+
+@unittest.skipUnless(unprivileged(), "root lists every directory; an unlistable one cannot be arranged")
+class FilesExportUnlistable(FilesExportCase):
+    def unlistable_tree(self) -> Path:
+        tree = self.scratch.path("tree")
+        build_tree(tree, stamp=1_700_000_000)
+        (tree / "sub").chmod(0o000)
+        self.addCleanup((tree / "sub").chmod, DIR_MODE)
+        return tree
+
+    def test_a_directory_that_cannot_be_listed_fails_the_export(self) -> None:
+        run, _ = self.export(self.unlistable_tree())
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL export", run.output)
+        self.assertTrue(run.stderr.startswith("merge3: "), run.output)
+
+    def test_a_failed_export_leaves_no_manifest(self) -> None:
+        run, out = self.export(self.unlistable_tree())
+        self.assertNotEqual(run.status, 0, run.output)
+        self.assertFalse((out / "B" / "manifest.json").exists(), run.output)
+
+    def test_a_failed_export_leaves_no_label_directory_and_no_staging(self) -> None:
+        run, out = self.export(self.unlistable_tree())
+        self.assertEqual(run.status, 1, run.output)
+        self.assertFalse((out / "B").exists(), run.output)
+        self.assertEqual(staging_dirs(out), [], run.output)
+
+    def test_a_failed_export_over_an_earlier_one_leaves_it_byte_identical(self) -> None:
+        tree = self.scratch.path("tree")
+        build_tree(tree, stamp=1_700_000_000)
+        out = self.scratch.path("reused")
+        first = merge3("export", "--label", "B", "--out", str(out), "--files", f"ns={tree}")
+        self.assertEqual(first.status, 0, first.output)
+        self.assertTrue((out / "B" / "manifest.json").is_file(), first.output)
+        before = tree_snapshot(out / "B")
+        (tree / "sub").chmod(0o000)
+        self.addCleanup((tree / "sub").chmod, DIR_MODE)
+        second = merge3("export", "--label", "B", "--out", str(out), "--files", f"ns={tree}")
+        self.assertEqual(second.status, 1, second.output)
+        self.assertEqual(second.last_stdout_line, "RESULT FAIL export", second.output)
+        self.assertEqual(tree_snapshot(out / "B"), before, second.output)
+        self.assertEqual(staging_dirs(out), [], second.output)
+
+
+class FilesExportStaging(FilesExportCase):
+    """An export replaces OUT/LABEL as a whole on success and leaves it alone on failure."""
+
+    def first_export(self, out: Path) -> Path:
+        tree = self.scratch.path("tree")
+        build_tree(tree, stamp=1_700_000_000)
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"old={tree}")
+        self.assertEqual(run.status, 0, run.output)
+        self.assertTrue((out / "B" / "manifest.json").is_file(), run.output)
+        return tree
+
+    def test_a_successful_export_replaces_the_label_directory_completely(self) -> None:
+        out = self.scratch.path("out")
+        tree = self.first_export(out)
+        (out / "B" / "stale.txt").write_bytes(b"left by hand\n")
+        (out / "B" / "files" / "stale.tsv").write_bytes(b"x\ty\n")
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"new={tree}")
+        self.assertEqual(run.status, 0, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT PASS export", run.output)
+        self.assertEqual(sorted(tree_snapshot(out / "B")), ["files", "files/new.tsv", "manifest.json"], run.output)
+
+    def test_a_successful_export_drops_datasets_of_the_previous_run_from_the_manifest(self) -> None:
+        out = self.scratch.path("out")
+        tree = self.first_export(out)
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"new={tree}")
+        self.assertEqual(run.status, 0, run.output)
+        manifest = json.loads((out / "B" / "manifest.json").read_text())
+        self.assertEqual(sorted(manifest["datasets"]), ["files/-/new"])
+
+    def test_a_successful_export_leaves_no_staging_directory(self) -> None:
+        out = self.scratch.path("out")
+        tree = self.first_export(out)
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"new={tree}")
+        self.assertEqual(run.status, 0, run.output)
+        self.assertEqual(staging_dirs(out), [], run.output)
+
+    def test_a_successful_export_leaves_other_labels_alone(self) -> None:
+        out = self.scratch.path("out")
+        tree = self.first_export(out)
+        first_p = merge3("export", "--label", "P", "--out", str(out), "--files", f"old={tree}")
+        self.assertEqual(first_p.status, 0, first_p.output)
+        before = tree_snapshot(out / "P")
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"new={tree}")
+        self.assertEqual(run.status, 0, run.output)
+        self.assertEqual(tree_snapshot(out / "P"), before, run.output)
+
+    def test_a_missing_files_path_fails_and_leaves_the_previous_export_byte_identical(self) -> None:
+        out = self.scratch.path("out")
+        self.first_export(out)
+        before = tree_snapshot(out / "B")
+        run = merge3("export", "--label", "B", "--out", str(out),
+                     "--files", f"new={self.scratch.path('does-not-exist')}")
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(run.last_stdout_line, "RESULT FAIL export", run.output)
+        self.assertEqual(tree_snapshot(out / "B"), before, run.output)
+
+    def test_a_missing_files_path_leaves_no_staging_directory(self) -> None:
+        out = self.scratch.path("out")
+        self.first_export(out)
+        run = merge3("export", "--label", "B", "--out", str(out),
+                     "--files", f"new={self.scratch.path('does-not-exist')}")
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(staging_dirs(out), [], run.output)
+
+    def test_a_failed_first_export_leaves_no_label_directory(self) -> None:
+        out = self.scratch.path("out")
+        out.mkdir()
+        run = merge3("export", "--label", "B", "--out", str(out),
+                     "--files", f"new={self.scratch.path('does-not-exist')}")
+        self.assertEqual(run.status, 1, run.output)
+        self.assertFalse((out / "B").exists(), run.output)
+        self.assertEqual(staging_dirs(out), [], run.output)
+
+    def test_one_bad_files_path_among_good_ones_fails_the_whole_export(self) -> None:
+        out = self.scratch.path("out")
+        tree = self.first_export(out)
+        before = tree_snapshot(out / "B")
+        run = merge3("export", "--label", "B", "--out", str(out), "--files", f"good={tree}",
+                     "--files", f"bad={self.scratch.path('does-not-exist')}")
+        self.assertEqual(run.status, 1, run.output)
+        self.assertEqual(tree_snapshot(out / "B"), before, run.output)
+        self.assertEqual(staging_dirs(out), [], run.output)
+
+
+class FilesExportDatasetNames(FilesExportCase):
+    def test_a_slash_and_its_percent_encoding_are_different_datasets_in_different_files(self) -> None:
+        slash, encoded = self.scratch.path("slash"), self.scratch.path("encoded")
+        for root, name in ((slash, "only-in-slash"), (encoded, "only-in-encoded")):
+            root.mkdir()
+            (root / name).write_bytes(name.encode())
+        out = self.scratch.path("out")
+        run = merge3("export", "--label", "B", "--out", str(out),
+                     "--files", f"ns/x={slash}", "--files", f"ns%2Fx={encoded}")
+        self.assertEqual(run.status, 0, run.output)
+        manifest = json.loads((out / "B" / "manifest.json").read_text())
+        self.assertIn("files/-/ns/x", manifest["datasets"], manifest)
+        self.assertIn("files/-/ns%2Fx", manifest["datasets"], manifest)
+        tsvs = sorted(path for path in (out / "B").rglob("*.tsv"))
+        self.assertEqual(len(tsvs), 2, tsvs)
+        keys = {frozenset(key for key, _ in read_tsv(path)) for path in tsvs}
+        self.assertEqual(keys, {frozenset({".", "only-in-slash"}), frozenset({".", "only-in-encoded"})}, tsvs)
 
 
 class FilesExportRejectsBadLabel(FilesExportCase):

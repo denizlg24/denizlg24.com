@@ -93,7 +93,10 @@ export function TypedConfirm({
             <Button
               type="button"
               variant="ghost"
-              onClick={() => onOpenChange(false)}
+              onClick={() => {
+                setTyped("");
+                onOpenChange(false);
+              }}
             >
               Cancel
             </Button>

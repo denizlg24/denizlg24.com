@@ -267,6 +267,39 @@ describe("envValues", () => {
     expect(envValues([])).toEqual({});
     expect(envValues([row("a", " ", "")])).toEqual({});
   });
+
+  test("a row named __proto__ is an own key carrying its value", () => {
+    const values = envValues([row("a", "__proto__", "polluted")]);
+    expect(Object.keys(values)).toEqual(["__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(values, "__proto__")?.value).toEqual(
+      { kind: "plain", value: "polluted" },
+    );
+  });
+
+  test("a __proto__ row sits beside the other names and blank rows are still omitted", () => {
+    const values = envValues([
+      row("a", "", ""),
+      row("b", "MODE", "production"),
+      row("c", "__proto__", "x"),
+      row("d", "  ", ""),
+      row("e", "PORT", "3000"),
+    ]);
+    expect(Object.keys(values).sort()).toEqual(["MODE", "PORT", "__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(values, "__proto__")?.value).toEqual(
+      { kind: "plain", value: "x" },
+    );
+    expect(Object.getOwnPropertyDescriptor(values, "MODE")?.value).toEqual({
+      kind: "plain",
+      value: "production",
+    });
+  });
+
+  test("a __proto__ row does not leak its value onto plain objects", () => {
+    envValues([row("a", "__proto__", "x")]);
+    const probe: Record<string, unknown> = {};
+    expect(probe.kind).toBeUndefined();
+    expect(probe.value).toBeUndefined();
+  });
 });
 
 describe("envNameFor", () => {

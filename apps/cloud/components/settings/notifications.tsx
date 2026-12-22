@@ -53,6 +53,7 @@ import { matchesQuery } from "@/lib/console/search";
 import { useQuery } from "@/lib/platform-store";
 import {
   isNotificationsNotConfigured,
+  NOTIFICATIONS_NOT_CONFIGURED,
   notifications,
 } from "@/lib/settings-api";
 import {
@@ -185,7 +186,9 @@ function Channels({ matrix }: { matrix: NotificationMatrix | null }) {
     0,
   );
   const noDispatcher =
-    channels.error !== null && !channels.unreachable && channels.status === 503;
+    channels.error !== null &&
+    !channels.unreachable &&
+    channels.code === NOTIFICATIONS_NOT_CONFIGURED;
 
   const test = async (channel: NotificationChannel) => {
     setResults((current) => ({ ...current, [channel]: { kind: "pending" } }));
@@ -309,11 +312,12 @@ function MatrixToggle({
   );
 }
 
-type SaveState =
-  | { kind: "idle" }
-  | { kind: "saving" }
-  | { kind: "saved" }
-  | { kind: "failed"; message: string; patch: MatrixPatch };
+type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" };
+
+interface SaveFailure {
+  message: string;
+  patch: MatrixPatch;
+}
 
 const MATRIX_ROW =
   "grid grid-cols-[minmax(0,1fr)_repeat(3,2.75rem)] items-center gap-x-1 sm:grid-cols-[minmax(0,1fr)_repeat(3,4.5rem)]";
@@ -332,6 +336,7 @@ function Preferences({
 }) {
   const [pending, setPending] = useState<MatrixPatch[]>([]);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
+  const [failure, setFailure] = useState<SaveFailure | null>(null);
   const queue = useRef<MatrixPatch[]>([]);
   const busy = useRef(false);
   const shown = optimisticMatrix(server, pending);
@@ -343,7 +348,15 @@ function Preferences({
     busy.current = true;
     while (queue.current.length > 0) {
       const taken = queue.current.length;
-      const batch = queue.current.slice(0, taken).reduce(mergePatches, {});
+      const intent = queue.current.slice(0, taken).reduce(mergePatches, {});
+      const confirmed =
+        notificationPreferencesQuery.snapshot(SINGLE).data ?? server;
+      const batch = effectivePatch(confirmed, intent);
+      if (isEmptyPatch(batch)) {
+        queue.current = queue.current.slice(taken);
+        setPending([...queue.current]);
+        continue;
+      }
       setSave({ kind: "saving" });
       try {
         const matrix = await notifications.updatePreferences(batch);
@@ -354,7 +367,8 @@ function Preferences({
         );
       } catch (error) {
         queue.current = queue.current.slice(taken);
-        setSave({ kind: "failed", message: errorMessage(error), patch: batch });
+        setFailure({ message: errorMessage(error), patch: intent });
+        setSave({ kind: "idle" });
       }
       setPending([...queue.current]);
     }
@@ -362,9 +376,8 @@ function Preferences({
   };
 
   const edit = (patch: MatrixPatch) => {
-    const effective = effectivePatch(shown, patch);
-    if (isEmptyPatch(effective)) return;
-    queue.current = [...queue.current, effective];
+    if (isEmptyPatch(effectivePatch(shown, patch))) return;
+    queue.current = [...queue.current, patch];
     setPending([...queue.current]);
     void drain();
   };
@@ -380,8 +393,8 @@ function Preferences({
           ? "Saving"
           : save.kind === "saved"
             ? "Saved"
-            : save.kind === "failed"
-              ? `Not saved: ${save.message}`
+            : failure
+              ? `Not saved: ${failure.message}`
               : ""}
       </p>
       <div
@@ -401,33 +414,36 @@ function Preferences({
             className="flex min-w-0 items-end self-stretch pb-1.5"
           >
             <span className="sr-only">Type</span>
-            {save.kind === "idle" ? null : (
+            {save.kind === "idle" && !failure ? null : (
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                {save.kind === "saving" ? (
-                  <>
-                    <Loader2 className="size-3 shrink-0 animate-spin" />
-                    Saving
-                  </>
-                ) : save.kind === "saved" ? (
-                  <>
-                    <Check className="size-3 shrink-0 text-status-good" />
-                    Saved
-                  </>
-                ) : (
+                {failure ? (
                   <>
                     <span
-                      title={save.message}
+                      title={failure.message}
                       className="min-w-0 truncate text-status-critical"
                     >
-                      Not saved · {save.message}
+                      Not saved · {failure.message}
                     </span>
                     <button
                       type="button"
-                      onClick={() => edit(save.patch)}
+                      onClick={() => {
+                        setFailure(null);
+                        edit(failure.patch);
+                      }}
                       className="shrink-0 rounded-sm px-1 font-medium text-accent-strong underline-offset-2 hover:underline"
                     >
                       Retry
                     </button>
+                  </>
+                ) : save.kind === "saving" ? (
+                  <>
+                    <Loader2 className="size-3 shrink-0 animate-spin" />
+                    Saving
+                  </>
+                ) : (
+                  <>
+                    <Check className="size-3 shrink-0 text-status-good" />
+                    Saved
                   </>
                 )}
               </span>

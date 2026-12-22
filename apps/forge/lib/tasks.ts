@@ -88,6 +88,14 @@ export const ORDERED_TASK_TYPES: readonly TaskType[] = TASK_GROUPS.flatMap(
   (group) => TASK_TYPES.filter((type) => TASK_TYPE_META[type].group === group),
 );
 
+/** Types that take the host or its containers down; never run from one keystroke. */
+export const DISRUPTIVE_TASK_TYPES: ReadonlySet<TaskType> = new Set([
+  "forge_reboot",
+  "reboot_server",
+  "restart_container",
+  "run_command",
+]);
+
 export function isTaskType(value: string): value is TaskType {
   return TASK_TYPES.some((type) => type === value);
 }

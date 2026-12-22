@@ -261,6 +261,117 @@ describe("parseIconLinks", () => {
     });
     expect(parseIconLinks("", PAGE)).toEqual({ candidates: [], manifests: [] });
   });
+
+  test("decodes &amp;amp; in an href once, to a literal &amp;", () => {
+    expect(
+      linkUrls(`<link rel="icon" href="/icon?size=64&amp;amp;token=abc">`),
+    ).toEqual(["https://example.com/icon?size=64&amp;token=abc"]);
+  });
+
+  test("decodes &amp; in an href to an ampersand", () => {
+    expect(
+      linkUrls(`<link rel="icon" href="/icon?size=64&amp;token=abc">`),
+    ).toEqual(["https://example.com/icon?size=64&token=abc"]);
+  });
+
+  test("decodes decimal numeric character references in an href", () => {
+    expect(
+      linkUrls(`<link rel="icon" href="/icon?size=64&#38;token=abc">`),
+    ).toEqual(["https://example.com/icon?size=64&token=abc"]);
+    expect(linkUrls(`<link rel="icon" href="/ic&#111;n.png">`)).toEqual([
+      "https://example.com/icon.png",
+    ]);
+  });
+
+  test("decodes hexadecimal numeric character references in an href", () => {
+    expect(
+      linkUrls(`<link rel="icon" href="/icon?size=64&#x26;token=abc">`),
+    ).toEqual(["https://example.com/icon?size=64&token=abc"]);
+    expect(linkUrls(`<link rel="icon" href="/ic&#X6F;n.png">`)).toEqual([
+      "https://example.com/icon.png",
+    ]);
+    expect(linkUrls(`<link rel="icon" href="&#x2f;icon.png">`)).toEqual([
+      "https://example.com/icon.png",
+    ]);
+  });
+
+  for (const [label, open, close] of [
+    ["<script>", "<script>", "</script>"],
+    [
+      "<script> with attributes",
+      '<script type="text/javascript">',
+      "</script>",
+    ],
+    ["<style>", "<style>", "</style>"],
+    ["<textarea>", "<textarea>", "</textarea>"],
+    ["<title>", "<title>", "</title>"],
+    ["an HTML comment", "<!--", "-->"],
+  ] as const) {
+    test(`ignores an icon link inside ${label}`, () => {
+      const html = `<html><head>${open}<link rel="icon" href="/hidden.png"><link rel="manifest" href="/hidden.webmanifest">${close}<link rel="icon" href="/shown.png"></head></html>`;
+      const parsed = parseIconLinks(html, PAGE);
+      expect(urls(parsed.candidates)).toEqual([
+        "https://example.com/shown.png",
+      ]);
+      expect(parsed.manifests).toEqual([]);
+    });
+  }
+
+  test("ignores an icon link written into a script string", () => {
+    const html = `<script>document.head.innerHTML += '<link rel="icon" href="/injected.png">';</script><link rel="icon" href="/real.png">`;
+    expect(linkUrls(html)).toEqual(["https://example.com/real.png"]);
+  });
+
+  test("ignores links in an uppercase <SCRIPT> element", () => {
+    const html = `<SCRIPT><link rel="icon" href="/hidden.png"></SCRIPT><link rel="icon" href="/shown.png">`;
+    expect(linkUrls(html)).toEqual(["https://example.com/shown.png"]);
+  });
+
+  describe("pathological input", () => {
+    const FILLER = 512 * 1024;
+    const BUDGET_MS = 100;
+
+    function timed(html: string): {
+      parsed: ReturnType<typeof parseIconLinks>;
+      ms: number;
+    } {
+      const started = performance.now();
+      const parsed = parseIconLinks(html, PAGE);
+      return { parsed, ms: performance.now() - started };
+    }
+
+    const cases: [string, string][] = [
+      ["an unterminated comment", `<!--${"a".repeat(FILLER)}`],
+      ["repeated unterminated comment openers", "<!--".repeat(FILLER / 4)],
+      ["an unterminated <link ", `<link ${"a".repeat(FILLER)}`],
+      ["repeated unterminated <link openers", "<link ".repeat(FILLER / 6)],
+      [
+        "an unterminated <link with many attributes",
+        `<link ${"x=1 ".repeat(FILLER / 4)}`,
+      ],
+      [
+        "an unterminated double-quoted attribute",
+        `<link rel="icon" href="${"a".repeat(FILLER)}`,
+      ],
+      [
+        "an unterminated single-quoted attribute",
+        `<link rel='icon' href='${"a".repeat(FILLER)}`,
+      ],
+      [
+        "an unterminated quoted attribute holding tag-like text",
+        `<link rel="icon" title="${"<link rel='icon' href='/x.png'> ".repeat(FILLER / 32)}`,
+      ],
+    ];
+
+    for (const [label, html] of cases) {
+      test(`returns quickly with no candidates for ${label}`, () => {
+        expect(html.length).toBeGreaterThanOrEqual(FILLER - 32);
+        const { parsed, ms } = timed(html);
+        expect(parsed.candidates).toEqual([]);
+        expect(ms).toBeLessThan(BUDGET_MS);
+      });
+    }
+  });
 });
 
 describe("parseManifestIcons", () => {

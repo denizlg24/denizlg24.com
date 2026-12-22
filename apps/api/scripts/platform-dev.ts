@@ -100,6 +100,7 @@ import { z } from "zod";
 
 import { startDevAgent } from "./lib/platform-dev-agent";
 import { seedEstate } from "./lib/platform-dev-estate";
+import { forwardLoopback } from "./lib/platform-dev-loopback";
 import {
   type Observability,
   startObservability,
@@ -227,7 +228,13 @@ async function until(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (await check().catch(() => false)) return;
+    if (Date.now() > deadline) fail(`timed out waiting for ${what}`);
+    const remaining = Math.max(1, deadline - Date.now());
+    const settled = await Promise.race([
+      check().catch(() => false),
+      Bun.sleep(remaining).then(() => false),
+    ]);
+    if (settled) return;
     if (Date.now() > deadline) fail(`timed out waiting for ${what}`);
     await Bun.sleep(500);
   }
@@ -242,6 +249,28 @@ function portInUse(port: number): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Where the dev API binds, never 0.0.0.0. Docker Desktop on macOS forwards
+ * `host.docker.internal` to host loopback; on Linux the containers reach the
+ * host at the docker bridge gateway, so the API binds there and `localhost`
+ * is relayed to it.
+ */
+async function apiBindAddress(): Promise<string> {
+  if (process.platform === "darwin") return "127.0.0.1";
+  const gateways = await must([
+    "docker",
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+  ]);
+  const gateway = gateways
+    .split(/\s+/)
+    .find((address) => /^\d{1,3}(\.\d{1,3}){3}$/.test(address));
+  return gateway ?? fail("the docker bridge network has no IPv4 gateway");
 }
 
 /** A minimal environment: this shell's credentials never reach the API. */
@@ -321,12 +350,27 @@ async function psql(sql: string, tuples = false): Promise<string> {
 async function startDatabase(reset: boolean): Promise<void> {
   const info = await exec(["docker", "info", "--format", "{{.ServerVersion}}"]);
   if (info.code !== 0) fail("docker is not running (start Docker or OrbStack)");
+  if (!process.env.PLATFORM_DEV_DOCKER_HOST) {
+    const endpoint = await exec([
+      "docker",
+      "context",
+      "inspect",
+      "--format",
+      "{{.Endpoints.docker.Host}}",
+    ]);
+    const host = endpoint.out.trim();
+    if (endpoint.code === 0 && !/^(unix|npipe):/.test(host)) {
+      fail(
+        `the selected docker context points at ${host}, not a local daemon; select a local context or set PLATFORM_DEV_DOCKER_HOST`,
+      );
+    }
+  }
 
   if (reset) {
     await exec(["docker", "rm", "-f", CONTAINER]);
-    await exec(["docker", "volume", "rm", VOLUME]);
+    const removal = await exec(["docker", "volume", "rm", VOLUME]);
     if ((await exec(["docker", "volume", "inspect", VOLUME])).code === 0) {
-      fail(`could not remove volume ${VOLUME}`);
+      fail(`could not remove volume ${VOLUME}\n${removal.out}`);
     }
     log("dropped the previous volume");
   }
@@ -883,7 +927,9 @@ function startTerminal(): Record<string, string> {
   cleanups.push(async () => {
     proc.kill();
     await proc.exited;
-    await exec([tmux, "-L", TERMINAL_SOCKET, "kill-server"]);
+    await exec([tmux, "-L", TERMINAL_SOCKET, "kill-server"], {
+      env: isolatedEnv({}),
+    });
   });
   terminalUrl = `ws://127.0.0.1:${port}`;
   log(
@@ -902,6 +948,10 @@ async function bootApi(
     fail(`port ${API_PORT} is taken; set PLATFORM_DEV_API_PORT`);
   }
   const apiUrl = `http://localhost:${API_PORT}`;
+  const bindAddress = await apiBindAddress();
+  if (bindAddress !== "127.0.0.1") {
+    cleanups.push(forwardLoopback(API_PORT, bindAddress));
+  }
   const kmsDir = join(work, "kms");
   mkdirSync(kmsDir, { mode: 0o700 });
   const keyFile = join(kmsDir, "root-1.key");
@@ -1027,10 +1077,11 @@ async function bootApi(
   let current: ReturnType<typeof Bun.spawn> | null = null;
   cleanups.push(() => current?.kill(9));
   const spawnApi = async (): Promise<void> => {
-    const proc = Bun.spawn(["bun", "src/index.ts"], {
+    const proc = Bun.spawn(["bun", "--no-env-file", "src/index.ts"], {
       cwd: API_DIR,
       env: isolatedEnv({
         PORT: String(API_PORT),
+        API_HOSTNAME: bindAddress,
         DATABASE_URL: databaseUrl(),
         REDIS_ADMIN_URL: `redis://127.0.0.1:${ENGINE_PORTS.redis}`,
         MONGODB_URI: `mongodb://127.0.0.1:${ENGINE_PORTS.mongo}/platform-dev`,
@@ -1054,6 +1105,8 @@ async function bootApi(
         PLATFORM_KMS_DIR: kmsDir,
         POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
         POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
+        MONGODB_EXTERNAL_HOST: `127.0.0.1:${ENGINE_PORTS.mongo}`,
+        REDIS_EXTERNAL_HOST: `127.0.0.1:${ENGINE_PORTS.redis}`,
         DEPLOY_AGENT_URL: `http://127.0.0.1:${agent.port}`,
         DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
         DOCKER_HOST: "tcp://127.0.0.1:1",
@@ -1253,6 +1306,7 @@ async function main(): Promise<void> {
     const backfill = await must(
       [
         "bun",
+        "--no-env-file",
         "scripts/platform-backfill.ts",
         "--manifest",
         MANIFEST_PATH,

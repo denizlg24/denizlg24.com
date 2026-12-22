@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROUTE_PROBE = REPO_ROOT / "infra" / "recovery" / "route-probe"
@@ -196,6 +196,119 @@ class Listener:
         self.sock.close()
 
 
+class ScriptedServer:
+    """Runs `script(conn)` for every accepted connection on 127.0.0.1, then closes the connection.
+
+    For replies no real server would send: truncated, split into pieces, or hand-built protocol bytes.
+    """
+
+    def __init__(self, script: Callable[[socket.socket], None]) -> None:
+        self.script = script
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        self.accepted = 0
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        conn.settimeout(5)
+        try:
+            self.script(conn)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            self.accepted += 1
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.thread.join(2)
+        self.sock.close()
+
+
+def read_http_request(conn: socket.socket) -> bytes:
+    """Reads up to the blank line that ends a request's headers (the probe sends no body)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def read_exactly(conn: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = conn.recv(count - len(data))
+        if not chunk:
+            raise OSError("peer closed early")
+        data += chunk
+    return data
+
+
+# --------------------------------------------------------------------------- mongo / redis wire bytes
+
+OP_REPLY = 1
+OP_QUERY = 2004
+OP_MSG = 2013
+
+
+def _cstring(text: str) -> bytes:
+    return text.encode() + b"\x00"
+
+
+def bson_document(fields: Sequence[Tuple[str, object]]) -> bytes:
+    """BSON for a flat document of doubles, booleans and int32s, enough for a hello reply."""
+    body = b""
+    for name, value in fields:
+        if isinstance(value, bool):
+            body += b"\x08" + _cstring(name) + (b"\x01" if value else b"\x00")
+        elif isinstance(value, int):
+            body += b"\x10" + _cstring(name) + struct.pack("<i", value)
+        elif isinstance(value, float):
+            body += b"\x01" + _cstring(name) + struct.pack("<d", value)
+        else:
+            raise TypeError(name)
+    return struct.pack("<i", len(body) + 5) + body + b"\x00"
+
+
+HELLO_REPLY = bson_document([("ismaster", True), ("isWritablePrimary", True), ("maxBsonObjectSize", 16777216),
+                             ("maxMessageSizeBytes", 48000000), ("maxWriteBatchSize", 100000),
+                             ("minWireVersion", 0), ("maxWireVersion", 21), ("ok", 1.0)])
+
+
+def mongo_reply(request: bytes, document: bytes = HELLO_REPLY) -> bytes:
+    """A complete reply to one request: OP_MSG for OP_MSG, OP_REPLY for the legacy OP_QUERY hello."""
+    request_id, _, opcode = struct.unpack("<iii", request[4:16])
+    if opcode == OP_MSG:
+        body = struct.pack("<I", 0) + b"\x00" + document
+        reply_opcode = OP_MSG
+    else:
+        body = struct.pack("<iqii", 0, 0, 0, 1) + document
+        reply_opcode = OP_REPLY
+    return struct.pack("<iiii", 16 + len(body), 4242, request_id, reply_opcode) + body
+
+
+def read_mongo_request(conn: socket.socket) -> bytes:
+    header = read_exactly(conn, 4)
+    (length,) = struct.unpack("<i", header)
+    return header + read_exactly(conn, length - 4)
+
+
 # --------------------------------------------------------------------------- http(s)
 
 ROUTES: Dict[str, Tuple[int, Dict[str, str], bytes]] = {
@@ -345,6 +458,30 @@ def self_signed(directory: Path, stem: str, days: int, sans: Sequence[str], cn: 
     return Cert(cert, key, _read_not_after(cert))
 
 
+def openssl_sets_validity_dates() -> bool:
+    """Whether this openssl's `req -x509` takes -not_before/-not_after (OpenSSL 3.4 and later)."""
+    if not have_openssl():
+        return False
+    result = subprocess.run(["openssl", "req", "-help"], capture_output=True, text=True, timeout=30)
+    return "-not_before" in result.stdout + result.stderr
+
+
+def not_yet_valid(directory: Path, stem: str, starts_in_days: int, lasts_days: int, sans: Sequence[str]) -> Cert:
+    """A self-signed certificate whose validity starts `starts_in_days` from now."""
+    now = dt.datetime.now(dt.timezone.utc)
+    begins = now + dt.timedelta(days=starts_in_days)
+    ends = begins + dt.timedelta(days=lasts_days)
+    cert = directory / f"{stem}.pem"
+    key = directory / f"{stem}.key"
+    args = ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-keyout", str(key), "-out", str(cert), "-subj", f"/CN={stem}",
+            "-not_before", begins.strftime("%Y%m%d%H%M%SZ"), "-not_after", ends.strftime("%Y%m%d%H%M%SZ")]
+    if sans:
+        args += ["-addext", "subjectAltName=" + ",".join(f"DNS:{name}" for name in sans)]
+    _openssl(*args)
+    return Cert(cert, key, _read_not_after(cert))
+
+
 @dataclass
 class CaChain:
     ca: Path
@@ -414,9 +551,21 @@ def _rdata(rtype: str, value: str) -> bytes:
     if rtype == "CNAME":
         return _encode_name(value)
     if rtype == "TXT":
-        encoded = value.encode("utf-8")
-        return bytes([len(encoded)]) + encoded
+        out = b""
+        for string in value.split(TXT_STRING_SEPARATOR):
+            encoded = string.encode("utf-8")
+            out += bytes([len(encoded)]) + encoded
+        return out
     raise ValueError(rtype)
+
+
+# One TXT record may hold several character-strings; a zone value joins them with this separator.
+TXT_STRING_SEPARATOR = "\x1e"
+
+
+def txt_strings(*strings: str) -> str:
+    """The zone value for one TXT record made of these character-strings, in order."""
+    return TXT_STRING_SEPARATOR.join(strings)
 
 
 def _answer(zone: Zone, qname: str, qtype: int) -> Tuple[int, List[Tuple[str, str, str]]]:
@@ -470,19 +619,13 @@ def dns_response(zone: Zone, query: bytes) -> Optional[bytes]:
 class DnsServer:
     """Authoritative-only responder on port 53 (UDP and TCP), answering loopback clients only."""
 
+    # macOS lets an unprivileged user bind port 53 on the wildcard address but not on 127.0.0.1.
+    BIND_ADDRESSES = ("127.0.0.1", "0.0.0.0")
+
     def __init__(self, zone: Zone) -> None:
         self.zone = zone
         self.queries = 0
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            self.udp.bind(self._bind_address())
-            self.tcp.bind(self._bind_address())
-        except OSError:
-            self.udp.close()
-            self.tcp.close()
-            raise
+        self.udp, self.tcp = self._bind()
         self.tcp.listen(16)
         self.udp.settimeout(0.2)
         self.tcp.settimeout(0.2)
@@ -492,16 +635,30 @@ class DnsServer:
         for thread in self.threads:
             thread.start()
 
-    @staticmethod
-    def _bind_address() -> Tuple[str, int]:
-        # macOS lets an unprivileged user bind port 53 on the wildcard address but not on 127.0.0.1.
-        try:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            probe.bind(("127.0.0.1", 53))
-            probe.close()
-            return ("127.0.0.1", 53)
-        except OSError:
-            return ("0.0.0.0", 53)
+    @classmethod
+    def _bind(cls) -> Tuple[socket.socket, socket.socket]:
+        """Binds UDP and TCP port 53 once each, on the first address that allows both."""
+        error: Optional[OSError] = None
+        for address in cls.BIND_ADDRESSES:
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                udp.bind((address, 53))
+                tcp.bind((address, 53))
+                return udp, tcp
+            except OSError as failure:
+                udp.close()
+                tcp.close()
+                error = failure
+        assert error is not None
+        raise error
+
+    def reply(self, data: bytes, addr: Tuple[str, int]) -> None:
+        """Answers one UDP query; subclasses may answer differently."""
+        reply = dns_response(self.zone, data)
+        if reply is not None:
+            self.udp.sendto(reply, addr)
 
     def _udp_loop(self) -> None:
         while not self.stop_event.is_set():
@@ -512,9 +669,7 @@ class DnsServer:
             if not addr[0].startswith("127."):
                 continue
             self.queries += 1
-            reply = dns_response(self.zone, data)
-            if reply is not None:
-                self.udp.sendto(reply, addr)
+            self.reply(data, addr)
 
     def _tcp_serve(self, conn: socket.socket) -> None:
         conn.settimeout(5)
@@ -557,6 +712,149 @@ class DnsServer:
             thread.join(2)
         self.udp.close()
         self.tcp.close()
+
+
+def truncated_response(query: bytes) -> Optional[bytes]:
+    """An empty NOERROR answer to `query` with the TC bit set: "retry over TCP"."""
+    if len(query) < 12:
+        return None
+    ident, flags, qdcount = struct.unpack("!HHH", query[:6])
+    if qdcount < 1:
+        return None
+    offset = 12
+    while offset < len(query) and query[offset] != 0:
+        offset += 1 + query[offset]
+    question = query[12:offset + 5]
+    out_flags = 0x8000 | 0x0400 | 0x0200 | 0x0080 | (flags & 0x0100)
+    return struct.pack("!HHHHHH", ident, out_flags, 1, 0, 0, 0) + question
+
+
+def drip(conn: socket.socket, data: bytes, delay: float, limit: float = 60.0) -> None:
+    """Sends `data` one byte per `delay` seconds (first byte after one delay), giving up after `limit`."""
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    started = time.monotonic()
+    for index in range(len(data)):
+        if time.monotonic() - started > limit:
+            return
+        time.sleep(delay)
+        conn.sendall(data[index:index + 1])
+
+
+def hold(conn: socket.socket, limit: float = 60.0) -> None:
+    """Keeps `conn` open without sending anything until the peer closes or `limit` passes."""
+    conn.settimeout(limit)
+    try:
+        while conn.recv(4096):
+            pass
+    except OSError:
+        pass
+
+
+class StallingDnsServer(DnsServer):
+    """A resolver on port 53 that stalls, by `mode`:
+
+    - "silent": never answers UDP; TCP connections are accepted and held without a byte.
+    - "truncate-hold": answers UDP with TC set; the TCP fallback is accepted, read, and never answered.
+    - "truncate-trickle": answers UDP with TC set; the TCP fallback gets a 2-byte length then one byte
+      every `delay` seconds, never reaching that length in time.
+    """
+
+    def __init__(self, mode: str, delay: float = 0.2) -> None:
+        if mode not in ("silent", "truncate-hold", "truncate-trickle"):
+            raise ValueError(mode)
+        self.mode = mode
+        self.delay = delay
+        self.tcp_connections = 0
+        super().__init__({})
+
+    def reply(self, data: bytes, addr: Tuple[str, int]) -> None:
+        if self.mode == "silent":
+            return
+        reply = truncated_response(data)
+        if reply is not None:
+            self.udp.sendto(reply, addr)
+
+    def _tcp_serve(self, conn: socket.socket) -> None:
+        self.tcp_connections += 1
+        try:
+            if self.mode == "truncate-trickle":
+                conn.settimeout(5)
+                header = read_exactly(conn, 2)
+                (length,) = struct.unpack("!H", header)
+                query = read_exactly(conn, length)
+                self.queries += 1
+                drip(conn, struct.pack("!H", 512) + query[:2] + b"\x81\x80" + b"\x00" * 508, self.delay)
+            hold(conn)
+        except OSError:
+            return
+        finally:
+            conn.close()
+
+
+def other_local_ipv4() -> Optional[str]:
+    """A non-loopback IPv4 address of this machine, or None. Sends nothing."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        probe.close()
+    return None if address.startswith("127.") or address == "0.0.0.0" else address
+
+
+def datagram_from_reaches_loopback(source: str) -> bool:
+    """Whether a datagram sent from `source` arrives at a socket on 127.0.0.1 here."""
+    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        sender.bind((source, 0))
+        sender.sendto(b"ping", receiver.getsockname())
+        data, addr = receiver.recvfrom(16)
+        return data == b"ping" and addr[0] == source
+    except OSError:
+        return False
+    finally:
+        receiver.close()
+        sender.close()
+
+
+class SpoofingDnsServer(DnsServer):
+    """Answers each UDP query twice: first from `spoof_source` with `spoof_zone`'s answer, then, after
+    `delay` seconds, from the resolver's own address with the real zone's answer."""
+
+    def __init__(self, zone: Zone, spoof_zone: Zone, spoof_source: str, delay: float = 0.3) -> None:
+        self.spoof_zone = spoof_zone
+        self.delay = delay
+        self.spoofer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.spoofer.bind((spoof_source, 0))
+        self.spoofed = 0
+        super().__init__(zone)
+
+    def reply(self, data: bytes, addr: Tuple[str, int]) -> None:
+        forged = dns_response(self.spoof_zone, data)
+        if forged is not None:
+            self.spoofer.sendto(forged, addr)
+            self.spoofed += 1
+        genuine = dns_response(self.zone, data)
+        if genuine is None:
+            return
+
+        def later() -> None:
+            time.sleep(self.delay)
+            try:
+                self.udp.sendto(genuine, addr)
+            except OSError:
+                pass
+
+        threading.Thread(target=later, daemon=True).start()
+
+    def stop(self) -> None:
+        super().stop()
+        self.spoofer.close()
 
 
 # --------------------------------------------------------------------------- docker

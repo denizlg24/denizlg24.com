@@ -7,7 +7,7 @@ import { Switch } from "@repo/ui/switch";
 import { cn } from "@repo/ui/utils";
 import { ChevronDown } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CodeBlock, CopyInline } from "@/components/console/code-block";
 import { Combobox, type ComboboxOption } from "@/components/console/combobox";
 import { InlineEdit } from "@/components/console/inline-edit";
@@ -95,13 +95,18 @@ export function PropertyValue({ value }: { value: unknown }) {
 export function StagedPick({
   change,
   onDone,
+  onPendingChange,
 }: {
   change: ProposedChange;
   onDone: () => void;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const { writer, apply } = useResourceEdit();
   const plan = usePlan(writer, change);
   const [pending, setPending] = useState(false);
+  useEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
   const [failure, setFailure] = useState<string | null>(null);
   return (
     <div className="mt-1 mb-1.5 flex min-w-0 flex-col gap-1.5 border-l-2 border-border pl-2.5">

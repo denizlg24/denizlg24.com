@@ -81,15 +81,17 @@ class Dataset:
     rows: Optional[Mapping[str, str]]
     key_columns: Tuple[str, ...] = ("id",)
     excluded_columns: Tuple[str, ...] = ()
+    digest_format: Optional[str] = None
 
     @property
     def id(self) -> str:
         return f"{self.kind}/{self.db}/{self.name}"
 
 
-def files_dataset(name: str, rows: Optional[Mapping[str, str]], **extra: Tuple[str, ...]) -> Dataset:
-    return Dataset("files", "-", name, rows, key_columns=extra.get("key_columns", ("path",)),
-                   excluded_columns=extra.get("excluded_columns", ()))
+def files_dataset(name: str, rows: Optional[Mapping[str, str]], *, key_columns: Tuple[str, ...] = ("path",),
+                  excluded_columns: Tuple[str, ...] = (), digest_format: Optional[str] = None) -> Dataset:
+    return Dataset("files", "-", name, rows, key_columns=key_columns, excluded_columns=excluded_columns,
+                   digest_format=digest_format)
 
 
 def tsv_path(root: Path, label: str, kind: str, db: str, name: str) -> Path:
@@ -112,6 +114,8 @@ def write_export(root: Path, label: str, datasets: Iterable[Dataset]) -> Path:
             "key_columns": list(dataset.key_columns),
             "excluded_columns": list(dataset.excluded_columns),
         }
+        if dataset.digest_format is not None:
+            entry["digest"] = dataset.digest_format
         if dataset.rows is None:
             entry["nokey"] = True
         else:
@@ -199,6 +203,31 @@ class Scratch:
 
     def path(self, *parts: str) -> Path:
         return self.root.joinpath(*parts)
+
+
+STAGE_PREFIX = ".merge3-stage-"
+
+
+def staging_dirs(out: Path) -> List[str]:
+    """Names of export staging directories left in an --out directory."""
+    if not out.is_dir():
+        return []
+    return sorted(path.name for path in out.iterdir() if path.name.startswith(STAGE_PREFIX))
+
+
+def tree_snapshot(root: Path) -> Dict[str, Tuple[str, bytes, int]]:
+    """Every path under root as (type, bytes or link target, mode), for byte-identical comparison."""
+    snapshot: Dict[str, Tuple[str, bytes, int]] = {}
+    for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        mode = path.lstat().st_mode & 0o7777
+        if path.is_symlink():
+            snapshot[relative] = ("link", os.readlink(path).encode(), mode)
+        elif path.is_dir():
+            snapshot[relative] = ("dir", b"", mode)
+        else:
+            snapshot[relative] = ("file", path.read_bytes(), mode)
+    return snapshot
 
 
 def unprivileged() -> bool:
