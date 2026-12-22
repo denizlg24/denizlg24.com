@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Opens writes on the side again (plan 039 7.0 window step 8, and rollback).
+# Reverses exactly what `fence` recorded: engine fences lifted, the Forge
+# scheduled tasks restored to their checkpointed flags, and only the services
+# and units fence itself stopped are started.
+#
+#   unfence [--on guest|host] [--execute]
+#
+# On the host after promote this is the moment writes open. It does not start
+# the API or picron: those are the "exactly one copy of each scheduler" step,
+# printed below, because a second copy on the guest must not be possible.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+side=guest
+while (($#)); do
+  case "$1" in
+    --on) side="${2:?}"; shift 2 ;;
+    *) die "usage: unfence [--on guest|host] [--execute]" ;;
+  esac
+done
+side_check "$side"
+
+tasks_file="$STATE_DIR/fence-tasks.tsv"
+stopped_file="$STATE_DIR/fence-stopped.$side"
+
+unfence_postgres() {
+  run psql_on "$side" <<'SQL'
+ALTER SYSTEM RESET default_transaction_read_only;
+SELECT pg_reload_conf();
+SQL
+  gate_after_change pg_write_probe
+}
+
+pg_write_probe() {
+  if psql_on "$side" -c 'create table public.flatten_fence_probe (i int); drop table public.flatten_fence_probe' >/dev/null 2>&1; then
+    gate_pass "pg writes open"
+  else
+    gate_fail "pg writes open" "a write was refused"
+  fi
+}
+
+restore_tasks() {
+  local id type enabled present
+  [[ -f $tasks_file ]] || { gate_skip "forge scheduled tasks" "no checkpoint"; return 0; }
+  present="$(psql_on "$side" -c "select to_regclass('public.scheduled_tasks') is not null")"
+  [[ $present == t ]] || { gate_skip "forge scheduled tasks" "no scheduled_tasks table here"; return 0; }
+  if is_exec; then
+    while IFS=$'\t' read -r id type enabled; do
+      [[ -n $id ]] || continue
+      psql_on "$side" -c "update scheduled_tasks set enabled = $([[ $enabled == t ]] && echo true || echo false), updated_at = now() where id::text = '$id' and type::text = '$type'" </dev/null >/dev/null
+    done < "$tasks_file"
+    rm -f -- "$tasks_file"
+    gate_pass "forge scheduled tasks restored"
+  else
+    say "DRY-RUN  restore $(wc -l < "$tasks_file" | tr -d ' ') scheduled task flag(s) from $tasks_file"
+  fi
+}
+
+unfence_mongo() {
+  run mongo_on "$side" unlock
+  run mongo_on "$side" ttl ENABLED=true
+  gate_after_change gate_eq "mongo writes open" ACCEPTED "$(mongo_on "$side" probe-write | kv write)"
+}
+
+unfence_redis() {
+  run redis_on "$side" CLIENT UNPAUSE
+  gate_after_change redis_write_probe
+}
+
+redis_write_probe() {
+  if [[ "$(redis_on "$side" SET flatten:fence-probe 1 | tr -d '\r')" == OK ]]; then
+    redis_on "$side" DEL flatten:fence-probe >/dev/null
+    gate_pass "redis writes open"
+  else
+    gate_fail "redis writes open" "SET was refused"
+  fi
+}
+
+restart_stopped() {
+  local entry kind name
+  [[ -f $stopped_file ]] || { say "nothing recorded as stopped on $side"; return 0; }
+  # Reverse order: the last thing fence stopped is the first one back.
+  while IFS= read -r entry; do
+    kind="${entry%%:*}"
+    name="${entry#*:}"
+    case "$kind" in
+      service) run compose_on "$side" start "$name" ;;
+      markets) run sh_on "$side" "cd $name && docker compose --env-file .env.markets -f docker-compose.markets.yml start" ;;
+      unit) run sh_on "$side" "systemctl start $name" ;;
+    esac
+  done < <(awk '{ lines[NR] = $0 } END { for (i = NR; i > 0; i--) print lines[i] }' "$stopped_file")
+  is_exec && rm -f -- "$stopped_file"
+  return 0
+}
+
+echo "opening writes on $side"
+timed "unfence postgres" unfence_postgres
+timed "unfence tasks" restore_tasks
+timed "unfence mongo" unfence_mongo
+timed "unfence redis" unfence_redis
+timed "unfence services" restart_stopped
+if is_exec && ((FLATTEN_FAILED == 0)); then
+  marker_clear fence "$side"
+fi
+if [[ $side == host ]]; then
+  cat <<NEXT
+
+Writes are open on the host. Next, once, on the host only:
+  forge-platform-install activate            # boot order; skip if already done
+  sudo /usr/local/sbin/deniz-platform-ctl up # api, mongot and the rest of the project
+  sudo systemctl enable --now picron.service # the one scheduler copy; the guest's stays disabled
+  # then the markets relay and any other scheduler or webhook consumer, one copy each
+NEXT
+fi
+finish

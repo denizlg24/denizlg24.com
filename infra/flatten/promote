@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Makes the host's engines the primaries (plan 039 7.0 window step 4) and prints
+# the physical steps that follow (5 and 6). Dry-run by default.
+#
+#   promote [--from guest] [--to host] [--force] [--execute]
+#
+# Refuses to run unless: the old primary is fenced, the final file pass finished,
+# counts were recorded, and catchup-check passes right now. Then, per engine:
+#   Postgres  pg_promote (what `pg_ctl promote` calls), drop the slot and the
+#             replication role, leave the new primary read-only
+#   Redis     REPLICAOF NO ONE, writes paused
+#   Mongo     stop the old mongod, force-reconfigure the host as the only member
+#             (it is stopped, so force is the documented case), writes locked
+# The new primaries stay fenced: `verify-counts`, then `unfence --on host`.
+# Finally the old side's services stop and the guest's autostart is disabled.
+# Run in the other direction it is the rollback-after-writes promotion.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+
+from=guest
+to=host
+force=false
+while (($#)); do
+  case "$1" in
+    --from) from="${2:?}"; shift 2 ;;
+    --to) to="${2:?}"; shift 2 ;;
+    --force) force=true; shift ;;
+    *) die "usage: promote [--from guest] [--to host] [--force] [--execute]" ;;
+  esac
+done
+side_check "$from"
+side_check "$to"
+
+preconditions() {
+  if marker_has fence "$from"; then gate_pass "old primary fenced"; else gate_fail "old primary fenced" "no fence marker for $from"; fi
+  if [[ $from == guest ]]; then
+    if marker_has sync-final "$to"; then gate_pass "final file pass done"; else gate_fail "final file pass done" "run sync-files --final"; fi
+    if [[ -f $STATE_DIR/counts.recorded.tsv ]]; then gate_pass "counts recorded"; else gate_fail "counts recorded" "run snapshot-counts"; fi
+  fi
+  if ((FLATTEN_FAILED > 0)); then
+    gate_skip "catch-up (re-checked)" "earlier preconditions failed"
+    return 0
+  fi
+  if "$FLATTEN_DIR/catchup-check" --from "$from" --to "$to" --timeout 60 >"$STATE_DIR/catchup.last" 2>&1; then
+    gate_pass "catch-up (re-checked)" "see $STATE_DIR/catchup.last"
+  else
+    gate_fail "catch-up (re-checked)" "$(grep 'GATE FAIL' "$STATE_DIR/catchup.last" | head -3 | tr '\n' ' ')"
+  fi
+}
+
+promote_postgres() {
+  run psql_on "$to" -c 'select pg_promote(true, 120)'
+  gate_after_change gate_eq "pg promoted on $to" f "$(pg_in_recovery "$to")"
+  # The old primary may already be unreachable in a forced promotion; the slot
+  # dies with it.
+  run psql_on "$from" -c "select pg_drop_replication_slot('$REPLICA_SLOT') from pg_replication_slots where slot_name = '$REPLICA_SLOT'" || true
+  run psql_on "$to" -c "drop role if exists $REPLICA_ROLE"
+  run psql_on "$to" <<'SQL'
+ALTER SYSTEM SET default_transaction_read_only = on;
+SELECT pg_reload_conf();
+SQL
+  gate_after_change gate_eq "pg slot dropped" 0 "$(psql_on "$from" -c "select count(*) from pg_replication_slots where slot_name = '$REPLICA_SLOT'" 2>/dev/null || echo 0)"
+}
+
+promote_redis() {
+  run redis_on "$to" REPLICAOF NO ONE
+  printf 'CONFIG SET masterauth ""\nCLIENT PAUSE %s WRITE\n' "$REDIS_PAUSE_MS" | run redis_on "$to"
+  gate_after_change gate_eq "redis master on $to" master "$(redis_info "$to" replication role)"
+}
+
+promote_mongo() {
+  run compose_on "$from" stop mongot mongodb
+  run mongo_on "$to" promote-solo "MEMBER_NOW=$(cfg_req "$to" MONGO_MEMBER)" "SOLO_HOST=$(cfg_req "$to" MONGO_INTERNAL_MEMBER)"
+  run mongo_on "$to" lock
+  gate_after_change gate_eq "mongo primary on $to" PRIMARY "$(mongo_on "$to" status | kv state)"
+  gate_after_change gate_eq "mongo sole member" 1 "$(mongo_on "$to" status | awk -F'[=|]' '$1 == "config" { n++ } END { print n + 0 }')"
+}
+
+stop_old_side() {
+  local unit
+  run compose_on "$from" stop
+  for unit in $(cfg "$from" FENCE_UNITS); do
+    if sh_on "$from" "systemctl is-active --quiet $unit" >/dev/null 2>&1; then
+      run sh_on "$from" "systemctl stop $unit"
+    fi
+  done
+  gate_after_change gate_eq "old side services stopped" "" "$(compose_on "$from" ps -q --status running 2>/dev/null)"
+}
+
+start_meili() {
+  [[ ${MEILI_SYNC:-0} == 1 ]] || return 0
+  run compose_on "$to" up -d meilisearch
+  gate_after_change gate_eq "meilisearch up on $to" 1 "$(wait_for 120 meili_on "$to" /health && echo 1)"
+}
+
+disable_autostart() {
+  local domain
+  domain="$(cfg "$from" VIRSH_DOMAIN)"
+  [[ $from == guest && $to == host && -n $domain ]] || return 0
+  if command -v virsh >/dev/null 2>&1; then
+    run virsh autostart --disable "$domain"
+    gate_after_change gate_eq "guest autostart disabled" disable "$(virsh dominfo "$domain" | awk -F': *' '$1 == "Autostart" { print $2 }' | sed 's/^enable.*/enable/; s/^disable.*/disable/')"
+  else
+    say "virsh is not available here: run 'sudo virsh autostart --disable $domain' on the host"
+  fi
+}
+
+print_repoint() {
+  local guest_sh_prefix="ssh denizlg24@cloud-home sudo"
+  cat <<TEXT
+
+=== Step 5, re-point (physical: do these by hand, in this order) ===
+ 1. The platform tunnel connector moves only after the guest's has stopped
+    (two connectors on one tunnel split traffic between origins):
+      $guest_sh_prefix systemctl disable --now ${GUEST_TUNNEL_UNIT:-cloudflared.service}
+      $guest_sh_prefix systemctl is-active ${GUEST_TUNNEL_UNIT:-cloudflared.service}      # must print inactive
+      sudo systemctl enable --now ${HOST_TUNNEL_UNIT:-cloudflared-platform.service}
+ 2. Direct database ports. UPnP leases and router forwards for 5433, 27018 and 6380
+    point at the host's LAN IP (${HOST_LAN_IP:-<host LAN IP>}), not the guest's. Then let the engines listen there:
+      sudoedit /etc/deniz-platform/platform.env      # DB_BIND_ADDRESS=${HOST_LAN_IP:-<host LAN IP>}  PLATFORM_REPL_BIND_ADDRESS=127.0.0.1
+      sudo /usr/local/sbin/deniz-platform-ctl compose up -d postgres mongodb redis
+ 3. The host agent reaches the control plane on loopback:
+      sudo sed -i 's|^CONTROL_PLANE_URL=.*|CONTROL_PLANE_URL=${CONTROL_PLANE_LOOPBACK_URL:-http://127.0.0.1:3001}|' ${FORGE_AGENT_ENV:-/etc/forge/agent.env}
+      sudo systemctl restart forge-agent
+ 4. DB TLS names and certificates, then SSH and DR-bridge aliases:
+      sudo /usr/local/lib/deniz-cloud/provision-db-certs.sh && sudo /usr/local/lib/deniz-cloud/deploy-db-certs.sh
+      # the Mac: replace the pi-cloud SSH/bridge override with the host's pinned identity
+ 5. Inventory (see $STATE_DIR/client-inventory.txt): MagicDNS alias for family devices, Better Stack monitors.
+ Rollback stays a straight reversal of this list until the connector has moved and a public write has landed.
+
+=== Step 6, DR ownership ===
+      $guest_sh_prefix systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-external-export.timer
+      sudo /opt/deniz-cloud/infra/dr/install-host --profile pi --ssh-user denizlg24 --execute
+      sudo systemctl enable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-external-export.timer
+      # the active-site lease stays 'home'. One capture and the offsite copy, then read the signed result:
+      sudo systemctl start deniz-dr-backup@pi.service && sudo systemctl start deniz-dr-r2-sync@pi.service
+      systemctl show deniz-dr-backup@pi.service deniz-dr-r2-sync@pi.service -p Id -p Result -p ExecMainExitTimestamp
+ DR reads /opt/deniz-cloud/infra/compose/.env.pi alone: fold the host's values into it first
+ (forge-platform-install fold-env), or the capture inventories the guest's paths.
+
+=== Order from here ===
+  verify-counts --on host   then   unfence --on host   then   deniz-platform-ctl up   then   the plan 7.0 step 7 list
+TEXT
+}
+
+echo "promoting $to (old primary: $from)"
+if [[ $force == true ]]; then
+  gate_skip "preconditions" "--force"
+else
+  preconditions
+fi
+if ((FLATTEN_FAILED > 0)); then
+  finish
+fi
+timed "promote postgres" promote_postgres
+timed "promote redis" promote_redis
+timed "promote mongo" promote_mongo
+timed "stop $from services" stop_old_side
+timed "meilisearch on $to" start_meili
+timed "autostart" disable_autostart
+if is_exec && ((FLATTEN_FAILED == 0)); then
+  marker_set promoted "$to"
+fi
+if [[ $from == guest && $to == host ]]; then
+  print_repoint
+fi
+finish

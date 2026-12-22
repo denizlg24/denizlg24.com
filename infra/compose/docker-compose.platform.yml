@@ -1,0 +1,63 @@
+# Layered over docker-compose.pi.yml when the data plane runs on the Forge host
+# (plan 039 section 7.0). Same project name, same images (pinned by digest in
+# /etc/deniz-platform/images.env), same entrypoints; what changes is where the
+# containers sit and who can reach them.
+#
+#   docker compose --env-file .env.pi --env-file /etc/deniz-platform/platform.env \
+#     --env-file /etc/deniz-platform/images.env \
+#     -f docker-compose.pi.yml -f docker-compose.platform.yml ...
+#
+# platform.env carries only the host's differences: DB_BIND_ADDRESS=127.0.0.1,
+# the data directories under /mnt/ssd/db, PLATFORM_REPL_BIND_ADDRESS.
+
+x-platform: &platform
+  cgroup_parent: ${PLATFORM_CGROUP_PARENT-platform.slice}
+  # Plan 038: builds and previews are the OOM killer's first choice, never these.
+  oom_score_adj: -900
+
+services:
+  postgres:
+    <<: *platform
+    ports:
+      # Loopback comes from DB_BIND_ADDRESS. This is the guest's way in while a
+      # replica is being seeded or the guest is re-seeded as a replica: the
+      # libvirt bridge address, set only for that window. Left at the default
+      # it equals the base binding and Docker deduplicates the pair.
+      - target: 5432
+        published: "${POSTGRES_PORT:-5433}"
+        host_ip: "${PLATFORM_REPL_BIND_ADDRESS:-127.0.0.1}"
+        protocol: tcp
+
+  mongodb:
+    <<: *platform
+    ports:
+      - target: 27017
+        published: "${MONGO_PORT:-27018}"
+        host_ip: "${PLATFORM_REPL_BIND_ADDRESS:-127.0.0.1}"
+        protocol: tcp
+
+  redis:
+    <<: *platform
+    ports:
+      - target: 6379
+        published: "${REDIS_PORT:-6380}"
+        host_ip: "${PLATFORM_REPL_BIND_ADDRESS:-127.0.0.1}"
+        protocol: tcp
+
+  mongo-init:
+    <<: *platform
+
+  mongot:
+    <<: *platform
+
+  redis-acl-audit:
+    <<: *platform
+
+  meilisearch:
+    <<: *platform
+
+  docker-proxy:
+    <<: *platform
+
+  api:
+    <<: *platform

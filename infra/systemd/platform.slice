@@ -1,0 +1,12 @@
+[Unit]
+Description=Platform data plane (databases, search, control plane, storage services, scheduler)
+Before=slices.target
+
+[Slice]
+# Plan 038 priority table. The platform replaces what the cloud-home guest gave
+# the databases: isolation from builds and previews. A weight of 1000 against
+# forge-apps.slice's 200 and forge-build.slice's 10, memory protected from
+# reclaim, and the highest IO weight.
+CPUWeight=1000
+IOWeight=1000
+MemoryLow=24G

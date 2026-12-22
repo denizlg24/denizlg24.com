@@ -1,0 +1,18 @@
+[Unit]
+Description=Forge app containers: start after the platform is healthy, drain before it stops
+Requires=deniz-platform.service
+After=deniz-platform.service
+# Stop order is the reverse of start order. Being After the platform makes this
+# unit stop first, so deployments are drained (and recorded) before the
+# databases go away, and the platform is never stopped under live apps.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/deniz-platform-ctl start-apps
+ExecStop=/usr/local/sbin/deniz-platform-ctl drain-apps
+TimeoutStartSec=300
+TimeoutStopSec=180
+
+[Install]
+WantedBy=deniz-platform.target

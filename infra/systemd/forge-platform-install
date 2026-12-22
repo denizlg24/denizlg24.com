@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Puts the platform data plane's host artifacts on the Forge host (plan 038
+# "Target topology", plan 039 section 7.0 "Host preparation"). Run as root from a
+# checkout of this repository, like forge-agent-install it only copies reviewed
+# files and never edits a running service's configuration in place.
+#
+#   forge-platform-install install   [--dry-run]   files, units, compose layer
+#   forge-platform-install activate  [--dry-run]   boot ordering; after promote
+#   forge-platform-install deactivate [--dry-run]
+#   forge-platform-install fold-env [--dry-run]    platform.env + images.env keys into .env.pi
+#                                                  (PLATFORM_COMPOSE_DIR, PLATFORM_CONFIG_DIR override
+#                                                  /opt/deniz-cloud/infra/compose and /etc/deniz-platform)
+#   forge-platform-install lvm-plan                prints the plan 040 2.1 commands
+#   forge-platform-install status
+#
+# `install` leaves the platform stopped and out of boot ordering, which is what
+# the flatten needs: the replicas are started by infra/flatten, not by systemd.
+# `activate` is the last step of the flatten, once the host engines are the
+# primaries; it makes systemd own them.
+
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+infra_dir="$(cd "$script_dir/.." && pwd)"
+repo_dir="$(cd "$infra_dir/.." && pwd)"
+compose_target="${PLATFORM_COMPOSE_DIR:-/opt/deniz-cloud/infra/compose}"
+config_dir="${PLATFORM_CONFIG_DIR:-/etc/deniz-platform}"
+unit_dir=/etc/systemd/system
+dry_run=false
+
+command_name="${1:-}"
+[[ $# -eq 0 ]] || shift
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry_run=true ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+
+act() {
+  if [[ "$dry_run" == true ]]; then
+    printf 'DRY-RUN  %s\n' "$*"
+  else
+    "$@"
+  fi
+}
+
+require_root() {
+  [[ "$dry_run" == true || "$EUID" -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+}
+
+# Installs one file and says whether it differs from what was there.
+put() {
+  local mode="$1" source="$2" destination="$3"
+  [[ -f "$source" ]] || { echo "missing $source" >&2; exit 1; }
+  if [[ -f "$destination" ]] && cmp -s "$source" "$destination"; then
+    printf 'same     %s\n' "$destination"
+    return 0
+  fi
+  act install -D -m "$mode" -o root -g root "$source" "$destination"
+  printf 'install  %s\n' "$destination"
+}
+
+check() {
+  local name="$1" status="$2" detail="${3:-}"
+  printf 'CHECK %-4s %-34s %s\n' "$status" "$name" "$detail"
+}
+
+do_install() {
+  require_root
+  local unit
+  for unit in platform.slice deniz-platform.target deniz-platform.service forge-apps-gate.service; do
+    put 0644 "$script_dir/$unit" "$unit_dir/$unit"
+  done
+  put 0755 "$script_dir/deniz-platform-ctl" /usr/local/sbin/deniz-platform-ctl
+
+  put 0644 "$infra_dir/compose/docker-compose.pi.yml" "$compose_target/docker-compose.pi.yml"
+  put 0644 "$infra_dir/compose/docker-compose.posix.yml" "$compose_target/docker-compose.posix.yml"
+  put 0644 "$infra_dir/compose/docker-compose.platform.yml" "$compose_target/docker-compose.platform.yml"
+  local entrypoint
+  for entrypoint in "$infra_dir"/compose/scripts/*; do
+    case "$entrypoint" in
+      *.sh) put 0755 "$entrypoint" "$compose_target/scripts/$(basename "$entrypoint")" ;;
+      *) put 0644 "$entrypoint" "$compose_target/scripts/$(basename "$entrypoint")" ;;
+    esac
+  done
+
+  act install -d -m 0750 -o root -g root "$config_dir" /var/lib/deniz-platform
+  if [[ ! -f "$config_dir/platform.env" ]]; then
+    act install -m 0640 -o root -g root /dev/stdin "$config_dir/platform.env" <<'ENV'
+# The host's differences from the guest's .env.pi, loaded after it. Never copy
+# the guest's file over this one; the values below are the ones that differ.
+COMPOSE_PROJECT_NAME=deniz-cloud
+DB_BIND_ADDRESS=127.0.0.1
+# Set to the libvirt bridge address (usually 192.168.122.1) only while the guest
+# replicates from or to this host, and back to 127.0.0.1 afterwards.
+PLATFORM_REPL_BIND_ADDRESS=127.0.0.1
+POSTGRES_DATA_DIR=/mnt/ssd/db/postgres
+MONGO_DATA_DIR=/mnt/ssd/db/mongo
+MONGOT_DATA_DIR=/mnt/ssd/db/mongot
+REDIS_DATA_DIR=/mnt/ssd/db/redis
+MEILI_DATA_DIR=/mnt/ssd/db/meilisearch
+ENV
+    printf 'install  %s (template)\n' "$config_dir/platform.env"
+  fi
+
+  # Installed but neither enabled nor started: the binaries and env files come
+  # from the guest during the window (plan 039 7.0 step 3).
+  local storage_unit
+  for storage_unit in deniz-cloud-storage.target deniz-cloud-storage-namespace.service \
+    deniz-cloud-storage-metadata.service deniz-cloud-storage-watchdog.service; do
+    put 0644 "$script_dir/$storage_unit" "$unit_dir/$storage_unit"
+  done
+  if [[ -f "$repo_dir/apps/picron/picron.service" ]]; then
+    put 0644 "$repo_dir/apps/picron/picron.service" "$unit_dir/picron.service"
+  else
+    check picron.service WARN "apps/picron/picron.service not in this checkout"
+  fi
+  local platform_unit
+  for platform_unit in deniz-cloud-storage-metadata.service picron.service; do
+    put 0644 "$script_dir/platform-oom.conf" "$unit_dir/$platform_unit.d/10-platform.conf"
+  done
+  act systemctl daemon-reload
+
+  echo
+  do_status
+  echo "Not enabled: deniz-platform.target, the storage units, picron. Run 'activate' after promote."
+}
+
+do_activate() {
+  require_root
+  local ok=true file
+  for file in "$config_dir/platform.env" "$config_dir/images.env"; do
+    if [[ -f "$file" ]]; then check "$file" PASS; else check "$file" FAIL missing; ok=false; fi
+  done
+  local mount_point
+  for mount_point in /mnt/ssd/db /mnt/ssd/deniz-cloud; do
+    if findmnt -n "$mount_point" >/dev/null 2>&1; then check "mount $mount_point" PASS
+    else check "mount $mount_point" FAIL "not a mount point"; ok=false; fi
+  done
+  if [[ "$dry_run" != true ]]; then
+    if /usr/local/sbin/deniz-platform-ctl wait-db; then check "engines healthy" PASS
+    else check "engines healthy" FAIL "start and verify the host engines first"; ok=false; fi
+  fi
+  if [[ "$ok" != true && "$dry_run" != true ]]; then
+    echo "RESULT FAIL activate"
+    exit 1
+  fi
+
+  put 0644 "$script_dir/build-oom.conf" "$unit_dir/forge-buildkit.service.d/10-platform.conf"
+  act systemctl daemon-reload
+  act systemctl enable deniz-platform.service forge-apps-gate.service deniz-platform.target
+  if [[ "$dry_run" == true ]]; then
+    if [[ "$ok" == true ]]; then echo "RESULT DRY-RUN activate"
+    else echo "RESULT DRY-RUN activate (the failed checks above would refuse it)"; fi
+    return 0
+  fi
+  echo "RESULT PASS activate: deniz-platform.target orders before forge-caddy and forge-agent from the next boot."
+  echo "Storage units and picron stay disabled until the window's re-point step enables them."
+}
+
+do_deactivate() {
+  require_root
+  act systemctl disable deniz-platform.target forge-apps-gate.service deniz-platform.service
+  act rm -f -- "$unit_dir/forge-buildkit.service.d/10-platform.conf"
+  act systemctl daemon-reload
+  echo "RESULT PASS deactivate"
+}
+
+# DR reads .env.pi alone, so after the promote its values must be the host's.
+# Replaces only the keys named in platform.env and images.env, keeps a dated
+# copy, and refuses if any other line changed.
+do_fold_env() {
+  local target="$compose_target/.env.pi" file line key tmp backup folded=""
+  [[ -f "$target" ]] || { echo "missing $target" >&2; exit 1; }
+  [[ "$dry_run" == true || -w "$target" ]] || { echo "cannot write $target (run as root)" >&2; exit 1; }
+  tmp="$(mktemp)"
+  cp -- "$target" "$tmp"
+  for file in "$config_dir/platform.env" "$config_dir/images.env"; do
+    [[ -f "$file" ]] || continue
+    while IFS= read -r line; do
+      [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]] || continue
+      key="${line%%=*}"
+      folded="$folded $key"
+      if grep -q "^${key}=" "$tmp"; then
+        awk -v key="$key" -v line="$line" 'BEGIN { FS = "=" } $1 == key { print line; next } { print }' "$tmp" > "$tmp.new"
+      else
+        { cat "$tmp"; printf '%s\n' "$line"; } > "$tmp.new"
+      fi
+      mv -- "$tmp.new" "$tmp"
+    done < "$file"
+  done
+  # Every original line outside the folded keys must survive untouched.
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    case " $folded " in *" $key "*) continue ;; esac
+    if ! grep -qxF -- "$line" "$tmp"; then
+      echo "refusing: line for '$key' would be lost" >&2
+      rm -f -- "$tmp"
+      echo "RESULT FAIL fold-env"
+      exit 1
+    fi
+  done < "$target"
+  diff -u "$target" "$tmp" || true
+  if [[ "$dry_run" == true ]]; then rm -f -- "$tmp"; echo "RESULT DRY-RUN fold-env"; return 0; fi
+  backup="$target.pre-flatten.$(date +%Y%m%d%H%M%S)"
+  cp -p -- "$target" "$backup"
+  cat "$tmp" > "$target"
+  rm -f -- "$tmp"
+  echo "RESULT PASS fold-env (previous kept at $backup)"
+}
+
+do_status() {
+  local unit
+  for unit in platform.slice deniz-platform.target deniz-platform.service forge-apps-gate.service \
+    deniz-cloud-storage-metadata.service picron.service; do
+    if [[ -f "$unit_dir/$unit" ]]; then
+      check "$unit" PASS "$(systemctl is-enabled "$unit" 2>/dev/null || echo unknown)"
+    else
+      check "$unit" FAIL "not installed"
+    fi
+  done
+  for file in /usr/local/bin/cloud-storage-metadata /usr/local/bin/picron /etc/deniz-platform/images.env; do
+    if [[ -e "$file" ]]; then check "$file" PASS; else check "$file" WARN "copy from the guest during the window"; fi
+  done
+}
+
+do_lvm_plan() {
+  cat <<'PLAN'
+# Plan 040 section 2.1, in VG 'fast' beside LV 'vm'. Physical: review, then run by hand.
+# Start the runtime/metrics volumes small; lvextend them after 'lvremove fast/vm'.
+vgs fast
+lvcreate -L 200G -n db      fast && mkfs.ext4 -L db      /dev/fast/db
+lvcreate -L 250G -n hot     fast && mkfs.ext4 -L hot     /dev/fast/hot
+lvcreate -L 60G  -n cache   fast && mkfs.ext4 -L cache   /dev/fast/cache
+lvcreate -L 20G  -n metrics fast && mkfs.ext4 -L metrics /dev/fast/metrics
+# runtime (/var/lib/containerd + /var/lib/docker, 300G) is created and the
+# container runtime moved onto it as a separate step; size it small first.
+# /etc/fstab, ext4 with noatime:
+#   /dev/fast/db      /mnt/ssd/db            ext4 noatime 0 2
+#   /dev/fast/hot     /mnt/ssd/deniz-cloud   ext4 noatime 0 2
+#   /dev/fast/cache   /mnt/ssd/cache         ext4 noatime 0 2
+#   /dev/fast/metrics /mnt/ssd/prometheus    ext4 noatime 0 2
+mkdir -p /mnt/ssd/db /mnt/ssd/deniz-cloud /mnt/ssd/cache /mnt/ssd/prometheus
+# After mounting: the engine data directories, owned by the image's uids.
+#   install -d -m 0700 -o 70  -g 70  /mnt/ssd/db/postgres    # postgres:*-alpine
+#   install -d -m 0700 -o 999 -g 999 /mnt/ssd/db/mongo /mnt/ssd/db/mongot
+#   install -d -m 0750 /mnt/ssd/db/redis /mnt/ssd/db/meilisearch
+vgs fast   # free space must still cover the remaining LVs while 'vm' exists
+PLAN
+}
+
+case "$command_name" in
+  install) do_install ;;
+  activate) do_activate ;;
+  deactivate) do_deactivate ;;
+  fold-env) do_fold_env ;;
+  lvm-plan) do_lvm_plan ;;
+  status) do_status ;;
+  *)
+    echo "usage: forge-platform-install install|activate|deactivate|fold-env|lvm-plan|status [--dry-run]" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,33 @@
+# Rehearsal only: layered over docker-compose.pi.yml (and, for the host stand-in,
+# docker-compose.platform.yml) so the real entrypoints, healthchecks and
+# replication-relevant flags run, with named volumes instead of bind
+# directories. Nothing here is used on the real machines.
+services:
+  postgres:
+    logging: !override
+      driver: json-file
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  mongodb:
+    logging: !override
+      driver: json-file
+    volumes:
+      - mongodata:/data/db
+  mongot:
+    volumes:
+      - mongotdata:/data/mongot
+  redis:
+    logging: !override
+      driver: json-file
+    volumes:
+      - redisdata:/data
+  meilisearch:
+    volumes:
+      - meilidata:/meili_data
+
+volumes:
+  pgdata: {}
+  mongodata: {}
+  mongotdata: {}
+  redisdata: {}
+  meilidata: {}

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The gate between fencing and promotion (plan 039 7.0 window step 2): every
+# replica has applied everything its primary has.
+#   Postgres  replica replay LSN >= the primary's current WAL LSN
+#   Mongo     the replica member's optime == the primary's optime
+#   Redis     replica offset == master offset, link up
+# Read-only; polls until --timeout (default 180s) because the replicas are
+# still draining when this is first run.
+#
+#   catchup-check [--from guest] [--to host] [--timeout SECONDS]
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+flatten_init "$@"
+set -- ${FLATTEN_ARGS[@]+"${FLATTEN_ARGS[@]}"}
+FLATTEN_READONLY=true
+
+from=guest
+to=host
+timeout=180
+while (($#)); do
+  case "$1" in
+    --from) from="${2:?}"; shift 2 ;;
+    --to) to="${2:?}"; shift 2 ;;
+    --timeout) timeout="${2:?}"; shift 2 ;;
+    *) die "usage: catchup-check [--from guest] [--to host] [--timeout SECONDS]" ;;
+  esac
+done
+side_check "$from"
+side_check "$to"
+
+# Each probe prints "ok|detail" or "wait|detail".
+pg_probe() {
+  local primary replay diff
+  primary="$(psql_on "$from" -c 'select pg_current_wal_lsn()')"
+  replay="$(psql_on "$to" -c 'select pg_last_wal_replay_lsn()')"
+  diff="$(psql_on "$from" -c "select pg_wal_lsn_diff('$replay'::pg_lsn, '$primary'::pg_lsn)::bigint")"
+  if ((diff >= 0)); then echo "ok|primary=$primary replica_replay=$replay"; else echo "wait|primary=$primary replica_replay=$replay behind=$((-diff))B"; fi
+}
+
+mongo_probe() {
+  local status primary replica
+  status="$(mongo_on "$from" status)"
+  primary="$(awk -F'[=|]' '$1 == "member" && $3 == "PRIMARY" { print $4 }' <<< "$status")"
+  replica="$(awk -F'[=|]' -v m="$(cfg_req "$to" MONGO_MEMBER)" '$1 == "member" && $2 == m { print $4 }' <<< "$status")"
+  if [[ -n $primary && $primary == "$replica" ]]; then echo "ok|primary_optime=$primary replica_optime=$replica"; else echo "wait|primary_optime=$primary replica_optime=${replica:-absent}"; fi
+}
+
+redis_probe() {
+  local master replica link
+  master="$(redis_info "$from" replication master_repl_offset)"
+  replica="$(redis_info "$to" replication slave_repl_offset)"
+  link="$(redis_info "$to" replication master_link_status)"
+  if [[ $link == up && $master == "$replica" ]]; then echo "ok|master_offset=$master replica_offset=$replica"; else echo "wait|link=$link master_offset=$master replica_offset=$replica"; fi
+}
+
+check() {
+  local name="$1" probe="$2" deadline result
+  deadline=$(($(date +%s) + timeout))
+  while :; do
+    result="$("$probe" 2>&1 || echo 'wait|probe failed')"
+    if [[ ${result%%|*} == ok ]]; then
+      gate_pass "$name caught up" "${result#*|}"
+      return 0
+    fi
+    if (($(date +%s) >= deadline)); then
+      gate_fail "$name caught up" "${result#*|}"
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+timed "catchup postgres" check pg pg_probe
+timed "catchup mongo" check mongo mongo_probe
+timed "catchup redis" check redis redis_probe
+finish
