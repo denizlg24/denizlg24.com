@@ -30,6 +30,7 @@ import {
   type TaskConfig,
   type TaskRunMetadata,
 } from "@repo/schemas/cloud";
+import { SETTINGS_SOURCES } from "@repo/schemas/platform";
 import {
   type InferInsertModel,
   type InferSelectModel,
@@ -1215,6 +1216,13 @@ export const deployTargets = pgTable(
      * exactly why it is opt-in rather than automatic.
      */
     envoyProjectId: uuid("envoy_project_id"),
+    /** Which resolver builds this target's deploy environment (plan 039 P5). */
+    settingsSource: varchar("settings_source", {
+      length: 16,
+      enum: SETTINGS_SOURCES,
+    })
+      .notNull()
+      .default("legacy"),
     envoyPassphrase: text("envoy_passphrase"),
     envoyPassphraseIv: text("envoy_passphrase_iv"),
     envoyPassphraseAuthTag: text("envoy_passphrase_auth_tag"),
@@ -1792,4 +1800,5 @@ export type NewDeployGithubInstallationRow = InferInsertModel<
 >;
 
 export * from "./auth-schema";
+export * from "./platform-schema";
 export * from "./tenant-schema";

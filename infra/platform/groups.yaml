@@ -1,0 +1,252 @@
+# Group assignment for the platform backfill (plan 039 §2, proposal for review).
+#
+# Every deploy target and every row of `resources` must appear in exactly one
+# group or the backfill refuses to run. Counts under `expected` are the
+# 2026-12-02 inventory; a drift fails the run instead of backfilling a
+# different estate than the one reviewed.
+#
+# sites:     a target name, or { target, project?, as? }. `project` is the
+#            project slug, needed only when two projects hold the same target
+#            name. `as` is the site's resource name (default: the target name).
+# resources: { kind, name, as? } is a row of `resources`. `as` is the registry
+#            name; the physical name never changes. Naming rule: postgres -db,
+#            mongodb -mongo, redis -cache (a trailing -redis becomes -cache),
+#            s3 -bucket, meilisearch -search.
+# declared:  resources with no legacy row (host Redis instances, relay, picron).
+#            The registry row is their only record.
+# projects:  group for a database-only project whose resources span groups.
+#            A database-only project otherwise becomes a Deniz.External
+#            endpoint in the group its resources are in.
+#
+# Not representable in the v1 types, so absent here on purpose: the shared
+# engines and the family storage account (platform group) and platform-kv
+# (Key Vault is phase 2).
+#
+# Checked against live Forge on 2026-12-04: the five shortn *-staging target
+# names, the four forge-redis@ instances, `shortn` in project `shortn-v2`, and
+# the stockwatcher worker's target name (`worker`). The three resource rows not
+# listed here (mongodb shortn-staging, postgres macros-db, redis
+# shortn-v2-staging-cache) are soft-deleted, which the backfill skips.
+
+version: 1
+
+expected:
+  projects: 54
+  databaseOnlyProjects: 10
+  targets: 45
+  pausedTargets: 6
+  resources: 34
+  activeDomains: 60
+
+projects: {}
+
+groups:
+  platform:
+    tags: { product: platform, stage: prod }
+    sites:
+      - { target: forge-server, as: forge }
+      - cloud
+      - storage
+      - auth
+      - mcp
+      - status
+    declared:
+      - type: Deniz.External/endpoints
+        name: markets-relay
+        properties: { consumer: relay, projectSlug: null }
+      - type: Deniz.External/endpoints
+        name: picron
+        properties: { consumer: job, projectSlug: null }
+
+  denizlg24:
+    tags: { product: denizlg24, stage: prod }
+    sites:
+      - { target: denizlg24, project: portofolio-2026 }
+      - { target: sandbox, project: denizlg24-com }
+      - browser
+      - email-classifier
+    resources:
+      - { kind: mongodb, name: portofolio-2026, as: portofolio-2026-mongo }
+
+  shortn-prod:
+    tags: { product: shortn, stage: prod }
+    sites:
+      - shortn-api
+      - shortn-web
+      - shortn-redirect
+      - shortn-worker
+      - shortn-admin
+      - { target: shortn, project: shortn-v2 }
+    resources:
+      - { kind: mongodb, name: shortn-v2, as: shortn-v2-mongo }
+      - { kind: meilisearch, name: shortn-v2, as: shortn-v2-search }
+    declared:
+      - type: Deniz.Data/redisCaches
+        name: shortn-cache
+        physicalName: shortn-cache
+        properties:
+          { server: "dedicated:shortn-cache", placement: host, keyPrefix: null, username: null }
+      - type: Deniz.Data/redisCaches
+        name: shortn-durable
+        physicalName: shortn-durable
+        properties:
+          { server: "dedicated:shortn-durable", placement: host, keyPrefix: null, username: null }
+
+  shortn-staging:
+    tags: { product: shortn, stage: staging }
+    sites:
+      - shortn-api-staging
+      - shortn-web-staging
+      - shortn-redirect-staging
+      - shortn-worker-staging
+      - shortn-admin-staging
+      - { target: staging, project: shortn-v2-staging }
+    resources:
+      - { kind: mongodb, name: shortn-v2-staging, as: shortn-v2-staging-mongo }
+      - { kind: meilisearch, name: shortn-v2-staging, as: shortn-v2-staging-search }
+    declared:
+      - type: Deniz.Data/redisCaches
+        name: shortn-staging-cache
+        physicalName: shortn-staging-cache
+        properties:
+          { server: "dedicated:shortn-staging-cache", placement: host, keyPrefix: null, username: null }
+      - type: Deniz.Data/redisCaches
+        name: shortn-staging-durable
+        physicalName: shortn-staging-durable
+        properties:
+          { server: "dedicated:shortn-staging-durable", placement: host, keyPrefix: null, username: null }
+
+  shortn-dev:
+    tags: { product: shortn, stage: dev }
+    resources:
+      - { kind: mongodb, name: shortn-v2-dev, as: shortn-v2-dev-mongo }
+      - { kind: mongodb, name: shortn-v2-ci, as: shortn-v2-ci-mongo }
+
+  macros:
+    tags: { product: macros, stage: prod }
+    sites:
+      - macros
+      - macros-admin
+      - macros-vision
+    resources:
+      - { kind: postgres, name: macros, as: macros-db }
+
+  nutrition:
+    tags: { product: nutrition, stage: prod }
+    sites:
+      - { target: nutrition, project: deniz-nutrition-api }
+    resources:
+      - { kind: postgres, name: deniz-nutrition-api, as: deniz-nutrition-api-db }
+      - { kind: redis, name: nutrition-redis, as: nutrition-cache }
+      - { kind: meilisearch, name: deniz-nutrition-api, as: deniz-nutrition-api-search }
+
+  stockwatcher:
+    tags: { product: stockwatcher, stage: prod }
+    sites:
+      - stockwatcher
+      - { target: worker, project: stockwatcher, as: stockwatcher-worker }
+    resources:
+      - { kind: postgres, name: stockwatcher, as: stockwatcher-db }
+      - { kind: redis, name: stockwatcher, as: stockwatcher-cache }
+
+  stream:
+    tags: { product: stream, stage: prod }
+    sites:
+      - stream
+    resources:
+      - { kind: postgres, name: stream, as: stream-db }
+
+  envoy:
+    tags: { product: envoy, stage: prod }
+    sites:
+      - envoy-web
+    resources:
+      - { kind: postgres, name: envoy, as: envoy-db }
+      - { kind: s3, name: envoy, as: envoy-bucket }
+
+  gunes-mail:
+    tags: { product: gunes-mail, stage: prod }
+    sites:
+      - gunes-mail-web
+      - gunes-mail-admin
+      - gunes-mail-api
+    resources:
+      - { kind: postgres, name: gunes-mail, as: gunes-mail-db }
+
+  alojamentoideal-prod:
+    tags: { product: alojamentoideal, stage: prod }
+    sites:
+      - alojamentoideal-pt
+      - alojamentoideal-pt-admin
+    resources:
+      - { kind: postgres, name: alojamentoideal-pt, as: alojamentoideal-pt-db }
+      - { kind: redis, name: alojamentoideal-pt, as: alojamentoideal-pt-cache }
+
+  alojamentoideal-dev:
+    tags: { product: alojamentoideal, stage: dev }
+    resources:
+      - { kind: postgres, name: alojamento-ideal-dev, as: alojamento-ideal-dev-db }
+      - { kind: redis, name: alojamento-ideal-dev, as: alojamento-ideal-dev-cache }
+      - { kind: postgres, name: alojamento-ideal-prev, as: alojamento-ideal-prev-db }
+
+  lets-care-portugal-prod:
+    tags: { product: lets-care-portugal, stage: prod }
+    resources:
+      - { kind: mongodb, name: lets-care-portugal-prod, as: lets-care-portugal-prod-mongo }
+      - { kind: s3, name: lets-care-portugal-prod, as: lets-care-portugal-prod-bucket }
+
+  lets-care-portugal-dev:
+    tags: { product: lets-care-portugal, stage: dev }
+    resources:
+      - { kind: mongodb, name: lets-care-portugal, as: lets-care-portugal-mongo }
+      - { kind: s3, name: lets-care-portugal, as: lets-care-portugal-bucket }
+
+  mg-consulting:
+    tags: { product: mg-consulting, stage: prod }
+    sites:
+      - mg-consulting
+    resources:
+      - { kind: mongodb, name: mg-consulting, as: mg-consulting-mongo }
+      - { kind: s3, name: mg-consulting, as: mg-consulting-bucket }
+
+  helm:
+    tags: { product: helm, stage: prod }
+    resources:
+      - { kind: postgres, name: helm, as: helm-db }
+      - { kind: mongodb, name: helm, as: helm-mongo }
+      - { kind: redis, name: helm, as: helm-cache }
+
+  fudl:
+    tags: { product: fudl, stage: prod }
+    resources:
+      - { kind: postgres, name: fudl, as: fudl-db }
+
+  mutts-lottery:
+    tags: { product: mutts-lottery, stage: prod }
+    sites:
+      - mutts-lottery
+    resources:
+      - { kind: postgres, name: mutts-lottery, as: mutts-lottery-db }
+
+  ocean-informatix:
+    tags: { product: ocean-informatix, stage: prod }
+    sites:
+      - ocean-informatix
+
+  pelayo-portfolio:
+    tags: { product: pelayo-portfolio, stage: prod }
+    sites:
+      - pelayo-portfolio
+
+  # Paused, migrated rather than deleted (decided 2026-12-02).
+  deep-dives:
+    tags: { product: deep-dives, stage: paused }
+    sites:
+      - aisle-99
+      - deep-route
+      - off-meta
+      - petri-dive
+      - rafters
+      - reel-deep
+    resources:
+      - { kind: redis, name: deep-dives-redis, as: deep-dives-cache }

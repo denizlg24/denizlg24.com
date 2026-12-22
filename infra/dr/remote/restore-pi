@@ -617,6 +617,19 @@ docker exec "$mongo_container" sh -ceu '
 ' sh 'const result=db.adminCommand({setParameter:1,ttlMonitorEnabled:true}); if(result.ok!==1)throw new Error("TTL monitor could not be enabled");' >/dev/null
 
 
+# A restore without the KMS root key restores ciphertext only. Refuse before
+# anything starts when the database holds vaults and no root key version that
+# wraps them came back with the configuration archive.
+kms_wrapping_ids=()
+if [[ "$(docker exec "$postgres_container" sh -ceu 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT to_regclass('\''public.kv_vaults'\'') IS NOT NULL"')" == t ]]; then
+  while IFS= read -r wrapping_id; do
+    [[ -z "$wrapping_id" ]] || kms_wrapping_ids+=("$wrapping_id")
+  done < <(docker exec "$postgres_container" sh -ceu 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT DISTINCT wrapping_key_id FROM kv_vaults ORDER BY 1"')
+fi
+kms_preflight="$(dirname "$0")/kms-root-preflight"
+[[ -f "$kms_preflight" && ! -L "$kms_preflight" ]] || { echo "STOP: KMS root key preflight is missing" >&2; exit 1; }
+bash "$kms_preflight" /etc/deniz-kms ${kms_wrapping_ids[@]+"${kms_wrapping_ids[@]}"}
+
 # The restored scheduler predates a surviving Forge host. Do not let its old
 # inventory delete newer containers, domains, or recovery images on API startup.
 # Preserve the original flags for explicit restoration after inventory reconciliation.

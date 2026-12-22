@@ -1,0 +1,5 @@
+terraform-provider-deniz
+dist/
+.terraform/
+.terraform.lock.hcl
+*.tfstate*
