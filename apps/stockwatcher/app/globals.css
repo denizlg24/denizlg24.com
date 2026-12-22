@@ -6,6 +6,9 @@
 @import "./styles/reports.css";
 @import "./styles/terminal.css";
 @import "./styles/studio.css";
+@import "./styles/markets.css";
+@import "./styles/options.css";
+@import "./styles/quant-views.css";
 @import "./styles/ibkr-guide.css";
 @import "./styles/channel-guide.css";
 @import "./styles/alerts.css";
@@ -535,8 +538,8 @@
   font-weight: 520;
   white-space: nowrap;
 }
-button.chip:hover,
-a.chip:hover {
+button.chip:hover:not([aria-pressed="true"], .active),
+a.chip:hover:not(.active) {
   background: var(--muted);
 }
 .chip[aria-pressed="true"],
