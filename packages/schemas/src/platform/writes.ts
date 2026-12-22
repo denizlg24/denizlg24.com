@@ -19,7 +19,7 @@ import {
   resourceParamsSchema,
 } from "./requests";
 import { resourceIdSchema, resourceTypeSchema } from "./resource-id";
-import { resourceSchema } from "./resource-types";
+import { resourceSchema, settingsProperties } from "./resource-types";
 
 /** How long a soft-deleted database stays recoverable before it may be purged. */
 export const SOFT_DELETE_RETENTION_DAYS = 14;
@@ -44,11 +44,30 @@ export type PropertiesInput = z.infer<typeof propertiesInputSchema>;
 export const putResourceRequestSchema = z.object({
   tags: tagsSchema.optional(),
   properties: propertiesInputSchema.optional(),
+  /**
+   * Write-only, and only on the PUT that creates a site: the site's settings
+   * document, stored before its first deployment is queued so the first build
+   * has its environment. Refused on every other write; settings are their own
+   * resource once the site exists.
+   */
+  settings: settingsProperties.optional(),
 });
+export type SettingsInput = z.infer<typeof settingsProperties>;
 export type PutResourceRequest = z.infer<typeof putResourceRequestSchema>;
 
 export const patchResourceRequestSchema = putResourceRequestSchema;
 export type PatchResourceRequest = PutResourceRequest;
+
+/** `ref` is a branch, tag or commit; the production branch when omitted. */
+export const deploySiteRequestSchema = z.object({
+  ref: z.string().min(1).max(255).optional(),
+});
+export type DeploySiteRequest = z.infer<typeof deploySiteRequestSchema>;
+
+export const deploySiteResponseSchema = z.object({
+  deploymentId: z.uuid(),
+});
+export type DeploySiteResponse = z.infer<typeof deploySiteResponseSchema>;
 
 export const putGroupRequestSchema = z.object({
   tags: tagsSchema.optional(),

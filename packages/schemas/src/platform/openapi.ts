@@ -17,6 +17,19 @@ import {
   deploymentFeedQuerySchema,
 } from "./deployments";
 import {
+  githubBadgeListSchema,
+  githubBadgesRequestSchema,
+  githubBranchListSchema,
+  githubConnectionSchema,
+  githubDetectQuerySchema,
+  githubDetectSchema,
+  githubInstallationListSchema,
+  githubRepositoryListSchema,
+  githubRepositoryParamsSchema,
+  githubTreeQuerySchema,
+  githubTreeSchema,
+} from "./github";
+import {
   activityEntrySchema,
   lockSchema,
   operationSchema,
@@ -70,6 +83,8 @@ import {
   activityQuerySchema,
   childResourceLockParamsSchema,
   confirmQuerySchema,
+  deploySiteRequestSchema,
+  deploySiteResponseSchema,
   groupActivityQuerySchema,
   groupLockParamsSchema,
   operationListQuerySchema,
@@ -85,7 +100,7 @@ import {
 } from "./writes";
 
 /** Bump when a change to the wire contract lands; clients pin against it. */
-export const PLATFORM_OPENAPI_VERSION = "1.2.0";
+export const PLATFORM_OPENAPI_VERSION = "1.3.0";
 
 type JsonSchema = z.core.JSONSchema.BaseSchema;
 
@@ -184,6 +199,16 @@ const components: [string, z.ZodType][] = [
   ["DeploymentFeed", listResponseSchema(deploymentFeedItemSchema)],
   ["ConsoleTicketRequest", consoleTicketRequestSchema],
   ["ConsoleTicket", consoleTicketSchema],
+  ["DeploySiteRequest", deploySiteRequestSchema],
+  ["DeploySiteResponse", deploySiteResponseSchema],
+  ["GithubConnection", githubConnectionSchema],
+  ["GithubInstallationList", githubInstallationListSchema],
+  ["GithubRepositoryList", githubRepositoryListSchema],
+  ["GithubBranchList", githubBranchListSchema],
+  ["GithubTree", githubTreeSchema],
+  ["GithubDetect", githubDetectSchema],
+  ["GithubBadgesRequest", githubBadgesRequestSchema],
+  ["GithubBadgeList", githubBadgeListSchema],
   ["Error", platformErrorResponseSchema],
 ];
 for (const [id, schema] of components) registry.add(schema, { id });
@@ -472,6 +497,26 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
     [`${SITE_PATH}/console`]: {
       get: consoleSocketOperation(siteParameters),
     },
+    [`${SITE_PATH}/deploy`]: {
+      post: operation({
+        operationId: "deploySite",
+        summary:
+          "Queue a deployment of the head of a ref, the production branch by default; 409 TARGET_PAUSED while the site is paused",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        requestSchemaId: "DeploySiteRequest",
+        ok: jsonResponse("The queued deployment", "DeploySiteResponse"),
+        extraResponses: {
+          "400": jsonResponse(
+            "GIT_SHA_REQUIRED: the ref cannot be resolved",
+            "Error",
+          ),
+          "409": jsonResponse("TARGET_PAUSED", "Error"),
+          "502": jsonResponse("GITHUB_ERROR: GitHub refused the ref", "Error"),
+          "503": jsonResponse("The deploy agent is not configured", "Error"),
+        },
+      }),
+    },
     [`${SITE_PATH}/runtimeLogs`]: {
       get: operation({
         operationId: "streamSiteRuntimeLogs",
@@ -497,6 +542,109 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
         ),
         ok: eventStream("line events, then an end event"),
         extraResponses: { "502": unavailable["502"] },
+      }),
+    },
+  };
+}
+
+const GITHUB_TAG = "GitHub";
+const REPOSITORY_PATH = "/github/repositories/{owner}/{repo}";
+
+/** Registered before the generic paths; `github` is not a resource group. */
+function githubPaths(): PlatformOpenApiDocument["paths"] {
+  const repositoryParameters = parametersOf(
+    "path",
+    githubRepositoryParamsSchema,
+  );
+  const unavailable = {
+    "503": jsonResponse(
+      "GITHUB_NOT_CONFIGURED: the API has no GitHub App",
+      "Error",
+    ),
+  };
+  const upstream = {
+    ...unavailable,
+    "502": jsonResponse("GitHub answered with an error", "Error"),
+  };
+  return {
+    "/github/connection": {
+      get: operation({
+        operationId: "getGithubConnection",
+        summary:
+          "The GitHub App's install link and the installations the API knows of",
+        tag: GITHUB_TAG,
+        parameters: [],
+        ok: jsonResponse("The connection", "GithubConnection"),
+      }),
+    },
+    "/github/installations/sync": {
+      post: operation({
+        operationId: "syncGithubInstallations",
+        summary: "Rebuild the installation list from what GitHub reports",
+        tag: GITHUB_TAG,
+        parameters: [],
+        ok: jsonResponse("The installations", "GithubInstallationList"),
+        extraResponses: upstream,
+      }),
+    },
+    "/github/repositories": {
+      get: operation({
+        operationId: "listGithubRepositories",
+        summary:
+          "Repositories every live installation exposes, newest push first, with the sites already built from each",
+        tag: GITHUB_TAG,
+        parameters: [],
+        ok: jsonResponse("The repositories", "GithubRepositoryList"),
+        extraResponses: unavailable,
+      }),
+    },
+    [`${REPOSITORY_PATH}/branches`]: {
+      get: operation({
+        operationId: "listGithubBranches",
+        summary: "Branches of a repository",
+        tag: GITHUB_TAG,
+        parameters: repositoryParameters,
+        ok: jsonResponse("The branches", "GithubBranchList"),
+        extraResponses: upstream,
+      }),
+    },
+    [`${REPOSITORY_PATH}/tree`]: {
+      get: operation({
+        operationId: "getGithubTree",
+        summary: "One directory of a repository, directories first",
+        tag: GITHUB_TAG,
+        parameters: [
+          ...repositoryParameters,
+          ...parametersOf("query", githubTreeQuerySchema),
+        ],
+        ok: jsonResponse("The entries", "GithubTree"),
+        extraResponses: upstream,
+      }),
+    },
+    [`${REPOSITORY_PATH}/detect`]: {
+      get: operation({
+        operationId: "detectGithubRepository",
+        summary:
+          "The build configuration detected for a directory of a repository, the framework presets and the workspace layout",
+        tag: GITHUB_TAG,
+        parameters: [
+          ...repositoryParameters,
+          ...parametersOf("query", githubDetectQuerySchema),
+        ],
+        ok: jsonResponse("The detection", "GithubDetect"),
+        extraResponses: upstream,
+      }),
+    },
+    "/github/badges": {
+      post: operation({
+        operationId: "getGithubBadges",
+        summary:
+          "Framework badges for the repositories on screen; one the App cannot see answers a null badge",
+        tag: GITHUB_TAG,
+        parameters: [],
+        requestSchemaId: "GithubBadgesRequest",
+        ok: jsonResponse("The badges", "GithubBadgeList"),
+        extraResponses: unavailable,
       }),
     },
   };
@@ -589,7 +737,7 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
     put: operation({
       operationId: `put${suffix}`,
       summary:
-        "Create or replace; Deniz.Data, Deniz.Search and site or domain creates and site deletes answer 202, other writes complete inline",
+        "Create or replace; Deniz.Data, Deniz.Search and site or domain creates and site deletes answer 202, other writes complete inline. A site create may carry settings, stored before its first deployment is queued; any other write carrying settings is refused with SETTINGS_ON_UPDATE or SETTINGS_NOT_SUPPORTED",
       tag: WRITES_TAG,
       parameters,
       requestSchemaId: "PutResourceRequest",
@@ -875,6 +1023,7 @@ export function buildPlatformOpenApiDocument(
         },
         ...vaultPaths(),
         ...consolePaths(),
+        ...githubPaths(),
       },
       writePaths(),
     ),

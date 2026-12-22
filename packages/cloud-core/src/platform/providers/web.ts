@@ -82,11 +82,26 @@ export interface CreatedSite {
  * they need the agent, Cloudflare and GitHub clients the API process owns.
  */
 export interface SiteOperations {
+  /**
+   * `prepare` runs once the target exists and before its first deployment is
+   * queued; the row it returns is the one deployed.
+   */
   create(
     input: CreateDeployTargetRequest,
     ownerId: string,
+    prepare?: (target: DeployTargetRow) => Promise<DeployTargetRow>,
   ): Promise<CreatedSite>;
   remove(target: DeployTargetRow): Promise<void>;
+  /**
+   * Queues a deployment of the head of `ref` (the production branch when
+   * omitted) as the Forge routes do. Refuses a paused target with
+   * `TARGET_PAUSED`.
+   */
+  deploy(
+    target: DeployTargetRow,
+    ref: string | undefined,
+    ownerId: string,
+  ): Promise<{ deploymentId: string }>;
 }
 
 export interface WebProviderDeps {
@@ -175,6 +190,10 @@ function createRequest(
     builder: properties.builder,
     runtime: properties.runtime,
     runtimeVersion: properties.runtimeVersion,
+    installCommand: properties.installCommand,
+    buildCommand: properties.buildCommand,
+    startCommand: properties.startCommand,
+    dockerfilePath: properties.dockerfilePath,
     healthPath: properties.healthPath,
     memoryReservationMb: properties.memoryReservationMb,
     memoryLimitMb: properties.memoryLimitMb,
@@ -216,6 +235,10 @@ function sitePatch(
   set("builder", current.builder, desired.builder);
   set("runtime", current.runtime, desired.runtime);
   set("runtimeVersion", current.runtimeVersion, desired.runtimeVersion);
+  set("installCommand", current.installCommand, desired.installCommand);
+  set("buildCommand", current.buildCommand, desired.buildCommand);
+  set("startCommand", current.startCommand, desired.startCommand);
+  set("dockerfilePath", current.dockerfilePath, desired.dockerfilePath);
   set("healthPath", current.healthPath, desired.healthPath);
   set(
     "memoryReservationMb",
@@ -322,7 +345,21 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
       createRequest(nameOf(request.id), properties, {
         slug: properties.projectSlug,
       });
-      return { properties, tags: request.tags ?? {} };
+      const settings =
+        request.settings === undefined
+          ? undefined
+          : parseProperties(settingsProperties, request.settings).values;
+      return {
+        properties,
+        tags: request.tags ?? {},
+        ...(settings === undefined ? {} : { settings }),
+      };
+    }
+    if (request.settings !== undefined) {
+      throw new ValidationError(
+        "settings can only be sent when the site is created; they are their own resource afterwards",
+        "SETTINGS_ON_UPDATE",
+      );
     }
     const existing = parseProperties(siteProperties, current.properties);
     if (
@@ -368,6 +405,9 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
     if (!isCreate(request.current)) {
       return { execution: "sync", confirmation: false, retentionDays: null };
     }
+    if (desired?.settings !== undefined) {
+      await assertResolvable(executor, desired.settings);
+    }
     const properties = parseProperties(
       siteCreateProperties,
       desired?.properties,
@@ -410,6 +450,8 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
         .from(projects)
         .where(eq(projects.slug, properties.projectSlug))
         .limit(1);
+      const settings = step.desired?.settings;
+      const current = step.current;
       const created = await deps.sites.create(
         createRequest(
           nameOf(step.id),
@@ -419,6 +461,15 @@ const siteHandler = (deps: WebProviderDeps): TypeHandler => ({
             : { slug: properties.projectSlug },
         ),
         await ownerId(db),
+        settings === undefined || Object.keys(settings).length === 0
+          ? undefined
+          : (target) =>
+              storeCreateSettings(db, {
+                target,
+                rowId: current?.rowId,
+                settings,
+                caller: context.caller,
+              }),
       );
       if (step.current) {
         const [row] = await db
@@ -663,6 +714,40 @@ const domainHandler = (deps: WebProviderDeps): TypeHandler => ({
 });
 
 type SettingsValues = Record<string, SettingValue>;
+
+/**
+ * Registers the new target against its still-`Creating` registry row so the
+ * settings document can hang off it, then makes the registry the source of the
+ * target's environment: the first build must resolve exactly what was sent.
+ */
+async function storeCreateSettings(
+  db: Database,
+  input: {
+    target: DeployTargetRow;
+    rowId: string | undefined;
+    settings: SettingsValues;
+    caller: PlatformCaller;
+  },
+): Promise<DeployTargetRow> {
+  const { target, rowId, settings, caller } = input;
+  if (rowId === undefined) {
+    throw new NotFoundError(
+      "The site has no registry row to store settings on",
+      "RESOURCE_NOT_FOUND",
+    );
+  }
+  await db
+    .update(rmResources)
+    .set({ backingType: SITE_BACKING, backingId: target.id })
+    .where(eq(rmResources.id, rowId));
+  await writeSiteSettings(db, target.id, settings, caller);
+  const [updated] = await db
+    .update(deployTargets)
+    .set({ settingsSource: "platform", updatedAt: new Date() })
+    .where(eq(deployTargets.id, target.id))
+    .returning();
+  return updated ?? target;
+}
 
 /**
  * A target resolving its environment from the registry refuses at deploy what
