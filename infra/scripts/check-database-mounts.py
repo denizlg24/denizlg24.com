@@ -3,6 +3,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -41,7 +42,7 @@ def validate(config, containers):
 
 
 def main(args):
-    compose = ["docker", "compose", *args]
+    compose = [*shlex.split(os.environ.get("COMPOSE_COMMAND", "docker compose")), *args]
     config = json.loads(subprocess.check_output([*compose, "config", "--format", "json"]))
     containers = {}
     for service in DATA_TARGETS:

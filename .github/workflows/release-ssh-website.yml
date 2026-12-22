@@ -1,0 +1,98 @@
+name: Release SSH website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/ssh-server/**"
+      - "!apps/ssh-server/README.md"
+      - "infra/compose/docker-compose.ssh-website.yml"
+      - "infra/scripts/install-ssh-website.sh"
+      - "infra/systemd/ssh-website-*"
+      - ".github/workflows/release-ssh-website.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-ssh-website
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ssh-website:${{ github.sha }}
+
+jobs:
+  build:
+    name: Build and verify the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/ssh-server/go.mod
+          cache-dependency-path: apps/ssh-server/go.sum
+      - name: Vet and test
+        working-directory: apps/ssh-server
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build
+        run: docker build -t "$IMAGE" apps/ssh-server
+      - name: Verify the locked-down container serves the card
+        run: |
+          ssh-keygen -q -t ed25519 -N "" -f host_key
+          sudo chown 65532:65532 host_key
+          docker run -d --name verify --read-only --cap-drop ALL --user 65532:65532 \
+            -p 127.0.0.1:2222:2222 -v "$PWD/host_key:/keys/host_key:ro" "$IMAGE"
+          for _ in {1..20}; do
+            if ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o BatchMode=yes visitor@127.0.0.1 > card.txt; then break; fi
+            sleep 1
+          done
+          grep -q denizlg24.com card.txt || { docker logs verify; exit 1; }
+      - name: Export
+        run: docker save "$IMAGE" | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ssh-website
+          path: image.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to Forge
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: forge
+    env:
+      FORGE_HOST: ${{ vars.FORGE_TAILNET_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ssh-website
+          path: stage
+      - uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Install and check
+        run: |
+          FORGE_ADDR="$(bash infra/scripts/wait-tailnet-ssh.sh "$FORGE_HOST" denizlg24)"
+          cp infra/compose/docker-compose.ssh-website.yml infra/scripts/install-ssh-website.sh \
+            infra/systemd/ssh-website-* stage/
+          options=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes)
+          remote="$(ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" mktemp -d /tmp/ssh-website.XXXXXX)"
+          [[ "$remote" =~ ^/tmp/ssh-website\.[A-Za-z0-9]+$ ]]
+          trap 'ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" "rm -rf $remote"' EXIT
+          scp "${options[@]}" stage/* "denizlg24@${FORGE_ADDR}:${remote}/"
+          ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" \
+            "sudo -n bash $remote/install-ssh-website.sh $remote $IMAGE"

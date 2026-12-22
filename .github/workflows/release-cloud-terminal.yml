@@ -106,13 +106,13 @@ jobs:
           if-no-files-found: error
 
   deploy:
-    name: Install both recovery architectures on Pi
+    name: Install both recovery architectures on Forge
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      PI_HOST: ${{ vars.PI_TAILNET_HOST }}
+      FORGE_HOST: ${{ vars.FORGE_TAILNET_HOST }}
       DR_FENCING_ENABLED: ${{ vars.DR_PI_FENCING_ENABLED }}
     steps:
       - uses: actions/checkout@v7
@@ -131,18 +131,14 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
-      - name: Configure Pi recovery SSH
-        uses: ./.github/actions/pi-ssh
-        with:
-          private-key: ${{ secrets.PI_SSH_PRIVATE_KEY }}
-      - name: Wait for Pi SSH readiness
+      - name: Wait for Forge SSH readiness
         run: |
-          test -n "$PI_HOST"
-          [[ "$PI_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          test -n "$FORGE_HOST"
+          [[ "$FORGE_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
           [[ -z "$DR_FENCING_ENABLED" || "$DR_FENCING_ENABLED" == true ]]
-          PI_ADDR="$(bash infra/scripts/wait-tailnet-ssh.sh "$PI_HOST" denizlg24)"
-          [[ "$PI_ADDR" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "PI_ADDR=$PI_ADDR" >> "$GITHUB_ENV"
+          FORGE_ADDR="$(bash infra/scripts/wait-tailnet-ssh.sh "$FORGE_HOST" denizlg24)"
+          [[ "$FORGE_ADDR" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "FORGE_ADDR=$FORGE_ADDR" >> "$GITHUB_ENV"
       - name: Acquire coordinated host lock
         if: env.DR_FENCING_ENABLED == 'true'
         env:
@@ -156,7 +152,7 @@ jobs:
           DR_LOCK_STALE_MINUTES: "60"
         run: |
           lock_token="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-cloud-binaries"
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             sudo -n bash -s -- "$lock_token" "$DR_LOCK_WAIT_SECONDS" "$DR_LOCK_STALE_MINUTES" <<'REMOTE'
           set -euo pipefail
           token="$1"; wait_seconds="$2"; stale_minutes="$3"
@@ -200,7 +196,7 @@ jobs:
           echo "DR_DEPLOY_LOCK_TOKEN=$lock_token" >> "$GITHUB_ENV"
       - name: Record deferred DR fencing
         if: env.DR_FENCING_ENABLED != 'true'
-        run: echo '::notice::Pi DR fencing is deferred until DR_PI_FENCING_ENABLED is set to true.'
+        run: echo '::notice::Platform DR fencing is deferred until DR_PI_FENCING_ENABLED is set to true.'
       - name: Install and verify architecture bundle
         run: |
           chmod 0755 dist/{amd64,arm64}/cloud-terminal dist/{amd64,arm64}/cloud-storage-metadata
@@ -208,8 +204,8 @@ jobs:
           (cd dist/arm64 && sha256sum -c SHA256SUMS)
           tar -C dist -czf cloud-host-binaries.tgz amd64 arm64
           scp -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes cloud-host-binaries.tgz \
-            "denizlg24@${PI_ADDR}:/tmp/cloud-host-binaries.tgz"
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+            "denizlg24@${FORGE_ADDR}:/tmp/cloud-host-binaries.tgz"
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             sudo bash -s <<'REMOTE'
           set -euo pipefail
           install -d -m 0755 /usr/local/lib/deniz-cloud
@@ -275,26 +271,26 @@ jobs:
           REMOTE
       - name: Verify active host services
         run: |
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             sudo bash -s < infra/scripts/ensure-storage-boundary.sh
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
-            "set -e; if systemctl is-active --quiet cloud-terminal.service; then curl -fsS 'http://${PI_ADDR}:3003/healthz' >/dev/null; fi; if systemctl is-active --quiet deniz-cloud-storage-metadata.service; then curl -fsS --unix-socket /run/deniz-cloud/storage-metadata.sock http://localhost/healthz >/dev/null; fi"
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
+            "set -e; if systemctl is-active --quiet cloud-terminal.service; then curl -fsS 'http://${FORGE_ADDR}:3003/healthz' >/dev/null; fi; if systemctl is-active --quiet deniz-cloud-storage-metadata.service; then curl -fsS --unix-socket /run/deniz-cloud/storage-metadata.sock http://localhost/healthz >/dev/null; fi"
           # A running metadata service under a stopped boundary is the state a
           # half-finished release leaves behind: the watchdog only waits for the
           # target, never starts it, so the API stays down while this job would
           # otherwise report green.
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             "if systemctl is-active --quiet deniz-cloud-storage-metadata.service && ! systemctl is-active --quiet deniz-cloud-storage.target; then echo 'storage boundary is down while its metadata service runs; start deniz-cloud-storage.target' >&2; exit 1; fi"
       - name: Release coordinated host lock
         if: always()
         run: |
           # A quoted heredoc terminator has to sit at column 0, so the guard
           # that used to wrap the ssh call exits the step instead of nesting it.
-          if [[ -z "${PI_ADDR:-}" || -z "${DR_DEPLOY_LOCK_TOKEN:-}" ]]; then
+          if [[ -z "${FORGE_ADDR:-}" || -z "${DR_DEPLOY_LOCK_TOKEN:-}" ]]; then
             echo "no fence was taken; nothing to release"
             exit 0
           fi
-          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${PI_ADDR}" \
+          ssh -o ConnectTimeout=10 -o ConnectionAttempts=3 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             sudo -n bash -s -- "$DR_DEPLOY_LOCK_TOKEN" <<'REMOTE'
           set -euo pipefail
           token="$1"

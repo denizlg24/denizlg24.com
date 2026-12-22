@@ -21,3 +21,11 @@
 /usr/local/bin/cloud-storage-metadata|required|storage-metadata-binary
 /usr/local/lib/deniz-cloud|required|multi-architecture-host-binaries
 /var/lib/deniz-dr/external-state|optional|external-control-plane-export
+/etc/deniz-platform|optional|platform-env
+/etc/systemd/system/cloudflared-platform.service|optional|platform-tunnel-unit
+/usr/local/sbin/dz-db-ports|optional|database-ports
+/etc/systemd/system/dz-db-ports.service|optional|database-ports
+/etc/systemd/system/dz-db-upnp.service|optional|database-ports
+/etc/systemd/system/dz-db-upnp.timer|optional|database-ports
+/opt/ssh-website|optional|ssh-website
+/usr/local/sbin/ssh-website-net|optional|ssh-website

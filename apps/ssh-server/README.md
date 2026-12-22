@@ -15,9 +15,7 @@ PREVIEW=1 go run .   # print the card to the current terminal and exit
 make run             # serve on port 2222, then: ssh -p 2222 localhost
 ```
 
-`make build` produces a native binary; `make build-pi` cross-compiles for the
-ARMv6 Raspberry Pi Zero W that hosts it, which is too slow to build Go
-comfortably itself.
+`make build` produces a native binary; `docker build .` the image Forge runs.
 
 ## Configuration
 
@@ -26,6 +24,9 @@ comfortably itself.
 | `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `22` | Listen port |
 | `HOST_KEY_PATH` | `.ssh/host_key` | SSH host key location |
+| `IDLE_TIMEOUT` | `30s` | Closes a silent connection |
+| `MAX_TIMEOUT` | `2m` | Closes any connection |
+| `MAX_CONNECTIONS` | `64` | Connections served at once |
 | `PREVIEW` | unset | Set to `1` to print the card and exit |
 
 An ed25519 host key is generated on first run if none exists at
@@ -34,31 +35,23 @@ rebuilds of the host.
 
 ## How it is deployed
 
-The service answers on port 22, so the device's own SSH daemon moves to a
-different port and administrative access uses that instead. Binding a
-privileged port means the unit runs as root, or with the capability to bind low
-ports.
-
-Deployment is automated: a push to the default branch that touches this
-application cross-compiles for ARMv6, ships the binary, restarts the unit,
-health-gates the result, and rolls back on failure.
-
-The interesting part is the path it takes. The device is not on the tailnet,
-but the cloud Pi is and shares its LAN, so the cloud Pi acts as a relay:
-
 ```text
-runner --tailscale--> pi-cloud --LAN ssh--> pi-two
+ssh me.denizlg24.com -> router :22 -> Forge :2222 -> container
 ```
 
-The runner joins the tailnet, stages the binary on the relay, and runs the
-deploy script there. That script owns the LAN hop using the relay's own key,
-which is what keeps any credential for the target device out of continuous
-integration entirely.
+It is a plain container beside the platform, not a Forge deployment: Forge's
+edge only routes HTTP. `release-ssh-website.yml` builds and verifies the image,
+ships it to the host over the tailnet, and `install-ssh-website.sh` starts it,
+checks that it answers, and goes back to the previous image if it does not.
 
-Two design details on the target are deliberate. The relay's SSH client
-configuration pins a single identity for that host, because otherwise the
-client walks its default keys first and can exhaust the server's authentication
-attempt limit before reaching the right one. And the passwordless privilege
-rules on the target are exact argument matches rather than wildcards: a
-wildcard on the log-reading command, for example, would let that account read
-any unit's logs as root.
+- **Port 22** belongs to the host's own sshd, which is not reachable from
+  outside. `ssh-website-upnp.timer` keeps the router's public 22 pointed at
+  2222.
+- **The container** has no root, no capabilities, a read-only disk and small
+  memory, CPU and process limits. `ssh-website-net` drops every connection it
+  tries to open, to the host, other containers or the internet.
+- **The host key** is `/etc/deniz-cloud/ssh-website/host_key`, created on the
+  first install and part of the DR capture. Replacing it makes every returning
+  visitor's client refuse to connect.
+- **DNS**: `me.denizlg24.com` is one of `DDNS_RECORDS` and must stay DNS-only
+  in Cloudflare.

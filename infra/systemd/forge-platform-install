@@ -134,7 +134,7 @@ do_activate() {
     if [[ -f "$file" ]]; then check "$file" PASS; else check "$file" FAIL missing; ok=false; fi
   done
   local mount_point
-  for mount_point in /mnt/ssd/db /mnt/ssd/deniz-cloud; do
+  for mount_point in /mnt/ssd /mnt/ssd/db; do
     if findmnt -n "$mount_point" >/dev/null 2>&1; then check "mount $mount_point" PASS
     else check "mount $mount_point" FAIL "not a mount point"; ok=false; fi
   done
@@ -238,7 +238,7 @@ lvcreate -L 20G  -n metrics fast && mkfs.ext4 -L metrics /dev/fast/metrics
 # container runtime moved onto it as a separate step; size it small first.
 # /etc/fstab, ext4 with noatime:
 #   /dev/fast/db      /mnt/ssd/db            ext4 noatime 0 2
-#   /dev/fast/hot     /mnt/ssd/deniz-cloud   ext4 noatime 0 2
+#   /dev/fast/hot     /mnt/ssd               ext4 noatime 0 2
 #   /dev/fast/cache   /mnt/ssd/cache         ext4 noatime 0 2
 #   /dev/fast/metrics /mnt/ssd/prometheus    ext4 noatime 0 2
 mkdir -p /mnt/ssd/db /mnt/ssd/deniz-cloud /mnt/ssd/cache /mnt/ssd/prometheus

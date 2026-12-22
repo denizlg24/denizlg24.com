@@ -1,0 +1,38 @@
+# `ssh me.denizlg24.com`. Strangers connect to this, so it gets nothing: no
+# capabilities, no writable disk, no secrets but its own host key, and a bridge
+# that ssh-website-net stops from opening connections to anything.
+name: ssh-website
+
+services:
+  ssh-website:
+    image: ${SSH_WEBSITE_IMAGE:?SSH_WEBSITE_IMAGE is required}
+    ports:
+      # The host's own sshd owns 22; the router forwards public 22 here.
+      - "2222:2222"
+    volumes:
+      - type: bind
+        source: /etc/deniz-cloud/ssh-website/host_key
+        target: /keys/host_key
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [site]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    oom_score_adj: 900
+    restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: ssh-website
+
+networks:
+  site:
+    driver_opts:
+      com.docker.network.bridge.name: br-ssh-site
+      com.docker.network.bridge.enable_ip_masquerade: "false"
