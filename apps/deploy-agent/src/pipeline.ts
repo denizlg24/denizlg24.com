@@ -7,13 +7,15 @@ import type {
 import { imageTagFor, runBuild } from "./build";
 import type { BuildLogStore } from "./build-log";
 import type { Exec } from "./exec";
+import type { GitMirror } from "./git-mirror";
+import type { ImageHandoffConfig } from "./image-handoff";
 import { resolveCheckoutModuleGraph } from "./module-graph";
 import type { PortAllocator } from "./ports";
 import type { DeploymentRunner } from "./queue";
-import type { PublishedRecoveryImage } from "./recovery-image";
-import { publishRecoveryImage } from "./recovery-image";
+import type { RecoveryPushJob } from "./recovery-push";
 import {
   type HealthProbe,
+  type HostLock,
   type RouteManager,
   reapSuperseded,
   runDeployment,
@@ -62,6 +64,8 @@ export interface PipelineOptions {
   buildkitEndpoint?: string | null;
   serializeBunInstalls?: boolean;
   scopeInstallCopy?: boolean;
+  gitMirror?: GitMirror | null;
+  imageHandoff?: ImageHandoffConfig;
   network: string;
   buildMemoryLimit: string;
   drainMs: number;
@@ -71,15 +75,12 @@ export interface PipelineOptions {
   healthProbe?: HealthProbe;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  recoveryRegistryPrefix?: string;
-  recoveryImagePublisher?: (input: {
-    exec: Exec;
-    log: Awaited<ReturnType<BuildLogStore["open"]>>;
-    request: AgentDeploymentRequest;
-    localImage: string;
-    registryPrefix: string;
-    signal: AbortSignal;
-  }) => Promise<PublishedRecoveryImage>;
+  /**
+   * Hands the disaster-recovery push to something that outlives this run. The
+   * run reports `ready` and returns without waiting for it; see
+   * `createRecoveryPushScheduler`. Absent means no archive is pushed.
+   */
+  scheduleRecoveryPush?: (job: RecoveryPushJob) => void;
   acquireHostMutationLock?: (
     owner: string,
     signal: AbortSignal,
@@ -98,17 +99,24 @@ export function createDeploymentRunner(
   return async (request, context) => {
     const log = await options.logs.open(request.deploymentId);
     let port: number | null = null;
-    let releaseHostMutationLock: (() => Promise<void>) | null = null;
-    // The happy path hands the lock back early, before the recovery push; the
-    // `finally` is the net for every other exit. Clearing the handle first is
-    // what keeps those from both firing.
-    const releaseHostMutationLockOnce = async () => {
-      const release = releaseHostMutationLock;
-      releaseHostMutationLock = null;
-      if (!release) return;
-      await release().catch((error: unknown) =>
-        log.note(`host mutation lock release failed: ${errorMessage(error)}`),
+    let recoveryJob: RecoveryPushJob | null = null;
+    const owner = `deployment:${request.deploymentId}`;
+    // Scoped to the steps that change what the host serves rather than held
+    // across the run: the lock is shared with every other deployment and with
+    // the root-run DR backup, and health polling and the drain are idle waiting
+    // that used to keep both queued behind them.
+    const lock: HostLock = async (operation) => {
+      const release = await options.acquireHostMutationLock?.(
+        owner,
+        context.signal,
       );
+      try {
+        return await operation();
+      } finally {
+        await release?.().catch((error: unknown) =>
+          log.note(`host mutation lock release failed: ${errorMessage(error)}`),
+        );
+      }
     };
 
     try {
@@ -141,7 +149,11 @@ export function createDeploymentRunner(
         buildkitEndpoint: options.buildkitEndpoint,
         serializeBunInstalls: options.serializeBunInstalls,
         scopeInstallCopy: options.scopeInstallCopy,
-        buildMemoryLimit: options.buildMemoryLimit,
+        gitMirror: options.gitMirror,
+        handoff: options.imageHandoff,
+        buildMemoryLimit: request.buildMemoryMb
+          ? `${request.buildMemoryMb}m`
+          : options.buildMemoryLimit,
         cloneToken: resolved.cloneToken,
         env: resolved.env,
         onPhase: (phase) => context.report({ status: "building", phase }),
@@ -163,12 +175,6 @@ export function createDeploymentRunner(
       // builder. Handing the slot back here is what lets the next build start
       // while this one starts a container and waits for it to answer.
       context.releaseBuildSlot();
-
-      releaseHostMutationLock =
-        (await options.acquireHostMutationLock?.(
-          `deployment:${request.deploymentId}`,
-          context.signal,
-        )) ?? null;
 
       port = await options.ports.allocate(request.deploymentId);
       // Repeated on every deploying report rather than written once: each is an
@@ -196,26 +202,10 @@ export function createDeploymentRunner(
         healthPollMs: options.healthPollMs,
         sleep: options.sleep,
         now: options.now,
+        lock,
         onPhase: (phase) =>
           context.report({ status: "deploying", phase, ...built }),
       });
-
-      const serving: DeploymentStatusUpdate = {
-        ...built,
-        imageTag: build.imageTag,
-        imageDigest: null,
-        status: "ready",
-        phase: "backing-up",
-        port: outcome.port,
-        containerId: outcome.containerId,
-        error: null,
-      };
-      // Reported before the drain rather than after: the routes are published,
-      // the site is already live on the new container, and ten seconds of
-      // "deploying" on a deployment that is serving traffic reads as a stall.
-      // The phase is what keeps the archive below legible instead of leaving
-      // the row looking finished while minutes of push are still to come.
-      await context.report(serving);
 
       const reaped = await reapSuperseded({
         exec: options.exec,
@@ -225,56 +215,38 @@ export function createDeploymentRunner(
         keepDeploymentId: request.deploymentId,
         drainMs: options.drainMs,
         sleep: options.sleep,
+        lock,
       });
       for (const entry of reaped)
         options.ports.releaseOwner(entry.deploymentId);
 
-      // Everything that mutates the host is done. The push touches nothing on
-      // this box, so holding the lock through it would serialise every other
-      // deployment behind an upload to GHCR for no reason.
-      await releaseHostMutationLockOnce();
-
-      const recoveryImage = await (
-        options.recoveryImagePublisher ?? publishRecoveryImage
-      )({
-        exec: options.exec,
-        log,
-        request,
-        localImage: build.imageTag,
-        registryPrefix:
-          options.recoveryRegistryPrefix ?? "ghcr.io/denizlg24/forge-recovery",
-        signal: context.signal,
-      }).catch((error: unknown) => {
-        // The recovery image is a disaster-recovery convenience. Failing to
-        // archive a deployment that passed its health check and is serving
-        // traffic is not a reason to fail the deploy — and it used to be, since
-        // this ran inside the health `try` whose catch removes the container.
-        log.note(`recovery image publish failed: ${errorMessage(error)}`);
-        return null;
-      });
-
-      // The second write exists because the first could not carry a digest the
-      // push had not produced yet. If the agent dies in between, the row stays
-      // ready with no recovery reference — the same state a failed push leaves,
-      // now without taking the deployment down with it.
-      const ready: DeploymentStatusUpdate = {
-        ...serving,
-        imageTag: recoveryImage?.reference ?? build.imageTag,
-        imageDigest: recoveryImage?.digest ?? null,
-        phase: null,
+      // `ready` is reported only now, with the new container serving and the one
+      // it replaced gone. The control plane runs its side effects on the move
+      // into `ready` — superseding the older rows, publishing the slot's stable
+      // names — and a `ready` that preceded the reap let it claim the target for
+      // a next build while this one was still stopping containers.
+      //
+      // The phase stays `backing-up`: the row is live but has no recovery image
+      // yet, and that phase is what tells the republish job the push is in hand.
+      const serving: DeploymentStatusUpdate = {
+        ...built,
+        imageDigest: null,
+        status: "ready",
+        phase: "backing-up",
+        port: outcome.port,
+        containerId: outcome.containerId,
+        error: null,
       };
-      // Non-fatal, unlike every other report in this function. The container is
-      // serving and the routes are published; the catch below would release a
-      // live container's port and mark a working deployment failed over a
-      // status write. The queue writes this same update again when the runner
-      // returns, so the digest is not lost either.
-      await context
-        .report(ready)
-        .catch((error: unknown) =>
-          log.note(`recovery reference not recorded: ${errorMessage(error)}`),
-        );
+      await context.report(serving);
 
-      return ready;
+      // Handed over in `finally`, once this run's log is closed: the push
+      // continues the same file, and closing by deployment id would otherwise
+      // close its handle instead of ours.
+      recoveryJob = { request, localImage: build.imageTag, serving };
+
+      // The queue writes this same update when the runner returns, so a control
+      // plane that missed the report above still ends up holding it.
+      return serving;
     } catch (error) {
       log.note(`deployment failed: ${errorMessage(error)}`);
       // Only on failure. A ready deployment's container is holding this port,
@@ -282,8 +254,10 @@ export function createDeploymentRunner(
       if (port !== null) options.ports.release(port);
       throw error;
     } finally {
-      await releaseHostMutationLockOnce();
       await options.logs.close(request.deploymentId).catch(() => {});
+      // Not awaited and not part of this run: an upload behind other uploads
+      // would hold the run, and its in-flight slot, for as long as they take.
+      if (recoveryJob) options.scheduleRecoveryPush?.(recoveryJob);
     }
   };
 }

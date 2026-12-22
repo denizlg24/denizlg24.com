@@ -84,6 +84,14 @@ export const fetchHealthProbe: HealthProbe = async (url, signal) => {
   }
 };
 
+/**
+ * Runs `operation` while the host mutation lock is held. The default holds
+ * nothing, which is right for every caller that already owns the lock.
+ */
+export type HostLock = <T>(operation: () => Promise<T>) => Promise<T>;
+
+export const noHostLock: HostLock = (operation) => operation();
+
 export interface RunOptions {
   request: AgentDeploymentRequest;
   builder: ResolvedBuilder;
@@ -100,6 +108,12 @@ export interface RunOptions {
   healthPollMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * Held for the two steps that change what the host serves — creating the
+   * container and publishing its route — and not while it polls health, which
+   * is up to the target's whole deadline of idle waiting.
+   */
+  lock?: HostLock;
 }
 
 export interface RunOutcome {
@@ -278,7 +292,7 @@ async function containerState(
       "docker",
       "inspect",
       "--format",
-      "{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}",
+      "{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}} {{.State.Restarting}}",
       name,
     ],
     signal,
@@ -287,9 +301,14 @@ async function containerState(
   if (result.exitCode !== 0) {
     return { running: false, oomKilled: false, exitCode: null };
   }
-  const [running, oomKilled, exitCode] = result.stdout.trim().split(/\s+/);
+  const [running, oomKilled, exitCode, restarting] = result.stdout
+    .trim()
+    .split(/\s+/);
   return {
-    running: running === "true",
+    // A crash-looping container under `--restart unless-stopped` is "running"
+    // for the instant between exits; waiting out the whole deadline on it
+    // reports a timeout for what is plainly a crash.
+    running: running === "true" && restarting !== "true",
     oomKilled: oomKilled === "true",
     exitCode: Number.isFinite(Number(exitCode)) ? Number(exitCode) : null,
   };
@@ -547,6 +566,8 @@ export interface ReapOptions {
   drainMs: number;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
+  /** Held for the stop and removal, not for the drain wait before them. */
+  lock?: HostLock;
 }
 
 /**
@@ -601,31 +622,34 @@ export async function reapSuperseded(
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   // The route already points at the new container; this is the window in which
-  // requests already accepted by the old one finish.
+  // requests already accepted by the old one finish. Nothing about the host
+  // changes while it runs, so it does not hold the lock.
   await sleep(options.drainMs);
 
-  const reaped: { deploymentId: string; containerId: string }[] = [];
-  for (const entry of stale) {
-    const stopped = await options.exec({
-      command: ["docker", "stop", "--time", "10", entry.containerId],
-      timeoutMs: 60_000,
-    });
-    if (stopped.exitCode !== 0) {
+  return (options.lock ?? noHostLock)(async () => {
+    const reaped: { deploymentId: string; containerId: string }[] = [];
+    for (const entry of stale) {
+      const stopped = await options.exec({
+        command: ["docker", "stop", "--time", "10", entry.containerId],
+        timeoutMs: 60_000,
+      });
+      if (stopped.exitCode !== 0) {
+        options.log.note(
+          `could not stop superseded container ${entry.containerId.slice(0, 12)}`,
+        );
+        continue;
+      }
+      await options.exec({
+        command: ["docker", "rm", entry.containerId],
+        timeoutMs: 60_000,
+      });
       options.log.note(
-        `could not stop superseded container ${entry.containerId.slice(0, 12)}`,
+        `reaped superseded container ${entry.containerId.slice(0, 12)}`,
       );
-      continue;
+      reaped.push(entry);
     }
-    await options.exec({
-      command: ["docker", "rm", entry.containerId],
-      timeoutMs: 60_000,
-    });
-    options.log.note(
-      `reaped superseded container ${entry.containerId.slice(0, 12)}`,
-    );
-    reaped.push(entry);
-  }
-  return reaped;
+    return reaped;
+  });
 }
 
 export interface RestartOptions {
@@ -1030,14 +1054,17 @@ export async function removeContainer(exec: Exec, name: string): Promise<void> {
  * a failed deploy. Anything of that shape goes after this function returns.
  */
 export async function runDeployment(options: RunOptions): Promise<RunOutcome> {
+  const lock = options.lock ?? noHostLock;
   await options.onPhase?.("starting");
-  const outcome = await startContainer(options);
+  const outcome = await lock(() => startContainer(options));
   try {
     await options.onPhase?.("health-check");
     await awaitHealthy(options, outcome);
   } catch (error) {
     await captureContainerLogs(options, outcome.containerName).catch(() => {});
-    await removeContainer(options.exec, outcome.containerName).catch(() => {});
+    await lock(() =>
+      removeContainer(options.exec, outcome.containerName),
+    ).catch(() => {});
     throw error;
   }
 
@@ -1045,12 +1072,14 @@ export async function runDeployment(options: RunOptions): Promise<RunOutcome> {
   options.log.note(
     `serving ${options.request.hostname} from 127.0.0.1:${outcome.port}`,
   );
-  await options.routes.publish({
-    deploymentId: options.request.deploymentId,
-    projectSlug: options.request.projectSlug,
-    kind: options.request.kind,
-    hostname: options.request.hostname,
-    port: outcome.port,
-  });
+  await lock(() =>
+    options.routes.publish({
+      deploymentId: options.request.deploymentId,
+      projectSlug: options.request.projectSlug,
+      kind: options.request.kind,
+      hostname: options.request.hostname,
+      port: outcome.port,
+    }),
+  );
   return outcome;
 }
