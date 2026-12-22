@@ -166,6 +166,33 @@ export class BrowserPool {
     }
   }
 
+  /**
+   * A context outside the session map: not reaped, not evicted, and closed
+   * here whatever `fn` does. For one-shot work that must not share state with
+   * (or take a slot from) the agent's sessions.
+   */
+  async withIsolatedContext<T>(
+    viewport: { width: number; height: number },
+    fn: (context: BrowserContext) => Promise<T>,
+  ): Promise<T> {
+    const browser = await this.getBrowser();
+    const context = await browser.newContext({
+      viewport,
+      screen: this.options.screen,
+      locale: this.options.locale,
+      ...(this.options.timezoneId
+        ? { timezoneId: this.options.timezoneId }
+        : {}),
+    });
+    try {
+      return await fn(context);
+    } finally {
+      await context
+        .close()
+        .catch((error: unknown) => this.options.onError?.(error));
+    }
+  }
+
   async release(key: string): Promise<void> {
     const session = this.sessions.get(key);
     if (!session) return;

@@ -84,6 +84,13 @@ instance runs beside the first when it also sets `PLATFORM_DEV_API_PORT`,
 `PLATFORM_DEV_AGENT_PORT` (random by default). Stop an instance by its own
 pid; never `pkill -f platform-dev`, which stops everyone's.
 
+Deployment screenshots: `BROWSER_URL` plus `BROWSER_SCREENSHOT_TOKEN` (or
+`BROWSER_MCP_TOKEN`) turn on capture; unset, nothing is captured and the
+re-capture route answers 503. platform-dev starts `apps/browser/scripts/dev-server.ts`
+(real `/screenshot` route, local Playwright Chromium, a stand-in page for the
+seeded hostnames) and re-captures each site's newest ready production
+deployment through the real route after boot.
+
 ## Migration and cutover scripts
 
 `apps/api/scripts/` (`cutover:*` in its package.json) share one harness in

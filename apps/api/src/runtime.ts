@@ -73,6 +73,10 @@ import { GithubSurfaces } from "./deploy/github-surfaces";
 import { ForgeOps } from "./deploy/ops";
 import { DeployAgentProxy } from "./deploy/proxy";
 import { deployRoutes } from "./deploy/routes";
+import {
+  DeploymentScreenshots,
+  screenshotClientFromEnv,
+} from "./deploy/screenshots";
 import { ForgeMonitor } from "./forge/monitor";
 import { forgeManagementRoutes } from "./forge/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
@@ -869,6 +873,17 @@ export async function createRuntimeApp() {
       ? new ConsoleService({ db, agent: deployAgent, publicBaseUrl: baseURL })
       : null;
 
+    const screenshotClient = screenshotClientFromEnv();
+    const screenshots = screenshotClient
+      ? new DeploymentScreenshots({
+          db,
+          client: screenshotClient,
+          previewShareSecret: sharedAuthSecret,
+          log: (message, error) =>
+            console.error(`[screenshots] ${message}`, error),
+        })
+      : null;
+
     const provisionDeps = {
       registry: provisioners,
       encryptionSecret: databaseEncryptionSecret,
@@ -888,6 +903,7 @@ export async function createRuntimeApp() {
             notifications,
             consoleUrl:
               process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
+            screenshots: screenshots ?? undefined,
             envEncryptionKey: requiredEnv("DEPLOY_ENV_ENCRYPTION_KEY"),
             kms,
             databaseEncryptionSecret,
@@ -1020,6 +1036,7 @@ export async function createRuntimeApp() {
         notifications,
         consoleUrl:
           process.env.CLOUD_ADMIN_URL ?? "https://cloud.denizlg24.com",
+        screenshots,
         providers: createProviderRegistry([
           createDataProvider(provisionDeps),
           createStorageProvider(provisionDeps),
