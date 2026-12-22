@@ -6,9 +6,9 @@ import type { Quote, Workspace } from "@/lib/models";
 import {
   activeToday,
   bookDay,
-  mergePositions,
+  bookPositions,
+  exposureOf,
   type Position,
-  positionsFor,
   quotedSymbols,
   recentCutoff,
   valuePosition,
@@ -26,7 +26,10 @@ export type HoldingRow = Position & {
 
 export type CurrencyTotal = {
   currency: string;
+  /** Net of shorts. */
   value: number;
+  gross: number;
+  short: number;
   cost: number;
   day: number;
   dayBase: number;
@@ -35,22 +38,6 @@ export type CurrencyTotal = {
   positions: number;
 };
 
-function bookPositions(workspace: Workspace, bookId?: string) {
-  const books = bookId
-    ? workspace.books.filter((book) => book.id === bookId)
-    : workspace.books;
-  const merged = new Map<string, Position>();
-  for (const book of books) {
-    const trades = workspace.trades.filter((trade) => trade.bookId === book.id);
-    for (const position of positionsFor(trades)) {
-      const key = `${position.symbol}:${position.currency}`;
-      const current = merged.get(key);
-      merged.set(key, current ? mergePositions(current, position) : position);
-    }
-  }
-  return [...merged.values()];
-}
-
 export function useHoldings(
   workspace: Workspace,
   refresh: boolean,
@@ -58,7 +45,13 @@ export function useHoldings(
 ) {
   const computed = useMemo(() => {
     try {
-      return { positions: bookPositions(workspace, bookId), error: undefined };
+      const books = bookId
+        ? workspace.books.filter((book) => book.id === bookId)
+        : workspace.books;
+      return {
+        positions: bookPositions(books, workspace.trades),
+        error: undefined,
+      };
     } catch (cause) {
       return {
         positions: [] as Position[],
@@ -92,6 +85,8 @@ export function useHoldings(
       const total = totals.get(row.currency) ?? {
         currency: row.currency,
         value: 0,
+        gross: 0,
+        short: 0,
         cost: 0,
         day: 0,
         dayBase: 0,
@@ -104,29 +99,36 @@ export function useHoldings(
         total.dayBase += row.dayBase ?? 0;
       }
       totals.set(row.currency, total);
-      if (row.quantity <= 0) continue;
+      if (row.quantity === 0) continue;
       total.positions += 1;
-      total.cost += row.cost;
+      total.cost += Math.abs(row.cost);
       if (row.marketValue == null) total.unpriced += 1;
-      else total.value += row.marketValue;
+      else {
+        const exposure = exposureOf([row.marketValue]);
+        total.value += exposure.net;
+        total.gross += exposure.gross;
+        total.short += exposure.short;
+      }
       total.unrealized += row.unrealized ?? 0;
     }
     const rows: HoldingRow[] = valued
-      .filter((row) => row.quantity > 0)
+      .filter((row) => row.quantity !== 0)
       .map((row) => {
         const total = totals.get(row.currency);
         return {
           ...row,
           weight:
-            row.marketValue != null && total?.value
-              ? (row.marketValue / total.value) * 100
+            row.marketValue != null && total?.gross
+              ? (row.marketValue / total.gross) * 100
               : null,
         };
       })
-      .toSorted((a, b) => (b.marketValue ?? -1) - (a.marketValue ?? -1));
+      .toSorted(
+        (a, b) => Math.abs(b.marketValue ?? 0) - Math.abs(a.marketValue ?? 0),
+      );
     return {
       rows,
-      totals: [...totals.values()].toSorted((a, b) => b.value - a.value),
+      totals: [...totals.values()].toSorted((a, b) => b.gross - a.gross),
     };
   }, [computed.positions, quotes.data]);
   return {

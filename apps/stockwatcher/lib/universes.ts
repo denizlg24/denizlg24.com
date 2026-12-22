@@ -153,8 +153,25 @@ export const ranges = {
   "6M": ["6mo", "1d"],
   YTD: ["ytd", "1d"],
   "1Y": ["1y", "1d"],
+  "2Y": ["2y", "1d"],
   "5Y": ["5y", "1wk"],
+  "10Y": ["10y", "1wk"],
+  MAX: ["max", "1wk"],
 } as const;
+
+/** Bar sizes the chart offers. */
+export const chartIntervals = [
+  "auto",
+  "1m",
+  "5m",
+  "15m",
+  "30m",
+  "1h",
+  "1d",
+  "1wk",
+  "1mo",
+] as const;
+export type ChartInterval = (typeof chartIntervals)[number];
 
 export type Range = keyof typeof ranges;
 export type Universe = keyof typeof universes;

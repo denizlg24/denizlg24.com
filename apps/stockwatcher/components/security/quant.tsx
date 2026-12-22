@@ -8,12 +8,9 @@ import {
   Line,
   ReferenceLine,
   ResponsiveContainer,
-  Scatter,
-  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
-  ZAxis,
 } from "recharts";
 import useSWR from "swr";
 import { api, Empty, Failure, Loading } from "@/components/shared";
@@ -21,8 +18,6 @@ import {
   backtest,
   drawdowns,
   parkinson,
-  regression,
-  rollingBeta,
   rollingVolatility,
   type Strategy,
   seasonality,
@@ -50,21 +45,21 @@ export function useHistory(
   });
 }
 
-const axisTick = { fill: "var(--muted-foreground)", fontSize: 11 };
-const dateTick = (years: number) => (value: number) =>
+export const axisTick = { fill: "var(--muted-foreground)", fontSize: 11 };
+export const dateTick = (years: number) => (value: number) =>
   new Intl.DateTimeFormat(
     "en-GB",
     years > 2
       ? { month: "short", year: "2-digit" }
       : { day: "numeric", month: "short" },
   ).format(value * 1000);
-const fullDate = (value: number) =>
+export const fullDate = (value: number) =>
   new Intl.DateTimeFormat("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
   }).format(value * 1000);
-const pct = (value: number | null | undefined, digits = 1) =>
+export const pct = (value: number | null | undefined, digits = 1) =>
   value == null ? "—" : `${value.toFixed(digits)}%`;
 const months = [
   "Jan",
@@ -107,7 +102,7 @@ function YearPicker({
   );
 }
 
-function ChartTip({
+export function ChartTip({
   active,
   payload,
   label,
@@ -133,7 +128,7 @@ function ChartTip({
   );
 }
 
-function Stat({
+export function Stat({
   label,
   value,
   hint,
@@ -298,273 +293,6 @@ export function Volatility({ ticker }: { ticker: string }) {
       <p className="term-source">
         Realised volatility from dividend- and split-adjusted daily closes,
         annualised with √252. Yahoo Finance history.
-      </p>
-    </div>
-  );
-}
-
-/* BETA · regression against a benchmark */
-const benchmarks = ["^GSPC", "^NDX", "^STOXX50E", "^FTSE", "SPY", "QQQ", "IWM"];
-export function BetaView({ ticker }: { ticker: string }) {
-  const [benchmark, setBenchmark] = useState(
-    ticker.includes(".") ? "^STOXX50E" : "^GSPC",
-  );
-  const [years, setYears] = useState(2);
-  const [step, setStep] = useState(1);
-  const [custom, setCustom] = useState("");
-  const { data, error, isLoading, mutate } = useHistory(
-    [ticker, benchmark],
-    years,
-  );
-  const security = useMemo(
-    () => data?.series.find((item) => item.symbol === ticker)?.points ?? [],
-    [data, ticker],
-  );
-  const bench = useMemo(
-    () => data?.series.find((item) => item.symbol === benchmark)?.points ?? [],
-    [data, benchmark],
-  );
-  const fit = useMemo(
-    () => regression(security, bench, step),
-    [security, bench, step],
-  );
-  const rolling = useMemo(
-    () => rollingBeta(security, bench, 60).filter((row) => row.beta != null),
-    [security, bench],
-  );
-  const line = fit
-    ? (() => {
-        const xs = fit.points.map((point) => point.x);
-        const lo = Math.min(...xs);
-        const hi = Math.max(...xs);
-        return [
-          { x: lo, y: fit.alpha / (252 / step) + fit.beta * lo },
-          { x: hi, y: fit.alpha / (252 / step) + fit.beta * hi },
-        ];
-      })()
-    : [];
-  if (error) return <Failure error={error} retry={() => void mutate()} />;
-  return (
-    <div className="term-stack">
-      <div className="term-toolbar">
-        <div className="row-actions">
-          <label className="graph-select">
-            vs
-            <select
-              className="studio-select"
-              value={benchmarks.includes(benchmark) ? benchmark : "custom"}
-              onChange={(event) =>
-                event.target.value !== "custom" &&
-                setBenchmark(event.target.value)
-              }
-            >
-              {benchmarks.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-              {!benchmarks.includes(benchmark) ? (
-                <option value="custom">{benchmark}</option>
-              ) : null}
-            </select>
-          </label>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (custom.trim()) setBenchmark(custom.trim().toUpperCase());
-              setCustom("");
-            }}
-          >
-            <input
-              className="studio-select"
-              placeholder="Other index"
-              value={custom}
-              maxLength={20}
-              onChange={(event) => setCustom(event.target.value.toUpperCase())}
-              aria-label="Custom benchmark"
-            />
-          </form>
-          <div className="seg" role="group" aria-label="Return interval">
-            {[
-              [1, "Daily"],
-              [5, "Weekly"],
-              [21, "Monthly"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={step === value}
-                onClick={() => setStep(Number(value))}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <YearPicker
-          value={years}
-          onChange={setYears}
-          options={[1, 2, 3, 5, 10]}
-        />
-      </div>
-      {isLoading && !data ? (
-        <Loading message="Loading history" />
-      ) : !fit ? (
-        <Empty title="Not enough overlapping history" />
-      ) : (
-        <>
-          <dl className="quant-stats">
-            <Stat label="Raw beta" value={number(fit.beta)} />
-            <Stat
-              label="Adjusted beta"
-              value={number(0.67 * fit.beta + 0.33)}
-              hint="Blume adjustment: 0.67 × raw + 0.33, as on BETA <GO>"
-            />
-            <Stat
-              label="Alpha (ann.)"
-              value={
-                <span className={tone(fit.alpha)}>{percent(fit.alpha)}</span>
-              }
-            />
-            <Stat label="R²" value={number(fit.r2)} />
-            <Stat label="Correlation" value={number(fit.correlation)} />
-            <Stat label="Std error" value={number(fit.standardError)} />
-            <Stat label="Observations" value={fit.observations} />
-          </dl>
-          <div className="quant-split">
-            <div className="quant-chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
-                  <CartesianGrid stroke="var(--rule)" />
-                  <XAxis
-                    type="number"
-                    dataKey="x"
-                    name={benchmark}
-                    tick={axisTick}
-                    tickFormatter={(v: number) => `${v.toFixed(0)}%`}
-                    domain={["auto", "auto"]}
-                    label={{
-                      value: `${benchmark} return`,
-                      position: "insideBottom",
-                      offset: -4,
-                      fill: "var(--muted-foreground)",
-                      fontSize: 10,
-                    }}
-                  />
-                  <YAxis
-                    type="number"
-                    dataKey="y"
-                    name={ticker}
-                    tick={axisTick}
-                    tickFormatter={(v: number) => `${v.toFixed(0)}%`}
-                    width={44}
-                    domain={["auto", "auto"]}
-                  />
-                  <ZAxis range={[10, 10]} />
-                  <ReferenceLine x={0} stroke="var(--strong-border)" />
-                  <ReferenceLine y={0} stroke="var(--strong-border)" />
-                  <Tooltip
-                    isAnimationActive={false}
-                    content={({ active, payload }) => {
-                      const point = payload?.[0]?.payload as
-                        | { x: number; y: number; time?: number }
-                        | undefined;
-                      if (!active || !point?.time) return null;
-                      return (
-                        <div className="quant-tip">
-                          <b>{fullDate(point.time)}</b>
-                          <span>
-                            {benchmark} {percent(point.x)}
-                          </span>
-                          <span>
-                            {ticker} {percent(point.y)}
-                          </span>
-                        </div>
-                      );
-                    }}
-                  />
-                  <Scatter
-                    data={fit.points}
-                    fill="var(--chart-3)"
-                    fillOpacity={0.45}
-                    isAnimationActive={false}
-                  />
-                  <Scatter
-                    data={line}
-                    line={{ stroke: "var(--term-header)", strokeWidth: 2 }}
-                    shape={() => <g />}
-                    isAnimationActive={false}
-                  />
-                </ScatterChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="quant-chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart
-                  data={rolling}
-                  margin={{ top: 8, right: 0, left: 0, bottom: 0 }}
-                >
-                  <CartesianGrid vertical={false} stroke="var(--rule)" />
-                  <XAxis
-                    dataKey="time"
-                    tickFormatter={dateTick(years)}
-                    tick={axisTick}
-                    minTickGap={50}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    orientation="right"
-                    width={44}
-                    tick={axisTick}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <ReferenceLine
-                    y={1}
-                    stroke="var(--strong-border)"
-                    strokeDasharray="3 3"
-                  />
-                  <Tooltip
-                    content={<ChartTip format={(v) => number(v)} />}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    dataKey="beta"
-                    name="60D beta"
-                    stroke="var(--term-header)"
-                    dot={false}
-                    strokeWidth={1.5}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    dataKey="correlation"
-                    name="60D correlation"
-                    stroke="var(--chart-3)"
-                    dot={false}
-                    strokeWidth={1}
-                    isAnimationActive={false}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          <ul className="quant-legend">
-            <li style={{ color: "var(--chart-3)" }}>
-              Each dot: one period&apos;s returns
-            </li>
-            <li style={{ color: "var(--term-header)" }}>
-              Fitted line · rolling 60-day beta
-            </li>
-            <li style={{ color: "var(--chart-3)" }}>
-              Rolling 60-day correlation
-            </li>
-          </ul>
-        </>
-      )}
-      <p className="term-source">
-        Ordinary least squares on adjusted close-to-close returns. Yahoo Finance
-        history.
       </p>
     </div>
   );

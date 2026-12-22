@@ -4,9 +4,8 @@ import { fxRates } from "@/lib/fx";
 import { series } from "@/lib/market";
 import type { MarketSeries } from "@/lib/models";
 import {
-  mergePositions,
+  bookPositions,
   type Position,
-  positionsFor,
   quotedSymbols,
   recentCutoff,
 } from "@/lib/portfolio";
@@ -44,16 +43,9 @@ export async function GET(request: Request) {
     : workspace.books;
   if (bookId && !books.length)
     return json({ error: "That portfolio does not exist." }, 404);
-  const merged = new Map<string, Position>();
+  let positions: Position[];
   try {
-    for (const book of books)
-      for (const position of positionsFor(
-        workspace.trades.filter((trade) => trade.bookId === book.id),
-      )) {
-        const key = `${position.symbol}:${position.currency}`;
-        const current = merged.get(key);
-        merged.set(key, current ? mergePositions(current, position) : position);
-      }
+    positions = bookPositions(books, workspace.trades);
   } catch (error) {
     return json(
       {
@@ -65,7 +57,6 @@ export async function GET(request: Request) {
       422,
     );
   }
-  const positions = [...merged.values()];
   const symbols = quotedSymbols(positions, recentCutoff());
   const base = workspace.settings.baseCurrency;
   try {
