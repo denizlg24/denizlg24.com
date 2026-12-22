@@ -227,7 +227,7 @@ export function BookIntraday({
           <dd className={tone(excess)}>{pct(excess)}</dd>
         </div>
         <div>
-          <dt>Capital at work</dt>
+          <dt>Gross capital at work</dt>
           <dd>{compact(data.dayBase)}</dd>
         </div>
       </dl>
