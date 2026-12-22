@@ -850,3 +850,72 @@ def peers(ticker):
         "peers": peer_rows(similar),
         "freshness": freshness(),
     }
+
+
+US_LISTED = ("NMS", "NGM", "NCM", "NYQ", "ASE")
+SCREEN_PAGE = 250
+SCREEN_FIELDS = (
+    "symbol",
+    "quoteType",
+    "exchange",
+    "longName",
+    "shortName",
+    "regularMarketPrice",
+    "regularMarketChangePercent",
+    "regularMarketVolume",
+    "regularMarketTime",
+    "averageDailyVolume3Month",
+    "averageDailyVolume10Day",
+    "marketCap",
+    "trailingPE",
+    "forwardPE",
+    "priceToBook",
+    "dividendYield",
+    "fiftyTwoWeekHigh",
+    "fiftyTwoWeekLow",
+    "fiftyDayAverage",
+    "twoHundredDayAverage",
+    "earningsTimestampStart",
+)
+
+
+def screen_taxonomy():
+    query = yf.EquityQuery("eq", ["region", "us"])
+    industries = query.valid_values["industry"]
+    return {
+        "sectors": {
+            sector: sorted(industries.get(sector, ()))
+            for sector in sorted(query.valid_values["sector"])
+        }
+    }
+
+
+def screen(min_market_cap, offset, sector=None, industry=None):
+    """One page of US-listed stocks above a market cap, largest first."""
+    clauses = [
+        yf.EquityQuery("eq", ["region", "us"]),
+        yf.EquityQuery("gte", ["intradaymarketcap", min_market_cap]),
+        yf.EquityQuery("is-in", ["exchange", *US_LISTED]),
+    ]
+    if sector:
+        clauses.append(yf.EquityQuery("eq", ["sector", sector]))
+    if industry:
+        clauses.append(yf.EquityQuery("eq", ["industry", industry]))
+    result = yf.screen(
+        yf.EquityQuery("and", clauses),
+        offset=offset,
+        size=SCREEN_PAGE,
+        sortField="intradaymarketcap",
+        sortAsc=False,
+    )
+    return {
+        "total": result["total"],
+        "quotes": [
+            {
+                key: number(value) if isinstance(value, float) else value
+                for key in SCREEN_FIELDS
+                if (value := quote.get(key)) is not None
+            }
+            for quote in result["quotes"]
+        ],
+    }
