@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import postgres from "postgres";
+import { defaultBetaConfig } from "./beta-config";
 import {
   defaultChartPreferences,
   type SignalRuntime,
@@ -471,12 +472,15 @@ function initialWorkspace(): Workspace {
     alertLog: [],
     signals: [],
     routines: [],
+    universes: [],
+    activeUniverse: null,
     requests: [],
     settings: {
       theme: "system",
       home: "overview",
       refresh: true,
       baseCurrency: "USD",
+      beta: defaultBetaConfig,
       chart: defaultChartPreferences,
       ticker: [...defaultTicker],
     },

@@ -701,3 +701,33 @@
   white-space: nowrap;
   text-align: left;
 }
+
+/* Long and short legs */
+.side-short,
+.side-cover {
+  color: var(--term-header);
+}
+.book-legs {
+  min-width: 0;
+  overflow-x: auto;
+}
+.book-scroll {
+  overflow-x: auto;
+}
+.book-shorts {
+  margin-top: var(--sp-5);
+}
+.book-shorts :is(th, td) {
+  white-space: nowrap;
+}
+.book-shorts :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  background: var(--background);
+}
+.watch-summary {
+  overflow-x: auto;
+}
+.watch-summary table {
+  inline-size: 100%;
+}

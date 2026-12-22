@@ -12,8 +12,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { type Quote, symbolSchema, type Workspace } from "@/lib/models";
-import { amount, compact, marketTime, tone } from "@/lib/utils";
+import {
+  type Quote,
+  symbolSchema,
+  type WatchPosition,
+  type Workspace,
+} from "@/lib/models";
+import { amount, compact, marketTime, percent, tone } from "@/lib/utils";
+import { pruneWatchPositions, sinceEntry } from "@/lib/watch-performance";
 import { Field, FormDialog, RemoveDialog, type Save, value } from "./forms";
 import { useQuotes } from "./market-widgets";
 import {
@@ -30,9 +36,19 @@ import {
   Tick,
   useSort,
 } from "./shared";
+import {
+  PositionDialog,
+  useWatchPrices,
+  WatchSummaryTable,
+} from "./watchlist-positions";
 
 type List = Workspace["watchlists"][number];
-type WatchRow = { ticker: string; quote?: Quote };
+type WatchRow = {
+  ticker: string;
+  quote?: Quote;
+  position?: WatchPosition;
+  pnl: number | null;
+};
 
 const rangePosition = (quote?: Quote) =>
   quote?.yearHigh != null &&
@@ -56,6 +72,9 @@ const watchSort = {
   percent: (row: WatchRow) => row.quote?.percent,
   range: (row: WatchRow) => rangePosition(row.quote),
   volume: (row: WatchRow) => row.quote?.volume,
+  side: (row: WatchRow) => row.position?.side,
+  entry: (row: WatchRow) => row.position?.since,
+  pnl: (row: WatchRow) => row.pnl,
 };
 
 function YearRange({ quote }: { quote?: Quote }) {
@@ -209,10 +228,18 @@ export function Watchlists({
     refresh,
   );
   const bySymbol = new Map(data?.quotes.map((item) => [item.symbol, item]));
-  const rows: WatchRow[] = (current?.symbols ?? []).map((ticker) => ({
-    ticker,
-    quote: bySymbol.get(ticker),
-  }));
+  const [tracking, setTracking] = useState("");
+  const rows: WatchRow[] = (current?.symbols ?? []).map((ticker) => {
+    const quote = bySymbol.get(ticker);
+    const position = current?.positions?.[ticker];
+    return {
+      ticker,
+      quote,
+      position,
+      pnl: position ? sinceEntry(position, quote?.price) : null,
+    };
+  });
+  const watch = useWatchPrices(current, bySymbol);
   const { sorted, sort, toggle } = useSort(rows, watchSort, {
     key: "symbol",
     dir: "asc",
@@ -283,6 +310,10 @@ export function Watchlists({
             ) : null}
           </PanelHeading>
           <Failure error={error} retry={mutate} />
+          <Failure error={watch.error} />
+          {current && !isLoading ? (
+            <WatchSummaryTable list={current} prices={watch.prices} />
+          ) : null}
           {isLoading ? (
             <Loading />
           ) : current?.symbols.length ? (
@@ -297,7 +328,7 @@ export function Watchlists({
                       toggle={toggle}
                     />
                     <SortHead
-                      className="col-mid"
+                      className="col-wide"
                       label="Company"
                       column="name"
                       sort={sort}
@@ -312,6 +343,7 @@ export function Watchlists({
                     />
                     <TableHead>Ccy</TableHead>
                     <SortHead
+                      className="col-wide"
                       label="Change"
                       column="change"
                       sort={sort}
@@ -321,6 +353,27 @@ export function Watchlists({
                     <SortHead
                       label="Day %"
                       column="percent"
+                      sort={sort}
+                      toggle={toggle}
+                      numeric
+                    />
+                    <SortHead
+                      label="Side"
+                      column="side"
+                      sort={sort}
+                      toggle={toggle}
+                    />
+                    <SortHead
+                      className="col-mid"
+                      label="Entry"
+                      column="entry"
+                      sort={sort}
+                      toggle={toggle}
+                      numeric
+                    />
+                    <SortHead
+                      label="P&L %"
+                      column="pnl"
                       sort={sort}
                       toggle={toggle}
                       numeric
@@ -348,7 +401,7 @@ export function Watchlists({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {sorted.map(({ ticker, quote }) => (
+                  {sorted.map(({ ticker, quote, position, pnl }) => (
                     <TableRow key={ticker}>
                       <TableCell>
                         <SymbolLink
@@ -357,7 +410,7 @@ export function Watchlists({
                           label={quote?.name}
                         />
                       </TableCell>
-                      <TableCell className="truncate-cell col-mid">
+                      <TableCell className="truncate-cell col-wide">
                         {quote?.name ?? (
                           <span className="muted">Unavailable</span>
                         )}
@@ -369,12 +422,42 @@ export function Watchlists({
                         {quote?.currency ?? ""}
                       </TableCell>
                       <TableCell
-                        className={`text-right ${tone(quote?.change)}`}
+                        className={`text-right col-wide ${tone(quote?.change)}`}
                       >
                         {signed(quote?.change)}
                       </TableCell>
                       <TableCell className="text-right">
                         <Change value={quote?.percent} />
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          aria-label={`Set ${ticker} position`}
+                          onClick={() => setTracking(ticker)}
+                        >
+                          {position ? (
+                            <span
+                              className={`side side-${position.side === "short" ? "short" : "buy"}`}
+                            >
+                              {position.side}
+                            </span>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </Button>
+                      </TableCell>
+                      <TableCell className="text-right col-mid">
+                        {position ? (
+                          <span title={`Entered ${position.since}`}>
+                            {amount(position.price)}
+                          </span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className={`text-right ${tone(pnl)}`}>
+                        {percent(pnl)}
                       </TableCell>
                       <TableCell className="text-right col-wide">
                         <YearRange quote={quote} />
@@ -458,6 +541,15 @@ export function Watchlists({
           }
         />
       ) : null}
+      {tracking && current ? (
+        <PositionDialog
+          list={current}
+          symbol={tracking}
+          quote={bySymbol.get(tracking)}
+          close={() => setTracking("")}
+          save={save}
+        />
+      ) : null}
       {remove && current ? (
         <RemoveDialog
           item={remove}
@@ -467,12 +559,12 @@ export function Watchlists({
               ...workspace,
               watchlists: workspace.watchlists.map((item) =>
                 item.id === current.id
-                  ? {
+                  ? pruneWatchPositions({
                       ...item,
                       symbols: item.symbols.filter(
                         (ticker) => ticker !== remove,
                       ),
-                    }
+                    })
                   : item,
               ),
             }))
