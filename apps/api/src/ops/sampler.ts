@@ -137,9 +137,10 @@ export class MetricsSampler {
     this.intervalMs = options.intervalMs ?? SAMPLING_INTERVAL_MS;
   }
 
-  async start(): Promise<void> {
+  /** Returns before the first sample: no request may wait on Docker's stats. */
+  start(): void {
     if (this.timer) return;
-    await this.sample().catch((error) => {
+    void this.sample().catch((error) => {
       console.error("[metrics] Initial sample failed", error);
     });
     this.timer = setInterval(() => {
@@ -172,29 +173,31 @@ export class MetricsSampler {
 
   private async collectContainers(): Promise<ContainerSnapshot[]> {
     const containers = await this.options.docker.listContainers();
-    const snapshots: ContainerSnapshot[] = [];
-    for (const container of containers) {
-      const stats =
-        container.state === "running"
-          ? await this.options.docker
-              .containerStats(container.id)
-              .catch(() => null)
-          : null;
-      snapshots.push({
-        id: container.id,
-        name: container.name,
-        image: container.image,
-        state: container.state,
-        status: container.status,
-        health: container.health,
-        cpuPercent: stats?.cpuPercent ?? null,
-        memoryBytes: stats?.memoryBytes ?? null,
-        memoryPercent: stats?.memoryPercent ?? null,
-        networkRxBytes: stats?.networkRxBytes ?? null,
-        networkTxBytes: stats?.networkTxBytes ?? null,
-      });
-    }
-    return snapshots;
+    // Docker holds each stats request for about two seconds to measure CPU, so
+    // reading them in turn takes minutes on a host with every deployment on it.
+    return Promise.all(
+      containers.map(async (container) => {
+        const stats =
+          container.state === "running"
+            ? await this.options.docker
+                .containerStats(container.id)
+                .catch(() => null)
+            : null;
+        return {
+          id: container.id,
+          name: container.name,
+          image: container.image,
+          state: container.state,
+          status: container.status,
+          health: container.health,
+          cpuPercent: stats?.cpuPercent ?? null,
+          memoryBytes: stats?.memoryBytes ?? null,
+          memoryPercent: stats?.memoryPercent ?? null,
+          networkRxBytes: stats?.networkRxBytes ?? null,
+          networkTxBytes: stats?.networkTxBytes ?? null,
+        };
+      }),
+    );
   }
 
   private async storageSnapshot(): Promise<OpsOverview["storage"]> {
