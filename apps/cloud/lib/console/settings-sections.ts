@@ -12,6 +12,10 @@ export type SettingsSectionId =
   | "protection"
   | "lifecycle"
   | "routing"
+  | "schedule"
+  | "target"
+  | "execution"
+  | "notifications"
   | "advanced"
   | "danger";
 
@@ -32,6 +36,10 @@ export const SECTION_LABEL: Record<SettingsSectionId, string> = {
   protection: "Protection",
   lifecycle: "Lifecycle",
   routing: "Routing",
+  schedule: "Schedule",
+  target: "Target",
+  execution: "Execution",
+  notifications: "Notifications",
   advanced: "Advanced",
   danger: "Danger zone",
 };
@@ -86,6 +94,13 @@ const LAYOUTS: Partial<Record<ResourceType, Layout>> = {
   "Deniz.Web/sites/slots": [
     ["general", []],
     ["git", ["gitRef"]],
+  ],
+  "Deniz.Scheduler/jobs": [
+    ["general", []],
+    ["schedule", []],
+    ["target", []],
+    ["execution", []],
+    ["notifications", []],
   ],
 };
 

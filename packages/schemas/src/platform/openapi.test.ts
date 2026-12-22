@@ -50,9 +50,9 @@ describe("buildPlatformOpenApiDocument", () => {
     expect(doc.openapi).toBe("3.1.0");
   });
 
-  test("the contract version is 1.3.0 and is the document's info.version", () => {
-    expect(PLATFORM_OPENAPI_VERSION).toBe("1.3.0");
-    expect(doc.info.version).toBe("1.3.0");
+  test("the contract version is 1.4.0 and is the document's info.version", () => {
+    expect(PLATFORM_OPENAPI_VERSION).toBe("1.4.0");
+    expect(doc.info.version).toBe("1.4.0");
   });
 
   test("documents the group paths", () => {

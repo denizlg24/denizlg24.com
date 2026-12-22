@@ -37,6 +37,8 @@ export const NOTIFICATION_GROUPS: readonly NotificationGroup[] = [
     types: [
       "task_failed",
       "task_recovered",
+      "job_failed",
+      "job_recovered",
       "backup_failed",
       "backup_completed",
     ],

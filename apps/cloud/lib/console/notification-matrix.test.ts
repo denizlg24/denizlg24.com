@@ -146,6 +146,11 @@ describe("groupOfType", () => {
     expect(groupOfType("deployment_failed")?.label).toBe("Deploys");
   });
 
+  test("job_failed and job_recovered belong to Tasks & backups", () => {
+    expect(groupOfType("job_failed")?.label).toBe("Tasks & backups");
+    expect(groupOfType("job_recovered")?.label).toBe("Tasks & backups");
+  });
+
   test("every matrixed type resolves to the group that lists it", () => {
     for (const group of matrixGroups()) {
       for (const type of group.types) {
@@ -543,11 +548,11 @@ describe("optimisticMatrix", () => {
 });
 
 describe("enabledCounts", () => {
-  test("everything on counts 25 per channel", () => {
+  test("everything on counts 27 per channel", () => {
     expect(enabledCounts(matrixOf(true))).toEqual({
-      email: 25,
-      webhook: 25,
-      mobile: 25,
+      email: 27,
+      webhook: 27,
+      mobile: 27,
     });
   });
 
@@ -576,9 +581,9 @@ describe("enabledCounts", () => {
       ["service_down", "mobile", false],
     ]);
     expect(enabledCounts(matrix)).toEqual({
-      email: 22,
-      webhook: 25,
-      mobile: 24,
+      email: 24,
+      webhook: 27,
+      mobile: 26,
     });
   });
 

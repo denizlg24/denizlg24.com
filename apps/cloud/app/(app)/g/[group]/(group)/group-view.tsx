@@ -23,6 +23,7 @@ import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
 import { buildGroupModel, type GroupRow } from "@/lib/console/group-model";
+import { targetSite } from "@/lib/console/job-model";
 import { KIND_LABEL, type Kind, kindOf, TYPE_LABEL } from "@/lib/console/kinds";
 import { layoutLanes, neighbourhood } from "@/lib/console/lanes";
 import { resourceHref } from "@/lib/console/routes";
@@ -114,12 +115,24 @@ function Summary({ row }: { row: GroupRow }) {
       );
     case "Deniz.External/endpoints":
       return <span>{resource.properties.consumer}</span>;
+    case "Deniz.Scheduler/jobs": {
+      const site = targetSite(resource.properties);
+      return (
+        <>
+          <Mono>{resource.properties.schedule.expression}</Mono>
+          <span>{site ? `→ ${site}` : resource.properties.target.kind}</span>
+          {resource.properties.enabled ? null : (
+            <span className="text-status-warning">disabled</span>
+          )}
+        </>
+      );
+    }
     default:
       return <span>{TYPE_LABEL[resource.type]}</span>;
   }
 }
 
-const CONSUMER_KINDS: readonly Kind[] = ["sites", "external"];
+const CONSUMER_KINDS: readonly Kind[] = ["sites", "external", "scheduler"];
 
 function Relation({ row, kind }: { row: GroupRow; kind: Kind }) {
   const consumer = CONSUMER_KINDS.includes(kind);

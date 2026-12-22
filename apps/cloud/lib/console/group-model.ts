@@ -9,8 +9,7 @@ import {
   KINDS,
   type Kind,
   kindOf,
-  LANE_OF_KIND,
-  LANES,
+  laneOf,
   topLevelId,
   topLevelOf,
 } from "./kinds";
@@ -155,7 +154,7 @@ export function buildGroupModel(input: {
 
   const nodes: LaneNodeInput[] = [...meta.values()].map((node) => ({
     id: node.id,
-    lane: LANES.indexOf(LANE_OF_KIND[node.kind]),
+    lane: laneOf(node.kind),
     block: node.ghost ? GHOST_BLOCK : blockOf(node.kind),
     sortKey: `${KINDS.indexOf(node.kind)}:${node.name}`,
   }));

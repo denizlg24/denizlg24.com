@@ -58,6 +58,9 @@ export function whatIfText(
       }`,
     );
     for (const diff of change.diffs) lines.push(diffLine(diff));
+    for (const warning of change.warnings ?? []) {
+      lines.push(`    ? ${warning}`);
+    }
     if (change.blockedBy) {
       lines.push(`    ! ${change.blockedBy.code}: ${change.blockedBy.message}`);
     }

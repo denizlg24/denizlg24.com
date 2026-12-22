@@ -24,6 +24,8 @@ export interface Plan {
   blockedBy: PlatformErrorDetail | null;
   /** Computed in the browser because the API has no what-if for the type. */
   local: boolean;
+  /** Valid but probably unintended (a schedule across a DST change). */
+  warnings: string[];
 }
 
 export interface Writer {
@@ -64,6 +66,7 @@ function genericWriter(base: Base | null, id: string): Writer {
           execution: "sync",
           blockedBy: null,
           local: false,
+          warnings: [],
         };
       }
       return {
@@ -72,6 +75,7 @@ function genericWriter(base: Base | null, id: string): Writer {
         execution: planned.execution,
         blockedBy: planned.blockedBy,
         local: false,
+        warnings: planned.warnings ?? [],
       };
     },
     apply(change, etag) {
@@ -94,6 +98,7 @@ function localPlan(base: Base, change: ProposedChange): Plan {
     execution: "sync",
     blockedBy: null,
     local: true,
+    warnings: [],
   };
 }
 
@@ -155,6 +160,7 @@ const READ_ONLY: readonly ResourceType[] = [
   "Deniz.Network/dnsRecords",
   "Deniz.External/endpoints",
   "Deniz.Web/sites/deployments",
+  "Deniz.Scheduler/schedulers",
 ];
 
 /** How edits to a resource are planned and applied; null when it is read-only. */
@@ -211,6 +217,7 @@ export function createWriter(type: ResourceType, id: string): Writer {
         execution: "sync",
         blockedBy: null,
         local: true,
+        warnings: [],
       };
     },
     apply(change) {

@@ -9,16 +9,16 @@ import {
 import { Layers } from "lucide-react";
 import type { ComboboxOption } from "@/components/console/combobox";
 import { KindIcon } from "@/components/console/glyphs";
-import { CREATABLE_TYPES, CREATE_LABEL } from "@/lib/console/create-model";
+import { NEW_LABEL, NEW_TYPES } from "@/lib/console/create-model";
 import { kindOf, PROVIDER_LABEL } from "@/lib/console/kinds";
 
 export const GROUP_TYPE = "group";
 
 export function typeOptions(): ComboboxOption[] {
   return [
-    ...CREATABLE_TYPES.map((type) => ({
+    ...NEW_TYPES.map((type) => ({
       value: type,
-      label: CREATE_LABEL[type],
+      label: NEW_LABEL[type],
       keywords: [type],
       group: PROVIDER_LABEL[resourceTypeProvider(type)],
       icon: <KindIcon kind={kindOf(type)} />,

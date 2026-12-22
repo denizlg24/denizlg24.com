@@ -17,6 +17,8 @@ const SERVICE_OF_TYPE: Partial<Record<ResourceType, Service>> = {
   "Deniz.Identity/servicePrincipals": "identity",
   "Deniz.Network/dnsRecords": "cloudflare",
   "Deniz.External/endpoints": "endpoint",
+  "Deniz.Scheduler/jobs": "scheduler",
+  "Deniz.Scheduler/schedulers": "scheduler",
 };
 
 /** The service a non-site resource type is drawn as; null for the site family. */
