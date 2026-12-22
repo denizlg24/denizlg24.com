@@ -3,6 +3,9 @@ import {
   createProviderRegistry,
   getGroup,
   getResource,
+  listAllActivity,
+  listAllResources,
+  listGroupReferences,
   listGroups,
   listReferences,
   listResources,
@@ -11,6 +14,8 @@ import {
   type Scheduler,
 } from "@repo/cloud-core/platform";
 import {
+  activityQuerySchema,
+  allResourcesQuerySchema,
   buildPlatformOpenApiDocument,
   childResourceParamsSchema,
   groupParamsSchema,
@@ -71,6 +76,26 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
   app.get("/resourceGroups/:group", async (context) => {
     const { group } = groupParamsSchema.parse(context.req.param());
     return context.json(await getGroup(db, group));
+  });
+
+  app.get("/resources", async (context) =>
+    context.json(
+      await listAllResources(
+        db,
+        allResourcesQuerySchema.parse(context.req.query()),
+      ),
+    ),
+  );
+
+  app.get("/activity", async (context) =>
+    context.json(
+      await listAllActivity(db, activityQuerySchema.parse(context.req.query())),
+    ),
+  );
+
+  app.get("/resourceGroups/:group/references", async (context) => {
+    const { group } = groupParamsSchema.parse(context.req.param());
+    return context.json({ value: await listGroupReferences(db, group) });
   });
 
   app.get("/resourceGroups/:group/resources", async (context) => {
