@@ -25,7 +25,7 @@ export const views = [
   { view: "security", label: "Security", icon: ChartCandlestick },
   { view: "monitor", label: "Monitor", icon: MonitorDot },
   { view: "overlay", label: "Charts", icon: ChartSpline },
-  { view: "markets", label: "Markets", icon: Activity },
+  { view: "markets", label: "Markets & sectors", icon: Activity },
   { view: "commodities", label: "Commodities", icon: Barrel },
   { view: "bonds", label: "Bonds", icon: Landmark },
   { view: "portfolio", label: "Portfolio", icon: Wallet },
@@ -43,7 +43,10 @@ export const views = [
 
 export type View = (typeof views)[number]["view"];
 
-export const workspaceViews = views.filter((item) => item.view !== "settings");
+/** A ticker's screens open from any symbol, so they have no entry of their own. */
+export const workspaceViews = views.filter(
+  (item) => item.view !== "settings" && item.view !== "security",
+);
 export const preferenceViews = views.filter((item) => item.view === "settings");
 
 /** Pages outside the dashboard, in the sidebar's Account group and the avatar menu. */
@@ -81,7 +84,7 @@ export const homeOptions: {
   label: string;
 }[] = [
   { value: "overview", label: "Desk" },
-  { value: "markets", label: "Markets" },
+  { value: "markets", label: "Markets & sectors" },
   { value: "commodities", label: "Commodities" },
   { value: "bonds", label: "Bonds" },
   { value: "portfolio", label: "Portfolio" },

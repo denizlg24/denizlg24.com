@@ -2,10 +2,12 @@ import {
   type Bar,
   cci,
   ema,
+  relativeVolume,
   rsi,
   sma,
   stdev,
   trueRange,
+  volumeRoc,
   williams,
 } from "./indicators";
 import type {
@@ -76,30 +78,27 @@ export function computeAverages(bars: Bar[], averages: CustomAverage[]) {
 }
 
 /**
- * Aligns a comparison series to the main series' timestamps (last value on
- * or before each bar) and rebases it to start at `base`.
+ * Last close of `other` on or before each bar of `main`. Daily bars of two
+ * exchanges are stamped at their own opens, so `tolerance` seconds lets the
+ * same date match; intraday bars need none.
  */
-export function rebaseOnto(
+export function alignOnto(
   main: { time: number }[],
   other: ChartPoint[],
-  base: number,
+  tolerance = 0,
 ): Series {
-  if (!other.length || !main.length) return main.map(() => null);
-  const aligned: Series = [];
   let cursor = 0;
   let last: number | null = null;
-  for (const bar of main) {
-    while (cursor < other.length && other[cursor].time <= bar.time + 43200) {
+  return main.map((bar) => {
+    while (
+      cursor < other.length &&
+      other[cursor].time <= bar.time + tolerance
+    ) {
       last = other[cursor].close;
       cursor++;
     }
-    aligned.push(last);
-  }
-  const anchor = aligned.find((value) => value != null);
-  if (anchor == null || anchor === 0) return aligned;
-  return aligned.map((value) =>
-    value == null ? null : (value / anchor) * base,
-  );
+    return last;
+  });
 }
 
 export const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618];
@@ -158,6 +157,8 @@ const paneLabels: Record<OscillatorKind, string> = {
   stdev: "StdDev",
   williams: "%R",
   cci: "CCI",
+  vroc: "VROC",
+  rvol: "RVOL",
 };
 export const paneLabel = (pane: CustomPane) =>
   `${paneLabels[pane.kind]} ${pane.period}`;
@@ -175,10 +176,13 @@ export const paneGuides: Record<
   stdev: {},
   williams: { levels: [-20, -80], domain: [-100, 0] },
   cci: { levels: [100, -100] },
+  vroc: { levels: [0] },
+  rvol: { levels: [1] },
 };
 
 export function computePanes(bars: Bar[], panes: CustomPane[]) {
   const closes = bars.map((bar) => bar.close);
+  const volumes = bars.map((bar) => bar.volume);
   return panes.map((pane): (number | null)[] => {
     const n = pane.period;
     switch (pane.kind) {
@@ -209,6 +213,10 @@ export function computePanes(bars: Bar[], panes: CustomPane[]) {
         return williams(bars, n);
       case "cci":
         return cci(bars, n);
+      case "vroc":
+        return volumeRoc(volumes, n);
+      case "rvol":
+        return relativeVolume(volumes, n);
     }
   });
 }

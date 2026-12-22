@@ -1,10 +1,14 @@
 import "server-only";
 import { z } from "zod";
+import type { DebtRatings, EtfFlows } from "./alt/market/finviz-types";
 import { type Coverage, coverageSchema, hasRows } from "./coverage-types";
+import { history } from "./market";
+import { debtRatings, fundCredit } from "./rating-lookup";
 import { remember } from "./redis";
 import { relay } from "./relay-data";
 import { relayDataset } from "./relay-datasets";
 import type { SecurityFunction } from "./terminal";
+import { hasVolume } from "./volume";
 
 type Probe = () => Promise<boolean>;
 
@@ -21,6 +25,20 @@ const fromRelay =
   (load: () => Promise<unknown>, fields: readonly string[]): Probe =>
   async () =>
     hasRows(await load(), fields);
+
+/** An agency letter, an estimate or at least one leverage figure. */
+const hasCredit = ({ latest, history, synthetic, debt }: DebtRatings) =>
+  latest.length > 0 ||
+  history.length > 0 ||
+  synthetic != null ||
+  [debt.total, debt.net, debt.toEbitda, debt.toEquity].some(
+    (value) => value != null,
+  );
+
+const optionExpiries = (symbol: string) =>
+  alt("yahoo.options", { symbol, ttl: 3600 }, [
+    "optionChain.result.0.expirationDates",
+  ]);
 
 function probes(symbol: string): [SecurityFunction, Probe[]][] {
   const company: [SecurityFunction, Probe[]][] = symbol.startsWith("^")
@@ -51,9 +69,36 @@ function probes(symbol: string): [SecurityFunction, Probe[]][] {
         ],
         ["MGMT", [fromRelay(() => relay.people(symbol), ["officers"])]],
         ["DVD", [fromRelay(() => relay.actions(symbol), ["actions"])]],
+        [
+          "CRPR",
+          [
+            async () => hasCredit((await debtRatings(symbol)).data),
+            async () => (await fundCredit(symbol)) !== null,
+          ],
+        ],
+        [
+          "FLOW",
+          [
+            async () => {
+              const { data } = await relayDataset<EtfFlows>("etf.flows", {
+                symbol,
+              });
+              return data.daily.length > 0 || data.monthly.length > 0;
+            },
+          ],
+        ],
       ];
   return [
     ...company,
+    ["OMON", [optionExpiries(symbol)]],
+    [
+      "IVOL",
+      [
+        optionExpiries(symbol),
+        alt("options.iv", { symbol, days: 365 }, ["points"]),
+      ],
+    ],
+    ["VOLU", [async () => hasVolume((await history(symbol, 1, "1d")).points)]],
     ["CN", [fromRelay(() => relay.news(symbol, 25), ["news"])]],
     [
       "CONG",
@@ -139,7 +184,7 @@ async function check(list: Probe[]): Promise<boolean | null> {
  */
 export async function coverage(symbol: string): Promise<Coverage> {
   const entry = await remember({
-    key: `coverage:v1:${symbol}`,
+    key: `coverage:v2:${symbol}`,
     ttlMs: 10 * 60_000,
     schema: z.object({ coverage: coverageSchema, complete: z.boolean() }),
     ttlFor: (value) => (value.complete ? 6 * 3_600_000 : 10 * 60_000),
