@@ -186,56 +186,6 @@ export const storageFolderResponseSchema = apiResponseSchema(
   storageFolderDetailSchema,
 );
 
-/** What the device runs; picks the connect instructions and the icon. */
-export const smbPlatformSchema = z.enum([
-  "mac",
-  "windows",
-  "ios",
-  "linux",
-  "other",
-]);
-export type SmbPlatform = z.infer<typeof smbPlatformSchema>;
-
-export const createSmbCredentialInputSchema = z.object({
-  deviceName: z.string().trim().min(1).max(255),
-  platform: smbPlatformSchema.nullish(),
-  expiresAt: cloudDateTimeSchema.nullish(),
-});
-export type CreateSmbCredentialInput = z.infer<
-  typeof createSmbCredentialInputSchema
->;
-
-export const smbCredentialSchema = z.object({
-  id: z.uuid(),
-  principal: z.string(),
-  deviceName: z.string(),
-  /** Optional so an older API still parses. */
-  platform: smbPlatformSchema.nullable().optional(),
-  /** Present on the superuser's `?owner=all` listing only. */
-  ownerUsername: z.string().optional(),
-  lastAuthenticatedAt: cloudDateTimeSchema.nullable(),
-  lastAuthenticatedFrom: z.string().nullable(),
-  /** A session is open on the host right now. Optional so an older API still parses. */
-  connected: z.boolean().optional(),
-  expiresAt: cloudDateTimeSchema.nullable(),
-  createdAt: cloudDateTimeSchema,
-});
-export type SmbCredential = z.infer<typeof smbCredentialSchema>;
-
-/** The secret is present on the create response only; it is never stored. */
-export const issuedSmbCredentialSchema = smbCredentialSchema.extend({
-  secret: z.string(),
-});
-export type IssuedSmbCredentialResponse = z.infer<
-  typeof issuedSmbCredentialSchema
->;
-export const smbCredentialListResponseSchema = apiResponseSchema(
-  z.array(smbCredentialSchema),
-);
-export const issuedSmbCredentialResponseSchema = apiResponseSchema(
-  issuedSmbCredentialSchema,
-);
-
 export const searchHitSchema = z.object({
   id: z.string(),
   name: z.string(),

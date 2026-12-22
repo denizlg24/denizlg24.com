@@ -11,13 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ArchiveJobStore } from "@repo/cloud-core/storage";
-import { POSIX_GATE1_SUPPORTED } from "./posix-gate1-platform";
 import {
   collectPosixInventory,
   crossPlatformNameKey,
   invalidNameReasons,
   resolveStoredBlobPath,
 } from "./posix-inventory";
+import { POSIX_GATE1_SUPPORTED } from "./posix-platform";
 
 function fakeDb(rows: {
   files: unknown[];

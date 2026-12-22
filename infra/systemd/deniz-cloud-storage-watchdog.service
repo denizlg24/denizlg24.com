@@ -2,11 +2,10 @@
 Description=Fail-closed watchdog for the Deniz Cloud storage branches
 # Deliberately not Requires=. The watchdog exists to notice the boundary
 # breaking, so it must not be taken down by the boundary breaking. With
-# Requires=, a failed broker mount made the watchdog's dependency fail and it
-# never started — the one component whose job is to report the fault was
-# disabled by the fault, silently. After= keeps the ordering without the
-# coupling.
-After=deniz-cloud-storage-api-broker.service
+# Requires=, a failed dependency would keep the watchdog from starting — the one
+# component whose job is to report the fault disabled by the fault, silently.
+# After= keeps the ordering without the coupling.
+After=deniz-cloud-storage-metadata.service
 PartOf=deniz-cloud-storage.target
 
 [Service]

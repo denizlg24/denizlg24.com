@@ -4,7 +4,6 @@ import {
   type MetadataEntryPayload,
   type MetadataRequest,
   type MetadataResponse,
-  type SmbSessionsPayload,
 } from "./metadata-protocol";
 import { NamespaceResolveError } from "./metadata-resolve";
 import type {
@@ -34,11 +33,8 @@ export const TIER_LOCATE_MAX_PATHS = 1_000;
 function isRequest(value: unknown): value is MetadataRequest {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
-  // The SMB and branch-marker operations name no namespace path.
+  // The branch operations name no single namespace path.
   const isPathless =
-    candidate.op === "smb-provision" ||
-    candidate.op === "smb-revoke" ||
-    candidate.op === "smb-sessions" ||
     candidate.op === "branch-markers" ||
     candidate.op === "branch-usage" ||
     candidate.op === "tier-locate";
@@ -46,7 +42,6 @@ function isRequest(value: unknown): value is MetadataRequest {
   switch (candidate.op) {
     case "branch-markers":
     case "branch-usage":
-    case "smb-sessions":
       return true;
     case "tier-locate":
       return (
@@ -60,17 +55,8 @@ function isRequest(value: unknown): value is MetadataRequest {
         typeof candidate.expectedId === "string" &&
         typeof candidate.expectedChecksum === "string"
       );
-    case "smb-provision":
-      return (
-        typeof candidate.accountId === "string" &&
-        typeof candidate.principal === "string" &&
-        typeof candidate.secret === "string"
-      );
-    case "smb-revoke":
-      return typeof candidate.principal === "string";
     case "stat":
     case "list":
-    case "audit-writer":
       return true;
     case "adopt":
       return (
@@ -97,25 +83,11 @@ function isRequest(value: unknown): value is MetadataRequest {
  * message: the caller is the API, but the blast radius of an error string that
  * embeds a host path is the whole namespace layout.
  */
-export interface SmbProvisioningAgent {
-  provision(input: {
-    accountId: string;
-    principal: string;
-    secret: string;
-  }): Promise<void>;
-  revoke(principal: string): Promise<void>;
-}
-
 export async function handleMetadataRequest(
   service: NamespaceMetadataService,
   body: unknown,
-  smb?: SmbProvisioningAgent,
   branchMarkers?: () => Promise<Record<string, string>>,
-  auditWriters?: (
-    relativePath: string,
-  ) => { at: number; principal: string } | null,
   tiering?: BranchTieringAgent,
-  smbSessions?: () => Promise<SmbSessionsPayload>,
 ): Promise<MetadataResponse> {
   if (!isRequest(body)) {
     return {
@@ -126,16 +98,6 @@ export async function handleMetadataRequest(
   }
 
   try {
-    if (body.op === "smb-sessions") {
-      // No provider means nothing was ever observed, which is what an empty
-      // answer says; the API keeps whatever it last persisted.
-      return {
-        ok: true,
-        smbSessions: smbSessions
-          ? await smbSessions()
-          : { connections: [], open: [] },
-      };
-    }
     if (body.op === "branch-markers") {
       // An absent provider answers with no markers rather than an error: the
       // projector reads an empty map as "cannot prove the branches held" and
@@ -179,25 +141,6 @@ export async function handleMetadataRequest(
         }),
       };
     }
-    if (body.op === "smb-provision" || body.op === "smb-revoke") {
-      if (!smb) {
-        return {
-          code: "UNAVAILABLE",
-          message: "SMB provisioning is not enabled on this host",
-          ok: false,
-        };
-      }
-      if (body.op === "smb-provision") {
-        await smb.provision({
-          accountId: body.accountId,
-          principal: body.principal,
-          secret: body.secret,
-        });
-      } else {
-        await smb.revoke(body.principal);
-      }
-      return { ok: true, provisioned: true };
-    }
     if (body.op === "list") {
       const listing = await service.list(body.relativePath);
       return {
@@ -207,9 +150,6 @@ export async function handleMetadataRequest(
         },
         ok: true,
       };
-    }
-    if (body.op === "audit-writer") {
-      return { ok: true, writer: auditWriters?.(body.relativePath) ?? null };
     }
     if (body.op === "adopt") {
       const result = await adoptEntry(service, body.relativePath, body.ownerId);

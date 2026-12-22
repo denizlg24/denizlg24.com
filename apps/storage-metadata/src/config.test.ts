@@ -49,7 +49,9 @@ afterEach(() => {
 describe("metadata service configuration", () => {
   it("reads a complete configuration", () => {
     apply();
-    expect(configFromEnv()).toEqual({
+    const config = configFromEnv();
+    expect(config).not.toHaveProperty("smbScriptPath");
+    expect(config).toEqual({
       branchPaths: [],
       branchRoots: null,
       // Resolved, so `contains` compares like with like against the branch
@@ -57,7 +59,6 @@ describe("metadata service configuration", () => {
       namespaceRoot: resolve(valid.STORAGE_NAMESPACE_ROOT),
       watchMaxPending: 5_000,
       watchQuietMs: 400,
-      smbScriptPath: null,
       socketGid: 1000,
       socketPath: valid.STORAGE_METADATA_SOCKET,
       token: valid.STORAGE_METADATA_TOKEN,
