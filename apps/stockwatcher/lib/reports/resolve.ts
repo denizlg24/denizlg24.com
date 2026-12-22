@@ -99,7 +99,10 @@ const rangeWords: Record<Range, string> = {
   "6M": "over six months",
   YTD: "year to date",
   "1Y": "over one year",
+  "2Y": "over two years",
   "5Y": "over five years",
+  "10Y": "over ten years",
+  MAX: "over the full history",
 };
 
 function periodLabel(spec: MarketChartSpec) {

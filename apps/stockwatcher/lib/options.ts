@@ -1,21 +1,57 @@
 import "server-only";
 import { z } from "zod";
+import {
+  blackScholes,
+  CONTRACT_MULTIPLIER,
+  constantMaturityIv,
+  DEFAULT_RATE,
+  gammaExposure,
+  greeks,
+  impliedVol,
+  maxPain,
+  type OptionSide,
+  treasuryRate,
+} from "./greeks";
 import { yahooData } from "./market";
+import type {
+  ExpiryChain,
+  ExpiryRef,
+  ExpiryStats,
+  IvSource,
+  OptionContract,
+  OptionsChainResponse,
+  OptionsHeader,
+  OptionsSurface,
+  StrikeTotals,
+} from "./options-types";
+import { mapLimit } from "./pool";
+import { remember } from "./redis";
+import { curveHistory } from "./treasury";
 
-const RISK_FREE = 0.04;
+export { blackScholes, bsDelta, impliedVol, type OptionSide } from "./greeks";
+export type { ExpiryStats, OptionContract } from "./options-types";
+
 const YEAR_SECONDS = 365 * 86400;
 const SETTLEMENT_OFFSET = 21 * 3600;
+const NEW_YORK_OFFSET = -5 * 3600;
+const CHAIN_TTL = 60;
+const SURFACE_TTL = 300;
 
 const num = z.number().optional().catch(undefined);
 const sourceContract = z.object({
+  contractSymbol: z.string().optional().catch(undefined),
   strike: num,
   lastPrice: num,
+  change: num,
+  percentChange: num,
   bid: num,
   ask: num,
   volume: num,
   openInterest: num,
   impliedVolatility: num,
+  lastTradeDate: num,
 });
+type SourceContract = z.infer<typeof sourceContract>;
 const sourceChain = z.object({
   optionChain: z
     .object({
@@ -26,6 +62,11 @@ const sourceChain = z.object({
             quote: z
               .object({
                 regularMarketPrice: num,
+                regularMarketTime: num,
+                gmtOffSetMilliseconds: num,
+                dividendRate: num,
+                dividendYield: num,
+                trailingAnnualDividendYield: num,
                 currency: z.string().optional().catch(undefined),
                 earningsTimestamp: num,
                 earningsTimestampStart: num,
@@ -47,42 +88,23 @@ const sourceChain = z.object({
     .nullish(),
 });
 type SourceChain = z.infer<typeof sourceChain>;
+type Chain = NonNullable<
+  NonNullable<SourceChain["optionChain"]>["result"]
+>[number];
 
-export type OptionSide = "call" | "put";
-export type Contract = {
+type Analysis = ExpiryStats & { T: number; strikes: StrikeRow[] };
+export type StrikeRow = {
   strike: number;
-  bid: number | null;
-  ask: number | null;
-  last: number | null;
-  mid: number | null;
-  volume: number;
-  openInterest: number;
-  iv: number | null;
-  ivSource: "yahoo" | "mid" | null;
-  delta: number | null;
+  call?: OptionContract;
+  put?: OptionContract;
 };
-export type StrikeRow = { strike: number; call?: Contract; put?: Contract };
-export type ExpirySummary = {
-  expiry: string;
-  daysToExpiry: number;
-  atmIv: number | null;
-  put10Iv: number | null;
-  call10Iv: number | null;
-  put25DeltaIv: number | null;
-  call25DeltaIv: number | null;
-  riskReversal25: number | null;
-  putCallVolume: number | null;
-  putCallOpenInterest: number | null;
-  callVolume: number;
-  putVolume: number;
-  callOpenInterest: number;
-  putOpenInterest: number;
-  maxPain: number | null;
-  straddle: { strike: number; mid: number } | null;
-  impliedMovePercent: number | null;
-  strikes: StrikeRow[];
-};
-type Analysis = ExpirySummary & { T: number };
+
+/** The symbol has no listed options, as opposed to a source that failed. */
+export class NoOptions extends Error {
+  constructor(symbol: string) {
+    super(`No listed options were found for ${symbol}.`);
+  }
+}
 
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
@@ -91,114 +113,133 @@ const positive = (value: unknown): value is number =>
 const dateOf = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(0, 10);
 
-function cdf(x: number) {
-  const t = 1 / (1 + 0.2316419 * Math.abs(x));
-  const poly =
-    t *
-    (0.31938153 +
-      t *
-        (-0.356563782 +
-          t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
-  const tail = (Math.exp((-x * x) / 2) / Math.sqrt(2 * Math.PI)) * poly;
-  return x >= 0 ? 1 - tail : tail;
-}
+type Pricing = {
+  spot: number;
+  /** Valuation time, seconds: when the spot last traded. */
+  at: number;
+  offset: number;
+  session: string;
+  dividendYield: number | null;
+  rate: (T: number) => number;
+};
 
-function d1(spot: number, strike: number, vol: number, T: number) {
-  return (
-    (Math.log(spot / strike) + (RISK_FREE + (vol * vol) / 2) * T) /
-    (vol * Math.sqrt(T))
-  );
-}
+type Draft = OptionContract & { settled: number | null };
 
-export function blackScholes(
+function draftFrom(
   side: OptionSide,
-  spot: number,
-  strike: number,
-  vol: number,
+  raw: SourceContract,
+  expiry: string,
   T: number,
-) {
-  const a = d1(spot, strike, vol, T);
-  const b = a - vol * Math.sqrt(T);
-  const discount = Math.exp(-RISK_FREE * T);
-  return side === "call"
-    ? spot * cdf(a) - strike * discount * cdf(b)
-    : strike * discount * cdf(-b) - spot * cdf(-a);
-}
-
-export function bsDelta(
-  side: OptionSide,
-  spot: number,
-  strike: number,
-  vol: number,
-  T: number,
-) {
-  const call = cdf(d1(spot, strike, vol, T));
-  return side === "call" ? call : call - 1;
-}
-
-export function impliedVol(
-  side: OptionSide,
-  price: number,
-  spot: number,
-  strike: number,
-  T: number,
-) {
-  const intrinsic =
-    side === "call"
-      ? Math.max(0, spot - strike * Math.exp(-RISK_FREE * T))
-      : Math.max(0, strike * Math.exp(-RISK_FREE * T) - spot);
-  if (price <= intrinsic + 1e-6) return null;
-  let low = 0.01;
-  let high = 5;
-  if (blackScholes(side, spot, strike, high, T) < price) return null;
-  for (let i = 0; i < 60; i++) {
-    const mid = (low + high) / 2;
-    if (blackScholes(side, spot, strike, mid, T) < price) low = mid;
-    else high = mid;
-  }
-  return (low + high) / 2;
-}
-
-function contractFrom(
-  side: OptionSide,
-  raw: z.infer<typeof sourceContract>,
-  spot: number,
-  T: number,
-): Contract | null {
+  pricing: Pricing,
+): Draft | null {
   if (!positive(raw.strike)) return null;
+  const { spot } = pricing;
+  const rate = pricing.rate(T);
+  const yieldRate = pricing.dividendYield ?? 0;
   const bid = positive(raw.bid) ? raw.bid : null;
   const ask =
     positive(raw.ask) && (bid == null || raw.ask >= bid) ? raw.ask : null;
   const last = positive(raw.lastPrice) ? raw.lastPrice : null;
   const mid = bid != null && ask != null ? (bid + ask) / 2 : null;
-  const reference = mid ?? last;
-  const fromMid =
-    mid != null ? impliedVol(side, mid, spot, raw.strike, T) : null;
+  // Yahoo keeps a contract's last volume and change until it trades again,
+  // so both only count when that trade happened in the latest session.
+  const traded = positive(raw.lastTradeDate)
+    ? dateOf(raw.lastTradeDate + pricing.offset) >= pricing.session
+    : null;
+  const volume = traded === false ? 0 : finite(raw.volume) ? raw.volume : null;
+  const openInterest = finite(raw.openInterest) ? raw.openInterest : null;
+  // An older last trade priced a different spot, so it implies nothing now.
+  const settled = mid ?? (traded ? last : null);
+  const solved =
+    settled == null
+      ? null
+      : impliedVol(side, settled, spot, raw.strike, T, rate, yieldRate);
   const reported =
     positive(raw.impliedVolatility) &&
     raw.impliedVolatility > 0.03 &&
     raw.impliedVolatility < 4
       ? raw.impliedVolatility
       : null;
-  // Yahoo's IV is stale or nonsensical for illiquid and deep-ITM strikes;
-  // trust it only when it reprices close to the current mid.
+  // Yahoo's IV is stale or nonsense on quiet strikes, so it only counts when
+  // it reproduces the price.
   const trusted =
     reported != null &&
-    (reference == null ||
-      Math.abs(blackScholes(side, spot, raw.strike, reported, T) - reference) <=
-        Math.max(0.05 * reference, ask != null && bid != null ? ask - bid : 0));
-  const iv = trusted ? reported : fromMid;
+    settled != null &&
+    Math.abs(
+      blackScholes(side, spot, raw.strike, reported, T, rate, yieldRate) -
+        settled,
+    ) <= Math.max(0.05 * settled, ask != null && bid != null ? ask - bid : 0);
+  const iv = trusted ? reported : solved;
+  const ivSource: IvSource | null =
+    iv == null ? null : trusted ? "yahoo" : mid != null ? "mid" : "last";
+  // Before the open Yahoo resets every change to zero with the quotes.
+  const moved = traded && (mid != null || raw.change !== 0);
   return {
+    contract: raw.contractSymbol ?? "",
+    side,
     strike: raw.strike,
+    expiry,
     bid,
     ask,
-    last,
     mid,
-    volume: finite(raw.volume) ? raw.volume : 0,
-    openInterest: finite(raw.openInterest) ? raw.openInterest : 0,
+    last,
+    change: moved && finite(raw.change) ? raw.change : null,
+    changePercent:
+      moved && finite(raw.percentChange) ? raw.percentChange : null,
+    volume,
+    openInterest,
+    ratio: volume != null && openInterest ? volume / openInterest : null,
+    premium:
+      volume != null && last != null
+        ? volume * last * CONTRACT_MULTIPLIER
+        : volume === 0
+          ? 0
+          : null,
     iv,
-    ivSource: iv == null ? null : trusted ? "yahoo" : "mid",
-    delta: iv == null ? null : bsDelta(side, spot, raw.strike, iv, T),
+    ivSource,
+    greeks: null,
+    lastTrade: positive(raw.lastTradeDate)
+      ? new Date(raw.lastTradeDate * 1000).toISOString()
+      : null,
+    settled,
+  };
+}
+
+/**
+ * An in-the-money contract without a two-sided quote is nearly all intrinsic
+ * value, so a trade minutes from the close implies any volatility. It takes
+ * its strike's out-of-the-money volatility instead, by put-call parity, as
+ * does one whose quote disagrees with it because it moved after the spot.
+ */
+function finish(
+  draft: Draft,
+  other: Draft | undefined,
+  T: number,
+  pricing: Pricing,
+): Draft {
+  const { spot } = pricing;
+  const inTheMoney =
+    draft.side === "call" ? draft.strike < spot : draft.strike > spot;
+  const disagrees =
+    draft.iv != null &&
+    other?.iv != null &&
+    Math.abs(draft.iv - other.iv) > 0.25 * other.iv;
+  const borrow =
+    inTheMoney && (draft.mid == null || draft.iv == null || disagrees);
+  const iv = borrow ? (other?.iv ?? null) : draft.iv;
+  return {
+    ...draft,
+    iv,
+    ivSource: borrow ? (iv == null ? null : "parity") : draft.ivSource,
+    greeks: greeks(
+      draft.side,
+      spot,
+      draft.strike,
+      iv,
+      T,
+      pricing.rate(T),
+      pricing.dividendYield ?? 0,
+    ),
   };
 }
 
@@ -206,8 +247,9 @@ type SmilePoint = { strike: number; iv: number };
 
 /** Linear interpolation of IV across strikes; null outside the quoted range. */
 function interpolate(points: SmilePoint[], strike: number) {
-  if (points.length < 2) return null;
-  if (strike < points[0].strike || strike > points.at(-1)!.strike) return null;
+  const last = points.at(-1);
+  if (points.length < 2 || !last) return null;
+  if (strike < points[0].strike || strike > last.strike) return null;
   const upper = points.findIndex((point) => point.strike >= strike);
   if (upper <= 0) return points[Math.max(upper, 0)].iv;
   const a = points[upper - 1];
@@ -215,11 +257,12 @@ function interpolate(points: SmilePoint[], strike: number) {
   return a.iv + ((b.iv - a.iv) * (strike - a.strike)) / (b.strike - a.strike);
 }
 
-function ivAtDelta(contracts: Contract[], target: number) {
+function ivAtDelta(contracts: OptionContract[], target: number) {
   const usable = contracts
-    .filter(
-      (item): item is Contract & { iv: number; delta: number } =>
-        item.iv != null && item.delta != null,
+    .flatMap((item) =>
+      item.iv != null && item.greeks
+        ? [{ strike: item.strike, iv: item.iv, delta: item.greeks.delta }]
+        : [],
     )
     .sort((a, b) => a.strike - b.strike);
   for (let i = 1; i < usable.length; i++) {
@@ -233,131 +276,401 @@ function ivAtDelta(contracts: Contract[], target: number) {
   return null;
 }
 
-function maxPain(calls: Contract[], puts: Contract[]) {
-  const strikes = [...new Set([...calls, ...puts].map((item) => item.strike))];
-  if (!strikes.some((strike) => strike > 0)) return null;
-  let best: { strike: number; pain: number } | null = null;
-  for (const candidate of strikes) {
-    const pain =
-      calls.reduce(
-        (sum, item) =>
-          sum + item.openInterest * Math.max(0, candidate - item.strike),
-        0,
-      ) +
-      puts.reduce(
-        (sum, item) =>
-          sum + item.openInterest * Math.max(0, item.strike - candidate),
-        0,
-      );
-    if (!best || pain < best.pain) best = { strike: candidate, pain };
-  }
-  return best && calls.concat(puts).some((item) => item.openInterest > 0)
-    ? best.strike
-    : null;
-}
-
 const ratio = (num: number, den: number) => (den > 0 ? num / den : null);
+const total = <T>(items: T[], pick: (item: T) => number | null) =>
+  items.reduce((sum, item) => sum + (pick(item) ?? 0), 0);
+
+type Analyzed = {
+  T: number;
+  stats: ExpiryStats;
+  contracts: OptionContract[];
+  smile: SmilePoint[];
+};
 
 function analyze(
-  chain: NonNullable<NonNullable<SourceChain["optionChain"]>["result"]>[number],
+  chain: Chain,
   expiration: number,
-  spot: number,
-  window: number,
-  rows: number,
-): Analysis | null {
+  pricing: Pricing,
+): Analyzed | null {
   const set = chain.options?.[0];
   if (!set) return null;
+  const { spot } = pricing;
   const T = Math.max(
-    (expiration + SETTLEMENT_OFFSET - Date.now() / 1000) / YEAR_SECONDS,
+    (expiration + SETTLEMENT_OFFSET - pricing.at) / YEAR_SECONDS,
     1 / 365 / 24,
   );
-  const calls = (set.calls ?? []).flatMap(
-    (raw) => contractFrom("call", raw, spot, T) ?? [],
+  const expiry = dateOf(expiration);
+  const draftCalls = (set.calls ?? []).flatMap(
+    (raw) => draftFrom("call", raw, expiry, T, pricing) ?? [],
   );
-  const puts = (set.puts ?? []).flatMap(
-    (raw) => contractFrom("put", raw, spot, T) ?? [],
+  const draftPuts = (set.puts ?? []).flatMap(
+    (raw) => draftFrom("put", raw, expiry, T, pricing) ?? [],
   );
-  if (!calls.length && !puts.length) return null;
+  if (!draftCalls.length && !draftPuts.length) return null;
+  const callAtStrike = new Map(draftCalls.map((item) => [item.strike, item]));
+  const putAtStrike = new Map(draftPuts.map((item) => [item.strike, item]));
+  const calls = draftCalls.map((item) =>
+    finish(item, putAtStrike.get(item.strike), T, pricing),
+  );
+  const puts = draftPuts.map((item) =>
+    finish(item, callAtStrike.get(item.strike), T, pricing),
+  );
 
-  const smile: SmilePoint[] = [
-    ...puts.filter((item) => item.strike < spot),
-    ...calls.filter((item) => item.strike >= spot),
-  ]
+  const otmPuts = puts.filter((item) => item.strike < spot);
+  const otmCalls = calls.filter((item) => item.strike >= spot);
+  const smile: SmilePoint[] = [...otmPuts, ...otmCalls]
     .flatMap((item) =>
       item.iv == null ? [] : [{ strike: item.strike, iv: item.iv }],
     )
     .sort((a, b) => a.strike - b.strike);
-  const otmPuts = puts.filter((item) => item.strike < spot);
-  const otmCalls = calls.filter((item) => item.strike > spot);
-  const atmIv = interpolate(smile, spot);
   const put25 = ivAtDelta(otmPuts, -0.25);
   const call25 = ivAtDelta(otmCalls, 0.25);
 
-  const strikes = [
-    ...new Set([...calls, ...puts].map((item) => item.strike)),
-  ].sort((a, b) => a - b);
-  const nearest = strikes.reduce<number | null>(
-    (best, strike) =>
-      best == null || Math.abs(strike - spot) < Math.abs(best - spot)
-        ? strike
-        : best,
-    null,
-  );
-  const callAt = calls.find((item) => item.strike === nearest);
-  const putAt = puts.find((item) => item.strike === nearest);
-  const price = (item?: Contract) => item?.mid ?? item?.last ?? null;
-  const straddleMid =
-    nearest != null && price(callAt) != null && price(putAt) != null
-      ? price(callAt)! + price(putAt)!
+  const nearest = calls
+    .filter((item) => putAtStrike.has(item.strike))
+    .reduce<Draft | null>(
+      (best, item) =>
+        !best || Math.abs(item.strike - spot) < Math.abs(best.strike - spot)
+          ? item
+          : best,
+      null,
+    );
+  const callPrice = nearest?.settled ?? null;
+  const putPrice = nearest
+    ? (putAtStrike.get(nearest.strike)?.settled ?? null)
+    : null;
+  const straddle =
+    nearest && callPrice != null && putPrice != null
+      ? { strike: nearest.strike, mid: callPrice + putPrice }
       : null;
 
-  const near = strikes
+  const contracts = [...calls, ...puts].map(
+    ({ settled: _settled, ...item }): OptionContract => item,
+  );
+  const callVolume = total(calls, (item) => item.volume);
+  const putVolume = total(puts, (item) => item.volume);
+  const callOpenInterest = total(calls, (item) => item.openInterest);
+  const putOpenInterest = total(puts, (item) => item.openInterest);
+  return {
+    T,
+    contracts,
+    smile,
+    stats: {
+      expiry,
+      daysToExpiry: daysTo(expiry, pricing.offset),
+      atmIv: interpolate(smile, spot),
+      put10Iv: interpolate(smile, spot * 0.9),
+      call10Iv: interpolate(smile, spot * 1.1),
+      put25DeltaIv: put25,
+      call25DeltaIv: call25,
+      riskReversal25: put25 != null && call25 != null ? call25 - put25 : null,
+      putCallVolume: ratio(putVolume, callVolume),
+      putCallOpenInterest: ratio(putOpenInterest, callOpenInterest),
+      callVolume,
+      putVolume,
+      callOpenInterest,
+      putOpenInterest,
+      callPremium: total(calls, (item) => item.premium),
+      putPremium: total(puts, (item) => item.premium),
+      maxPain: maxPain(contracts),
+      straddle,
+      impliedMovePercent: straddle ? (straddle.mid / spot) * 100 : null,
+      rate: pricing.rate(T),
+    },
+  };
+}
+
+/** Calendar days from today on the exchange's clock. */
+function daysTo(expiry: string, offset: number) {
+  const today = dateOf(Date.now() / 1000 + offset);
+  return Math.max(
+    0,
+    Math.round((Date.parse(expiry) - Date.parse(today)) / 86_400_000),
+  );
+}
+
+function strikeRows(
+  contracts: OptionContract[],
+  spot: number,
+  window: number,
+  rows: number,
+): StrikeRow[] {
+  return [...new Set(contracts.map((item) => item.strike))]
     .filter((strike) => Math.abs(strike / spot - 1) <= window)
     .sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot))
     .slice(0, rows)
-    .sort((a, b) => a - b);
-  const callVolume = calls.reduce((sum, item) => sum + item.volume, 0);
-  const putVolume = puts.reduce((sum, item) => sum + item.volume, 0);
-  const callOpenInterest = calls.reduce(
-    (sum, item) => sum + item.openInterest,
-    0,
-  );
-  const putOpenInterest = puts.reduce(
-    (sum, item) => sum + item.openInterest,
-    0,
-  );
-  return {
-    T,
-    expiry: dateOf(expiration),
-    daysToExpiry: Math.max(
-      0,
-      Math.round((expiration + SETTLEMENT_OFFSET - Date.now() / 1000) / 86400),
-    ),
-    atmIv,
-    put10Iv: interpolate(smile, spot * 0.9),
-    call10Iv: interpolate(smile, spot * 1.1),
-    put25DeltaIv: put25,
-    call25DeltaIv: call25,
-    riskReversal25: put25 != null && call25 != null ? call25 - put25 : null,
-    putCallVolume: ratio(putVolume, callVolume),
-    putCallOpenInterest: ratio(putOpenInterest, callOpenInterest),
-    callVolume,
-    putVolume,
-    callOpenInterest,
-    putOpenInterest,
-    maxPain: maxPain(calls, puts),
-    straddle:
-      nearest != null && straddleMid != null
-        ? { strike: nearest, mid: straddleMid }
-        : null,
-    impliedMovePercent: straddleMid != null ? (straddleMid / spot) * 100 : null,
-    strikes: near.map((strike) => ({
+    .sort((a, b) => a - b)
+    .map((strike) => ({
       strike,
-      call: calls.find((item) => item.strike === strike),
-      put: puts.find((item) => item.strike === strike),
-    })),
+      call: contracts.find(
+        (item) => item.strike === strike && item.side === "call",
+      ),
+      put: contracts.find(
+        (item) => item.strike === strike && item.side === "put",
+      ),
+    }));
+}
+
+const fetchChain = (
+  symbol: string,
+  expiration?: number,
+  ttl = CHAIN_TTL,
+): Promise<Chain> =>
+  yahooData(
+    "yahoo.options",
+    { symbol, date: expiration, ttl },
+    sourceChain,
+  ).then((data) => {
+    const result = data.optionChain?.result?.[0];
+    if (!result) throw new NoOptions(symbol);
+    return result;
+  });
+
+const curveSchema = z
+  .object({
+    date: z.string(),
+    yields: z.record(z.string(), z.number()),
+  })
+  .nullable();
+
+const latestCurve = () =>
+  remember({
+    key: "options:curve:v1",
+    ttlMs: 6 * 3_600_000,
+    ttlFor: (value) => (value ? 6 * 3_600_000 : 300_000),
+    schema: curveSchema,
+    load: async () => {
+      const row = await curveHistory(1)
+        .then((rows) => rows.at(-1))
+        .catch(() => undefined);
+      return row ? { date: row.date, yields: { ...row.yields } } : null;
+    },
+  });
+
+type Underlying = {
+  first: Chain;
+  pricing: Pricing;
+  header: Omit<OptionsHeader, "quoted">;
+  upcoming: number[];
+};
+
+async function openChain(symbol: string, ttl = CHAIN_TTL): Promise<Underlying> {
+  const [first, curve] = await Promise.all([
+    fetchChain(symbol, undefined, ttl),
+    latestCurve(),
+  ]);
+  const quote = first.quote;
+  const spot = quote?.regularMarketPrice;
+  const available = (first.expirationDates ?? [])
+    .filter(finite)
+    .sort((a, b) => a - b);
+  if (!positive(spot) || !available.length) throw new NoOptions(symbol);
+  const now = Date.now() / 1000;
+  const at = Math.min(
+    now,
+    positive(quote?.regularMarketTime) ? quote.regularMarketTime : now,
+  );
+  const offset = finite(quote?.gmtOffSetMilliseconds)
+    ? quote.gmtOffSetMilliseconds / 1000
+    : NEW_YORK_OFFSET;
+  const dividendYield = positive(quote?.dividendRate)
+    ? quote.dividendRate / spot
+    : finite(quote?.dividendYield)
+      ? quote.dividendYield / 100
+      : (quote?.trailingAnnualDividendYield ?? null);
+  const session = dateOf(at + offset);
+  const curveRate = (T: number) =>
+    curve ? treasuryRate(curve.yields, T) : null;
+  return {
+    first,
+    upcoming: available.filter((item) => item + SETTLEMENT_OFFSET > now),
+    pricing: {
+      spot,
+      at,
+      offset,
+      session,
+      dividendYield,
+      rate: (T) => curveRate(T) ?? DEFAULT_RATE,
+    },
+    header: {
+      symbol,
+      spot,
+      currency: quote?.currency ?? null,
+      spotTime: new Date(at * 1000).toISOString(),
+      session,
+      dividendYield,
+      rateSource:
+        curveRate(0.25) == null
+          ? "assumed 4%"
+          : "Treasury par curve, matched to expiry",
+      rateDate: curveRate(0.25) == null ? null : (curve?.date ?? null),
+      fetchedAt: new Date().toISOString(),
+    },
   };
 }
+
+async function loadExpiries(
+  symbol: string,
+  underlying: Underlying,
+  expirations: number[],
+  ttl = CHAIN_TTL,
+) {
+  const { first, pricing } = underlying;
+  const loaded = await mapLimit(expirations, 6, async (expiration) => {
+    const chain =
+      expiration === first.options?.[0]?.expirationDate
+        ? first
+        : await fetchChain(symbol, expiration, ttl).catch(() => null);
+    return chain ? analyze(chain, expiration, pricing) : null;
+  });
+  return new Map(
+    expirations.flatMap((expiration, index) => {
+      const result = loaded[index];
+      return result ? [[expiration, result] as const] : [];
+    }),
+  );
+}
+
+const isQuoted = (contracts: OptionContract[]) =>
+  contracts.filter((item) => item.mid != null).length * 2 >= contracts.length;
+
+export const MAX_CHAINS = 6;
+
+/** Full chains with greeks for the wanted expiries, or the nearest one. */
+export async function optionsChain(
+  symbol: string,
+  wanted: string[],
+): Promise<OptionsChainResponse> {
+  const underlying = await openChain(symbol);
+  const { pricing, upcoming, header } = underlying;
+  const matching = upcoming.filter((item) => wanted.includes(dateOf(item)));
+  const chosen = (matching.length ? matching : upcoming.slice(0, 1)).slice(
+    0,
+    MAX_CHAINS,
+  );
+  const analyses = await loadExpiries(symbol, underlying, chosen);
+  const chains: ExpiryChain[] = [...analyses.values()].map(
+    ({ stats, contracts }) => ({ stats, contracts }),
+  );
+  if (!chains.length)
+    throw new Error(`Option quotes for ${symbol} are unavailable.`);
+  return {
+    ...header,
+    quoted: isQuoted(chains.flatMap((chain) => chain.contracts)),
+    expiries: upcoming.map((item): ExpiryRef => {
+      const expiry = dateOf(item);
+      return { expiry, daysToExpiry: daysTo(expiry, pricing.offset) };
+    }),
+    chains,
+  };
+}
+
+const SMILE_POINTS = 60;
+function thin(points: SmilePoint[], spot: number) {
+  const near = points.filter(
+    (point) => point.strike >= spot * 0.6 && point.strike <= spot * 1.4,
+  );
+  const step = Math.max(1, near.length / SMILE_POINTS);
+  return near.filter(
+    (_, index) => Math.floor(index / step) !== Math.floor((index - 1) / step),
+  );
+}
+
+function topFlows(contracts: OptionContract[]) {
+  const traded = contracts.filter((item) => (item.volume ?? 0) > 0);
+  const byPremium = [...traded]
+    .sort((a, b) => (b.premium ?? 0) - (a.premium ?? 0))
+    .slice(0, 200);
+  const byRatio = traded
+    .filter((item) => (item.volume ?? 0) >= 100)
+    .sort((a, b) => (b.ratio ?? Infinity) - (a.ratio ?? Infinity))
+    .slice(0, 100);
+  return {
+    traded: traded.length,
+    flows: [...new Set([...byPremium, ...byRatio])],
+  };
+}
+
+async function loadSurface(symbol: string): Promise<OptionsSurface> {
+  const underlying = await openChain(symbol, SURFACE_TTL);
+  const { header, upcoming, pricing } = underlying;
+  const loaded = await loadExpiries(symbol, underlying, upcoming, SURFACE_TTL);
+  const analyses = [...loaded.values()];
+  if (!analyses.length)
+    throw new Error(`Option quotes for ${symbol} are unavailable.`);
+  const { spot } = pricing;
+  const contracts = analyses.flatMap((item) => item.contracts);
+  const strikes = new Map<number, StrikeTotals>();
+  const at = (strike: number) => {
+    const existing = strikes.get(strike);
+    if (existing) return existing;
+    const row: StrikeTotals = {
+      strike,
+      callOpenInterest: 0,
+      putOpenInterest: 0,
+      callVolume: 0,
+      putVolume: 0,
+      callGamma: 0,
+      putGamma: 0,
+    };
+    strikes.set(strike, row);
+    return row;
+  };
+  for (const item of contracts) {
+    const row = at(item.strike);
+    if (item.side === "call") {
+      row.callOpenInterest += item.openInterest ?? 0;
+      row.callVolume += item.volume ?? 0;
+    } else {
+      row.putOpenInterest += item.openInterest ?? 0;
+      row.putVolume += item.volume ?? 0;
+    }
+  }
+  const exposures = gammaExposure(
+    contracts.map((item) => ({
+      side: item.side,
+      strike: item.strike,
+      openInterest: item.openInterest,
+      gamma: item.greeks?.gamma ?? null,
+    })),
+    spot,
+  );
+  for (const item of exposures) {
+    const row = at(item.strike);
+    row.callGamma = item.call;
+    row.putGamma = item.put;
+  }
+  const { flows, traded } = topFlows(contracts);
+  return {
+    ...header,
+    quoted: isQuoted(contracts),
+    terms: analyses.map((item) => item.stats),
+    listed: upcoming.length,
+    smiles: analyses.map((item) => ({
+      expiry: item.stats.expiry,
+      points: thin(item.smile, spot),
+    })),
+    strikes: [...strikes.values()].sort((a, b) => a.strike - b.strike),
+    flows,
+    tradedContracts: traded,
+    iv30: constantMaturityIv(
+      analyses.map((item) => ({
+        days: item.stats.daysToExpiry,
+        iv: item.stats.atmIv,
+      })),
+    ),
+    maxPain: maxPain(contracts),
+  };
+}
+
+/** Every expiry at once: term structure, smiles, strike totals and flows. */
+export const optionsSurface = (symbol: string): Promise<OptionsSurface> =>
+  remember({
+    key: `options:surface:v1:${symbol}`,
+    ttlMs: 180_000,
+    schema: z.custom<OptionsSurface>(),
+    load: () => loadSurface(symbol),
+  });
 
 export type EarningsMove = {
   date: string;
@@ -367,27 +680,13 @@ export type EarningsMove = {
   basis: string;
 };
 
-export type OptionsReport = {
-  symbol: string;
-  spot: number;
-  currency: string | null;
+export type OptionsReport = OptionsHeader & {
   expiries: string[];
   analyses: Analysis[];
   earnings: EarningsMove | null;
   nextEarningsDate: string | null;
   asOf: string;
 };
-
-const fetchChain = (symbol: string, expiration?: number) =>
-  yahooData(
-    "yahoo.options",
-    { symbol, date: expiration, ttl: 60 },
-    sourceChain,
-  ).then((data) => {
-    const result = data.optionChain?.result?.[0];
-    if (!result) throw new Error(`No listed options were found for ${symbol}.`);
-    return result;
-  });
 
 export type OptionsRequest = {
   symbol: string;
@@ -401,16 +700,10 @@ export type OptionsRequest = {
 export async function optionsReport(
   request: OptionsRequest,
 ): Promise<OptionsReport> {
-  const first = await fetchChain(request.symbol);
-  const spot = first.quote?.regularMarketPrice;
-  const available = (first.expirationDates ?? [])
-    .filter(finite)
-    .sort((a, b) => a - b);
-  if (!positive(spot) || !available.length)
-    throw new Error(`No listed options were found for ${request.symbol}.`);
-
+  const underlying = await openChain(request.symbol);
+  const { first, upcoming, header, pricing } = underlying;
+  const { spot } = pricing;
   const now = Date.now() / 1000;
-  const upcoming = available.filter((item) => item + SETTLEMENT_OFFSET > now);
   const startAt = request.expiry
     ? Math.max(
         0,
@@ -445,23 +738,18 @@ export async function optionsReport(
   const wanted = [
     ...new Set([...chosen, ...(post ? [post] : []), ...(pre ? [pre] : [])]),
   ];
-  const chains = new Map<number, Awaited<ReturnType<typeof fetchChain>>>();
-  const loaded = await Promise.all(
-    wanted.map((expiration) =>
-      expiration === first.options?.[0]?.expirationDate
-        ? first
-        : fetchChain(request.symbol, expiration).catch(() => null),
-    ),
-  );
-  wanted.forEach((expiration, index) => {
-    const chain = loaded[index];
-    if (chain) chains.set(expiration, chain);
-  });
+  const loaded = await loadExpiries(request.symbol, underlying, wanted);
 
   const window = request.windowPercent / 100;
-  const analysisFor = (expiration: number, rows: number) => {
-    const chain = chains.get(expiration);
-    return chain ? analyze(chain, expiration, spot, window, rows) : null;
+  const analysisFor = (expiration: number, rows: number): Analysis | null => {
+    const result = loaded.get(expiration);
+    return result
+      ? {
+          ...result.stats,
+          T: result.T,
+          strikes: strikeRows(result.contracts, spot, window, rows),
+        }
+      : null;
   };
   const analyses = chosen.flatMap((expiration, index) => {
     const result = analysisFor(expiration, index === 0 ? request.tableRows : 0);
@@ -496,9 +784,10 @@ export async function optionsReport(
   }
 
   return {
-    symbol: request.symbol,
-    spot,
-    currency: first.quote?.currency ?? null,
+    ...header,
+    quoted: isQuoted(
+      [...loaded.values()].flatMap((result) => result.contracts),
+    ),
     expiries: upcoming.map(dateOf),
     analyses,
     earnings,

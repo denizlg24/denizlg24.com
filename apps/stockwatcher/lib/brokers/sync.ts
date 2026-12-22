@@ -61,16 +61,34 @@ export function applyStatement(
     };
     if (existing >= 0) books[existing] = book;
     else books.push(book);
+    // Two contracts can map to one listing. A long and a short of it cannot
+    // share a book, and netting them would hide both, so the short is left out.
+    const long = new Set(
+      account.lots
+        .filter((lot) => lot.side === "buy")
+        .map((lot) => `${lot.symbol}:${lot.currency}`),
+    );
+    const clashes = account.lots.filter(
+      (lot) =>
+        lot.side === "short" && long.has(`${lot.symbol}:${lot.currency}`),
+    );
+    for (const symbol of new Set(clashes.map((lot) => lot.symbol)))
+      book.broker.skipped.push({
+        symbol,
+        reason: "short of a listing also held long",
+      });
     const seen = new Map<string, number>();
-    const synced: Trade[] = account.lots.map((lot) => {
-      const base = `${lot.symbol}:${lot.currency}:${lot.date}`;
+    const lots = account.lots.filter((lot) => !clashes.includes(lot));
+    const synced: Trade[] = lots.map((lot) => {
+      const listing = `${lot.symbol}:${lot.currency}:${lot.date}`;
+      const base = lot.side === "short" ? `${listing}:short` : listing;
       const n = (seen.get(base) ?? 0) + 1;
       seen.set(base, n);
       return {
         id: stableId(`${id}:${base}:${n}`),
         bookId: id,
         symbol: lot.symbol,
-        side: "buy",
+        side: lot.side,
         quantity: lot.quantity,
         price: lot.price,
         fees: 0,
