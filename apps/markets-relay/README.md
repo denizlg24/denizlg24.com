@@ -96,7 +96,32 @@ The relay is the one place market data is fetched and archived. Stockwatcher cal
 - CFTC positioning (`cot.*`), Treasury (`treasury.*`) and FRED (`fred.*`).
 - SEC 13F, N-PORT, DEF 14A and raw EDGAR (`13f.*`, `etf.holdings`, `comp.exec`, `sec.*`).
 - Congress, FEC, USAspending, WARN, Wikipedia attention, App Store and Polymarket.
+- The US stock universe (`universe.stocks`), issuer debt ratings (`ratings.issuer`), fund flows (`etf.flows`), implied volatility history (`options.iv`) and unusual option volume (`options.flow`); see below.
 - Off-exchange volume, raw Yahoo (`yahoo.chart|spark|search|trending|summary|options`), news sources, Fear & Greed, Fama-French factors, MOEX and the Nasdaq earnings calendar.
+
+### Universe, ratings, flows and options
+
+The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market/finviz-types.ts`; there is no workspace link, so change both sides together.
+
+| Dataset | Parameters | Sources |
+| --- | --- | --- |
+| `universe.stocks` | none | Yahoo screener (US-listed on NASDAQ, NYSE and NYSE American, market cap at least $300M), queried again per sector and industry for classification; Yahoo spark daily closes for trailing returns |
+| `ratings.issuer` | `symbol` | Agency grades as the issuer states them in its FWP pricing term sheets and latest 10-K/10-Q, senior unsecured long-term only; synthetic rating from Yahoo statements and Damodaran's January 2026 coverage tables |
+| `etf.flows` | `symbol` | Daily: the iShares fund data download and State Street NAV history. Monthly: SEC N-PORT part B (whole series, so Vanguard ETFs include their mutual fund share classes) |
+| `options.iv` | `symbol`, `days` (default 365) | The relay's own 30-day ATM archive, then AlphaQuery, then the Cboe volatility indices |
+| `options.flow` | `limit`, `minPremium`, `side=all\|call\|put` | Yahoo option chains of the names in `alt/options/liquid.ts`. Premium is volume times last price; Yahoo gives no trade direction |
+
+`universe.stocks` and `options.flow` are built in the background: a request never waits for a build, and answers 503 until the first one finishes (a few minutes). A build that comes back partial is discarded and the previous copy stays.
+
+| Warmer | Every | Does |
+| --- | --- | --- |
+| `data:universe` | 10 min | Quotes in US hours and once after the close, classification weekly, trailing returns once per session |
+| `data:options-flow` | 20 min | Scans the liquid list in US hours, once more after the close |
+| `data:options-iv` | 30 min | After the close, records the session's IV for the liquid list and any symbol requested in the last 30 days |
+
+Warmers run only with the archive database. Without it the two snapshots are built when first requested, `options.iv` records a symbol's point when it is asked for, and nothing survives a restart. US holidays are not modelled.
+
+iShares and State Street publish full share histories, so daily flows need no accumulation; other issuers have monthly flows only. A share split is taken out of the daily flow when the share count and the NAV move by inverse ratios on the same day.
 
 Two endpoints read the store without fetching. `GET /v1/data/document?source=&key=` returns one stored document. `GET /v1/data/versions?source=&key=&limit=` returns that document's archived payloads, newest first.
 

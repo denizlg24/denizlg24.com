@@ -7,13 +7,6 @@ import {
   useId,
   useState,
 } from "react";
-import {
-  usePlotArea,
-  useXAxisInverseDataSnapScale,
-  useXAxisScale,
-  useYAxisInverseScale,
-  useYAxisScale,
-} from "recharts";
 import { fibLevels, nearestIndex, toolPoints } from "@/lib/chart-studio";
 import type { Drawing, DrawingKind } from "@/lib/models";
 import { amount, percent } from "@/lib/utils";
@@ -22,7 +15,18 @@ export type Tool = "cursor" | "measure" | "erase" | "alert" | DrawingKind;
 type Anchor = { t: number; p: number };
 type Pixel = { x: number; y: number };
 
+/** Where the price pane puts bars and prices, in SVG pixels. */
+export type DrawingFrame = {
+  plot: { x: number; y: number; width: number; height: number };
+  /** Index of the first bar on screen, and the width of one bar. */
+  from: number;
+  slot: number;
+  toY: (price: number) => number;
+  toPrice: (y: number) => number;
+};
+
 export function DrawingLayer({
+  frame,
   times,
   drawings,
   tool,
@@ -34,6 +38,8 @@ export function DrawingLayer({
   onNote,
   locatorRef,
 }: {
+  frame: DrawingFrame;
+  /** Every loaded bar, so a drawing keeps its place outside the window. */
   times: number[];
   drawings: Drawing[];
   tool: Tool;
@@ -46,24 +52,19 @@ export function DrawingLayer({
   /** Receives a function mapping a viewport y coordinate to a price. */
   locatorRef?: RefObject<((clientY: number) => number | null) | null>;
 }) {
-  const xScale = useXAxisScale();
-  const yScale = useYAxisScale("price");
-  const xInverse = useXAxisInverseDataSnapScale();
-  const yInverse = useYAxisInverseScale("price");
-  const plot = usePlotArea();
+  const { plot, from, slot, toY, toPrice } = frame;
   const clip = `drawing-clip-${useId().replaceAll(":", "")}`;
   const [pending, setPending] = useState<Anchor[]>([]);
   const [cursor, setCursor] = useState<Anchor | null>(null);
   useEffect(() => {
     if (!locatorRef) return;
     locatorRef.current = (clientY) => {
-      if (!yInverse || !plot) return null;
       const node = document.getElementById(clip);
       const svg = node instanceof SVGElement ? node.ownerSVGElement : null;
       if (!svg) return null;
       const y = clientY - svg.getBoundingClientRect().top;
       if (y < plot.y || y > plot.y + plot.height) return null;
-      const price = Number(yInverse(y));
+      const price = toPrice(y);
       return Number.isFinite(price) && price > 0 ? price : null;
     };
     return () => {
@@ -71,20 +72,16 @@ export function DrawingLayer({
     };
   });
 
-  if (!xScale || !yScale || !plot || times.length < 2) return null;
+  if (times.length < 2) return null;
   const first = times[0];
-  const last = times.at(-1)!;
-  const firstX = xScale(first, { position: "middle" }) ?? plot.x;
-  const lastX = xScale(last, { position: "middle" }) ?? plot.x + plot.width;
+  const last = times[times.length - 1];
   const stepTime = (last - first) / (times.length - 1);
-  const stepX = (lastX - firstX) / (times.length - 1);
-
+  const xOf = (index: number) => plot.x + (index - from + 0.5) * slot;
   const toX = (t: number) => {
-    if (t > last) return lastX + ((t - last) / stepTime) * stepX;
-    if (t < first) return firstX - ((first - t) / stepTime) * stepX;
-    return xScale(times[nearestIndex(times, t)], { position: "middle" }) ?? 0;
+    if (t > last) return xOf(times.length - 1 + (t - last) / stepTime);
+    if (t < first) return xOf(-(first - t) / stepTime);
+    return xOf(nearestIndex(times, t));
   };
-  const toY = (p: number) => yScale(p) ?? 0;
   const px = (anchor: Anchor): Pixel => ({
     x: toX(anchor.t),
     y: toY(anchor.p),
@@ -94,15 +91,11 @@ export function DrawingLayer({
 
   function locate(event: ReactPointerEvent<SVGRectElement>): Anchor | null {
     const svg = event.currentTarget.ownerSVGElement;
-    if (!svg || !xInverse || !yInverse) return null;
+    if (!svg) return null;
     const box = svg.getBoundingClientRect();
-    const x = event.clientX - box.left;
-    const y = event.clientY - box.top;
-    const snapped = Number(xInverse(x));
-    let t = Number.isFinite(snapped) ? snapped : last;
-    if (x > lastX + stepX / 2)
-      t = last + Math.round((x - lastX) / stepX) * stepTime;
-    const p = Number(yInverse(y));
+    const index = from + Math.floor((event.clientX - box.left - plot.x) / slot);
+    const t = times[Math.min(times.length - 1, Math.max(0, index))];
+    const p = toPrice(event.clientY - box.top);
     return Number.isFinite(p) ? { t: Math.round(t), p } : null;
   }
 
@@ -158,7 +151,7 @@ export function DrawingLayer({
       case "hline":
         return (
           <g>
-            <line x1={plot!.x} x2={right} y1={a.y} y2={a.y} {...common} />
+            <line x1={plot.x} x2={right} y1={a.y} y2={a.y} {...common} />
             <text
               x={right - 4}
               y={a.y - 4}
@@ -171,7 +164,7 @@ export function DrawingLayer({
           </g>
         );
       case "vline":
-        return <line x1={a.x} x2={a.x} y1={plot!.y} y2={bottom} {...common} />;
+        return <line x1={a.x} x2={a.x} y1={plot.y} y2={bottom} {...common} />;
       case "text":
         return (
           <text x={a.x} y={a.y} className="drawing-text" fill={stroke}>
@@ -184,7 +177,7 @@ export function DrawingLayer({
         let end = b;
         if (drawing.kind === "ray" && b.x !== a.x) {
           const slope = (b.y - a.y) / (b.x - a.x);
-          const x = b.x > a.x ? right : plot!.x;
+          const x = b.x > a.x ? right : plot.x;
           end = { x, y: a.y + slope * (x - a.x) };
         }
         const change = (drawing.points[1].p / drawing.points[0].p - 1) * 100;
