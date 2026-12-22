@@ -31,11 +31,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { tidyPrice } from "@/lib/alerts";
+import { intervalIssue, rangeDays } from "@/lib/chart-interval";
 import { downloadCsv, downloadPng, downloadSvg } from "@/lib/export";
+import { heatTone } from "@/lib/heat";
 import type { StudyKey } from "@/lib/indicators";
 import type {
   AlertRule,
   ChartPreferences,
+  ChartRequest,
   ChartStyle,
   Instrument,
   MarketSeries,
@@ -47,6 +50,7 @@ import {
   type ChartAppearance,
   type ChartScale,
   type ChartTemplate,
+  type ChartVolume,
   type CustomAverage,
   type CustomPane,
   type Drawing,
@@ -54,34 +58,39 @@ import {
 } from "@/lib/models";
 import {
   benchmarks,
+  type ChartInterval,
   type Range,
   ranges,
   type Universe,
   universes,
 } from "@/lib/universes";
 import { amount, compact, marketTime, percent, tone } from "@/lib/utils";
+import { hasVolume } from "@/lib/volume";
 import type { Tool } from "./chart/drawing-layer";
+import { isCandle } from "./chart/price-pane";
 import {
   AppearanceMenu,
-  AverageEditor,
   CompareControl,
   compareColors,
   DrawingTools,
   ExportMenu,
   FullscreenToggle,
-  PaneEditor,
   ScalePicker,
   TemplateMenu,
   toolShortcuts,
 } from "./chart/studio-controls";
+import { sessionEnded, useDailyBars } from "./chart/use-daily";
+import { VolumeStrip } from "./chart/volume-strip";
 import {
+  IndicatorMenu,
+  IntervalPicker,
   StudyChips,
-  StudyPicker,
   StylePicker,
   samePreferences,
 } from "./chart-controls";
 import { Freshness } from "./freshness";
 import { type LiveTick, useLiveTick, useLiveTicks } from "./live-quotes";
+import { RatingBadge } from "./security/credit";
 import { FunctionBar, type SecurityFunction } from "./security/functions";
 import {
   api,
@@ -184,6 +193,8 @@ export function ChartPanel({
   onWatch,
   onResearch,
   onFunction,
+  request,
+  onRequest,
   preferences,
   savePreferences,
   since,
@@ -201,6 +212,9 @@ export function ChartPanel({
   onWatch: () => void;
   onResearch: () => void;
   onFunction?: (fn: SecurityFunction) => void;
+  /** Changes the assistant asked for; `onRequest` runs once they are applied. */
+  request?: ChartRequest;
+  onRequest?: () => void;
   preferences: ChartPreferences;
   savePreferences?: (next: ChartPreferences) => Promise<void>;
   since?: string;
@@ -220,6 +234,10 @@ export function ChartPanel({
   saveTemplates?: (next: ChartTemplate[]) => void;
 }) {
   const [range, setRange] = useState<Range>(preferences.range);
+  // Choosing the period already shown puts a zoomed chart back on it.
+  const [visit, setVisit] = useState(0);
+  const [interval, setInterval] = useState<ChartInterval>(preferences.interval);
+  const [volume, setVolume] = useState<ChartVolume>(preferences.volume);
   const [style, setStyle] = useState<ChartStyle>(preferences.style);
   const [studies, setStudies] = useState<StudyKey[]>(preferences.studies);
   const [scale, setScale] = useState<ChartScale>(
@@ -233,6 +251,22 @@ export function ChartPanel({
     preferences.appearance ?? defaultAppearance,
   );
   const [compare, setCompare] = useState<string[]>([]);
+  useEffect(() => {
+    if (!request) return;
+    if (request.range) {
+      setRange(request.range);
+      setVisit((count) => count + 1);
+    }
+    if (request.interval) setInterval(request.interval);
+    if (request.style) setStyle(request.style);
+    if (request.scale) setScale(request.scale);
+    if (request.studies) setStudies(request.studies);
+    const period = request.volumePeriod;
+    if (period) setVolume((current) => ({ ...current, period }));
+    if (request.compare)
+      setCompare(request.compare.filter((symbol) => symbol !== ticker));
+    onRequest?.();
+  }, [request, onRequest, ticker]);
   const [tool, setTool] = useState<Tool>("cursor");
   const [drawColor, setDrawColor] = useState("#e0a030");
   const [fullscreen, setFullscreen] = useState(false);
@@ -271,8 +305,17 @@ export function ChartPanel({
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
   }, [saveDrawings]);
+  const days = since
+    ? Math.max(1, (Date.now() - Date.parse(since)) / 86_400_000)
+    : rangeDays(range);
+  // A bar size the period cannot show stays chosen and applies again later.
+  const sizeFor = (symbol: string): ChartInterval =>
+    interval !== "auto" && intervalIssue(interval, days, symbol)
+      ? "auto"
+      : interval;
+  const requested = sizeFor(ticker);
   const compareKey = compare.length
-    ? ["compare", range, since ?? "", ...compare]
+    ? ["compare", range, interval, since ?? "", ...compare]
     : null;
   const { data: compareData } = useSWR(
     compareKey,
@@ -280,7 +323,13 @@ export function ChartPanel({
       Promise.all(
         compare.map((symbol) =>
           api<MarketSeries>(
-            marketURL({ symbol, range, ...(since ? { since } : {}) }),
+            marketURL({
+              symbol,
+              range,
+              interval: sizeFor(symbol),
+              warmup: "1",
+              ...(since ? { since } : {}),
+            }),
           ).then((result) => ({ symbol, points: result.points })),
         ),
       ),
@@ -302,6 +351,7 @@ export function ChartPanel({
     marketURL({
       symbol: ticker,
       range,
+      interval: requested,
       warmup: "1",
       ...(since ? { since } : {}),
     }),
@@ -309,7 +359,28 @@ export function ChartPanel({
     { refreshInterval: refresh ? 75_000 : 0, errorRetryCount: 1 },
   );
   const { data: quoteData } = useQuotes([ticker], refresh);
+  const { data: daily } = useDailyBars(ticker);
   const snapshot = quoteData?.quotes[0] ?? data?.quote;
+  const autoVolume =
+    volume.auto && isCandle(style) && hasVolume(data?.points ?? []);
+  const shownStudies = useMemo(
+    () =>
+      autoVolume && !studies.includes("volume")
+        ? (["volume", ...studies] satisfies StudyKey[])
+        : studies,
+    [autoVolume, studies],
+  );
+  // Dropping the volume pane has to stick, or candles would bring it back.
+  const changeStudies = (next: StudyKey[]) => {
+    const had = shownStudies.includes("volume");
+    const has = next.includes("volume");
+    if (had !== has) setVolume((current) => ({ ...current, auto: has }));
+    setStudies(
+      has && !studies.includes("volume") && had
+        ? next.filter((key) => key !== "volume")
+        : next,
+    );
+  };
   const tick = useLiveTick(refresh ? ticker : undefined);
   const lead = data?.lead ?? 0;
   const latest = data?.points.at(-1);
@@ -321,12 +392,14 @@ export function ChartPanel({
   const current: ChartPreferences = {
     style,
     range,
+    interval: requested,
     studies,
     log,
     scale,
     averages,
     panes,
     appearance,
+    volume,
   };
   const dirty = savePreferences && !samePreferences(current, preferences);
   const turnover =
@@ -341,7 +414,8 @@ export function ChartPanel({
           <div>
             <h2>{title}</h2>
             <p>
-              <span className="security-code">{ticker}</span>
+              <span className="security-code">{ticker}</span>{" "}
+              <RatingBadge ticker={ticker} />
               {snapshot?.exchange ? ` · ${snapshot.exchange}` : ""}
               {unit ? ` · ${unit}` : ""}
             </p>
@@ -436,17 +510,26 @@ export function ChartPanel({
           ) : null}
         </dl>
       </div>
+      <VolumeStrip
+        ticker={ticker}
+        onOpen={onFunction ? () => onFunction("VOLU") : undefined}
+      />
       {onFunction ? (
         <FunctionBar active="GP" onSelect={onFunction} ticker={ticker} />
       ) : null}
       <div className="chart-toolbar">
-        <div className="seg" role="group" aria-label="Price history period">
+        <div
+          className="seg chart-ranges"
+          role="group"
+          aria-label="Price history period"
+        >
           {(Object.keys(ranges) as Range[]).map((option) => (
             <button
               type="button"
               key={option}
               onClick={() => {
                 setRange(option);
+                setVisit((count) => count + 1);
                 if (since) clearSince?.();
               }}
               aria-pressed={!since && option === range}
@@ -455,13 +538,37 @@ export function ChartPanel({
             </button>
           ))}
         </div>
-        <div className="row-actions chart-toggles">
+        <div className="chart-setup">
+          <IntervalPicker
+            value={requested}
+            shown={data?.interval}
+            days={days}
+            ticker={ticker}
+            onChange={setInterval}
+          />
           <StylePicker value={style} onChange={setStyle} />
-          <StudyPicker value={studies} onChange={setStudies} />
+          <IndicatorMenu
+            value={shownStudies}
+            onChange={changeStudies}
+            averages={averages}
+            onAverages={setAverages}
+            panes={panes}
+            onPanes={setPanes}
+          />
+        </div>
+        <div className="chart-toggles">
           {templates && saveTemplates ? (
             <TemplateMenu
               templates={templates}
-              current={{ style, studies, scale, averages, panes, appearance }}
+              current={{
+                style,
+                studies,
+                scale,
+                averages,
+                panes,
+                appearance,
+                volume,
+              }}
               apply={(template) => {
                 setPanes(template.panes);
                 setStyle(template.style);
@@ -469,27 +576,26 @@ export function ChartPanel({
                 setScale(template.scale);
                 setAverages(template.averages);
                 setAppearance(template.appearance);
+                if (template.volume) setVolume(template.volume);
               }}
               save={saveTemplates}
             />
           ) : null}
-          <AverageEditor value={averages} onChange={setAverages} />
-          <PaneEditor value={panes} onChange={setPanes} />
-          <ScalePicker value={scale} onChange={setScale} />
           <AppearanceMenu value={appearance} onChange={setAppearance} />
           <ExportMenu
             onPng={() => {
               const svgs = [
                 ...(chartArea.current?.querySelectorAll<SVGSVGElement>(
-                  "svg.recharts-surface",
+                  "svg.chart-surface",
                 ) ?? []),
               ];
               void downloadPng(svgs, `${ticker}-${range}`);
             }}
             onSvg={() => {
-              const svg = chartArea.current?.querySelector<SVGSVGElement>(
-                "svg.recharts-surface",
-              );
+              const svg =
+                chartArea.current?.querySelector<SVGSVGElement>(
+                  "svg.chart-surface",
+                );
               if (svg) downloadSvg(svg, `${ticker}-${range}`);
             }}
             onCsv={() =>
@@ -508,6 +614,25 @@ export function ChartPanel({
             }
           />
           <FullscreenToggle value={fullscreen} onChange={setFullscreen} />
+        </div>
+      </div>
+      <div className="studio-bar">
+        {saveDrawings ? (
+          <DrawingTools
+            tool={tool}
+            setTool={setTool}
+            color={drawColor}
+            setColor={setDrawColor}
+            count={mine.length}
+            clear={() => updateDrawings([])}
+          />
+        ) : null}
+        <div className="studio-side">
+          <CompareControl
+            ticker={ticker}
+            value={compare}
+            onChange={setCompare}
+          />
           {dirty ? (
             <button
               type="button"
@@ -524,22 +649,11 @@ export function ChartPanel({
           ) : null}
         </div>
       </div>
-      <div className="studio-bar">
-        {saveDrawings ? (
-          <DrawingTools
-            tool={tool}
-            setTool={setTool}
-            color={drawColor}
-            setColor={setDrawColor}
-            count={mine.length}
-            clear={() => updateDrawings([])}
-          />
-        ) : null}
-        <CompareControl ticker={ticker} value={compare} onChange={setCompare} />
-      </div>
       <StudyChips
-        value={studies}
-        onRemove={(key) => setStudies(studies.filter((item) => item !== key))}
+        value={shownStudies}
+        onRemove={(key) =>
+          changeStudies(shownStudies.filter((item) => item !== key))
+        }
       />
       {since ? (
         <p className="chart-since">
@@ -552,12 +666,15 @@ export function ChartPanel({
       ) : data?.points.length ? (
         <div ref={chartArea} className="studio-chart">
           <PriceChart
-            key={`${range}-${since ?? ""}`}
+            key={`${range}-${requested}-${since ?? ""}-${visit}`}
             points={data.points}
             lead={lead}
-            range={since ? "1Y" : range}
+            range={range}
+            rangeLabel={since ? `Since ${since}` : undefined}
+            interval={data.interval}
+            timeZone={data.timezone}
             style={style}
-            studies={studies}
+            studies={shownStudies}
             scale={scale}
             averages={averages}
             customPanes={panes}
@@ -601,6 +718,13 @@ export function ChartPanel({
             }
             previousClose={snapshot?.previous}
             currency={unit}
+            daily={daily?.points}
+            sessionClosed={sessionEnded(snapshot)}
+            volumePeriod={volume.period}
+            onVolumePeriod={(period) =>
+              setVolume((current) => ({ ...current, period }))
+            }
+            controls={<ScalePicker value={scale} onChange={setScale} />}
           />
         </div>
       ) : !error ? (
@@ -743,17 +867,6 @@ const mapSort = {
   change: (row: MapRow) => row.change,
   volume: (row: MapRow) => row.quote?.volume,
 };
-
-function heatTone(value?: number | null) {
-  if (value == null) return "heat-missing";
-  if (value >= 2) return "heat-gain-strong";
-  if (value >= 0.5) return "heat-gain";
-  if (value > 0.02) return "heat-gain-soft";
-  if (value <= -2) return "heat-loss-strong";
-  if (value <= -0.5) return "heat-loss";
-  if (value < -0.02) return "heat-loss-soft";
-  return "heat-flat";
-}
 
 export function MarketMap({
   universe,

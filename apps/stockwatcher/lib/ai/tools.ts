@@ -12,7 +12,7 @@ import { type Desk, defaultDesk, type Widget, widgetSchema } from "@/lib/desk";
 import { quotes, search } from "@/lib/market";
 import { addMemory, deleteMemory, updateWorkspace } from "@/lib/memory";
 import { memoryInputSchema } from "@/lib/memory-types";
-import { alertMetrics } from "@/lib/models";
+import { alertMetrics, chartRequestSchema } from "@/lib/models";
 import { portfolioHistory } from "@/lib/portfolio-history-data";
 import { relay } from "@/lib/relay-data";
 import { type Chart, chartSpecSchema } from "@/lib/reports/chart";
@@ -54,10 +54,13 @@ import { filingTools } from "./filing-tools";
 import { insiderTools } from "./insider-tools";
 import { marketTools } from "./market-tools";
 import { optionsTools } from "./options-tools";
+import { researchTools } from "./research-tools";
 import { riskTools } from "./risk-tools";
 import { routineTools } from "./routine-tools";
 import { attempt, ticker } from "./shared";
+import { shortData } from "./short-data";
 import { signalTools } from "./signal-tools";
+import { universeTools } from "./universe-tools";
 import { workspaceTools } from "./workspace-tools";
 
 const omitId = { id: true } as const;
@@ -361,14 +364,24 @@ export function createTools(ctx: { user: Identity; origin: string }) {
     }),
     getPortfolio: tool({
       description:
-        "The user's open positions valued at live quotes: unrealised P/L, day change, weight within currency, totals per currency and one base-currency total. Its unrealised P/L converts local P/L at today's FX rate, so it excludes currency gains or losses since purchase: use getPortfolioHistory's costBasis for FX-inclusive P/L. Optionally one portfolio by bookId.",
+        "The user's open positions, long and short, valued at live quotes (side, gross/net exposure, each leg's performance, and short interest and borrow data for US holdings): unrealised P/L, day change, weight within currency, totals per currency and one base-currency total. Its unrealised P/L converts local P/L at today's FX rate, so it excludes currency gains or losses since purchase: use getPortfolioHistory's costBasis for FX-inclusive P/L. Optionally one portfolio by bookId.",
       inputSchema: z.object({ bookId: z.uuid().optional() }),
       execute: ({ bookId }) =>
-        attempt(
-          async () =>
-            portfolioSnapshot((await readWorkspace(user.id)).data, bookId),
-          "The portfolio could not be valued right now.",
-        ),
+        attempt(async () => {
+          const snapshot = await portfolioSnapshot(
+            (await readWorkspace(user.id)).data,
+            bookId,
+          );
+          return {
+            ...snapshot,
+            shortData: await shortData(
+              snapshot.positions.map((item) => ({
+                symbol: item.symbol,
+                shortValue: item.side === "short" ? item.marketValue : null,
+              })),
+            ),
+          };
+        }, "The portfolio could not be valued right now."),
     }),
     getPortfolioHistory: tool({
       description:
@@ -445,13 +458,25 @@ export function createTools(ctx: { user: Identity; origin: string }) {
     }),
     getWatchlists: tool({
       description:
-        "The user's watchlists with live quotes (price, currency, day change %, quote time).",
+        "The user's watchlists with live quotes (price, currency, day change %, quote time), tracked long/short positions with their % since entry, equal-weighted performance overall and by leg, and short data for tracked symbols.",
       inputSchema: z.object({}),
       execute: () =>
-        attempt(
-          async () => watchlistSnapshot((await readWorkspace(user.id)).data),
-          "Watchlists could not be loaded right now.",
-        ),
+        attempt(async () => {
+          const snapshot = await watchlistSnapshot(
+            (await readWorkspace(user.id)).data,
+          );
+          const tracked = snapshot.watchlists.flatMap((list) =>
+            list.positions.map((item) => item.symbol),
+          );
+          return tracked.length
+            ? {
+                ...snapshot,
+                shortData: await shortData(
+                  [...new Set(tracked)].map((symbol) => ({ symbol })),
+                ),
+              }
+            : snapshot;
+        }, "Watchlists could not be loaded right now."),
     }),
     remember: tool({
       description:
@@ -507,9 +532,17 @@ export function createTools(ctx: { user: Identity; origin: string }) {
     }),
     openView: tool({
       description:
-        "Navigate the user's screen to a dashboard view (markets map/chart, commodities, bonds, portfolio, research tab, watchlists, alerts). View 'commodities' takes fn BOARD (futures and funds board), CURVE (contract-month term structures), COT (CFTC positioning) or RATIO (spreads and ratios); view 'bonds' takes fn BOARD (yields, Treasury futures, bond ETFs, MOVE), CURVE (Treasury par curve and 2s10s/3m10y/5s30s), CRED (credit spreads), RATE (corporate spreads and yields by rating, AAA to CCC), REAL (TIPS real yields and breakevens), WORLD (policy rates and global 10-year yields), AUCT (Treasury auctions) or COT (positioning in Treasury futures). For a single security's terminal functions use view 'security' with ticker and fn: GP chart, DES description & key stats, FA financials, ANR analyst ratings & targets, ERN earnings, HDS holders & insider trades, MGMT officers & governance, DVD dividends & splits, RELS relationship map, CN company news, CONG congress trades in it, INST 13F holders, EXEC executive pay, ETF fund holdings, CONT federal contracts, PACS corporate PAC giving, DARK off-exchange volume, SI short interest (shares short, days to cover, borrow fee, fails to deliver), APPR app ratings, WIKI Wikipedia attention, WARN layoff notices, WSB WallStreetBets mention history, ACFT corporate jets (and APPR also covers Google Play). For market monitors use view 'monitor' with fn: MOST (top movers), WEI (world indices), ECO (macro series), FEAR (CNN Fear & Greed: gauge, history with the S&P 500, sub-indicators, regime stats and alerts), CONG (congress trades), TRMP (presidential trades), FUND (13F managers), CONT (largest contracts), PACS (corporate PACs), DARK (off-exchange leaders), SI (most shorted, highest borrow fees, largest fails to deliver), PMKT (Polymarket), WARN (layoff notices), WSB (WallStreetBets attention board), ACFT (recent corporate jet flights). For free-form overlays (e.g. VIX over the S&P, a ratio, a FRED series) use view 'overlay' with period (1M|3M|6M|YTD|1Y|5Y) and spec: series joined by ';', each 'expr,axis,mode,flags,studies' where expr is a symbol, CNN:FG (the CNN Fear & Greed index), FRED:<id> (DGS10, DGS2, T10Y2Y, DFF, CPIAUCSL, UNRATE, M2SL…) or arithmetic with spaces around minus ('NVDA / SMH', '(XLY / XLP) * 100'); axis l|r|p (pane); mode p (level) | r (% from start) | z (z-score); flags 'i' to invert; studies '+'-joined from sma20,sma50,sma100,sma200,ema9,ema21,ema50,bollinger,rsi,macd. Example: '^GSPC,l,p,,sma200;^VIX,r,p,i'. The same spec can be pinned with updateDesk as an 'overlay' widget (title, spec, range). Use when the user asks to show/open something.",
-      inputSchema: z.object({ dashboard: dashboardSchema }),
-      execute: async ({ dashboard }) => dashboard,
+        "Navigate the user's screen to a dashboard view (markets, commodities, bonds, portfolio, research tab, watchlists, alerts). View 'markets' takes fn LIST (searchable table of the active universe), SECT (sector and industry performance), MAP (treemap and symbol comparison; symbols, universe and since apply here) or OFLO (largest option volume); narrow what LIST and SECT show with saveUniverse or setActiveUniverse first. View 'commodities' takes fn BOARD (futures and funds board), CURVE (contract-month term structures), COT (CFTC positioning) or RATIO (spreads and ratios); view 'bonds' takes fn BOARD (yields, Treasury futures, bond ETFs, MOVE), CURVE (Treasury par curve and 2s10s/3m10y/5s30s), CRED (credit spreads), RATE (corporate spreads and yields by rating, AAA to CCC), REAL (TIPS real yields and breakevens), WORLD (policy rates and global 10-year yields), AUCT (Treasury auctions) or COT (positioning in Treasury futures). For a single security's terminal functions use view 'security' with ticker and fn: GP chart, VOLU volume by day/week/month/year and its rate of change, OMON options chain with greeks, IVOL implied volatility history, term structure and skew, CRPR debt ratings, FLOW ETF inflows and outflows, DES description & key stats, FA financials, ANR analyst ratings & targets, ERN earnings, HDS holders & insider trades, MGMT officers & governance, DVD dividends & splits, RELS relationship map, CN company news, CONG congress trades in it, INST 13F holders, EXEC executive pay, ETF fund holdings, CONT federal contracts, PACS corporate PAC giving, DARK off-exchange volume, SI short interest (shares short, days to cover, borrow fee, fails to deliver), APPR app ratings, WIKI Wikipedia attention, WARN layoff notices, WSB WallStreetBets mention history, ACFT corporate jets (and APPR also covers Google Play). For market monitors use view 'monitor' with fn: MOST (top movers), OFLO (largest option volume), WEI (world indices), ECO (macro series), FEAR (CNN Fear & Greed: gauge, history with the S&P 500, sub-indicators, regime stats and alerts), CONG (congress trades), TRMP (presidential trades), FUND (13F managers), CONT (largest contracts), PACS (corporate PACs), DARK (off-exchange leaders), SI (most shorted, highest borrow fees, largest fails to deliver), PMKT (Polymarket), WARN (layoff notices), WSB (WallStreetBets attention board), ACFT (recent corporate jet flights). For free-form overlays (e.g. VIX over the S&P, a ratio, a FRED series) use view 'overlay' with period (1M|3M|6M|YTD|1Y|5Y) and spec: series joined by ';', each 'expr,axis,mode,flags,studies' where expr is a symbol, CNN:FG (the CNN Fear & Greed index), FRED:<id> (DGS10, DGS2, T10Y2Y, DFF, CPIAUCSL, UNRATE, M2SL…) or arithmetic with spaces around minus ('NVDA / SMH', '(XLY / XLP) * 100'); axis l|r|p (pane); mode p (level) | r (% from start) | z (z-score); flags 'i' to invert; studies '+'-joined from sma20,sma50,sma100,sma200,ema9,ema21,ema50,bollinger,rsi,macd. Example: '^GSPC,l,p,,sma200;^VIX,r,p,i'. The same spec can be pinned with updateDesk as an 'overlay' widget (title, spec, range). Use when the user asks to show/open something.",
+      inputSchema: z.object({
+        dashboard: dashboardSchema,
+        chart: chartRequestSchema
+          .optional()
+          .describe(
+            "Change the open price chart, with view 'security', fn GP and its ticker: range, interval (bar size, auto picks the densest), style, scale, studies (the full list to show), volumePeriod (what each volume bar totals), compare symbols. Only the fields given change and nothing is saved; use updateSettings to change the user's defaults.",
+          ),
+      }),
+      execute: async ({ dashboard, chart }) =>
+        chart ? { ...dashboard, chart } : dashboard,
     }),
     askUser: tool({
       description:
@@ -727,6 +760,8 @@ export function createTools(ctx: { user: Identity; origin: string }) {
     ...signalTools({ user }),
     ...routineTools({ user }),
     ...optionsTools(),
+    ...universeTools({ user }),
+    ...researchTools({ user }),
     // Results stay in context for every later step of the turn; 8 × 1024
     // averaged 17k characters a call.
     webSearch: gateway().tools.perplexitySearch({
