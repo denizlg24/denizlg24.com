@@ -130,6 +130,8 @@ export type BrokerLot = {
   account: string;
   symbol: string;
   currency: string;
+  side: "buy" | "short";
+  /** Always positive; `side` carries the direction. */
   quantity: number;
   price: number;
   date: string;
@@ -278,12 +280,9 @@ export function parseFlexStatement(xml: string): BrokerStatement {
         });
         continue;
       }
-      const quantity = num(row.position);
-      if (quantity == null || quantity === 0) continue;
-      if (quantity < 0) {
-        skipped.push({ account: id, symbol: label, reason: "short position" });
-        continue;
-      }
+      const position = num(row.position);
+      if (position == null || position === 0) continue;
+      const quantity = Math.abs(position);
       const currency = row.currency?.trim().toUpperCase() ?? "";
       const listing = yahooListing(
         label,
@@ -299,8 +298,8 @@ export function parseFlexStatement(xml: string): BrokerStatement {
         continue;
       }
       const basis = num(row.costBasisMoney);
-      const unit =
-        basis != null && basis > 0 ? basis / quantity : num(row.costBasisPrice);
+      // A short's cost basis is its proceeds, reported as a negative amount.
+      const unit = basis ? Math.abs(basis) / quantity : num(row.costBasisPrice);
       if (unit == null || unit <= 0) {
         skipped.push({ account: id, symbol: label, reason: "no cost basis" });
         continue;
@@ -309,6 +308,7 @@ export function parseFlexStatement(xml: string): BrokerStatement {
         account: id,
         symbol: listing.symbol,
         currency: listing.currency,
+        side: position < 0 ? "short" : "buy",
         quantity,
         price: unit * listing.scale,
         date: flexDate(row.openDateTime) ?? flexDate(row.reportDate) ?? asOf,
