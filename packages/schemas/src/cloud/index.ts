@@ -11,6 +11,7 @@ export * from "./deploy-provision";
 export * from "./dotenv";
 export * from "./file-types";
 export * from "./forge";
+export * from "./forge-health";
 export * from "./notifications";
 export * from "./oauth";
 export * from "./operations";
