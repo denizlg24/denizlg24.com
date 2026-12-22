@@ -54,7 +54,7 @@ async function resolveScope(user: Identity, input: Scope) {
         for (const position of positionsFor(
           data.trades.filter((trade) => trade.bookId === book.id),
         ))
-          if (position.quantity > 0) held.add(position.symbol);
+          if (position.quantity !== 0) held.add(position.symbol);
       if (!held.size) throw new Error("The user has no open positions.");
       return { label: "Holdings", symbols: [...held] };
     }

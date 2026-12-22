@@ -11,6 +11,7 @@ const styled = [
   "font-weight",
   "text-anchor",
   "dominant-baseline",
+  "paint-order",
 ] as const;
 
 /**

@@ -6,7 +6,9 @@ export type Fill = Pick<Trade, "date" | "side" | "quantity" | "price" | "fees">;
 export type Position = {
   symbol: string;
   currency: string;
+  /** Negative for a short. */
   quantity: number;
+  /** Signed like `quantity`: a short's proceeds net of fees, negated. */
   cost: number;
   realized: number;
   /** Every trade that built the position, oldest first. */
@@ -14,6 +16,66 @@ export type Position = {
 };
 
 const quantityEpsilon = 1e-8;
+
+/** Adds one trade to a position, refusing a trade that would cross zero. */
+function applyTrade(position: Position, trade: Trade) {
+  const { side, quantity, price, fees, symbol, currency, date } = trade;
+  if (side === "buy") {
+    if (position.quantity < -quantityEpsilon)
+      throw new Error(
+        `${symbol} is short in ${currency} on ${date}; record a cover to buy it back.`,
+      );
+    position.quantity += quantity;
+    position.cost += quantity * price + fees;
+    return;
+  }
+  if (side === "short") {
+    if (position.quantity > quantityEpsilon)
+      throw new Error(
+        `${symbol} is held long in ${currency} on ${date}; sell it before going short.`,
+      );
+    position.quantity -= quantity;
+    position.cost -= quantity * price - fees;
+    return;
+  }
+  const direction = side === "sell" ? 1 : -1;
+  const open = position.quantity * direction;
+  if (quantity - open > quantityEpsilon || open <= 0)
+    throw new Error(
+      side === "sell"
+        ? `${symbol} has too few shares in ${currency} for the sale on ${date}.`
+        : open <= 0
+          ? `${symbol} has no short position in ${currency} to cover on ${date}.`
+          : `${symbol} has too few shares short in ${currency} for the cover on ${date}.`,
+    );
+  const closedCost = position.cost * Math.min(1, quantity / open);
+  position.cost -= closedCost;
+  position.realized += direction * quantity * price - fees - closedCost;
+  position.quantity -= direction * quantity;
+  if (Math.abs(position.quantity) <= quantityEpsilon) {
+    position.quantity = 0;
+    position.cost = 0;
+  }
+}
+
+export type PositionSide = "long" | "short";
+
+/** The leg a trade belongs to: short and cover build and unwind shorts. */
+export const tradeLeg = (side: Trade["side"]): PositionSide =>
+  side === "short" || side === "cover" ? "short" : "long";
+
+/** A closed position keeps the leg of its last trade. */
+export function positionSide(
+  position: Pick<Position, "quantity" | "fills">,
+): PositionSide {
+  if (position.quantity > quantityEpsilon) return "long";
+  if (position.quantity < -quantityEpsilon) return "short";
+  const last = position.fills.at(-1);
+  return last ? tradeLeg(last.side) : "long";
+}
+
+export const positionId = (position: Position) =>
+  `${position.symbol}:${position.currency}:${positionSide(position)}`;
 
 export function positionsFor(trades: Trade[]) {
   const positions = new Map<string, Position>();
@@ -28,28 +90,7 @@ export function positionsFor(trades: Trade[]) {
       realized: 0,
       fills: [],
     };
-    if (trade.side === "buy") {
-      position.quantity += trade.quantity;
-      position.cost += trade.quantity * trade.price + trade.fees;
-    } else {
-      if (
-        trade.quantity - position.quantity > quantityEpsilon ||
-        position.quantity <= 0
-      ) {
-        throw new Error(
-          `${trade.symbol} has too few shares in ${trade.currency} for the sale on ${trade.date}.`,
-        );
-      }
-      const soldCost =
-        position.cost * Math.min(1, trade.quantity / position.quantity);
-      position.cost -= soldCost;
-      position.realized += trade.quantity * trade.price - trade.fees - soldCost;
-      position.quantity -= trade.quantity;
-      if (position.quantity <= quantityEpsilon) {
-        position.quantity = 0;
-        position.cost = 0;
-      }
-    }
+    applyTrade(position, trade);
     position.fills.push({
       date: trade.date,
       side: trade.side,
@@ -62,7 +103,41 @@ export function positionsFor(trades: Trade[]) {
   return [...positions.values()];
 }
 
-/** Two books' holdings of one listing as a single position. */
+/**
+ * Every book's positions, one per listing and leg: a long in one book and a
+ * short in another are never netted.
+ */
+export function bookPositions(books: { id: string }[], trades: Trade[]) {
+  const merged = new Map<string, Position>();
+  for (const book of books)
+    for (const position of positionsFor(
+      trades.filter((trade) => trade.bookId === book.id),
+    )) {
+      const key = positionId(position);
+      const current = merged.get(key);
+      merged.set(key, current ? mergePositions(current, position) : position);
+    }
+  return [...merged.values()];
+}
+
+export type Exposure = {
+  long: number;
+  /** A positive amount. */
+  short: number;
+  gross: number;
+  net: number;
+};
+
+export function exposureOf(values: number[]): Exposure {
+  let long = 0;
+  let short = 0;
+  for (const value of values)
+    if (value > 0) long += value;
+    else short -= value;
+  return { long, short, gross: long + short, net: long - short };
+}
+
+/** Two books' holdings of one listing and leg as a single position. */
 export function mergePositions(a: Position, b: Position): Position {
   return {
     ...a,
@@ -134,14 +209,16 @@ export function daySession(
 
 /** The parts of a position's session P&L, in the position's currency. */
 export type DayMove = {
-  /** Shares held at the previous close. */
+  /** Shares held at the previous close, negative when short. */
   heldBefore: number;
   /** Those shares at the previous close. */
   previousValue: number;
-  /** Bought this session, fees included. */
+  /** Bought or covered this session, fees included. */
   bought: number;
-  /** Sale proceeds this session, net of fees. */
+  /** Sale and short proceeds this session, net of fees. */
   sold: number;
+  /** New capital at work: purchases plus short sales, not covers. */
+  opened: number;
 };
 
 /**
@@ -157,25 +234,31 @@ export function dayMove(
 ): DayMove | null {
   let bought = 0;
   let sold = 0;
+  let opened = 0;
   let traded = 0;
   for (const fill of position.fills) {
     if (fill.date < session) continue;
-    if (fill.side === "buy") {
-      bought += fill.quantity * fill.price + fill.fees;
+    if (fill.side === "buy" || fill.side === "cover") {
+      const cost = fill.quantity * fill.price + fill.fees;
+      bought += cost;
+      if (fill.side === "buy") opened += cost;
       traded += fill.quantity;
     } else {
-      sold += fill.quantity * fill.price - fill.fees;
+      const proceeds = fill.quantity * fill.price - fill.fees;
+      sold += proceeds;
+      if (fill.side === "short") opened += Math.abs(proceeds);
       traded -= fill.quantity;
     }
   }
   const held = position.quantity - traded;
-  const heldBefore = held > quantityEpsilon ? held : 0;
-  if (heldBefore > 0 && previous == null) return null;
+  const heldBefore = Math.abs(held) > quantityEpsilon ? held : 0;
+  if (heldBefore !== 0 && previous == null) return null;
   return {
     heldBefore,
     previousValue: heldBefore * (previous ?? 0),
     bought,
     sold,
+    opened,
   };
 }
 
@@ -190,10 +273,10 @@ export const dayPnl = (move: DayMove, quantity: number, price: number) =>
  * parity.
  *
  * The day change is the session's P&L, not the quote's change times today's
- * shares: shares bought this session count from their fill price, shares sold
- * count to their sale price, and a position closed this session still carries
- * its P&L. `dayBase` is the capital at work in the session (the previous
- * close's value plus today's purchases), the denominator of the day's return.
+ * shares: shares traded this session count from or to their fill price, and a
+ * position closed this session still carries its P&L. `dayBase` is the gross
+ * capital at work in the session (the previous close's value, long or short,
+ * plus today's purchases and short sales), the denominator of the day's return.
  * Pass the book's `day` (`bookDay` over its quotes) so a listing whose
  * exchange has not opened yet today reads zero instead of yesterday's move.
  */
@@ -216,7 +299,8 @@ export function valuePosition(position: Position, quote?: Quote, day?: string) {
     start && price != null ? dayMove(position, start.session, previous) : null;
   const dayChange =
     move && price != null ? dayPnl(move, position.quantity, price) : null;
-  const dayBase = move ? move.previousValue + move.bought : null;
+  const grossPreviousValue = move ? Math.abs(move.previousValue) : null;
+  const dayBase = move ? Math.abs(move.previousValue) + move.opened : null;
   return {
     price,
     marketValue,
@@ -224,15 +308,16 @@ export function valuePosition(position: Position, quote?: Quote, day?: string) {
     dayChange,
     dayBase,
     previousValue: move?.previousValue ?? null,
+    grossPreviousValue,
     netFlow: move ? move.bought - move.sold : null,
     dayPercent:
       dayChange != null && dayBase ? (dayChange / dayBase) * 100 : null,
   };
 }
 
-/** True when the position traded during its session of the book's day, or holds shares. */
+/** True when the position traded during its session of the book's day, or is open. */
 export const activeToday = (position: Position, quote?: Quote, day?: string) =>
-  position.quantity > 0 ||
+  position.quantity !== 0 ||
   (quote != null &&
     position.fills.some((fill) => fill.date >= daySession(quote, day).session));
 
@@ -242,7 +327,7 @@ export const quotedSymbols = (positions: Position[], since: string) => [
     positions
       .filter(
         (position) =>
-          position.quantity > 0 ||
+          position.quantity !== 0 ||
           position.fills.some((fill) => fill.date >= since),
       )
       .map((position) => position.symbol),

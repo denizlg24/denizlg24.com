@@ -91,7 +91,9 @@ export function HoldingsWidget({ widget, ctx }: WidgetProps<"holdings">) {
               const dayBase = total.dayBase;
               return (
                 <div className="figure" key={total.currency}>
-                  <span className="figure-label">Value · {total.currency}</span>
+                  <span className="figure-label">
+                    {total.short ? "Net value" : "Value"} · {total.currency}
+                  </span>
                   <strong className="figure-value">
                     {amount(total.value)}
                   </strong>
@@ -111,6 +113,12 @@ export function HoldingsWidget({ widget, ctx }: WidgetProps<"holdings">) {
                     unrealized
                     {total.unpriced ? ` · ${total.unpriced} unpriced` : ""}
                   </span>
+                  {total.short ? (
+                    <span className="figure-sub">
+                      Gross {compact(total.gross)} · short{" "}
+                      {compact(total.short)}
+                    </span>
+                  ) : null}
                 </div>
               );
             })}
@@ -130,9 +138,12 @@ export function HoldingsWidget({ widget, ctx }: WidgetProps<"holdings">) {
               </thead>
               <tbody>
                 {rows.slice(0, limit).map((row) => (
-                  <tr key={`${row.symbol}:${row.currency}`}>
+                  <tr key={`${row.symbol}:${row.currency}:${row.quantity < 0}`}>
                     <td>
                       <SymbolButton symbol={row.symbol} onOpen={onOpenSymbol} />
+                      {row.quantity < 0 ? (
+                        <span className="desk-ccy"> short</span>
+                      ) : null}
                     </td>
                     {wide ? (
                       <td className="num">{number(row.quantity)}</td>
@@ -182,10 +193,13 @@ export function MoversWidget({ widget, ctx }: WidgetProps<"movers">) {
   const watchQuotes = useQuotes(watchSymbols, refresh);
   const fromHoldings = widget.source === "holdings";
   const source = fromHoldings ? holdings.quotes : watchQuotes;
+  const heldQuotes = new Map(
+    holdings.rows.flatMap((row) =>
+      row.quote ? [[row.symbol, row.quote] as const] : [],
+    ),
+  );
   const movers: Mover[] = fromHoldings
-    ? holdings.rows.flatMap((row) =>
-        row.quote ? [{ symbol: row.symbol, quote: row.quote }] : [],
-      )
+    ? [...heldQuotes].map(([symbol, quote]) => ({ symbol, quote }))
     : (watchQuotes.data?.quotes ?? []).map((quote) => ({
         symbol: quote.symbol,
         quote,
@@ -199,7 +213,7 @@ export function MoversWidget({ widget, ctx }: WidgetProps<"movers">) {
     .filter((item) => (item.quote.percent ?? 0) < 0)
     .toReversed();
   const universeSize = fromHoldings
-    ? holdings.rows.length
+    ? new Set(holdings.rows.map((row) => row.symbol)).size
     : watchSymbols.length;
   const scope = fromHoldings ? "Holdings" : (list?.name ?? "Watchlist");
   const asOf = latestTime(movers.map((item) => item.quote.time));

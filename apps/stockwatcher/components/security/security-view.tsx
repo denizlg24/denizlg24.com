@@ -14,8 +14,10 @@ import {
   signed,
   Tick,
 } from "@/components/shared";
+import type { BetaConfig } from "@/lib/beta-config";
 import type {
   ChartPreferences,
+  ChartRequest,
   ChartTemplate,
   Drawing,
   RelationNote,
@@ -39,10 +41,15 @@ import {
 } from "@/lib/terminal";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { AltSecurity } from "../alt/views";
+import { ImpliedVolatility, OptionsPanel } from "../options/options-view";
+import { BetaStudio } from "./beta";
+import { DebtRating, RatingBadge, RatingValue } from "./credit";
 import { FunctionBar } from "./functions";
-import { Backtest, BetaView, SeasonalityView, Volatility } from "./quant";
+import { FundFlows } from "./fund-flows";
+import { Backtest, SeasonalityView, Volatility } from "./quant";
 import { RelationshipsView } from "./relationships";
 import { SupplyChain } from "./supply-chain";
+import { VolumeAnalysis } from "./volume";
 
 type Fetch<T> = {
   data?: T;
@@ -234,6 +241,7 @@ function Description({ ticker }: { ticker: string }) {
                     ["Cash", compact(f?.totalCash)],
                     ["Debt", compact(f?.totalDebt)],
                     ["Debt/Equity", number(f?.debtToEquity)],
+                    ["Debt rating", <RatingValue key="dr" ticker={ticker} />],
                     ["Current ratio", number(f?.currentRatio)],
                     ["Quick ratio", number(f?.quickRatio)],
                     ["EPS (ttm)", amount(f?.trailingEps)],
@@ -978,6 +986,7 @@ function SecurityHeader({
   return (
     <div className="security-header">
       <span className="security-code">{ticker}</span>
+      <RatingBadge ticker={ticker} />
       <span className="security-name">{quote?.name ?? ""}</span>
       <strong>
         <Tick value={quote?.price} />
@@ -997,6 +1006,8 @@ export function SecurityView({
   ticker,
   fn,
   setFn,
+  chartRequest,
+  onChartRequest,
   refresh,
   preferences,
   savePreferences,
@@ -1015,10 +1026,14 @@ export function SecurityView({
   saveHiddenLinks,
   templates,
   saveTemplates,
+  beta,
+  saveBeta,
 }: {
   ticker: string;
   fn: SecurityFunction;
   setFn: (fn: SecurityFunction) => void;
+  chartRequest?: ChartRequest;
+  onChartRequest?: () => void;
   refresh: boolean;
   preferences: ChartPreferences;
   savePreferences: (next: ChartPreferences) => Promise<void>;
@@ -1041,6 +1056,8 @@ export function SecurityView({
   saveHiddenLinks?: (next: string[]) => void;
   templates?: ChartTemplate[];
   saveTemplates?: (next: ChartTemplate[]) => void;
+  beta: BetaConfig;
+  saveBeta: (next: BetaConfig) => Promise<void>;
 }) {
   if (fn === "GP")
     return (
@@ -1052,6 +1069,8 @@ export function SecurityView({
         onWatch={onWatch}
         onResearch={onResearch}
         onFunction={setFn}
+        request={chartRequest}
+        onRequest={onChartRequest}
         preferences={preferences}
         savePreferences={savePreferences}
         drawings={drawings}
@@ -1082,7 +1101,21 @@ export function SecurityView({
         <RelationshipsView ticker={ticker} select={select} />
       ) : null}
       {fn === "HVT" ? <Volatility ticker={ticker} /> : null}
-      {fn === "BETA" ? <BetaView ticker={ticker} /> : null}
+      {fn === "BETA" ? (
+        <BetaStudio
+          key={ticker}
+          ticker={ticker}
+          config={beta}
+          saveConfig={saveBeta}
+        />
+      ) : null}
+      {fn === "OMON" ? <OptionsPanel key={ticker} ticker={ticker} /> : null}
+      {fn === "IVOL" ? (
+        <ImpliedVolatility key={ticker} ticker={ticker} />
+      ) : null}
+      {fn === "CRPR" ? <DebtRating ticker={ticker} /> : null}
+      {fn === "FLOW" ? <FundFlows ticker={ticker} /> : null}
+      {fn === "VOLU" ? <VolumeAnalysis ticker={ticker} /> : null}
       {fn === "SEAS" ? <SeasonalityView ticker={ticker} /> : null}
       {fn === "BTST" ? <Backtest ticker={ticker} /> : null}
       {isAltSecurityFunction(fn) ? (
