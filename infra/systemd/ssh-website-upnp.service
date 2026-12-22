@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the router forward for ssh me.denizlg24.com
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ssh-website-net upnp

@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew the router forward for ssh me.denizlg24.com
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

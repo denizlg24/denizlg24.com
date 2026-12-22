@@ -144,10 +144,16 @@ class ActivateDryRun(DryRunCase):
         for name, pattern in (
                 ("platform.env", re.escape(str(self.config_dir / "platform.env"))),
                 ("images.env", re.escape(str(self.config_dir / "images.env"))),
-                ("/mnt/ssd/db", r"/mnt/ssd/db(\s|$)"),
-                ("/mnt/ssd/deniz-cloud", r"/mnt/ssd/deniz-cloud(\s|$)")):
+                ("/mnt/ssd", r"/mnt/ssd(\s|$)"),
+                ("/mnt/ssd/db", r"/mnt/ssd/db(\s|$)")):
             with self.subTest(check=name):
-                self.assertTrue(self.check_line(run, pattern), f"no CHECK line for {name}\n{run.output}")
+                self.assertEqual(len(self.check_line(run, pattern)), 1,
+                                 f"expected one CHECK line for {name}\n{run.output}")
+
+    def test_does_not_check_the_storage_namespace_directory_as_a_mount(self):
+        run = self.dry_run("activate", "--dry-run")
+        self.assertTrue(self.check_line(run, r"/mnt/ssd(\s|$)"), run.output)
+        self.assertEqual(self.check_line(run, r"/mnt/ssd/deniz-cloud"), [], run.output)
 
     def test_prints_the_plan_including_enabling_the_platform_target(self):
         run = self.dry_run("activate", "--dry-run")

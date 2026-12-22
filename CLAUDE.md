@@ -55,7 +55,7 @@ Web, desktop and the cloud:
   every other client consumes (Forge, MongoDB).
 - `apps/desktop/` — Tauri + Next.js static export; route shims over
   `packages/admin`, signed in as an OAuth public client.
-- `apps/api/` — Hono + Bun API for the self-hosted cloud. Runs on the Pi in
+- `apps/api/` — Hono + Bun API for the self-hosted cloud. Runs on the Forge host in
   Docker under compose, not through Forge.
 - `apps/cloud/` — Next.js admin panel for the cloud (Forge).
 - `apps/forge/` — Next.js Forge dashboard; Forge deploys it from its own Dockerfile.
@@ -203,25 +203,31 @@ directory archived to the Pi's `BACKUP_DIR` as `decommission-*/deniz-cloud-repo.
 
 | Surface | Host |
 |---|---|
-| `api.denizlg24.com` | Pi, `apps/api` in Docker behind a Cloudflare tunnel. Serves `/api/*`, `/v2` (S3), `/healthz` |
+| `api.denizlg24.com` | Forge host, `apps/api` in the `deniz-cloud` compose project (not a Forge deployment) behind a Cloudflare tunnel. Serves `/api/*`, `/v2` (S3), `/healthz` |
 | `denizlg24.com` | Forge, `apps/web` — the public site, the `/admin` dashboard and the API both other apps consume |
 | `cloud.denizlg24.com` | Forge, `apps/cloud` |
 | `forge.denizlg24.com` | Forge, `apps/forge` — it hosts itself |
 | `storage.denizlg24.com` | Forge, `apps/storage` |
 | `auth.denizlg24.com` | Forge, `apps/auth` |
 | `mcp.denizlg24.com` | Forge, `apps/mcp` |
-| `nutrition.denizlg24.com` | Forge, `apps/nutrition` — DB, Redis and Meilisearch on the Pi |
+| `nutrition.denizlg24.com` | Forge, `apps/nutrition` — DB, Redis and Meilisearch in the `deniz-cloud` compose project |
 | `macros-admin.denizlg24.com` | Forge, `apps/macros-admin` — not `admin.macros.…`: Cloudflare's free edge certificate covers one subdomain level only |
 | `speech.denizlg24.com` | Forge, `apps/speech` — ~1.4 GB of models baked into the image, all on CPU |
 | `browser.denizlg24.com` | Forge, `apps/browser` — memory reservation matters: one Chromium plus ~100 MB per open context |
-| `search.denizlg24.com` | Pi, Meilisearch published on loopback for legacy consumers |
-| Postgres 5433 / Mongo 27018 / Redis 6380 | Pi, published publicly for dependent projects |
+| `search.denizlg24.com` | Forge host, Meilisearch published on loopback for legacy consumers |
+| Postgres 5433 / Mongo 27018 / Redis 6380 | Forge host, published publicly for dependent projects |
 | `forge-redis-<instance>` | Forge host, `forge-redis@<instance>.service` on the `forge-apps` network, not published. Shortn's cache and durable Redis (prod + staging) |
 
-Deploys: push to `main` → CI builds `ghcr.io/denizlg24/deniz-cloud-api` (arm64) →
-`docker compose -p deniz-cloud --env-file .env.pi -f docker-compose.pi.yml --profile tools up -d`
-from `/opt/deniz-cloud/infra/compose` on the Pi. Every Next.js app is built and
-run by Forge from its own Dockerfile. Reach the Pi with `tailscale ssh denizlg24@pi-cloud` (no password).
+The data plane moved off the Pi onto the Forge host on 2026-12-22; "pi" survives
+as the name of its DR profile, `.env.pi` and `docker-compose.pi.yml`.
+
+Deploys: push to `main` → CI builds `ghcr.io/denizlg24/deniz-cloud-api` → the
+`forge` GitHub environment is approved → CI applies migrations, pins the tag
+with `infra/scripts/pin-platform-api.sh` and runs `deniz-platform-ctl up`. Always
+drive the platform through `sudo deniz-platform-ctl compose …`: it owns the env
+files and compose layers, and a boot starts exactly what it describes. Every
+Next.js app is built and run by Forge from its own Dockerfile. Reach the host
+with `tailscale ssh denizlg24@forge` (no password).
 
 Nothing that runs here sits behind a PaaS request limit — there is no 4.5 MB or
 100 MB body cap on an upload route, and no platform-imposed function timeout.

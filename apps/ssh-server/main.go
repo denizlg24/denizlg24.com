@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/charmbracelet/wish"
 	"github.com/charmbracelet/wish/logging"
 	"github.com/muesli/termenv"
+	"golang.org/x/net/netutil"
 )
 
 const portrait = `........................................
@@ -49,10 +52,15 @@ func main() {
 	host := envOr("HOST", "0.0.0.0")
 	port := envOr("PORT", "22")
 	keyPath := envOr("HOST_KEY_PATH", ".ssh/host_key")
+	idleTimeout := durationOr("IDLE_TIMEOUT", 30*time.Second)
+	maxTimeout := durationOr("MAX_TIMEOUT", 2*time.Minute)
+	maxConnections := intOr("MAX_CONNECTIONS", 64)
 
 	s, err := wish.NewServer(
 		wish.WithAddress(net.JoinHostPort(host, port)),
 		wish.WithHostKeyPath(keyPath),
+		wish.WithIdleTimeout(idleTimeout),
+		wish.WithMaxTimeout(maxTimeout),
 		wish.WithMiddleware(
 			displayMiddleware(),
 			logging.Middleware(),
@@ -62,21 +70,31 @@ func main() {
 		log.Fatalf("failed to start server: %v", err)
 	}
 
+	listener, err := net.Listen("tcp", s.Addr)
+	if err != nil {
+		log.Fatalf("failed to listen: %v", err)
+	}
+
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 	log.Printf("ssh server listening on %s:%s", host, port)
 
 	go func() {
-		if err := s.ListenAndServe(); err != nil {
-			log.Printf("server stopped: %v", err)
+		err := s.Serve(netutil.LimitListener(listener, maxConnections))
+		if err != nil && !errors.Is(err, ssh.ErrServerClosed) {
+			log.Fatalf("server stopped: %v", err)
 		}
 	}()
 
 	<-done
 	log.Println("shutting down...")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.Shutdown(ctx); err != nil {
+	err = s.Shutdown(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = s.Close()
+	}
+	if err != nil {
 		log.Fatalf("shutdown error: %v", err)
 	}
 }
@@ -86,6 +104,30 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func durationOr(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		log.Fatalf("%s must be a positive duration, got %q", key, v)
+	}
+	return d
+}
+
+func intOr(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		log.Fatalf("%s must be a positive integer, got %q", key, v)
+	}
+	return n
 }
 
 func displayMiddleware() wish.Middleware {
