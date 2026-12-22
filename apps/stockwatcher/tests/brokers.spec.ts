@@ -76,9 +76,7 @@ test("connecting Interactive Brokers syncs a read-only portfolio the client cann
     page.getByRole("heading", { name: "Interactive Brokers U7654321" }),
   ).toBeVisible();
   await expect(page.getByText(/synced just now/)).toBeVisible();
-  await expect(
-    page.getByText(/Not tracked:.*OPT positions.*short position/),
-  ).toBeVisible();
+  await expect(page.getByText(/Not tracked:.*OPT positions/)).toBeVisible();
   await expect(page.getByText(/USD 4,200\.50/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Record trade" })).toHaveCount(
     0,
@@ -131,6 +129,13 @@ test("connecting Interactive Brokers syncs a read-only portfolio the client cann
       date: "2026-11-19",
     },
     {
+      symbol: "TSLA",
+      quantity: 5,
+      price: 300,
+      currency: "USD",
+      date: "2026-11-19",
+    },
+    {
       symbol: "VOD.L",
       quantity: 600,
       price: 60,
@@ -145,6 +150,12 @@ test("connecting Interactive Brokers syncs a read-only portfolio the client cann
       date: "2025-06-10",
     },
   ]);
+  expect(
+    data.trades.find(
+      (trade: { bookId: string; symbol: string }) =>
+        trade.bookId === book.id && trade.symbol === "TSLA",
+    ).side,
+  ).toBe("short");
 
   const tampered = structuredClone(data);
   tampered.trades = tampered.trades.filter(
@@ -172,7 +183,7 @@ test("connecting Interactive Brokers syncs a read-only portfolio the client cann
     after.trades.filter(
       (trade: { bookId: string }) => trade.bookId === book.id,
     ),
-  ).toHaveLength(4);
+  ).toHaveLength(5);
 
   const resync = await page.request.post("/api/brokers/ibkr", { headers });
   expect(resync.status()).toBe(200);
@@ -185,7 +196,7 @@ test("connecting Interactive Brokers syncs a read-only portfolio the client cann
     resynced.data.trades.filter(
       (trade: { bookId: string }) => trade.bookId === book.id,
     ),
-  ).toHaveLength(4);
+  ).toHaveLength(5);
 
   await page.reload();
   await page

@@ -10,12 +10,12 @@ import type { EtfHoldings } from "./types";
 
 const TOP = 100;
 
-const fundListSchema = z.object({
+export const fundListSchema = z.object({
   fields: z.array(z.string()),
   data: z.array(z.array(z.union([z.string(), z.number()]))),
 });
 
-async function fundRow(
+export async function fundRow(
   symbol: string,
 ): Promise<{ cik: string; seriesId: string | null } | null> {
   const list = await cached({

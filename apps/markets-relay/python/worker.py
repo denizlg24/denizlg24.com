@@ -291,6 +291,33 @@ async def macro_series(series: str, start: DateFrom = None, end: DateTo = None):
     )
 
 
+@app.get("/v1/screen")
+async def screen(
+    min_market_cap: Annotated[float, Query(ge=1e8)] = 3e8,
+    offset: Annotated[int, Query(ge=0, le=20_000)] = 0,
+    sector: Annotated[str | None, Query(max_length=60)] = None,
+    industry: Annotated[str | None, Query(max_length=80)] = None,
+):
+    # Not through `lookup`: a universe build is hundreds of pages that the
+    # caller keeps, and they would evict everything else from the cache.
+    try:
+        async with workers:
+            return await asyncio.to_thread(
+                provider.screen, min_market_cap, offset, sector, industry
+            )
+    except ValueError as error:
+        raise HTTPException(422, "Unknown sector or industry") from error
+    except Exception as error:
+        log.warning("screen upstream failed (%s)", type(error).__name__)
+        code = 503 if isinstance(error, YFRateLimitError) else 502
+        raise HTTPException(code, "Upstream data unavailable") from error
+
+
+@app.get("/v1/screen/taxonomy")
+async def screen_taxonomy():
+    return provider.screen_taxonomy()
+
+
 class YahooSocket(yf.AsyncWebSocket):
     async def messages(self):
         # yfinance 1.2's listen loops again after a clean close. Expose the

@@ -33,6 +33,7 @@ import {
 } from "@/lib/terminal";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { AltMonitor } from "../alt/views";
+import { OptionsFlowBoard } from "../options/options-view";
 import {
   Correlation,
   CrossRates,
@@ -45,7 +46,7 @@ import { EarningsCalendar } from "./calendar";
 import { ChartGrid } from "./grid";
 import { PortfolioRiskView } from "./risk";
 import { Rotation } from "./rotation";
-import { Screener } from "./screener";
+import { Screener, type ScreenerSetup } from "./screener";
 import { NewsWire } from "./wire";
 
 const heat = (value: number | null | undefined) => {
@@ -447,6 +448,7 @@ export function Monitor({
   correlate,
   overlay,
   screens,
+  screener,
   saveScreens,
   books,
   trades,
@@ -461,6 +463,7 @@ export function Monitor({
   correlate: (symbols: string[]) => void;
   overlay: (symbols: string[]) => void;
   screens: Screen[];
+  screener: ScreenerSetup;
   saveScreens: (next: Screen[]) => Promise<void>;
   books: Workspace["books"];
   trades: Workspace["trades"];
@@ -484,6 +487,7 @@ export function Monitor({
           </button>
         ))}
       </nav>
+      {fn === "OFLO" ? <OptionsFlowBoard select={select} /> : null}
       {fn === "MOST" ? <MostActive select={select} /> : null}
       {fn === "WEI" ? <WorldIndices select={select} refresh={refresh} /> : null}
       {fn === "ECO" ? <Economics /> : null}
@@ -543,11 +547,12 @@ export function Monitor({
       {isAltMonitorFunction(fn) ? <AltMonitor fn={fn} select={select} /> : null}
       {fn === "EQS" ? (
         <Screener
-          select={select}
+          {...screener}
           correlate={correlate}
           overlay={overlay}
           saved={screens}
           saveScreens={saveScreens}
+          refresh={refresh}
         />
       ) : null}
     </section>
