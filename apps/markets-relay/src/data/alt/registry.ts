@@ -2,13 +2,17 @@ import type { AltHandlers, AltWarmer } from "./handler-types";
 import * as archive from "./handlers/archive";
 import * as congress from "./handlers/congress";
 import * as edgar from "./handlers/edgar";
+import * as etfFlows from "./handlers/etf-flows";
 import * as gov from "./handlers/gov";
 import * as market from "./handlers/market";
 import * as markets from "./handlers/markets";
 import * as news from "./handlers/news";
+import * as options from "./handlers/options";
 import * as rates from "./handlers/rates";
+import * as ratings from "./handlers/ratings";
 import * as sec from "./handlers/sec";
 import * as shorts from "./handlers/shorts";
+import * as universe from "./handlers/universe";
 import * as yahoo from "./handlers/yahoo";
 
 const domains: { handlers: AltHandlers; warmers: AltWarmer[] }[] = [
@@ -23,6 +27,10 @@ const domains: { handlers: AltHandlers; warmers: AltWarmer[] }[] = [
   markets,
   edgar,
   news,
+  universe,
+  ratings,
+  etfFlows,
+  options,
 ];
 
 export const altHandlers: AltHandlers = Object.assign(
