@@ -28,13 +28,16 @@ import {
   customPaneSchema,
   drawingKinds,
   relationNoteSchema,
+  tradeSides,
   type Workspace,
+  watchPositionSchema,
 } from "@/lib/models";
 import { listChannels, publicChannel } from "@/lib/notify/store";
 import { decodeOverlay, overlayRanges } from "@/lib/overlay";
 import { checkTrades } from "@/lib/portfolio";
 import { lookbackKeys, screenSchema } from "@/lib/screens";
-import { rangeKeys } from "@/lib/universes";
+import { chartIntervals, rangeKeys } from "@/lib/universes";
+import { pruneWatchPositions, setWatchPosition } from "@/lib/watch-performance";
 import { attempt, round, ticker } from "./shared";
 
 type Outcome = {
@@ -43,7 +46,7 @@ type Outcome = {
   [key: string]: unknown;
 };
 
-const changed = (summary: string, details: object): Outcome => ({
+export const changed = (summary: string, details: object): Outcome => ({
   workspaceChanged: true,
   summary,
   ...details,
@@ -94,7 +97,7 @@ function missingIds(items: { id: string }[], ids: string[]) {
 }
 
 /** Applies a validated, optimistic-concurrency workspace change and returns what the change reports. */
-async function write(
+export async function write(
   userId: string,
   change: (workspace: Workspace) => [Workspace, Outcome],
 ): Promise<Outcome> {
@@ -179,7 +182,9 @@ const sameRule = (a: AlertRule, b: AlertRule) =>
 
 const tradeInput = z.object({
   symbol: ticker,
-  side: z.enum(["buy", "sell"]),
+  side: z
+    .enum(tradeSides)
+    .describe("short opens or adds to a short position, cover buys it back"),
   quantity: z.number().positive().max(1e12),
   price: z
     .number()
@@ -288,6 +293,7 @@ export function workspaceTools({ user }: { user: Identity }) {
               id: list.id,
               name: list.name,
               symbols: list.symbols,
+              positions: list.positions,
             }));
           if (wanted.has("books"))
             out.books = data.books.map((item) => ({
@@ -465,7 +471,7 @@ export function workspaceTools({ user }: { user: Identity }) {
     }),
     manageWatchlists: tool({
       description:
-        "Create, rename, delete or edit watchlists (max 30 lists of 120 symbols). create: name (+ optional symbols). rename: list + name. delete: list. addSymbols / removeSymbols: list + symbols. reorder: list + symbols (the full list in the new order). `list` is an id or exact name from getWorkspace.",
+        "Create, rename, delete or edit watchlists (max 30 lists of 120 symbols). create: name (+ optional symbols). rename: list + name. delete: list. addSymbols / removeSymbols: list + symbols. reorder: list + symbols (the full list in the new order). setPosition: list + symbols + side (long|short), tracking each from `price` and `since` (both default to the live quote and today; give them for one symbol at a time). clearPosition: list + symbols. `list` is an id or exact name from getWorkspace.",
       inputSchema: z.object({
         action: z.enum([
           "create",
@@ -474,6 +480,8 @@ export function workspaceTools({ user }: { user: Identity }) {
           "addSymbols",
           "removeSymbols",
           "reorder",
+          "setPosition",
+          "clearPosition",
         ]),
         list: z
           .string()
@@ -482,145 +490,206 @@ export function workspaceTools({ user }: { user: Identity }) {
           .describe("Watchlist id or exact name"),
         name: z.string().trim().min(1).max(120).optional(),
         symbols: z.array(ticker).max(120).optional(),
+        side: watchPositionSchema.shape.side.optional(),
+        since: z.iso.date().optional().describe("Entry date YYYY-MM-DD"),
+        price: z
+          .number()
+          .positive()
+          .max(1e12)
+          .optional()
+          .describe("Entry price"),
       }),
-      execute: ({ action, list, name, symbols }) =>
-        attempt(
-          () =>
-            write(userId, (workspace) => {
-              const lists = workspace.watchlists;
-              switch (action) {
-                case "create": {
-                  const created = {
-                    id: randomUUID(),
-                    name: need(name, "Provide a name for the watchlist."),
-                    symbols: [...new Set(symbols ?? [])],
-                  };
-                  if (lists.length >= 30)
-                    throw new Error("At most 30 watchlists are allowed.");
-                  return [
-                    { ...workspace, watchlists: [...lists, created] },
-                    changed(
-                      `Created watchlist ${created.name}${created.symbols.length ? ` with ${created.symbols.join(", ")}` : ""}`,
-                      { watchlist: created },
-                    ),
-                  ];
-                }
-                case "rename": {
-                  const target = pick(lists, list, "watchlist");
-                  const next = {
-                    ...target,
-                    name: need(name, "Provide the new name."),
-                  };
-                  return [
-                    {
-                      ...workspace,
-                      watchlists: lists.map((item) =>
-                        item.id === target.id ? next : item,
-                      ),
-                    },
-                    changed(`Renamed ${target.name} to ${next.name}`, {
-                      watchlist: next,
-                    }),
-                  ];
-                }
-                case "delete": {
-                  const target = pick(lists, list, "watchlist");
-                  return [
-                    {
-                      ...workspace,
-                      watchlists: lists.filter((item) => item.id !== target.id),
-                    },
-                    changed(
-                      `Deleted watchlist ${target.name} (${target.symbols.length} symbols)`,
-                      { deleted: { id: target.id, name: target.name } },
-                    ),
-                  ];
-                }
-                case "addSymbols": {
-                  const target = pick(lists, list, "watchlist");
-                  const requested = need(symbols, "Provide symbols to add.");
-                  const fresh = [...new Set(requested)].filter(
-                    (symbol) => !target.symbols.includes(symbol),
-                  );
-                  if (target.symbols.length + fresh.length > 120)
-                    throw new Error(
-                      `A watchlist holds at most 120 symbols; ${target.name} has ${target.symbols.length}.`,
-                    );
-                  const next = {
-                    ...target,
-                    symbols: [...target.symbols, ...fresh],
-                  };
-                  return [
-                    {
-                      ...workspace,
-                      watchlists: lists.map((item) =>
-                        item.id === target.id ? next : item,
-                      ),
-                    },
-                    changed(
-                      fresh.length
-                        ? `Added ${fresh.join(", ")} to ${target.name}`
-                        : `${requested.join(", ")} already in ${target.name}`,
-                      { watchlist: next, added: fresh },
-                    ),
-                  ];
-                }
-                case "removeSymbols": {
-                  const target = pick(lists, list, "watchlist");
-                  const drop = new Set(
-                    need(symbols, "Provide symbols to remove."),
-                  );
-                  const removed = target.symbols.filter((symbol) =>
-                    drop.has(symbol),
-                  );
-                  const next = {
-                    ...target,
-                    symbols: target.symbols.filter(
-                      (symbol) => !drop.has(symbol),
-                    ),
-                  };
-                  return [
-                    {
-                      ...workspace,
-                      watchlists: lists.map((item) =>
-                        item.id === target.id ? next : item,
-                      ),
-                    },
-                    changed(
-                      removed.length
-                        ? `Removed ${removed.join(", ")} from ${target.name}`
-                        : `None of those symbols are in ${target.name}`,
-                      { watchlist: next, removed },
-                    ),
-                  ];
-                }
-                case "reorder": {
-                  const target = pick(lists, list, "watchlist");
-                  const order = [
-                    ...new Set(need(symbols, "Provide the full symbol order.")),
-                  ];
-                  const same =
-                    order.length === target.symbols.length &&
-                    order.every((symbol) => target.symbols.includes(symbol));
-                  if (!same)
-                    throw new Error(
-                      "reorder needs exactly the symbols already in the list, in the new order.",
-                    );
-                  const next = { ...target, symbols: order };
-                  return [
-                    {
-                      ...workspace,
-                      watchlists: lists.map((item) =>
-                        item.id === target.id ? next : item,
-                      ),
-                    },
-                    changed(`Reordered ${target.name}`, { watchlist: next }),
-                  ];
-                }
+      execute: ({ action, list, name, symbols, side, since, price }) =>
+        attempt(async () => {
+          const entryPrices = new Map<string, number>();
+          if (action === "setPosition") {
+            const wanted = need(symbols, "Provide the symbols to track.");
+            if (price === undefined) {
+              if (since !== undefined && since !== today())
+                throw new Error(
+                  "Give the entry price for a past date; getPriceHistory has the closes.",
+                );
+              for (const quote of await quotes(wanted))
+                entryPrices.set(quote.symbol, quote.price);
+            } else if (wanted.length > 1)
+              throw new Error("Give an entry price for one symbol at a time.");
+          }
+          return write(userId, (workspace) => {
+            const lists = workspace.watchlists;
+            switch (action) {
+              case "create": {
+                const created = {
+                  id: randomUUID(),
+                  name: need(name, "Provide a name for the watchlist."),
+                  symbols: [...new Set(symbols ?? [])],
+                };
+                if (lists.length >= 30)
+                  throw new Error("At most 30 watchlists are allowed.");
+                return [
+                  { ...workspace, watchlists: [...lists, created] },
+                  changed(
+                    `Created watchlist ${created.name}${created.symbols.length ? ` with ${created.symbols.join(", ")}` : ""}`,
+                    { watchlist: created },
+                  ),
+                ];
               }
-            }),
-          "The watchlist could not be updated.",
-        ),
+              case "rename": {
+                const target = pick(lists, list, "watchlist");
+                const next = {
+                  ...target,
+                  name: need(name, "Provide the new name."),
+                };
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.map((item) =>
+                      item.id === target.id ? next : item,
+                    ),
+                  },
+                  changed(`Renamed ${target.name} to ${next.name}`, {
+                    watchlist: next,
+                  }),
+                ];
+              }
+              case "delete": {
+                const target = pick(lists, list, "watchlist");
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.filter((item) => item.id !== target.id),
+                  },
+                  changed(
+                    `Deleted watchlist ${target.name} (${target.symbols.length} symbols)`,
+                    { deleted: { id: target.id, name: target.name } },
+                  ),
+                ];
+              }
+              case "addSymbols": {
+                const target = pick(lists, list, "watchlist");
+                const requested = need(symbols, "Provide symbols to add.");
+                const fresh = [...new Set(requested)].filter(
+                  (symbol) => !target.symbols.includes(symbol),
+                );
+                if (target.symbols.length + fresh.length > 120)
+                  throw new Error(
+                    `A watchlist holds at most 120 symbols; ${target.name} has ${target.symbols.length}.`,
+                  );
+                const next = {
+                  ...target,
+                  symbols: [...target.symbols, ...fresh],
+                };
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.map((item) =>
+                      item.id === target.id ? next : item,
+                    ),
+                  },
+                  changed(
+                    fresh.length
+                      ? `Added ${fresh.join(", ")} to ${target.name}`
+                      : `${requested.join(", ")} already in ${target.name}`,
+                    { watchlist: next, added: fresh },
+                  ),
+                ];
+              }
+              case "removeSymbols": {
+                const target = pick(lists, list, "watchlist");
+                const drop = new Set(
+                  need(symbols, "Provide symbols to remove."),
+                );
+                const removed = target.symbols.filter((symbol) =>
+                  drop.has(symbol),
+                );
+                const next = pruneWatchPositions({
+                  ...target,
+                  symbols: target.symbols.filter((symbol) => !drop.has(symbol)),
+                });
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.map((item) =>
+                      item.id === target.id ? next : item,
+                    ),
+                  },
+                  changed(
+                    removed.length
+                      ? `Removed ${removed.join(", ")} from ${target.name}`
+                      : `None of those symbols are in ${target.name}`,
+                    { watchlist: next, removed },
+                  ),
+                ];
+              }
+              case "setPosition":
+              case "clearPosition": {
+                const target = pick(lists, list, "watchlist");
+                const wanted = need(symbols, "Provide the symbols.");
+                const missing = wanted.filter(
+                  (symbol) => !target.symbols.includes(symbol),
+                );
+                if (missing.length)
+                  throw new Error(
+                    `${missing.join(", ")} is not on ${target.name}.`,
+                  );
+                const next = wanted.reduce(
+                  (current, symbol) =>
+                    setWatchPosition(
+                      current,
+                      symbol,
+                      action === "clearPosition"
+                        ? null
+                        : {
+                            side: need(side, "Choose long or short."),
+                            since: since ?? today(),
+                            price: need(
+                              price ?? entryPrices.get(symbol),
+                              `No quote for ${symbol}; pass a price.`,
+                            ),
+                          },
+                    ),
+                  target,
+                );
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.map((item) =>
+                      item.id === target.id ? next : item,
+                    ),
+                  },
+                  changed(
+                    action === "clearPosition"
+                      ? `Stopped tracking ${wanted.join(", ")} on ${target.name}`
+                      : `Tracking ${wanted.join(", ")} ${side} on ${target.name}`,
+                    { watchlist: next },
+                  ),
+                ];
+              }
+              case "reorder": {
+                const target = pick(lists, list, "watchlist");
+                const order = [
+                  ...new Set(need(symbols, "Provide the full symbol order.")),
+                ];
+                const same =
+                  order.length === target.symbols.length &&
+                  order.every((symbol) => target.symbols.includes(symbol));
+                if (!same)
+                  throw new Error(
+                    "reorder needs exactly the symbols already in the list, in the new order.",
+                  );
+                const next = { ...target, symbols: order };
+                return [
+                  {
+                    ...workspace,
+                    watchlists: lists.map((item) =>
+                      item.id === target.id ? next : item,
+                    ),
+                  },
+                  changed(`Reordered ${target.name}`, { watchlist: next }),
+                ];
+              }
+            }
+          });
+        }, "The watchlist could not be updated."),
     }),
     manageAlerts: tool({
       description:
@@ -1423,7 +1492,7 @@ export function workspaceTools({ user }: { user: Identity }) {
     }),
     manageScreens: tool({
       description:
-        "Saved equity screens (max 20), identified by name. Ranges are [min, max] as number strings with '' for unbounded: price (quote currency), day (% today), period (% over lookback), position (% of 52-week range, 0 = at the low, 100 = at the high); turnover is a minimum traded value (price x volume) as a number string; sectors and query narrow the S&P 500 universe. create/update upsert by name; delete removes by name.",
+        "Saved equity screens (max 20), identified by name. Ranges are [min, max] as number strings with '' for unbounded: price (quote currency), day (% today), period (% over lookback), position (% of 52-week range, 0 = at the low, 100 = at the high); turnover is a minimum traded value (price x volume) as a number string; sectors and query narrow it further. A screen runs on the user's active stock universe. create/update upsert by name; delete removes by name.",
       inputSchema: z.object({
         action: z.enum(["save", "delete"]),
         name: z.string().trim().min(1).max(80),
@@ -1719,6 +1788,7 @@ export function workspaceTools({ user }: { user: Identity }) {
           .object({
             style: z.enum(chartStyles).optional(),
             range: z.enum(rangeKeys).optional(),
+            interval: z.enum(chartIntervals).optional(),
             studies: z.array(studyKeySchema).max(12).optional(),
             log: z.boolean().optional(),
             scale: z.enum(chartScales).optional(),

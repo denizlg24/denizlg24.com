@@ -2,6 +2,18 @@ import "server-only";
 import { z } from "zod";
 import constituents from "@/data/sp500.json";
 import { AltUnavailable } from "./alt/types";
+import {
+  autoInterval,
+  type BarSize,
+  barMinutes,
+  historyLimit,
+  intervalIssue,
+  isContinuous,
+  isIntraday,
+  rangeDays,
+  refineAuto,
+  warmupDays,
+} from "./chart-interval";
 import type {
   ChartPoint,
   CorporateEvent,
@@ -10,9 +22,15 @@ import type {
   News,
   Quote,
 } from "./models";
-import { isMoex, moexQuotes, moexSeries } from "./moex";
+import { isMoex, moexBars, moexQuotes, moexSeries } from "./moex";
 import { type DatasetParams, relayDataset } from "./relay-datasets";
-import { type Range, ranges, type Universe, universes } from "./universes";
+import {
+  type ChartInterval,
+  type Range,
+  ranges,
+  type Universe,
+  universes,
+} from "./universes";
 
 const index = new Map(constituents.map((item) => [item.symbol, item]));
 const str = z.string().optional().catch(undefined);
@@ -36,6 +54,7 @@ const sourceMeta = z.object({
   fiftyTwoWeekLow: num,
   marketCap: num,
   gmtoffset: num,
+  exchangeTimezoneName: str,
   currentTradingPeriod: z
     .object({ regular: z.object({ start: num, end: num }).optional() })
     .optional()
@@ -156,10 +175,15 @@ export async function yahooData<T>(
   }
 }
 
+/** Which bars can supply the previous close: intraday, daily, or neither. */
+type QuoteBars = "intraday" | "daily" | "coarse";
+const quoteBars = (range: Range): QuoteBars =>
+  range === "1D" ? "intraday" : ranges[range][1] === "1d" ? "daily" : "coarse";
+
 function makeQuote(
   symbol: string,
   bars: SourceBars,
-  range: Range,
+  kind: QuoteBars,
 ): Quote | null {
   const meta = bars.meta;
   if (
@@ -185,9 +209,9 @@ function makeQuote(
   );
   const openIndex = timestamps.findIndex((time) => localDate(time) === dateKey);
   const previous =
-    range === "1D"
+    kind === "intraday"
       ? asNumber(meta.previousClose ?? dailyPrevious ?? meta.chartPreviousClose)
-      : ranges[range][1] === "1d"
+      : kind === "daily"
         ? asNumber(dailyPrevious)
         : null;
   const open =
@@ -236,7 +260,10 @@ const warmupPeriods: Record<Range, string> = {
   "6M": "2y",
   YTD: "2y",
   "1Y": "2y",
+  "2Y": "5y",
   "5Y": "10y",
+  "10Y": "max",
+  MAX: "max",
 };
 const WARMUP_DAYS = 420;
 
@@ -259,10 +286,21 @@ function visibleFrom(points: ChartPoint[], range: Range, offset: number) {
       points.findIndex((point) => keep.has(day(point.time))),
     );
   }
+  if (range === "MAX") return 0;
   const cutoff =
     range === "YTD"
       ? Date.UTC(new Date().getUTCFullYear(), 0, 1) / 1000
-      : monthsAgo({ "1M": 1, "3M": 3, "6M": 6, "1Y": 12, "5Y": 60 }[range]);
+      : monthsAgo(
+          {
+            "1M": 1,
+            "3M": 3,
+            "6M": 6,
+            "1Y": 12,
+            "2Y": 24,
+            "5Y": 60,
+            "10Y": 120,
+          }[range],
+        );
   const index = points.findIndex((point) => point.time >= cutoff);
   return index < 0 ? points.length - 1 : index;
 }
@@ -272,7 +310,9 @@ export async function series(
   range: Range,
   since?: string,
   warmup = false,
+  barSize?: ChartInterval,
 ): Promise<MarketSeries> {
+  if (barSize) return sizedSeries(symbol, range, barSize, since, warmup);
   if (isMoex(symbol)) return moexSeries(symbol, range, since);
   const [period, interval] = ranges[range];
   const start = since ? Date.parse(since) / 1000 : null;
@@ -299,6 +339,25 @@ export async function series(
   );
   const bars = result.chart?.result?.[0];
   if (!bars) return { quote: null, points: [] };
+  const points = barsToPoints(bars);
+  const lead = !warmup
+    ? 0
+    : start != null
+      ? Math.max(
+          0,
+          points.findIndex((point) => point.time >= start),
+        )
+      : visibleFrom(points, range, bars.meta?.gmtoffset ?? 0);
+  return {
+    quote: makeQuote(symbol, bars, since ? "daily" : quoteBars(range)),
+    points,
+    lead,
+    source: "Yahoo Finance",
+    events: corporateEvents(bars),
+  };
+}
+
+function barsToPoints(bars: SourceBars): ChartPoint[] {
   const values = bars.indicators?.quote?.[0];
   const adjusted = bars.indicators?.adjclose?.[0]?.adjclose;
   const points: ChartPoint[] = [];
@@ -319,18 +378,151 @@ export async function series(
       });
     }
   });
-  const lead = !warmup
-    ? 0
-    : start != null
-      ? Math.max(
-          0,
-          points.findIndex((point) => point.time >= start),
-        )
-      : visibleFrom(points, range, bars.meta?.gmtoffset ?? 0);
+  return points;
+}
+
+/** A bar size that cannot draw the requested window. */
+export class IntervalError extends Error {}
+
+/**
+ * Yahoo ends a series with a bar stamped at the last trade: the closing
+ * print after the final intraday bar, or today on its own beside the month
+ * it belongs to. Folding it into the bar before keeps one candle per period.
+ */
+export function foldLiveBar(
+  points: ChartPoint[],
+  size: BarSize,
+  lastTrade: number | undefined,
+  offset = 0,
+): ChartPoint[] {
+  const live = points.at(-1);
+  const prior = points.at(-2);
+  if (!live || !prior || size === "1d" || lastTrade == null) return points;
+  if (Math.abs(live.time - lastTrade) > 1) return points;
+  const month = (time: number) =>
+    new Date((time + offset) * 1000).toISOString().slice(0, 7);
+  const samePeriod =
+    size === "1mo"
+      ? month(live.time) === month(prior.time)
+      : size === "1wk"
+        ? live.time - prior.time < 7 * 86400
+        : live.time - prior.time <= barMinutes[size] * 60 &&
+          !live.volume &&
+          live.high === live.low;
+  if (!samePeriod) return points;
+  return [
+    ...points.slice(0, -2),
+    {
+      ...prior,
+      high: Math.max(prior.high, live.high),
+      low: Math.min(prior.low, live.low),
+      close: live.close,
+      adjustedClose: live.adjustedClose ?? prior.adjustedClose,
+      volume:
+        prior.volume == null && live.volume == null
+          ? null
+          : (prior.volume ?? 0) + (live.volume ?? 0),
+    },
+  ];
+}
+
+/** Index of the first bar inside the window; everything before it is history to pan into. */
+export function windowStart(
+  points: ChartPoint[],
+  range: Range,
+  since: string | undefined,
+  options: { offset?: number; continuous?: boolean; intraday?: boolean } = {},
+): number {
+  const { offset = 0, continuous = false, intraday = false } = options;
+  const last = points.at(-1);
+  if (!last) return 0;
+  if (!since && continuous && intraday && (range === "1D" || range === "5D")) {
+    const cutoff = last.time - rangeDays(range) * 86400;
+    return points.findIndex((point) => point.time >= cutoff);
+  }
+  if (!since) return visibleFrom(points, range, offset);
+  const start = Date.parse(since) / 1000;
+  const index = points.findIndex((point) => point.time >= start);
+  return index < 0 ? points.length - 1 : index;
+}
+
+async function sizedSeries(
+  symbol: string,
+  range: Range,
+  interval: ChartInterval,
+  since: string | undefined,
+  warmup: boolean,
+): Promise<MarketSeries> {
+  const now = Date.now() / 1000;
+  const days = since
+    ? Math.max(1, (now - Date.parse(since) / 1000) / 86400)
+    : rangeDays(range);
+  const issue =
+    interval === "auto" ? null : intervalIssue(interval, days, symbol);
+  if (issue) throw new IntervalError(`${issue}.`);
+  const load = (size: BarSize) => {
+    const reach = Math.min(
+      days + (warmup ? warmupDays(size, symbol) : isIntraday(size) ? 4 : 1),
+      historyLimit(size, symbol) + (isMoex(symbol) ? 5 : 0),
+    );
+    const from = Math.max(0, Math.floor(now - reach * 86400));
+    return isMoex(symbol)
+      ? moexBars(symbol, from, size)
+      : yahooBars(symbol, from, size);
+  };
+  let size = interval === "auto" ? autoInterval(days, symbol) : interval;
+  let loaded = await load(size);
+  if (interval === "auto" && !Number.isFinite(days)) {
+    const refined = refineAuto(loaded.points.length);
+    if (refined !== size) {
+      size = refined;
+      loaded = await load(size);
+    }
+  }
+  const { offset, ...result } = loaded;
+  const first = windowStart(result.points, range, since, {
+    offset,
+    continuous: isContinuous(symbol),
+    intraday: isIntraday(size),
+  });
   return {
-    quote: makeQuote(symbol, bars, since ? "1M" : range),
-    points,
-    lead,
+    ...result,
+    points: warmup ? result.points : result.points.slice(first),
+    lead: warmup ? first : 0,
+    interval: size,
+  };
+}
+
+async function yahooBars(symbol: string, from: number, size: BarSize) {
+  const result = await yahooData(
+    "yahoo.chart",
+    {
+      symbol,
+      period1: from,
+      period2: Math.floor(Date.now() / 1000) + 86400,
+      interval: size,
+      events: "div,splits",
+      ttl: barMinutes[size] <= 5 ? 45 : isIntraday(size) ? 120 : 240,
+    },
+    chartResponse,
+  );
+  const bars = result.chart?.result?.[0];
+  if (!bars) return { quote: null, points: [], offset: 0 };
+  const offset = bars.meta?.gmtoffset ?? 0;
+  return {
+    quote: makeQuote(
+      symbol,
+      bars,
+      isIntraday(size) ? "intraday" : size === "1d" ? "daily" : "coarse",
+    ),
+    points: foldLiveBar(
+      barsToPoints(bars),
+      size,
+      bars.meta?.regularMarketTime,
+      offset,
+    ),
+    offset,
+    timezone: bars.meta?.exchangeTimezoneName,
     source: "Yahoo Finance",
     events: corporateEvents(bars),
   };
@@ -384,7 +576,7 @@ async function spark(symbols: string[], since?: string) {
   );
   return (result.spark?.result ?? []).flatMap(({ symbol, response }) => {
     const bars = response?.[0];
-    const quote = bars && makeQuote(symbol, bars, "1M");
+    const quote = bars && makeQuote(symbol, bars, "daily");
     if (!bars || !quote) return [];
     if (!since) return [quote];
     const start = Date.parse(since) / 1000;

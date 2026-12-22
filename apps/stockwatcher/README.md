@@ -4,9 +4,11 @@ A private market and research workspace built with Next.js and shadcn/ui. A new 
 
 ## What’s inside
 
-- Price history with line and candlestick views, volume, a 20-bar moving average, and several time ranges.
-- Global symbol search, market maps, an S&P 500 sector view, a sortable market table, and normalized comparisons for up to six tickers.
-- Multiple watchlists and portfolios, a buy/sell ledger, CSV import and export, and average-cost P/L separated by quote currency.
+- Price charts with a choice of bar size from one minute to one month, zoom and pan, indicators, and volume by bar, day, week, month, quarter or year with its rate of change.
+- Markets & sectors: a searchable table of the US stocks in your universe, filtered by market cap, sector, volume, valuation and more, with saved universes. Sectors and industries compare performance from a day to a year in charts and tables, down to their constituents. Market maps and comparisons for up to six tickers sit beside it.
+- Options: a chain with greeks, implied volatility history, term structure and skew, and the contracts with the largest volume across the market.
+- Beta studies with a choice of benchmark, return interval (daily, weekly, 15, 30 or 60 days) and rolling window; debt ratings as issuers report them in SEC filings; and ETF inflows and outflows.
+- Multiple watchlists that can track long and short entries, portfolios, a ledger of long and short positions, CSV import and export, and average-cost P/L separated by quote currency.
 - Interactive Brokers sync. Under **Portfolio → Connect Interactive Brokers**, paste a Flex Query ID and token once. Stockwatcher then pulls open positions, cost basis and cash into a read-only portfolio per IBKR account, every six hours and on demand.
 - Company headlines and annual US GAAP figures, SEC filings, 13F holdings with CSV export, WallStreetBets mention counts, and a research journal.
 - Account-scoped alerts on price, day change, move since set, or volume, checked every two minutes when the monitor is enabled. Alerts can fire once or re-arm after each crossing, expire on a date, and carry a note. Set one from the Alerts page, from the chart's bell tool, or by right-clicking a chart. Every trigger is logged in the app and can also go to email, WhatsApp, Telegram, Discord, Slack, ntfy phone push, a signed webhook, or desktop notifications.
@@ -101,7 +103,7 @@ Deniz Cloud does not put a superuser claim on tenant-client tokens, so access is
 
 ## Data coverage
 
-Yahoo Finance provides quotes, history, symbol search, and news. The Russian market view uses delayed Moscow Exchange ISS quotes and history for a selection of Moscow-listed stocks. Quotes can be delayed. Timestamps use your device’s time zone. Trading symbols keep their exchange suffix and quote currency. Portfolio values require a quote in the transaction currency. The ledger uses average cost and records manual trades and fees. Tax accounting and corporate-action adjustments are outside that ledger.
+Yahoo Finance provides quotes, history, symbol search, and news. The Russian market view uses delayed Moscow Exchange ISS quotes and history for a selection of Moscow-listed stocks. Quotes can be delayed. Timestamps use your device’s time zone. Fund flows are daily for SPDR and iShares funds and monthly, about two months behind, for others. Trading symbols keep their exchange suffix and quote currency. Portfolio values require a quote in the transaction currency. The ledger uses average cost and records manual trades and fees. Tax accounting and corporate-action adjustments are outside that ledger.
 
 ## Interactive Brokers
 
@@ -111,7 +113,7 @@ IBKR offers OAuth sign-in only to licensed organizations and approved third-part
 2. Under Flex Web Service Configuration, enable the service and generate a token with the longest expiry.
 3. In Stockwatcher, open Portfolio → Connect Interactive Brokers and paste both values.
 
-The token is stored server-side with AES-256-GCM encryption and never reaches the browser. Each IBKR account becomes one portfolio whose positions are server-owned. Rename it freely. Trades cannot be edited there. Lot-level queries keep each lot's open date. Summary queries record one entry per position at its average cost. Long stock and ETF positions on the major US, European, and Asia-Pacific venues are tracked. Options, futures, bonds, shorts, and unmapped venues are listed under "Not tracked". An expired token marks the link as needing a new token. Disconnecting deletes the token and keeps the last snapshot as a manual portfolio.
+The token is stored server-side with AES-256-GCM encryption and never reaches the browser. Each IBKR account becomes one portfolio whose positions are server-owned. Rename it freely. Trades cannot be edited there. Lot-level queries keep each lot's open date. Summary queries record one entry per position at its average cost. Long and short stock and ETF positions on the major US, European, and Asia-Pacific venues are tracked. Options, futures, bonds, and unmapped venues are listed under "Not tracked". An expired token marks the link as needing a new token. Disconnecting deletes the token and keeps the last snapshot as a manual portfolio.
 
 ## Alert notifications
 

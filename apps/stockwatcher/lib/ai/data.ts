@@ -1,18 +1,30 @@
 import "server-only";
 import { fxRates } from "@/lib/fx";
 import { baseValuation } from "@/lib/fx-rates";
-import { quotes, search, series } from "@/lib/market";
+import { history, quotes, search, series } from "@/lib/market";
 import type { News, Quote, Workspace } from "@/lib/models";
+import { mapLimit } from "@/lib/pool";
 import {
   activeToday,
   bookDay,
-  type Position,
+  bookPositions,
+  type Exposure,
+  exposureOf,
+  type PositionSide,
+  positionId,
+  positionSide,
   positionsFor,
   quotedSymbols,
   recentCutoff,
+  sessionOf,
   valuePosition,
 } from "@/lib/portfolio";
 import type { Range } from "@/lib/universes";
+import {
+  sinceEntry,
+  type WatchPrice,
+  watchPerformance,
+} from "@/lib/watch-performance";
 import { describeRule } from "../alerts";
 
 export const marketSource = (symbols: string[]) =>
@@ -82,53 +94,42 @@ export async function newsFor(symbols: string[], limit = 12) {
   return items.sort((a, b) => b.time - a.time).slice(0, limit);
 }
 
-type Aggregate = Position & { books: Set<string> };
-
 export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
   const books = bookId
     ? workspace.books.filter((book) => book.id === bookId)
     : workspace.books;
   if (bookId && !books.length)
     throw new Error("That portfolio does not exist.");
-  const aggregate = new Map<string, Aggregate>();
-  for (const book of books) {
-    const trades = workspace.trades.filter((trade) => trade.bookId === book.id);
-    for (const position of positionsFor(trades)) {
-      const key = `${position.symbol}:${position.currency}`;
-      const current = aggregate.get(key);
-      if (current) {
-        current.quantity += position.quantity;
-        current.cost += position.cost;
-        current.realized += position.realized;
-        current.fills = [...current.fills, ...position.fills].toSorted((a, b) =>
-          a.date.localeCompare(b.date),
-        );
-        current.books.add(book.name);
-      } else {
-        aggregate.set(key, { ...position, books: new Set([book.name]) });
-      }
+  const heldIn = new Map<string, Set<string>>();
+  for (const book of books)
+    for (const position of positionsFor(
+      workspace.trades.filter((trade) => trade.bookId === book.id),
+    )) {
+      const key = positionId(position);
+      heldIn.set(key, (heldIn.get(key) ?? new Set()).add(book.name));
     }
-  }
-  const open = [...aggregate.values()].filter((item) => item.quantity > 0);
-  const wanted = quotedSymbols([...aggregate.values()], recentCutoff());
+  const aggregate = bookPositions(books, workspace.trades);
+  const open = aggregate.filter((item) => item.quantity !== 0);
+  const wanted = quotedSymbols(aggregate, recentCutoff());
   const live = wanted.length ? await quotes(wanted).catch(() => []) : [];
   const bySymbol = new Map(live.map((quote) => [quote.symbol, quote]));
   const day = bookDay(
-    [...aggregate.values()].map((position) => bySymbol.get(position.symbol)),
+    aggregate.map((position) => bySymbol.get(position.symbol)),
   );
-  const active = [...aggregate.values()].flatMap((position) => {
+  const active = aggregate.flatMap((position) => {
     const quote = bySymbol.get(position.symbol);
     return activeToday(position, quote, day)
       ? [{ position, quote, value: valuePosition(position, quote, day) }]
       : [];
   });
-  const valued = active.filter(({ position }) => position.quantity > 0);
+  const valued = active.filter(({ position }) => position.quantity !== 0);
   const currencyValue = new Map<string, number>();
   for (const { position, value } of valued)
     if (value.marketValue != null)
       currencyValue.set(
         position.currency,
-        (currencyValue.get(position.currency) ?? 0) + value.marketValue,
+        (currencyValue.get(position.currency) ?? 0) +
+          Math.abs(value.marketValue),
       );
   const positions = valued
     .map(({ position, quote, value }) => {
@@ -136,6 +137,7 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       return {
         symbol: position.symbol,
         name: quote?.name ?? position.symbol,
+        side: positionSide(position),
         currency: position.currency,
         quoteCurrency: quote?.currency ?? null,
         quantity: round(position.quantity, 6),
@@ -144,8 +146,8 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
         marketValue: round(value.marketValue),
         unrealized: round(value.unrealized),
         unrealizedPercent:
-          value.unrealized != null && position.cost > 0
-            ? round((value.unrealized / position.cost) * 100)
+          value.unrealized != null && position.cost !== 0
+            ? round((value.unrealized / Math.abs(position.cost)) * 100)
             : null,
         dayChange: round(value.dayChange),
         dayChangePercent: round(value.dayPercent),
@@ -153,11 +155,13 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
           value.marketValue != null && totalInCurrency
             ? round((value.marketValue / totalInCurrency) * 100)
             : null,
-        books: [...position.books],
+        books: [...(heldIn.get(positionId(position)) ?? [])],
         quoteTime: quote ? isoTime(quote.time) : null,
       };
     })
-    .sort((a, b) => (b.marketValue ?? -1) - (a.marketValue ?? -1));
+    .sort(
+      (a, b) => Math.abs(b.marketValue ?? 0) - Math.abs(a.marketValue ?? 0),
+    );
   const totals = new Map<
     string,
     {
@@ -168,13 +172,14 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       unrealized: number;
       dayChange: number;
       previousValue: number;
+      grossPreviousValue: number;
       netFlow: number;
       dayBase: number;
       realized: number;
       unpriced: number;
     }
   >();
-  for (const position of aggregate.values()) {
+  for (const position of aggregate) {
     const entry = totals.get(position.currency) ?? {
       currency: position.currency,
       positions: 0,
@@ -183,6 +188,7 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       unrealized: 0,
       dayChange: 0,
       previousValue: 0,
+      grossPreviousValue: 0,
       netFlow: 0,
       dayBase: 0,
       realized: 0,
@@ -197,17 +203,18 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
     if (value.dayChange != null) {
       entry.dayChange += value.dayChange;
       entry.previousValue += value.previousValue ?? 0;
+      entry.grossPreviousValue += value.grossPreviousValue ?? 0;
       entry.netFlow += value.netFlow ?? 0;
       entry.dayBase += value.dayBase ?? 0;
     }
-    if (position.quantity <= 0) continue;
+    if (position.quantity === 0) continue;
     entry.positions += 1;
     if (value.marketValue == null) {
       entry.unpriced += 1;
       continue;
     }
     entry.marketValue += value.marketValue;
-    entry.cost += position.cost;
+    entry.cost += Math.abs(position.cost);
     entry.unrealized += value.unrealized ?? 0;
   }
   const baseCurrency = workspace.settings.baseCurrency;
@@ -222,13 +229,54 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       unrealized: entry.unrealized,
       dayChange: entry.dayChange,
       previousValue: entry.previousValue,
+      grossPreviousValue: entry.grossPreviousValue,
       netFlow: entry.netFlow,
       dayBase: entry.dayBase,
     })),
     rates,
     baseCurrency,
   );
-  const baseTotal = valuation.block.marketValue;
+  const baseExposure = exposureOf(
+    valued.map(
+      ({ position, value }) =>
+        (value.marketValue ?? 0) *
+        (valuation.rates.get(position.currency)?.rate ?? 0),
+    ),
+  );
+  const baseTotal = baseExposure.gross;
+  const legsOf = (currency: string) => {
+    const leg = (side: PositionSide) => {
+      const rows = valued.filter(
+        (item) =>
+          item.position.currency === currency &&
+          positionSide(item.position) === side,
+      );
+      const sum = (read: (item: (typeof rows)[number]) => number | null) =>
+        rows.reduce((total, item) => total + (read(item) ?? 0), 0);
+      const value = Math.abs(sum((item) => item.value.marketValue));
+      const cost = sum((item) =>
+        item.value.marketValue == null ? 0 : Math.abs(item.position.cost),
+      );
+      const unrealized = sum((item) => item.value.unrealized);
+      const base = sum((item) => item.value.dayBase);
+      const day = sum((item) => item.value.dayChange);
+      return {
+        positions: rows.length,
+        value: round(value),
+        unrealized: round(unrealized),
+        unrealizedPercent: cost ? round((unrealized / cost) * 100) : null,
+        dayChange: round(day),
+        dayChangePercent: base ? round((day / base) * 100) : null,
+      };
+    };
+    return { long: leg("long"), short: leg("short") };
+  };
+  const roundExposure = (item: Exposure) => ({
+    long: round(item.long),
+    short: round(item.short),
+    gross: round(item.gross),
+    net: round(item.net),
+  });
   const baseWeight = (currency: string, marketValue: number | null) => {
     const fx = valuation.rates.get(currency);
     return fx && marketValue != null && baseTotal
@@ -248,8 +296,17 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       }))
       .slice(0, 60),
     omittedPositions: Math.max(0, positions.length - 60),
+    baseExposure: { currency: baseCurrency, ...roundExposure(baseExposure) },
     totalsByCurrency: [...totals.values()].map((entry) => ({
       currency: entry.currency,
+      exposure: roundExposure(
+        exposureOf(
+          valued
+            .filter((item) => item.position.currency === entry.currency)
+            .map((item) => item.value.marketValue ?? 0),
+        ),
+      ),
+      legs: legsOf(entry.currency),
       positions: entry.positions,
       marketValue: round(entry.marketValue),
       costOfPriced: round(entry.cost),
@@ -265,7 +322,7 @@ export async function portfolioSnapshot(workspace: Workspace, bookId?: string) {
       unpricedPositions: entry.unpriced,
     })),
     base: valuation.block,
-    note: "totalsByCurrency are in each position's own currency. Only the base block is converted, and only with the FX rates it lists.",
+    note: "Short positions have negative quantity and market value; weights and percentages are on gross exposure. legs is each side's open P&L and today's move. totalsByCurrency are in each position's own currency. Only the base block is converted, and only with the FX rates it lists.",
     source: marketSource(open.map((item) => item.symbol)),
     asOf: new Date().toISOString(),
   };
@@ -288,9 +345,25 @@ export async function watchlistSnapshot(workspace: Workspace) {
   const symbols = [...new Set(lists.flatMap((list) => list.symbols))];
   const live = symbols.length ? await quotes(symbols).catch(() => []) : [];
   const bySymbol = new Map(live.map((quote) => [quote.symbol, quote]));
+  const prices = await watchPrices(workspace, bySymbol);
   return {
     watchlists: workspace.watchlists.map((list, index) => ({
       id: list.id,
+      positions: list.symbols.flatMap((symbol) => {
+        const position = list.positions?.[symbol];
+        return position
+          ? [
+              {
+                symbol,
+                ...position,
+                sinceEntryPercent: round(
+                  sinceEntry(position, bySymbol.get(symbol)?.price),
+                ),
+              },
+            ]
+          : [];
+      }),
+      performance: list.positions ? watchPerformance(list, prices) : undefined,
       name: list.name,
       size: list.symbols.length,
       quotes: lists[index].symbols.flatMap((symbol) => {
@@ -306,6 +379,38 @@ export async function watchlistSnapshot(workspace: Workspace) {
   };
 }
 
+/** Quotes and daily closes for every symbol a watchlist tracks a position on. */
+async function watchPrices(workspace: Workspace, live: Map<string, Quote>) {
+  const tracked = [
+    ...new Set(
+      workspace.watchlists.flatMap((list) => Object.keys(list.positions ?? {})),
+    ),
+  ];
+  const closes = await mapLimit(tracked, 6, (symbol) =>
+    history(symbol, 0.2, "1d", { adjusted: false })
+      .then((item) => item.points)
+      .catch(() => []),
+  );
+  return new Map<string, WatchPrice>(
+    tracked.flatMap((symbol, index) => {
+      const quote = live.get(symbol);
+      return quote
+        ? [
+            [
+              symbol,
+              {
+                price: quote.price,
+                previous: quote.previous,
+                session: sessionOf(quote),
+                closes: closes[index],
+              },
+            ],
+          ]
+        : [];
+    }),
+  );
+}
+
 export function workspaceDigest(workspace: Workspace) {
   const lines: string[] = [];
   if (workspace.books.length)
@@ -318,8 +423,8 @@ export function workspaceDigest(workspace: Workspace) {
       for (const position of positionsFor(
         workspace.trades.filter((trade) => trade.bookId === book.id),
       )) {
-        if (position.quantity <= 0) continue;
-        const key = `${position.symbol} ${position.currency}`;
+        if (position.quantity === 0) continue;
+        const key = `${position.symbol} ${position.currency}${position.quantity < 0 ? " short" : ""}`;
         const entry = holdings.get(key) ?? { quantity: 0, cost: 0 };
         entry.quantity += position.quantity;
         entry.cost += position.cost;
@@ -331,7 +436,7 @@ export function workspaceDigest(workspace: Workspace) {
   }
   if (holdings.size)
     lines.push(
-      `Open positions (symbol currency: quantity @ average cost): ${[
+      `Open positions (symbol currency [short]: quantity, negative when short, @ average entry): ${[
         ...holdings,
       ]
         .slice(0, 40)
