@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import useSWR from "swr";
+import { exposureOf } from "@/lib/portfolio";
 import {
   activeWeights,
   attribution,
@@ -155,7 +156,8 @@ export function BookOverview({
   );
   const [lens, setLens] = useState<ExposureKey>("sector");
   const [horizon, setHorizon] = useState<(typeof windows)[number]>(60);
-  const nav = holdings.reduce((sum, item) => sum + item.marketValue, 0);
+  const exposure = exposureOf(holdings.map((item) => item.marketValue));
+  const nav = exposure.net;
   const shape = concentration(holdings);
   const beta = weighted(holdings, (symbol) => profiles.get(symbol)?.beta);
   const dividend = weighted(
@@ -168,7 +170,10 @@ export function BookOverview({
   const buckets = exposures(holdings, profiles, lens);
   const events = catalysts(holdings, profiles, today(), horizon);
   const widest = Math.max(1, ...day.rows.map((row) => Math.abs(row.bps)));
-  const topBucket = Math.max(1, ...buckets.map((item) => item.weight));
+  const topBucket = Math.max(
+    1,
+    ...buckets.map((item) => Math.abs(item.weight)),
+  );
   const benchmark = useSWR<BenchmarkSectors>(
     lens === "sector" ? "/api/benchmark" : null,
     api,
@@ -179,11 +184,11 @@ export function BookOverview({
     : [];
   const topActive = Math.max(
     1,
-    ...active.flatMap((row) => [row.book, row.benchmark]),
+    ...active.flatMap((row) => [Math.abs(row.book), row.benchmark]),
   );
   const income =
     dividend.value != null
-      ? nav * dividend.value * (dividend.coverage / 100)
+      ? exposure.gross * dividend.value * (dividend.coverage / 100)
       : null;
   const ready = profiles.size > 0;
 
@@ -313,7 +318,9 @@ export function BookOverview({
                     <span className="book-track" aria-hidden>
                       <i
                         className={row.active >= 0 ? "over" : "under"}
-                        style={{ width: `${(row.book / topActive) * 100}%` }}
+                        style={{
+                          width: `${(Math.abs(row.book) / topActive) * 100}%`,
+                        }}
                       />
                       {row.benchmark ? (
                         <b
@@ -342,11 +349,24 @@ export function BookOverview({
                   <span className="book-label">{bucket.key}</span>
                   <span className="book-track" aria-hidden>
                     <i
-                      className={bucket.weight > 25 ? "heavy" : undefined}
-                      style={{ width: `${(bucket.weight / topBucket) * 100}%` }}
+                      className={
+                        Math.abs(bucket.weight) > 25 ? "heavy" : undefined
+                      }
+                      style={{
+                        width: `${(Math.abs(bucket.weight) / topBucket) * 100}%`,
+                      }}
                     />
                   </span>
-                  <span className="num">{pct(bucket.weight)}</span>
+                  <span
+                    className="num"
+                    title={
+                      Math.abs(bucket.net - bucket.weight) > 0.05
+                        ? `Net of shorts: ${pct(bucket.net)}`
+                        : undefined
+                    }
+                  >
+                    {pct(bucket.weight)}
+                  </span>
                   <span className="num muted">{compact(bucket.value)}</span>
                 </li>
               ))}
@@ -471,7 +491,10 @@ export function BookOverview({
             : ""}
         </span>
         <span>
-          {currency} book · {amount(nav)} · weights of priced positions
+          {currency} book · {amount(nav)}
+          {exposure.short
+            ? ` net · ${amount(exposure.gross)} gross · weights and beta on gross exposure`
+            : " · weights of priced positions"}
         </span>
       </footer>
     </div>

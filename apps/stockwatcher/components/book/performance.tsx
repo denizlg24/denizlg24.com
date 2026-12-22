@@ -22,6 +22,10 @@ type Response = PerformanceData & {
   }[];
   missing: string[];
   asOf: string | null;
+  legs: Record<
+    "long" | "short",
+    { pnl: number; timeWeightedReturnPercent: number | null } | null
+  >;
 };
 
 const ranges = ["1D", "1M", "3M", "YTD", "1Y", "3Y"] as const;
@@ -284,6 +288,30 @@ export function BookPerformance({
               <dd>{pct(data.hitRate, 0, false)}</dd>
             </div>
           </dl>
+          {data.legs.short ? (
+            <dl className="book-perf-stats">
+              {(
+                [
+                  ["Long leg", data.legs.long],
+                  ["Short leg", data.legs.short],
+                ] as const
+              ).map(([label, leg]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd className={tone(leg?.timeWeightedReturnPercent)}>
+                    {pct(leg?.timeWeightedReturnPercent)}
+                    {leg ? (
+                      <small>
+                        {" "}
+                        {leg.pnl > 0 ? "+" : ""}
+                        {compact(leg.pnl)} {data.currency}
+                      </small>
+                    ) : null}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
           <Chart data={data} />
           <div className="book-drivers">
             {[
@@ -317,6 +345,9 @@ export function BookPerformance({
             <span>
               Rebuilt from your trades at Yahoo Finance daily closes, in{" "}
               {data.currency} · {data.days} trading days · dividends not tracked
+              {data.legs.short
+                ? " · returns on gross exposure, borrow fees not included"
+                : ""}
             </span>
             <span>
               {data.missing.length

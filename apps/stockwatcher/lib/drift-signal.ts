@@ -3,7 +3,8 @@
  * target weight by at least `threshold` percentage points. It reads targets
  * and positions live (data.portfolio), so later trades and edited targets are
  * picked up without recreating it. Weights are measured within the book's
- * largest currency.
+ * largest currency. Targets are long weights: short positions stay out, as
+ * they do in the rebalancer.
  */
 export function driftSignalCode(bookId: string, threshold: number) {
   return `const book = (data.portfolio || []).find((item) => item.id === ${JSON.stringify(bookId)});
@@ -11,9 +12,11 @@ if (!book) return { trigger: false, message: "Portfolio not found" };
 const targets = book.targets || {};
 if (!Object.keys(targets).length) return { trigger: false, message: "No target weights saved" };
 const byCurrency = {};
+const shorted = new Set((book.shorts || []).map((position) => position.symbol));
 for (const position of book.positions) {
   const quote = data.quotes[position.symbol];
   if (!quote || !(quote.price > 0)) continue;
+  if (!(position.quantity > 0)) continue;
   const factor = quote.currency === position.currency ? 1
     : quote.currency.toUpperCase() === position.currency.toUpperCase()
       ? (quote.currency === "GBp" || quote.currency === "ZAc" || quote.currency === "ILA" ? 0.01 : 100)
@@ -27,7 +30,7 @@ const groups = Object.values(byCurrency).sort((a, b) =>
 const rows = groups[0] || [];
 const nav = rows.reduce((s, r) => s + r.value, 0);
 if (!nav) return { trigger: false, message: "No priced positions" };
-const drifts = Object.keys(targets).map((symbol) => {
+const drifts = Object.keys(targets).filter((symbol) => !shorted.has(symbol) || rows.some((r) => r.symbol === symbol)).map((symbol) => {
   const row = rows.find((r) => r.symbol === symbol);
   return { symbol, drift: (row ? (row.value / nav) * 100 : 0) - targets[symbol] };
 }).sort((a, b) => Math.abs(b.drift) - Math.abs(a.drift));
