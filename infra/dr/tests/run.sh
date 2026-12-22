@@ -79,6 +79,7 @@ python3 -m unittest discover -s "$dr_root/tests" -p 'test_coresident_preflight.p
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_kms_root_preflight.py'
 python3 -m unittest discover -s "$root/infra/status" -p 'test_*.py'
 python3 -m unittest discover -s "$root/infra/flatten/tests" -p 'test_*.py'
+python3 -m unittest discover -s "$root/infra/recovery/tests" -p 'test_*.py'
 bun "$dr_root/tests/validate-schemas.ts"
 node --check "$dr_root/lib/mongo-semantic.js"
 grep -Fq "redis.call('PEXPIRETIME', key)" "$dr_root/lib/redis-semantic.lua" \
