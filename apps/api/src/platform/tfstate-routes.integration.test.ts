@@ -49,7 +49,12 @@ const describeDb = DATABASE_URL ? describe : describe.skip;
 const API = "https://api.denizlg24.com";
 const ISSUER = `${API}/api/auth`;
 const AUTH_APP = "https://auth.denizlg24.com";
-const AUTH_SECRET = "tfstate-routes-better-auth-secret-at-least-32-characters";
+/**
+ * The secret every platform suite shares: the JWT plugin encrypts its signing
+ * key with it, and `auth_jwks` outlives a suite, so a suite with a secret of
+ * its own cannot read the key an earlier one left behind.
+ */
+const AUTH_SECRET = "platform-routes-better-auth-secret-at-least-32-characters";
 const BASE = `${API}/platform/v1`;
 const PLATFORM_KV =
   "/resourceGroups/platform/providers/Deniz.KeyVault/vaults/platform-kv";

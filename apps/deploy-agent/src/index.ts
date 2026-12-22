@@ -5,9 +5,11 @@ import { BuildLogStore } from "./build-log";
 import { CaddyRouter } from "./caddy";
 import { createSerialQueue } from "./concurrency";
 import { agentConfigFromEnv } from "./config";
+import { DockerExecClient } from "./container-exec";
 import { ControlPlaneClient } from "./control-plane";
 import { DockerClient } from "./docker";
 import { type Exec, spawnExec } from "./exec";
+import { createExecSocket, type ExecSocketData } from "./exec-socket";
 import { runGarbageCollection } from "./gc";
 import { HealthService } from "./health";
 import { HostMutationLock } from "./host-mutation-lock";
@@ -428,8 +430,22 @@ if (restored > 0) logger.info("restored routes", { count: restored });
 
 queue.start();
 
-const server = Bun.serve({
-  fetch: app.fetch,
+const execSocket = createExecSocket({
+  token: config.token,
+  resolveContainer: (reference) => docker.resolveForgeContainer(reference),
+  exec: new DockerExecClient({
+    socketPath: config.dockerSocket,
+    logger: (message, fields) => logger.error(message, fields),
+  }),
+  logger,
+});
+
+const server = Bun.serve<ExecSocketData>({
+  fetch: (request, bunServer) =>
+    execSocket.matches(request)
+      ? execSocket.handle(request, bunServer)
+      : app.fetch(request),
+  websocket: execSocket.websocket,
   hostname: config.bindAddress,
   port: config.port,
   // Build logs stream for as long as a build runs; the default idle timeout
@@ -441,6 +457,7 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  execSocket.closeAll();
   await queue.stop();
   await server.stop(true);
 }
