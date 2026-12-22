@@ -1,0 +1,16 @@
+# HELP cloudflared_tunnel_ha_connections Number of active ha connections
+# TYPE cloudflared_tunnel_ha_connections gauge
+cloudflared_tunnel_ha_connections 4
+# HELP cloudflared_tunnel_total_requests Amount of requests proxied through all the tunnels
+# TYPE cloudflared_tunnel_total_requests counter
+cloudflared_tunnel_total_requests 1.842377e+06
+# HELP cloudflared_tunnel_request_errors Amount of errors proxying to origin
+# TYPE cloudflared_tunnel_request_errors counter
+cloudflared_tunnel_request_errors 214
+# HELP cloudflared_tunnel_server_locations Where each tunnel is connected to. 1 means current location, 0 means previous locations.
+# TYPE cloudflared_tunnel_server_locations gauge
+cloudflared_tunnel_server_locations{connection_id="0",edge_location="lis01"} 1
+cloudflared_tunnel_server_locations{connection_id="1",edge_location="mad05"} 1
+cloudflared_tunnel_server_locations{connection_id="2",edge_location="lis01"} 1
+cloudflared_tunnel_server_locations{connection_id="3",edge_location="mad06"} 1
+cloudflared_tunnel_server_locations{connection_id="3",edge_location="mad02"} 0

@@ -3,6 +3,7 @@ import type {
   ContainerSnapshot,
   ForgeHardwareOverview,
   ForgeHealthSnapshotRead,
+  ForgeNetworkOverview,
   ForgeOverview,
   LargestFile,
   MetricsResponse,
@@ -46,6 +47,9 @@ export const ALL = "ALL";
 export const agentQuery = createQuery<ForgeOverview>(() => api.host.agent());
 export const hardwareQuery = createQuery<ForgeHardwareOverview>(() =>
   api.host.hardware(),
+);
+export const networkQuery = createQuery<ForgeNetworkOverview>(() =>
+  api.host.network(),
 );
 export const platformQuery = createQuery<OpsOverview>(() =>
   api.host.platform(),

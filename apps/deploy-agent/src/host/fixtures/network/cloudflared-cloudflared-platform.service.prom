@@ -1,0 +1,9 @@
+# TYPE cloudflared_tunnel_ha_connections gauge
+cloudflared_tunnel_ha_connections 2
+# TYPE cloudflared_tunnel_total_requests counter
+cloudflared_tunnel_total_requests 412088
+# TYPE cloudflared_tunnel_request_errors counter
+cloudflared_tunnel_request_errors 9
+# TYPE cloudflared_tunnel_server_locations gauge
+cloudflared_tunnel_server_locations{connection_id="0",edge_location="lis01"} 1
+cloudflared_tunnel_server_locations{connection_id="1",edge_location="mad05"} 1

@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect Forge network state (links, sockets, tailnet, tunnels, UPnP, DNS)
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/forge-network-collect
+TimeoutStartSec=5min
+Nice=10

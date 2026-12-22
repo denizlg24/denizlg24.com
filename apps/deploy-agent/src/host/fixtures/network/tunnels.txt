@@ -1,0 +1,21 @@
+Id=cloudflared-forge-edge.service
+ActiveState=active
+SubState=running
+ActiveEnterTimestamp=Wed 2026-12-17 08:02:11 UTC
+NRestarts=0
+ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:20241 tunnel run --token-file /etc/cloudflared/forge-edge.token ; ignore_errors=no ; start_time=[Wed 2026-12-17 08:02:11 UTC] ; stop_time=[n/a] ; pid=1290 ; code=(null) ; status=0/0 }
+
+Id=cloudflared-platform.service
+ActiveState=active
+SubState=running
+ActiveEnterTimestamp=Fri 2026-12-19 06:41:57 UTC
+NRestarts=3
+ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:20243 tunnel run --token-file /etc/cloudflared/platform.token ; ignore_errors=no ; start_time=[Fri 2026-12-19 06:41:57 UTC] ; stop_time=[n/a] ; pid=1302 ; code=(null) ; status=0/0 }
+
+Id=deniz-dr-tunnel.service
+ActiveState=inactive
+SubState=dead
+ActiveEnterTimestamp=n/a
+NRestarts=0
+ExecStart={ path=/usr/bin/cloudflared ; argv[]=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20242 run --token-file /etc/deniz-dr-tunnel-token ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+

@@ -35,6 +35,8 @@
  * fixtures/hardware-upgraded is the same box after the RAM/NVMe/BIOS changes),
  * PLATFORM_DEV_S3_CACHE_MAX_BYTES (32 MiB, the S3 read cache's budget; the
  * cache lives in the state directory),
+ * PLATFORM_DEV_NETWORK_DIR (the agent's /network source; default the
+ * checked-in apps/deploy-agent/src/host/fixtures/network),
  * PLATFORM_DEV_CLOUD_PORT (3002, the console;
  * must be one of the API's trusted localhost origins).
  *
@@ -89,10 +91,11 @@ import {
   hashPassword,
   users,
 } from "@repo/cloud-core";
+import { deployDomains, projects } from "@repo/cloud-core/db/schema";
 import { oauthClientCredentialsSchema } from "@repo/schemas/cloud";
 import { groupsManifestSchema } from "@repo/schemas/platform";
 import { symmetricEncrypt } from "better-auth/crypto";
-import { eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { startDevAgent } from "./lib/platform-dev-agent";
@@ -103,6 +106,7 @@ import {
 } from "./lib/platform-dev-observability";
 import { seedRegistry } from "./lib/platform-dev-registry";
 import { seedRuntime } from "./lib/platform-dev-runtime";
+import { startDevTraffic } from "./lib/platform-dev-traffic";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const API_DIR = resolve(ROOT, "apps/api");
@@ -912,6 +916,64 @@ async function bootApi(
   const dataDir = join(work, "data");
   mkdirSync(join(dataDir, "ssd"), { recursive: true });
   mkdirSync(join(dataDir, "hdd"), { recursive: true });
+  /**
+   * The routing table the real agent would hold: the newest ready deployment
+   * of each target and kind. Seeded rows carry no port, so the upstream is a
+   * stable stand-in in the agent's port range.
+   */
+  const liveRoutes = async () => {
+    const rows = await db
+      .select({
+        deploymentId: deployments.id,
+        projectSlug: projects.slug,
+        kind: deployments.kind,
+        hostname: deployments.hostname,
+        port: deployments.port,
+        targetId: deployments.targetId,
+      })
+      .from(deployments)
+      .innerJoin(deployTargets, eq(deployTargets.id, deployments.targetId))
+      .innerJoin(projects, eq(projects.id, deployTargets.projectId))
+      .where(
+        and(eq(deployments.status, "ready"), isNull(deployments.stoppedAt)),
+      )
+      .orderBy(desc(deployments.readyAt));
+    const domains = await db
+      .select({
+        targetId: deployDomains.targetId,
+        hostname: deployDomains.hostname,
+      })
+      .from(deployDomains);
+    const seen = new Set<string>();
+    return rows.flatMap((row) => {
+      const slot = `${row.targetId}|${row.kind}`;
+      if (!row.hostname || seen.has(slot)) return [];
+      seen.add(slot);
+      const extra =
+        row.kind === "production"
+          ? domains
+              .filter((domain) => domain.targetId === row.targetId)
+              .map((domain) => domain.hostname)
+          : [];
+      const port =
+        row.port ??
+        24_000 +
+          (createHash("sha256")
+            .update(row.deploymentId)
+            .digest()
+            .readUInt16BE(0) %
+            1_000);
+      return [
+        {
+          deploymentId: row.deploymentId,
+          projectSlug: row.projectSlug,
+          kind: row.kind,
+          hostnames: [...new Set([row.hostname, ...extra])],
+          upstream: `127.0.0.1:${port}`,
+        },
+      ];
+    });
+  };
   const agent = startDevAgent({
     port: AGENT_PORT,
     token: AGENT_TOKEN,
@@ -920,6 +982,10 @@ async function bootApi(
     hardwareDir:
       process.env.PLATFORM_DEV_HARDWARE_DIR ??
       join(ROOT, "apps/deploy-agent/src/host/fixtures/hardware"),
+    networkDir:
+      process.env.PLATFORM_DEV_NETWORK_DIR ??
+      join(ROOT, "apps/deploy-agent/src/host/fixtures/network"),
+    listRoutes: liveRoutes,
     log,
     lookupDeployment: async (id) => {
       if (!UUID.test(id)) return null;
@@ -941,6 +1007,12 @@ async function bootApi(
     },
   });
   cleanups.push(() => agent.stop());
+  const stopTraffic = await startDevTraffic({
+    db,
+    liveDeploymentIds: async () =>
+      (await liveRoutes()).map((route) => route.deploymentId),
+  });
+  cleanups.push(stopTraffic);
   log(`stub deploy agent on 127.0.0.1:${agent.port}`);
 
   const sentinel = await startSentinel({

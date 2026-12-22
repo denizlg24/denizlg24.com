@@ -21,9 +21,11 @@ import {
   containerSnapshotSchema,
   type ForgeHardwareOverview,
   type ForgeHealthSnapshotRead,
+  type ForgeNetworkOverview,
   type ForgeOverview,
   forgeHardwareOverviewSchema,
   forgeHealthSnapshotReadSchema,
+  forgeNetworkOverviewSchema,
   forgeOverviewSchema,
   type LargestFile,
   largestFileSchema,
@@ -218,6 +220,8 @@ export const api = {
       requestData(opsOverviewSchema, "/api/ops/overview"),
     hardware: (): Promise<ForgeHardwareOverview> =>
       requestData(forgeHardwareOverviewSchema, "/api/forge/hardware"),
+    network: (): Promise<ForgeNetworkOverview> =>
+      requestData(forgeNetworkOverviewSchema, "/api/forge/network"),
     history: (query: {
       series: string[];
       from: string;
