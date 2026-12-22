@@ -15,3 +15,21 @@
 body {
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
+
+/* The terminal's face: a Nerd Font so tmux and prompt glyphs render. Only the
+   terminal page names it, so no other page downloads it. */
+@font-face {
+  font-family: "FiraCode Nerd Font Mono";
+  src: url("/fonts/FiraCodeNerdFontMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "FiraCode Nerd Font Mono";
+  src: url("/fonts/FiraCodeNerdFontMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}

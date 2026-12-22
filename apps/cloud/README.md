@@ -8,8 +8,6 @@ Next.js admin surface for the self-hosted cloud. Superuser-only; talks to
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_CLOUD_API_URL` | `http://localhost:3001` | API base URL |
-| `NEXT_PUBLIC_STORAGE_APP_URL` | `http://localhost:3005` | Storage app links (project folder deep links: `/folders/:id`) |
-| `NEXT_PUBLIC_DISK_BAY_COUNT` | `12` | Minimum number of hot-swap bays rendered on the disks tab |
 
 These are inlined at build time. The defaults point at local development on
 purpose: a production build that forgets to set them fails loudly instead of

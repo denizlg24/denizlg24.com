@@ -45,6 +45,11 @@
  * picron, on a free port or PLATFORM_DEV_SENTINEL_PORT. The API reads its
  * snapshot exactly as it does on Forge. The deploy agent's `/telemetry` is the
  * real collector, so the console's host and container views carry real numbers.
+ *
+ * The web terminal daemon (apps/terminal) runs beside the API when `tmux` is
+ * on PATH, on a free loopback port or PLATFORM_DEV_TERMINAL_PORT, with a tmux
+ * socket of its own (`<PLATFORM_DEV_NAME>-terminal`) whose server is killed on
+ * exit. Its shells run as this user in $HOME.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
@@ -121,6 +126,9 @@ const CLOUD_PORT = Number(process.env.PLATFORM_DEV_CLOUD_PORT ?? 3002);
 const CLOUD_ORIGIN = `http://localhost:${CLOUD_PORT}`;
 const SENTINEL_DIR = resolve(ROOT, "apps/forge-health");
 const SENTINEL_PORT = Number(process.env.PLATFORM_DEV_SENTINEL_PORT ?? 0);
+const TERMINAL_DIR = resolve(ROOT, "apps/terminal");
+const TERMINAL_PORT = Number(process.env.PLATFORM_DEV_TERMINAL_PORT ?? 0);
+const TERMINAL_SOCKET = `${NAME}-terminal`;
 const PICRON_SRC = resolve(ROOT, process.env.PICRON_SRC ?? "apps/picron");
 const PICRON_PORT = Number(process.env.PLATFORM_DEV_PICRON_PORT ?? 0);
 const PICRON_ADMIN = {
@@ -734,6 +742,7 @@ async function backfillSiteIcons(
 }
 
 let sentinelHandle: Sentinel | null = null;
+let terminalUrl: string | null = null;
 
 interface ApiHandle {
   apiUrl: string;
@@ -815,6 +824,50 @@ async function startSentinel(options: {
   };
 }
 
+/**
+ * The real terminal daemon, ticketed with the secret the API mints with; the
+ * API environment that points at it, or none (logged) when tmux is missing.
+ * Sessions live on a dedicated tmux socket, so killing its server on exit
+ * touches nothing else.
+ */
+function startTerminal(): Record<string, string> {
+  const tmux = Bun.which("tmux");
+  if (!tmux) {
+    log("terminal: skipped, tmux is not installed");
+    return {};
+  }
+  const port = TERMINAL_PORT || freePort();
+  if (TERMINAL_PORT && portInUse(port)) {
+    fail(`port ${port} is taken; set PLATFORM_DEV_TERMINAL_PORT`);
+  }
+  const dir = join(work, "terminal");
+  mkdirSync(dir, { recursive: true });
+  const logPath = join(dir, "terminal.log");
+  const shell = process.env.SHELL;
+  const proc = Bun.spawn(["bun", "src/index.ts"], {
+    cwd: TERMINAL_DIR,
+    env: isolatedEnv({
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      TERMINAL_TICKET_SECRET: DEV_JWT_KEY,
+      TMUX_SOCKET_NAME: TERMINAL_SOCKET,
+      ...(shell ? { SHELL: shell } : {}),
+    }),
+    stdout: Bun.file(logPath),
+    stderr: Bun.file(logPath),
+  });
+  cleanups.push(async () => {
+    proc.kill();
+    await proc.exited;
+    await exec([tmux, "-L", TERMINAL_SOCKET, "kill-server"]);
+  });
+  terminalUrl = `ws://127.0.0.1:${port}`;
+  log(
+    `terminal on 127.0.0.1:${port} (tmux -L ${TERMINAL_SOCKET}), log: ${logPath}`,
+  );
+  return { TERMINAL_SERVER_URL: terminalUrl };
+}
+
 async function bootApi(
   db: Database,
   dockerSocket: string,
@@ -874,6 +927,7 @@ async function bootApi(
     picronPort,
   });
   sentinelHandle = sentinel;
+  const terminalEnv = startTerminal();
   const logPath = join(work, "api.log");
   let current: ReturnType<typeof Bun.spawn> | null = null;
   cleanups.push(() => current?.kill(9));
@@ -905,6 +959,7 @@ async function bootApi(
         DEPLOY_AGENT_TOKEN: AGENT_TOKEN,
         DOCKER_HOST: "tcp://127.0.0.1:1",
         ...sentinel.env,
+        ...terminalEnv,
         ...schedulerEnv,
         ...githubAppEnv(),
         ...(browserUrl
@@ -1201,6 +1256,7 @@ platform-dev is up
   API         ${apiUrl}/platform/v1   (CORS open to ${CLOUD_ORIGIN})
   Postgres    ${databaseUrl()}${picronLine}
   sentinel    ${sentinelHandle?.url ?? "not started"}   (GET /v1/snapshot, bearer in the API's FORGE_HEALTH_READ_TOKEN)
+  terminal    ${terminalUrl ?? "not started (no tmux)"}
   console     NEXT_PUBLIC_CLOUD_API_URL=${apiUrl} bun run --cwd apps/cloud dev -- -p ${CLOUD_PORT}
 
 sign in as the superuser
@@ -1219,7 +1275,7 @@ runtime (sites with a running container: ${runtime.containers.map((c) => c.site)
   runtime log /platform/v1/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/runtimeLogs
   console     POST …/sites/<site>/console/tickets, then the returned wsUrl
 
-Ctrl-C stops the API, sentinel, picron and the containers; the volume keeps the data.`);
+Ctrl-C stops the API, sentinel, terminal, picron and the containers; the volume keeps the data.`);
 
   await new Promise<never>(() => undefined);
 }

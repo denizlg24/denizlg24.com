@@ -1,7 +1,6 @@
 import type { NextConfig } from "next";
 
-// Host infrastructure lives in Forge. The old `/infra/*` pages stay on disk
-// until Forge's redesign absorbs them, but nothing routes to them.
+// Host infrastructure lives in Forge; these routes only redirect there.
 const FORGE_URL =
   process.env.NEXT_PUBLIC_FORGE_URL ?? "https://forge.denizlg24.com";
 

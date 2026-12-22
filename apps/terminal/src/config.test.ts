@@ -50,3 +50,28 @@ describe("terminal bind address", () => {
     expect(() => configWithHost("100.128.0.1")).toThrow(/loopback, private/);
   });
 });
+
+describe("tmux socket name", () => {
+  const originalSocket = process.env.TMUX_SOCKET_NAME;
+
+  afterEach(() => {
+    if (originalSocket === undefined) delete process.env.TMUX_SOCKET_NAME;
+    else process.env.TMUX_SOCKET_NAME = originalSocket;
+  });
+
+  function configWithSocket(name: string | undefined) {
+    if (name === undefined) delete process.env.TMUX_SOCKET_NAME;
+    else process.env.TMUX_SOCKET_NAME = name;
+    return configWithHost(undefined);
+  }
+
+  it("honours TMUX_SOCKET_NAME", () => {
+    expect(configWithSocket("forge-ops-terminal").tmuxSocketName).toBe(
+      "forge-ops-terminal",
+    );
+  });
+
+  it("defaults to cloud-terminal", () => {
+    expect(configWithSocket(undefined).tmuxSocketName).toBe("cloud-terminal");
+  });
+});
