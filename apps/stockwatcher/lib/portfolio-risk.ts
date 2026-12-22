@@ -68,7 +68,8 @@ export function unionDays(histories: ChartPoint[][], from: number, to: number) {
 }
 
 /**
- * Constant-weight portfolio return per day. Weights renormalise over the
+ * Constant-weight portfolio return per day. Weights are signed (negative for a
+ * short) over gross exposure and renormalise by size over the
  * holdings that have a return that day; days where under half the weight is
  * covered are dropped so a short-history holding cannot dominate the series.
  */
@@ -87,7 +88,7 @@ export function portfolioReturns(
     for (let i = 0; i < weights.length; i++) {
       const value = returns[i][t];
       if (value == null) continue;
-      available += weights[i];
+      available += Math.abs(weights[i]);
       sum += weights[i] * value;
     }
     if (available < minCoverage) {
