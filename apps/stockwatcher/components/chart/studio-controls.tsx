@@ -1,10 +1,8 @@
 "use client";
 
 import {
-  Activity,
   Baseline,
   BellPlus,
-  ChevronDown,
   Download,
   Eraser,
   GitCompareArrows,
@@ -51,7 +49,7 @@ const tools: { tool: Tool; icon: LucideIcon; label: string; key: string }[] = [
   {
     tool: "cursor",
     icon: MousePointer2,
-    label: "Cursor: drag to pan, wheel to zoom",
+    label: "Cursor: drag to pan, wheel to zoom, shift-drag to zoom into a span",
     key: "Esc",
   },
   { tool: "trend", icon: TrendingUp, label: toolLabels.trend, key: "T" },
@@ -260,126 +258,102 @@ export function AverageEditor({
   const n = Number(period);
   const valid = Number.isInteger(n) && n >= 2 && n <= 500 && value.length < 8;
   return (
-    <Popover.Root>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          className="chip chip-menu"
-          title="Custom moving averages"
+    <div className="indicator-form">
+      <h4>Custom moving averages</h4>
+      {value.length ? (
+        <ul className="studio-list">
+          {value.map((average, index) => (
+            <li key={`${averageLabel(average)}-${index}`}>
+              <input
+                type="color"
+                value={average.color}
+                aria-label={`Colour of ${averageLabel(average)}`}
+                onChange={(event) =>
+                  onChange(
+                    value.map((item, i) =>
+                      i === index
+                        ? { ...item, color: event.target.value }
+                        : item,
+                    ),
+                  )
+                }
+              />
+              <span>{averageLabel(average)}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${averageLabel(average)}`}
+                onClick={() => onChange(value.filter((_, i) => i !== index))}
+              >
+                <X size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">Any type, any period, on the price.</p>
+      )}
+      <form
+        className="studio-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!valid) return;
+          onChange([
+            ...value,
+            {
+              kind,
+              period: n,
+              source,
+              color: averageColors[value.length % averageColors.length],
+            },
+          ]);
+        }}
+      >
+        <select
+          className="studio-select"
+          value={kind}
+          aria-label="Average type"
+          onChange={(event) =>
+            setKind(
+              averageKinds.find((item) => item === event.target.value) ?? "sma",
+            )
+          }
         >
-          <TrendingUp size={14} aria-hidden />
-          <span>MAs{value.length ? ` · ${value.length}` : ""}</span>
-          <ChevronDown size={12} aria-hidden />
+          {averageKinds.map((item) => (
+            <option key={item} value={item}>
+              {item.toUpperCase()}
+            </option>
+          ))}
+        </select>
+        <input
+          className="studio-select"
+          type="number"
+          min={2}
+          max={500}
+          value={period}
+          aria-label="Period"
+          onChange={(event) => setPeriod(event.target.value)}
+        />
+        <select
+          className="studio-select"
+          value={source}
+          aria-label="Price source"
+          onChange={(event) => {
+            const next = (["close", "hl2", "hlc3", "ohlc4"] as const).find(
+              (item) => item === event.target.value,
+            );
+            if (next) setSource(next);
+          }}
+        >
+          <option value="close">Close</option>
+          <option value="hl2">HL/2</option>
+          <option value="hlc3">HLC/3</option>
+          <option value="ohlc4">OHLC/4</option>
+        </select>
+        <button type="submit" className="chip" disabled={!valid}>
+          Add
         </button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          className="menu-content studio-popover"
-          align="end"
-          sideOffset={4}
-        >
-          <h4>Custom moving averages</h4>
-          {value.length ? (
-            <ul className="studio-list">
-              {value.map((average, index) => (
-                <li key={`${averageLabel(average)}-${index}`}>
-                  <input
-                    type="color"
-                    value={average.color}
-                    aria-label={`Colour of ${averageLabel(average)}`}
-                    onChange={(event) =>
-                      onChange(
-                        value.map((item, i) =>
-                          i === index
-                            ? { ...item, color: event.target.value }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
-                  <span>{averageLabel(average)}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${averageLabel(average)}`}
-                    onClick={() =>
-                      onChange(value.filter((_, i) => i !== index))
-                    }
-                  >
-                    <X size={12} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">
-              Any period, any type. Saved with your chart defaults.
-            </p>
-          )}
-          <form
-            className="studio-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!valid) return;
-              onChange([
-                ...value,
-                {
-                  kind,
-                  period: n,
-                  source,
-                  color: averageColors[value.length % averageColors.length],
-                },
-              ]);
-            }}
-          >
-            <select
-              className="studio-select"
-              value={kind}
-              aria-label="Average type"
-              onChange={(event) =>
-                setKind(
-                  averageKinds.find((item) => item === event.target.value) ??
-                    "sma",
-                )
-              }
-            >
-              {averageKinds.map((item) => (
-                <option key={item} value={item}>
-                  {item.toUpperCase()}
-                </option>
-              ))}
-            </select>
-            <input
-              className="studio-select"
-              type="number"
-              min={2}
-              max={500}
-              value={period}
-              aria-label="Period"
-              onChange={(event) => setPeriod(event.target.value)}
-            />
-            <select
-              className="studio-select"
-              value={source}
-              aria-label="Price source"
-              onChange={(event) => {
-                const next = (["close", "hl2", "hlc3", "ohlc4"] as const).find(
-                  (item) => item === event.target.value,
-                );
-                if (next) setSource(next);
-              }}
-            >
-              <option value="close">Close</option>
-              <option value="hl2">HL/2</option>
-              <option value="hlc3">HLC/3</option>
-              <option value="ohlc4">OHLC/4</option>
-            </select>
-            <button type="submit" className="chip" disabled={!valid}>
-              Add
-            </button>
-          </form>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+      </form>
+    </div>
   );
 }
 
@@ -403,12 +377,11 @@ export function AppearanceMenu({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="chip chip-menu"
+          className="chip"
+          aria-label="Chart appearance"
           title="Chart appearance"
         >
-          <Paintbrush size={14} aria-hidden />
-          <span>Style</span>
-          <ChevronDown size={12} aria-hidden />
+          <Paintbrush size={13} aria-hidden />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -573,14 +546,11 @@ export function TemplateMenu({
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            className="chip chip-menu"
-            title="Chart templates"
+            className="chip"
+            aria-label="Chart templates"
+            title={`Chart templates${templates.length ? ` (${templates.length})` : ""}`}
           >
-            <LayoutTemplate size={14} aria-hidden />
-            <span>
-              Templates{templates.length ? ` · ${templates.length}` : ""}
-            </span>
-            <ChevronDown size={12} aria-hidden />
+            <LayoutTemplate size={13} aria-hidden />
           </button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
@@ -643,110 +613,91 @@ export function PaneEditor({
   const n = Number(period);
   const valid = Number.isInteger(n) && n >= 2 && n <= 500 && value.length < 4;
   return (
-    <Popover.Root>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          className="chip chip-menu"
-          title="Custom oscillator panes"
+    <div className="indicator-form">
+      <h4>Custom panes</h4>
+      {value.length ? (
+        <ul className="studio-list">
+          {value.map((pane, index) => (
+            <li key={`${paneLabel(pane)}-${index}`}>
+              <input
+                type="color"
+                value={pane.color}
+                aria-label={`Colour of ${paneLabel(pane)}`}
+                onChange={(event) =>
+                  onChange(
+                    value.map((item, i) =>
+                      i === index
+                        ? { ...item, color: event.target.value }
+                        : item,
+                    ),
+                  )
+                }
+              />
+              <span>{paneLabel(pane)}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${paneLabel(pane)}`}
+                onClick={() => onChange(value.filter((_, i) => i !== index))}
+              >
+                <X size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">
+          Any oscillator or volume measure, any period. Up to four.
+        </p>
+      )}
+      <form
+        className="studio-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!valid) return;
+          onChange([
+            ...value,
+            {
+              kind,
+              period: n,
+              color: paneColors[value.length % paneColors.length],
+            },
+          ]);
+        }}
+      >
+        <select
+          className="studio-select"
+          value={kind}
+          aria-label="Oscillator"
+          onChange={(event) => {
+            const next = oscillatorKinds.find(
+              (item) => item === event.target.value,
+            );
+            if (next) setKind(next);
+          }}
         >
-          <Activity size={14} aria-hidden />
-          <span>Panes{value.length ? ` · ${value.length}` : ""}</span>
-          <ChevronDown size={12} aria-hidden />
+          <option value="rsi">RSI</option>
+          <option value="roc">Rate of change</option>
+          <option value="zscore">Z-score</option>
+          <option value="atr">ATR</option>
+          <option value="stdev">Return std dev</option>
+          <option value="williams">Williams %R</option>
+          <option value="cci">CCI</option>
+          <option value="vroc">Volume rate of change</option>
+          <option value="rvol">Relative volume</option>
+        </select>
+        <input
+          className="studio-select"
+          type="number"
+          min={2}
+          max={500}
+          value={period}
+          aria-label="Period"
+          onChange={(event) => setPeriod(event.target.value)}
+        />
+        <button type="submit" className="chip" disabled={!valid}>
+          Add
         </button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          className="menu-content studio-popover"
-          align="end"
-          sideOffset={4}
-        >
-          <h4>Custom panes</h4>
-          {value.length ? (
-            <ul className="studio-list">
-              {value.map((pane, index) => (
-                <li key={`${paneLabel(pane)}-${index}`}>
-                  <input
-                    type="color"
-                    value={pane.color}
-                    aria-label={`Colour of ${paneLabel(pane)}`}
-                    onChange={(event) =>
-                      onChange(
-                        value.map((item, i) =>
-                          i === index
-                            ? { ...item, color: event.target.value }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
-                  <span>{paneLabel(pane)}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${paneLabel(pane)}`}
-                    onClick={() =>
-                      onChange(value.filter((_, i) => i !== index))
-                    }
-                  >
-                    <X size={12} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">
-              Any oscillator, any period, each in its own pane. Up to four.
-            </p>
-          )}
-          <form
-            className="studio-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!valid) return;
-              onChange([
-                ...value,
-                {
-                  kind,
-                  period: n,
-                  color: paneColors[value.length % paneColors.length],
-                },
-              ]);
-            }}
-          >
-            <select
-              className="studio-select"
-              value={kind}
-              aria-label="Oscillator"
-              onChange={(event) => {
-                const next = oscillatorKinds.find(
-                  (item) => item === event.target.value,
-                );
-                if (next) setKind(next);
-              }}
-            >
-              <option value="rsi">RSI</option>
-              <option value="roc">Rate of change</option>
-              <option value="zscore">Z-score</option>
-              <option value="atr">ATR</option>
-              <option value="stdev">Return std dev</option>
-              <option value="williams">Williams %R</option>
-              <option value="cci">CCI</option>
-            </select>
-            <input
-              className="studio-select"
-              type="number"
-              min={2}
-              max={500}
-              value={period}
-              aria-label="Period"
-              onChange={(event) => setPeriod(event.target.value)}
-            />
-            <button type="submit" className="chip" disabled={!valid}>
-              Add
-            </button>
-          </form>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+      </form>
+    </div>
   );
 }
