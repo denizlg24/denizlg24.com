@@ -124,7 +124,7 @@ async function trackedSymbols(
     for (const position of positionsFor(
       data.trades.filter((trade) => trade.bookId === book.id),
     ))
-      if (position.quantity > 0) held.add(position.symbol);
+      if (position.quantity !== 0) held.add(position.symbol);
   }
   return [...held];
 }
@@ -160,7 +160,7 @@ export function marketTools({ user }: { user: Identity }) {
   return {
     getTechnicals: tool({
       description:
-        "Technical indicators for one symbol computed from daily bars (weekly for 5Y) with warm-up history: the latest value and a short recent tail for each chosen study, plus signals (price vs 50/200-day SMA, last golden/death cross with bars ago, RSI zone, MACD histogram sign). Studies: sma20/50/100/200, ema9/21/50, bollinger, keltner, donchian, vwap, psar, ichimoku, volume, rsi, macd, stoch, atr, adx, obv, cci, williams, mfi.",
+        "Technical indicators for one symbol computed from daily bars (weekly for 5Y) with warm-up history: the latest value and a short recent tail for each chosen study, plus signals (price vs 50/200-day SMA, last golden/death cross with bars ago, RSI zone, MACD histogram sign). Studies: sma20/50/100/200, ema9/21/50, bollinger, keltner, donchian, vwap, psar, ichimoku, volume, volumeRoc (20-bar volume rate of change, %), relVolume (volume over its prior 20-bar average), rsi, macd, stoch, atr, adx, obv, cci, williams, mfi.",
       inputSchema: z.object({
         symbol: ticker,
         range: analysisRange.default("1Y"),

@@ -167,3 +167,18 @@ export async function efts(
   const url = `https://efts.sec.gov/LATEST/search-index?${new URLSearchParams(params)}`;
   return (await secJson(url, eftsSchema, { timeoutMs: 25_000 })).hits;
 }
+
+/** Full-text search answers 500 now and then; try a few times before giving up. */
+export async function eftsRetrying(
+  params: Record<string, string>,
+  attempts = 5,
+): Promise<EftsResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await efts(params);
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+    }
+  }
+}
