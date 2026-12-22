@@ -1,0 +1,42 @@
+{
+  "collectedAt": "2026-12-20T12:00:00Z",
+  "host": "forge",
+  "tools": {
+    "smartctl-scan": {
+      "present": true,
+      "exitCode": 0
+    },
+    "dmidecode": {
+      "present": true,
+      "exitCode": 0
+    },
+    "upsc-list": {
+      "present": false,
+      "exitCode": null
+    },
+    "lspci": {
+      "present": true,
+      "exitCode": 0
+    },
+    "smartctl-sda": {
+      "present": true,
+      "exitCode": 0
+    },
+    "smartctl-sdb": {
+      "present": true,
+      "exitCode": 0
+    },
+    "smartctl-sdc": {
+      "present": true,
+      "exitCode": 0
+    },
+    "smartctl-nvme0": {
+      "present": true,
+      "exitCode": 0
+    },
+    "smartctl-nvme1": {
+      "present": true,
+      "exitCode": 0
+    }
+  }
+}

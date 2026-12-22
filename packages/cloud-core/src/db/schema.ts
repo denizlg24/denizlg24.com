@@ -23,6 +23,9 @@ import {
   type DeployModuleGraph,
   type DeploymentBuildSpec,
   type DomainVerificationRecords,
+  FORGE_HARDWARE_COMPONENT_KINDS,
+  FORGE_HARDWARE_EVENT_KINDS,
+  type ForgeHardwareComponentValue,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_TYPES,
   type NotificationPayload,
@@ -1543,6 +1546,55 @@ export const deploySiteIcons = pgTable("deploy_site_icons", {
     .notNull()
     .defaultNow(),
 });
+
+/**
+ * Every part the Forge host has ever reported, one row per (kind, key).
+ * `value` is the stable identity-bearing fields only, so a row changes when a
+ * part is swapped or reflashed and not when a temperature moves.
+ */
+export const forgeHardwareInventory = pgTable(
+  "forge_hardware_inventory",
+  {
+    kind: varchar("kind", {
+      length: 8,
+      enum: FORGE_HARDWARE_COMPONENT_KINDS,
+    }).notNull(),
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    value: jsonb("value")
+      .$type<ForgeHardwareComponentValue>()
+      .notNull()
+      .default({}),
+  },
+  (table) => [primaryKey({ columns: [table.kind, table.key] })],
+);
+
+export const forgeHardwareEvents = pgTable(
+  "forge_hardware_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    kind: varchar("kind", {
+      length: 8,
+      enum: FORGE_HARDWARE_EVENT_KINDS,
+    }).notNull(),
+    componentKind: varchar("component_kind", {
+      length: 8,
+      enum: FORGE_HARDWARE_COMPONENT_KINDS,
+    }).notNull(),
+    componentKey: text("component_key").notNull(),
+    label: text("label").notNull(),
+    detail: text("detail").notNull(),
+  },
+  (table) => [index("forge_hardware_events_at_idx").on(table.at)],
+);
 
 /**
  * Server-side authority for preview share links. The signed URL carries this
