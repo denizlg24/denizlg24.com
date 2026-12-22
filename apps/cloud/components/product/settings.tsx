@@ -2,6 +2,7 @@
 
 import { errorMessage } from "@repo/cloud-ui/api-error";
 import { deployApi } from "@repo/cloud-ui/deploy/api";
+import { DEFAULT_CPU_LIMIT, MIN_MEMORY_MB } from "@repo/schemas/cloud";
 import type {
   ParsedResourceId,
   Resource,
@@ -17,6 +18,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { CopyInline } from "@/components/console/code-block";
 import type { ComboboxOption } from "@/components/console/combobox";
+import { ResourceSliders } from "@/components/console/resource-sliders";
 import { TypedConfirm } from "@/components/console/typed-confirm";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
@@ -33,14 +35,20 @@ import {
 import {
   PropertyField,
   PropertyValue,
+  StagedPick,
 } from "@/components/resource/property-field";
 import { SiteSettingsTab } from "@/components/resource/settings-editor";
 import { TagsEditor } from "@/components/resource/tags-editor";
 import { DomainsTab } from "@/components/resource/type-tabs";
 import { isDeletable, retentionDays } from "@/lib/console/delete-model";
-import { editableFields, fieldKey } from "@/lib/console/fields";
+import { editableFields, fieldKey, valueAtPath } from "@/lib/console/fields";
 import { shortAge } from "@/lib/console/format";
 import { TYPE_LABEL } from "@/lib/console/kinds";
+import {
+  RESOURCE_KEYS,
+  type ResourceKey,
+  type ResourceValues,
+} from "@/lib/console/resource-scale";
 import { groupHref, resourceTabHref } from "@/lib/console/routes";
 import {
   fieldLabel,
@@ -48,6 +56,8 @@ import {
   type SettingsSectionId,
   settingsSections,
 } from "@/lib/console/settings-sections";
+import { deployCapacityQuery } from "@/lib/overview-queries";
+import { ALL } from "@/lib/platform-queries";
 
 const FRAMEWORK_OPTIONS: ComboboxOption[] = FRAMEWORK_IDS.map((id) => ({
   value: id,
@@ -118,6 +128,85 @@ function Fields({ keys }: { keys: readonly string[] }) {
           </Row>
         );
       })}
+    </div>
+  );
+}
+
+function savedResources(
+  properties: Readonly<Record<string, unknown>>,
+): ResourceValues {
+  const read = (key: ResourceKey) => {
+    const value = valueAtPath(properties, [key]);
+    return typeof value === "number" ? value : null;
+  };
+  return {
+    memoryReservationMb: read("memoryReservationMb") ?? MIN_MEMORY_MB,
+    memoryLimitMb: read("memoryLimitMb"),
+    cpuLimit: read("cpuLimit") ?? DEFAULT_CPU_LIMIT,
+  };
+}
+
+function ResourceRow({
+  field,
+  label,
+  children,
+}: {
+  field: ResourceKey;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <Row label={label} hint={field}>
+      {children}
+    </Row>
+  );
+}
+
+/**
+ * The three resource fields as one draft: sliders stage it, the what-if and
+ * Apply below write only the keys that moved, each checked with its schema.
+ */
+function Resources() {
+  const { resource, writer } = useResourceEdit();
+  const [draft, setDraft] = useState<ResourceValues | null>(null);
+  const specs = new Map(
+    editableFields(resource.type).map((field) => [fieldKey(field.path), field]),
+  );
+  const saved = savedResources(resource.properties);
+  const shown = draft ?? saved;
+  const properties: Record<string, unknown> = {};
+  const issues: Partial<Record<ResourceKey, string>> = {};
+  for (const key of RESOURCE_KEYS) {
+    if (shown[key] === saved[key]) continue;
+    properties[key] = shown[key];
+    const result = specs.get(key)?.schema.safeParse(shown[key]);
+    if (result && !result.success) {
+      issues[key] = result.error.issues[0]?.message ?? "Invalid";
+    }
+  }
+  const change =
+    Object.keys(properties).length > 0 && Object.keys(issues).length === 0
+      ? { properties }
+      : null;
+  return (
+    <div className="flex flex-col">
+      <ResourceSliders
+        value={shown}
+        onChange={setDraft}
+        row={ResourceRow}
+        savedReservationMb={saved.memoryReservationMb}
+        disabled={!writer}
+        issues={issues}
+      />
+      {change ? (
+        <StagedPick
+          change={change}
+          onDone={() => {
+            setDraft(null);
+            deployCapacityQuery.invalidate(ALL);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -417,6 +506,8 @@ function SectionBody({
       return <DomainsBody />;
     case "advanced":
       return <Advanced />;
+    case "resources":
+      return <Resources />;
     case "danger":
       return <Danger />;
     default:
