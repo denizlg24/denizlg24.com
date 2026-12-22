@@ -57,9 +57,9 @@ const steps: Step[] = [
   {
     hash: "security?ticker=AAPL&fn=GP",
     element: ".function-bar",
-    title: "Security functions",
+    title: "Ticker functions",
     description:
-      "Fifteen functions per security: GP chart, DES profile, FA financials, ANR analysts, ERN earnings, HDS holders, MGMT, DVD dividends, RELS relationships, SPLC supply chain, CN news, HVT volatility, BETA, SEAS seasonality and BTST backtests. Click one or type its number.",
+      "Open any ticker from a table, a watchlist or the command line to get its functions: GP chart, DES profile, FA financials, ANR analysts, ERN earnings, HDS holders, MGMT, DVD dividends, RELS relationships, SPLC supply chain, CN news, HVT volatility, BETA, SEAS seasonality and BTST backtests. Click one or type its number.",
     side: "bottom",
   },
   {

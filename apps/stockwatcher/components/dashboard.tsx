@@ -631,7 +631,7 @@ export function Dashboard({
       />
       <Sidebar
         inert={fullScreen}
-        view={view}
+        view={view === "security" ? "markets" : view}
         open={navOpen}
         badges={{ alerts: triggered }}
         go={go}

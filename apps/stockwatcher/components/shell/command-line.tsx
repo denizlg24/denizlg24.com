@@ -427,7 +427,7 @@ export function CommandHelp({
 }) {
   const sections = [
     {
-      title: "Security functions · TICKER FN <GO>",
+      title: "Ticker functions · TICKER FN <GO>",
       items: securityFunctions.map(({ code, label, detail }) => ({
         code,
         label,

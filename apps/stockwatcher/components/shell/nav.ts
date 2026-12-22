@@ -43,7 +43,10 @@ export const views = [
 
 export type View = (typeof views)[number]["view"];
 
-export const workspaceViews = views.filter((item) => item.view !== "settings");
+/** A ticker's screens open from any symbol, so they have no entry of their own. */
+export const workspaceViews = views.filter(
+  (item) => item.view !== "settings" && item.view !== "security",
+);
 export const preferenceViews = views.filter((item) => item.view === "settings");
 
 /** Pages outside the dashboard, in the sidebar's Account group and the avatar menu. */
