@@ -27,6 +27,12 @@ export {
   xmlResponse,
 } from "./errors";
 export {
+  renderS3ReadCacheMetrics,
+  S3ReadCache,
+  type S3ReadCacheConfig,
+  type S3ReadCacheStats,
+} from "./read-cache";
+export {
   initializeS3,
   type S3ApiConfig,
   s3Routes,

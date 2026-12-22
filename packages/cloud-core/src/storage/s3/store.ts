@@ -619,6 +619,14 @@ export async function getObjectMetadata(
   return readObject(path);
 }
 
+export function getObjectPath(
+  config: S3StoreConfig,
+  bucket: string,
+  key: string,
+): string {
+  return objectPath(config, bucket, key);
+}
+
 export function getObjectFile(
   config: S3StoreConfig,
   bucket: string,

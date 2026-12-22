@@ -33,6 +33,8 @@
  * PLATFORM_DEV_HARDWARE_DIR (the agent's /hardware source; default the
  * checked-in apps/deploy-agent/src/host/fixtures/hardware, and
  * fixtures/hardware-upgraded is the same box after the RAM/NVMe/BIOS changes),
+ * PLATFORM_DEV_S3_CACHE_MAX_BYTES (32 MiB, the S3 read cache's budget; the
+ * cache lives in the state directory),
  * PLATFORM_DEV_CLOUD_PORT (3002, the console;
  * must be one of the API's trusted localhost origins).
  *
@@ -973,6 +975,10 @@ async function bootApi(
         TERMINAL_TICKET_SECRET: DEV_JWT_KEY,
         SSD_STORAGE_PATH: join(dataDir, "ssd"),
         HDD_STORAGE_PATH: join(dataDir, "hdd"),
+        S3_READ_CACHE_DIR: join(dataDir, "s3-cache"),
+        S3_READ_CACHE_MAX_BYTES:
+          process.env.PLATFORM_DEV_S3_CACHE_MAX_BYTES ??
+          String(32 * 1024 * 1024),
         PLATFORM_KMS_DIR: kmsDir,
         POSTGRES_EXTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
         POSTGRES_INTERNAL_HOST: `127.0.0.1:${PG_PORT}`,
