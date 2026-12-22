@@ -153,7 +153,10 @@ export const ranges = {
   "6M": ["6mo", "1d"],
   YTD: ["ytd", "1d"],
   "1Y": ["1y", "1d"],
+  "2Y": ["2y", "1d"],
   "5Y": ["5y", "1wk"],
+  "10Y": ["10y", "1wk"],
+  MAX: ["max", "1wk"],
 } as const;
 
 /** Bar sizes the chart offers. */

@@ -17,6 +17,7 @@ import {
 import type { BetaConfig } from "@/lib/beta-config";
 import type {
   ChartPreferences,
+  ChartRequest,
   ChartTemplate,
   Drawing,
   RelationNote,
@@ -42,7 +43,7 @@ import { amount, compact, number, tone } from "@/lib/utils";
 import { AltSecurity } from "../alt/views";
 import { ImpliedVolatility, OptionsPanel } from "../options/options-view";
 import { BetaStudio } from "./beta";
-import { DebtRating } from "./credit";
+import { DebtRating, RatingBadge, RatingValue } from "./credit";
 import { FunctionBar } from "./functions";
 import { FundFlows } from "./fund-flows";
 import { Backtest, SeasonalityView, Volatility } from "./quant";
@@ -240,6 +241,7 @@ function Description({ ticker }: { ticker: string }) {
                     ["Cash", compact(f?.totalCash)],
                     ["Debt", compact(f?.totalDebt)],
                     ["Debt/Equity", number(f?.debtToEquity)],
+                    ["Debt rating", <RatingValue key="dr" ticker={ticker} />],
                     ["Current ratio", number(f?.currentRatio)],
                     ["Quick ratio", number(f?.quickRatio)],
                     ["EPS (ttm)", amount(f?.trailingEps)],
@@ -984,6 +986,7 @@ function SecurityHeader({
   return (
     <div className="security-header">
       <span className="security-code">{ticker}</span>
+      <RatingBadge ticker={ticker} />
       <span className="security-name">{quote?.name ?? ""}</span>
       <strong>
         <Tick value={quote?.price} />
@@ -1003,6 +1006,8 @@ export function SecurityView({
   ticker,
   fn,
   setFn,
+  chartRequest,
+  onChartRequest,
   refresh,
   preferences,
   savePreferences,
@@ -1027,6 +1032,8 @@ export function SecurityView({
   ticker: string;
   fn: SecurityFunction;
   setFn: (fn: SecurityFunction) => void;
+  chartRequest?: ChartRequest;
+  onChartRequest?: () => void;
   refresh: boolean;
   preferences: ChartPreferences;
   savePreferences: (next: ChartPreferences) => Promise<void>;
@@ -1062,6 +1069,8 @@ export function SecurityView({
         onWatch={onWatch}
         onResearch={onResearch}
         onFunction={setFn}
+        request={chartRequest}
+        onRequest={onChartRequest}
         preferences={preferences}
         savePreferences={savePreferences}
         drawings={drawings}

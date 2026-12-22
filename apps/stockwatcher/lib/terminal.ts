@@ -191,7 +191,7 @@ export const monitorFunctions = [
   {
     code: "EQS",
     label: "Screener",
-    detail: "Screen the S&P 500 by sector, moves and range",
+    detail: "Screen your universe by size, valuation, moves and range",
   },
   {
     code: "RRG",
@@ -320,6 +320,12 @@ export const workspaceFunctions = [
     view: "markets",
   },
   {
+    code: "SECT",
+    label: "Sectors",
+    detail: "Sector and industry returns, breadth and constituents",
+    view: "markets",
+  },
+  {
     code: "COMM",
     label: "Commodities",
     detail: "Futures board, curves, CFTC positioning and ratios",
@@ -390,6 +396,22 @@ const portfolioTabs = new Map<string, PortfolioTab>([
   ["TRADES", "ledger"],
 ]);
 
+/** Sections of the Markets view, kept in the dashboard state's `fn`. */
+export const marketTabs = [
+  { code: "LIST", label: "Universe" },
+  { code: "SECT", label: "Sectors" },
+  { code: "MAP", label: "Map & compare" },
+  { code: "OFLO", label: "Options flow" },
+] as const;
+export type MarketTab = (typeof marketTabs)[number]["code"];
+const marketCodes = new Map<string, MarketTab>([
+  ["SECT", "SECT"],
+  ["SECTORS", "SECT"],
+  ["UNIV", "LIST"],
+  ["UNIVERSE", "LIST"],
+  ["IMAP", "MAP"],
+]);
+
 export type TradeTicket = {
   side: TradeSide;
   quantity: number | null;
@@ -456,6 +478,7 @@ export function parseTrade(input: string): TradeTicket | null {
 export type Command =
   | { kind: "trade"; ticket: TradeTicket }
   | { kind: "portfolio"; tab: PortfolioTab }
+  | { kind: "market"; tab: MarketTab }
   | { kind: "security"; ticker: string; fn: SecurityFunction }
   | { kind: "monitor"; fn: MonitorFunction; symbols?: string[] }
   | { kind: "overlay"; series: string[] }
@@ -609,9 +632,6 @@ const workspaceCodes = new Map<string, WorkspaceView>([
   ["LAUNCH", "desk"],
   ["BLP", "desk"],
   ["HOME", "desk"],
-  ["IMAP", "markets"],
-  ["SECT", "markets"],
-  ["SECTORS", "markets"],
   ["PRTU", "portfolio"],
   ["PORTFOLIO", "portfolio"],
   ["WATCH", "watchlists"],
@@ -690,6 +710,8 @@ export function parseCommand(input: string, current?: string): Command | null {
     if (monitor) return { kind: "monitor", fn: monitor };
     const tab = portfolioTabs.get(word);
     if (tab) return { kind: "portfolio", tab };
+    const section = marketCodes.get(word);
+    if (section) return { kind: "market", tab: section };
     const view = workspaceCodes.get(word);
     if (view) return { kind: "view", view };
     const fn = securityFunction(word);
@@ -767,6 +789,8 @@ const aliasesFor = (code: string, scope: FunctionScope): string[] => {
     return [...portfolioTabs]
       .filter(([alias, target]) => target === tab && alias !== code)
       .map(([alias]) => alias);
+  if (code === "SECT") return ["SECTORS"];
+  if (code === "MKT") return ["UNIV", "UNIVERSE", "IMAP"];
   return [...workspaceCodes]
     .filter(
       ([alias, view]) =>

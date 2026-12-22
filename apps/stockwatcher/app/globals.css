@@ -538,8 +538,8 @@
   font-weight: 520;
   white-space: nowrap;
 }
-button.chip:hover,
-a.chip:hover {
+button.chip:hover:not([aria-pressed="true"], .active),
+a.chip:hover:not(.active) {
   background: var(--muted);
 }
 .chip[aria-pressed="true"],

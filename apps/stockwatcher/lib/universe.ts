@@ -234,3 +234,177 @@ export const sectorFunds: Record<string, string> = {
   "Real Estate": "XLRE",
   "Basic Materials": "XLB",
 };
+
+/** The key each saved row field has in a filter, with how to show its bounds. */
+export const filterFields: {
+  key: Metric;
+  label: string;
+  unit: "usd" | "shares" | "percent" | "ratio";
+}[] = [
+  { key: "marketCap", label: "Market cap", unit: "usd" },
+  { key: "price", label: "Price", unit: "usd" },
+  { key: "averageVolume", label: "Average volume", unit: "shares" },
+  { key: "relativeVolume", label: "Relative volume", unit: "ratio" },
+  { key: "change", label: "Day change", unit: "percent" },
+  { key: "trailingPE", label: "P/E", unit: "ratio" },
+  { key: "forwardPE", label: "Forward P/E", unit: "ratio" },
+  { key: "priceToBook", label: "Price to book", unit: "ratio" },
+  { key: "dividendYield", label: "Dividend yield", unit: "percent" },
+];
+export type FilterMetric = Metric;
+
+export const capBands = [
+  { label: "Mega", detail: "$200B and up", min: 200e9, max: null },
+  { label: "Large", detail: "$10B to $200B", min: 10e9, max: 200e9 },
+  { label: "Mid", detail: "$2B to $10B", min: 2e9, max: 10e9 },
+  { label: "Small", detail: "$300M to $2B", min: 300e6, max: 2e9 },
+] as const;
+
+const units = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 } as const;
+const amountPattern = /^([+-]?(?:\d+\.?\d*|\.\d+))([KMBT])?$/;
+
+/** `2B`, `500M`, `1.5T`, `$1,000` or `3%`; null for an empty field, undefined for text that is no number. */
+export function parseAmount(text: string): number | null | undefined {
+  const clean = text.toUpperCase().replace(/[\s,$%_]/g, "");
+  if (!clean) return null;
+  const match = amountPattern.exec(clean);
+  if (!match) return undefined;
+  const unit = (["K", "M", "B", "T"] as const).find((key) => key === match[2]);
+  const value = Number(match[1]) * (unit ? units[unit] : 1);
+  return Number.isFinite(value) ? Number(value.toPrecision(15)) : undefined;
+}
+
+/** The shortest text `parseAmount` reads back as the same number. */
+export function formatAmount(value: number | null): string {
+  if (value == null) return "";
+  for (const key of ["T", "B", "M", "K"] as const) {
+    if (Math.abs(value) < units[key]) continue;
+    const text = `${Number((value / units[key]).toFixed(3))}${key}`;
+    if (parseAmount(text) === value) return text;
+    break;
+  }
+  return String(value);
+}
+
+const bounds = (
+  { min, max }: { min: number | null; max: number | null },
+  unit: "usd" | "shares" | "percent" | "ratio",
+) => {
+  const show = (value: number) =>
+    `${unit === "usd" ? "$" : ""}${formatAmount(value)}${unit === "percent" ? "%" : ""}`;
+  if (min != null && max != null) return `${show(min)} to ${show(max)}`;
+  return min != null ? `≥ ${show(min)}` : max != null ? `≤ ${show(max)}` : "";
+};
+
+const listed = (items: string[], many: string) =>
+  items.length > 2 ? `${items.length} ${many}` : items.join(", ");
+
+export type FilterPart = { key: keyof UniverseFilter; text: string };
+
+/** One readable phrase per criterion in use. */
+export function describeFilter(filter: UniverseFilter): FilterPart[] {
+  const parts: FilterPart[] = filterFields.flatMap(({ key, label, unit }) => {
+    const text = bounds(filter[key], unit);
+    return text ? [{ key, text: `${label} ${text}` }] : [];
+  });
+  if (filter.sectors.length)
+    parts.push({ key: "sectors", text: listed(filter.sectors, "sectors") });
+  if (filter.industries.length)
+    parts.push({
+      key: "industries",
+      text: listed(filter.industries, "industries"),
+    });
+  if (filter.exchanges.length)
+    parts.push({
+      key: "exchanges",
+      text: listed(filter.exchanges, "exchanges"),
+    });
+  if (filter.include.length)
+    parts.push({
+      key: "include",
+      text: `Always ${listed(filter.include, "tickers")}`,
+    });
+  if (filter.exclude.length)
+    parts.push({
+      key: "exclude",
+      text: `Never ${listed(filter.exclude, "tickers")}`,
+    });
+  return parts;
+}
+
+export function clearCriterion(
+  filter: UniverseFilter,
+  key: keyof UniverseFilter,
+): UniverseFilter {
+  return { ...filter, [key]: universeFilterSchema.parse({})[key] };
+}
+
+/** The first bound whose minimum sits above its maximum, if any. */
+export const invertedRange = (filter: UniverseFilter) =>
+  filterFields.find(({ key }) => {
+    const { min, max } = filter[key];
+    return min != null && max != null && min > max;
+  });
+
+export const defaultUniverseName = "US stocks over $2B";
+
+/** The universe in use: the saved one the workspace points at, or the default. */
+export function activeUniverseOf(workspace: {
+  universes: SavedUniverse[];
+  activeUniverse: string | null;
+}): { id: string | null; name: string; filter: UniverseFilter } {
+  const saved = workspace.universes.find(
+    (item) => item.id === workspace.activeUniverse,
+  );
+  return (
+    saved ?? {
+      id: null,
+      name: defaultUniverseName,
+      filter: defaultUniverseFilter,
+    }
+  );
+}
+
+const ratio = (value: number | null, base: number | null) =>
+  value != null && base ? (value / base - 1) * 100 : null;
+
+/** Percent between the last price and a level: below it is negative. */
+export const fromHigh = (row: StockRow) => ratio(row.price, row.high52);
+export const fromLow = (row: StockRow) => ratio(row.price, row.low52);
+export const fromAverage50 = (row: StockRow) => ratio(row.price, row.average50);
+export const fromAverage200 = (row: StockRow) =>
+  ratio(row.price, row.average200);
+
+/** Where the price sits in its 52-week range: 0 at the low, 100 at the high. */
+export const rangePosition = (row: StockRow) =>
+  row.price != null &&
+  row.high52 != null &&
+  row.low52 != null &&
+  row.high52 > row.low52
+    ? ((row.price - row.low52) / (row.high52 - row.low52)) * 100
+    : null;
+
+export const turnoverOf = (row: StockRow) =>
+  row.volume != null && row.price != null ? row.volume * row.price : null;
+
+/** Rows whose ticker or name contains the query, ticker matches first. */
+export function searchStocks(rows: StockRow[], query: string) {
+  const needle = query.trim().toUpperCase();
+  if (!needle) return rows;
+  const rank = (row: StockRow) =>
+    row.symbol === needle
+      ? 0
+      : row.symbol.startsWith(needle)
+        ? 1
+        : row.name.toUpperCase().startsWith(needle)
+          ? 2
+          : row.symbol.includes(needle) ||
+              row.name.toUpperCase().includes(needle)
+            ? 3
+            : 4;
+  return rows
+    .map((row) => ({ row, rank: rank(row) }))
+    .filter((item) => item.rank < 4)
+    .sort((a, b) => a.rank - b.rank)
+    .map((item) => item.row);
+}

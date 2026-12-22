@@ -43,7 +43,7 @@ export function scaleProfile(
   };
 }
 
-/** One priced position, in a single currency. */
+/** One priced position, in a single currency; quantity and value are negative for a short. */
 export type Holding = {
   symbol: string;
   quantity: number;
@@ -54,8 +54,12 @@ export type Holding = {
 
 export type Bucket = {
   key: string;
+  /** Long less short market value. */
   value: number;
+  /** Share of gross exposure, percent: longs and shorts add up. */
   weight: number;
+  /** Long less short as a percent of gross exposure. */
+  net: number;
   symbols: string[];
 };
 
@@ -97,12 +101,17 @@ function bucketOf(key: ExposureKey, profile?: HoldingProfile): string {
 const navOf = (holdings: Holding[]) =>
   holdings.reduce((sum, item) => sum + item.marketValue, 0);
 
+/** Longs plus shorts: the denominator of every weight, never near zero by netting. */
+const grossOf = (holdings: Holding[]) =>
+  holdings.reduce((sum, item) => sum + Math.abs(item.marketValue), 0);
+
 export function exposures(
   holdings: Holding[],
   profiles: Map<string, HoldingProfile>,
   key: ExposureKey,
 ): Bucket[] {
-  const nav = navOf(holdings);
+  const gross = grossOf(holdings);
+  const share = (value: number) => (gross ? (value / gross) * 100 : 0);
   const buckets = new Map<string, Bucket>();
   for (const item of holdings) {
     const name = bucketOf(key, profiles.get(item.symbol));
@@ -110,18 +119,20 @@ export function exposures(
       key: name,
       value: 0,
       weight: 0,
+      net: 0,
       symbols: [],
     };
     bucket.value += item.marketValue;
+    bucket.weight += share(Math.abs(item.marketValue));
     bucket.symbols.push(item.symbol);
     buckets.set(name, bucket);
   }
   return [...buckets.values()]
     .map((bucket) => ({
       ...bucket,
-      weight: nav ? (bucket.value / nav) * 100 : 0,
+      net: share(bucket.value),
     }))
-    .sort((a, b) => b.value - a.value);
+    .sort((a, b) => b.weight - a.weight);
 }
 
 export type Concentration = {
@@ -136,11 +147,11 @@ export type Concentration = {
 };
 
 export function concentration(holdings: Holding[]): Concentration {
-  const nav = navOf(holdings);
+  const gross = grossOf(holdings);
   const weights = holdings
     .map((item) => ({
       symbol: item.symbol,
-      weight: nav ? item.marketValue / nav : 0,
+      weight: gross ? Math.abs(item.marketValue) / gross : 0,
     }))
     .sort((a, b) => b.weight - a.weight);
   const hhi = weights.reduce((sum, item) => sum + item.weight ** 2, 0);
@@ -158,29 +169,33 @@ export function concentration(holdings: Holding[]): Concentration {
   };
 }
 
-/** A value-weighted average over the holdings that report the metric. */
+/**
+ * A value-weighted average over the holdings that report the metric, per unit
+ * of gross exposure: a short subtracts its metric.
+ */
 export function weighted(
   holdings: Holding[],
   read: (symbol: string) => number | null | undefined,
 ): { value: number | null; coverage: number } {
-  const nav = navOf(holdings);
+  const gross = grossOf(holdings);
   let covered = 0;
   let sum = 0;
   for (const item of holdings) {
     const metric = read(item.symbol);
     if (metric == null || !Number.isFinite(metric)) continue;
-    covered += item.marketValue;
+    covered += Math.abs(item.marketValue);
     sum += item.marketValue * metric;
   }
   return {
     value: covered ? sum / covered : null,
-    coverage: nav ? (covered / nav) * 100 : 0,
+    coverage: gross ? (covered / gross) * 100 : 0,
   };
 }
 
 /**
  * Forward P/E of the book as a holder sees it: the harmonic mean, so a single
- * 300× name cannot swamp it. Negative or missing multiples are left out.
+ * 300× name cannot swamp it. Shorts and negative or missing multiples are left
+ * out.
  */
 export function harmonicPE(
   holdings: Holding[],
@@ -190,7 +205,7 @@ export function harmonicPE(
   let yieldSum = 0;
   for (const item of holdings) {
     const pe = profiles.get(item.symbol)?.forwardPE;
-    if (pe == null || !(pe > 0)) continue;
+    if (item.marketValue < 0 || pe == null || !(pe > 0)) continue;
     weight += item.marketValue;
     yieldSum += item.marketValue / pe;
   }
@@ -208,9 +223,13 @@ export function attribution(holdings: Holding[]): {
   rows: Contribution[];
   totalBps: number;
 } {
-  const nav = navOf(holdings);
   const day = holdings.reduce((sum, item) => sum + (item.dayChange ?? 0), 0);
-  const prior = nav - day;
+  const prior = holdings.some((item) => item.marketValue < 0)
+    ? holdings.reduce(
+        (sum, item) => sum + Math.abs(item.marketValue - (item.dayChange ?? 0)),
+        0,
+      )
+    : navOf(holdings) - day;
   const rows = holdings
     .filter((item) => item.dayChange != null)
     .map((item) => ({
@@ -236,7 +255,7 @@ export function catalysts(
   from: string,
   days: number,
 ): Catalyst[] {
-  const nav = navOf(holdings);
+  const gross = grossOf(holdings);
   const end = new Date(`${from}T00:00:00Z`);
   end.setUTCDate(end.getUTCDate() + days);
   const until = end.toISOString().slice(0, 10);
@@ -245,7 +264,7 @@ export function catalysts(
   const events: Catalyst[] = [];
   for (const item of holdings) {
     const profile = profiles.get(item.symbol);
-    const weight = nav ? (item.marketValue / nav) * 100 : 0;
+    const weight = gross ? (Math.abs(item.marketValue) / gross) * 100 : 0;
     const earnings = profile?.nextEarnings;
     if (earnings && within(earnings.date))
       events.push({
@@ -283,7 +302,7 @@ export type Posture = {
   extended: { symbol: string; gap: number }[];
 };
 
-/** Trend posture: share of the book above its moving averages, and names at extremes. */
+/** Trend posture: share of the long book above its moving averages, and names at extremes. */
 export function posture(
   holdings: Holding[],
   profiles: Map<string, HoldingProfile>,
@@ -294,7 +313,7 @@ export function posture(
     for (const item of holdings) {
       const profile = profiles.get(item.symbol);
       const level = profile ? read(profile) : null;
-      if (level == null) continue;
+      if (level == null || item.marketValue < 0) continue;
       covered += item.marketValue;
       if (item.price > level) above += item.marketValue;
     }
@@ -348,6 +367,8 @@ export type RebalancePlan = {
   targetSum: number;
   /** The withdrawal exceeds the book; the plan has no orders. */
   unfunded: boolean;
+  /** Held short, so left out of the plan: no order ever buys across a short. */
+  shorts: string[];
 };
 
 /**
@@ -356,10 +377,11 @@ export type RebalancePlan = {
  * is held as is, and a priced symbol not yet held is listed with no order.
  * Whole shares round toward doing less; when the rounded sells then fund less
  * than the buys need, buys furthest over target are trimmed a share at a time
- * so the plan never spends cash it does not have.
+ * so the plan never spends cash it does not have. Targets apply to the long
+ * book: short positions are left out entirely.
  */
 export function rebalance(
-  holdings: Holding[],
+  positions: Holding[],
   targets: Record<string, number>,
   prices: Map<string, number>,
   cash: number,
@@ -367,6 +389,11 @@ export function rebalance(
   /** Skip orders smaller than this percent of the book; full exits always trade. */
   minTradePercent = 0,
 ): RebalancePlan {
+  const holdings = positions.filter((item) => item.quantity >= 0);
+  const long = new Set(holdings.map((item) => item.symbol));
+  const shorts = positions
+    .filter((item) => item.quantity < 0 && !long.has(item.symbol))
+    .map((item) => item.symbol);
   const nav = navOf(holdings);
   const postNav = nav + cash;
   const held = new Map(holdings.map((item) => [item.symbol, item]));
@@ -375,6 +402,7 @@ export function rebalance(
   ];
   const orders: Order[] = [];
   for (const symbol of symbols) {
+    if (shorts.includes(symbol)) continue;
     const holding = held.get(symbol);
     const price = holding?.price ?? prices.get(symbol);
     if (!price) continue;
@@ -467,8 +495,12 @@ export function rebalance(
     sells,
     turnover: nav ? ((buys + sells) / 2 / nav) * 100 : 0,
     cashLeft,
-    targetSum: Object.values(targets).reduce((sum, value) => sum + value, 0),
+    targetSum: Object.entries(targets).reduce(
+      (sum, [symbol, value]) => (shorts.includes(symbol) ? sum : sum + value),
+      0,
+    ),
     unfunded,
+    shorts,
   };
 }
 
@@ -632,7 +664,7 @@ export type ActiveWeight = {
  * they are compared as their own rows with a zero benchmark weight.
  */
 export function activeWeights(
-  book: Bucket[],
+  book: (Omit<Bucket, "net"> & { net?: number })[],
   benchmark: Record<string, number>,
 ): ActiveWeight[] {
   const names = new Set([
@@ -641,7 +673,8 @@ export function activeWeights(
   ]);
   return [...names]
     .map((sector) => {
-      const held = book.find((item) => item.key === sector)?.weight ?? 0;
+      const bucket = book.find((item) => item.key === sector);
+      const held = bucket?.net ?? bucket?.weight ?? 0;
       const index = benchmark[sector] ?? 0;
       return { sector, book: held, benchmark: index, active: held - index };
     })

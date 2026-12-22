@@ -32,7 +32,7 @@ export const betaConfigSchema = z.object({
   years: z.number().int().min(1).max(20).default(2),
   /** Rolling windows, in observations of `interval`. */
   windows: z
-    .array(z.number().int().min(10).max(500))
+    .array(z.number().int().min(12).max(500))
     .min(1)
     .max(4)
     .default([60]),
@@ -46,3 +46,31 @@ export const betaConfigSchema = z.object({
 });
 export type BetaConfig = z.infer<typeof betaConfigSchema>;
 export const defaultBetaConfig: BetaConfig = betaConfigSchema.parse({});
+
+/** Fewest returns a beta is estimated from; below it the study shows none. */
+export const MIN_BETA_OBSERVATIONS = 12;
+/** Under this many the estimate is shown with a warning. */
+export const THIN_BETA_OBSERVATIONS = 30;
+
+/** Rolling windows worth offering per interval, in observations; the first is its default. */
+export const betaWindowPresets: Record<BetaInterval, number[]> = {
+  "1d": [60, 20, 120, 252],
+  "1wk": [52, 26, 104],
+  "15d": [24, 12, 48],
+  "30d": [12, 24, 36],
+  "60d": [12, 18, 24],
+};
+
+export const sameBetaConfig = (a: BetaConfig, b: BetaConfig) => {
+  const key = (config: BetaConfig) =>
+    JSON.stringify([
+      config.benchmarks,
+      config.interval,
+      config.years,
+      config.windows.toSorted((x, y) => x - y),
+      config.displays.toSorted(),
+      config.band,
+      config.adjusted,
+    ]);
+  return key(a) === key(b);
+};

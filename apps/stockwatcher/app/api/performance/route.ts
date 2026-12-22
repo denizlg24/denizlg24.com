@@ -59,6 +59,7 @@ export async function GET(request: Request) {
       pnl: book.period.pnl,
       netFlows: book.period.netFlows,
       contributors: book.positions.slice(0, 40),
+      legs: book.legs,
       missing: book.missing,
       asOf: book.asOf,
     });

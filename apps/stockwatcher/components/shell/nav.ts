@@ -81,7 +81,7 @@ export const homeOptions: {
   label: string;
 }[] = [
   { value: "overview", label: "Desk" },
-  { value: "markets", label: "Markets" },
+  { value: "markets", label: "Markets & sectors" },
   { value: "commodities", label: "Commodities" },
   { value: "bonds", label: "Bonds" },
   { value: "portfolio", label: "Portfolio" },
