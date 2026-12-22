@@ -1530,6 +1530,20 @@ export const deployDeploymentScreenshots = pgTable(
   },
 );
 
+/** The favicon a site's production page links, one per target, replaced on every successful fetch. */
+export const deploySiteIcons = pgTable("deploy_site_icons", {
+  targetId: uuid("target_id")
+    .primaryKey()
+    .references(() => deployTargets.id, { onDelete: "cascade" }),
+  contentType: varchar("content_type", { length: 64 }).notNull(),
+  bytes: bytea("bytes").notNull(),
+  sourceUrl: text("source_url").notNull(),
+  hash: varchar("hash", { length: 64 }).notNull(),
+  fetchedAt: timestamp("fetched_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
 /**
  * Server-side authority for preview share links. The signed URL carries this
  * row's id, but possession is useful only while the grant still exists and has

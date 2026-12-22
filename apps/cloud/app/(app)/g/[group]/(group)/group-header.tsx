@@ -20,6 +20,7 @@ import { Skeleton } from "@repo/ui/skeleton";
 import { ChevronDown, Lock as LockIcon, Plus } from "lucide-react";
 import Link from "next/link";
 import { CallerIcon } from "@/components/console/glyphs";
+import { GroupIcon } from "@/components/console/group-icon";
 import { ScopeTabs } from "@/components/console/scope-tabs";
 import { useNow } from "@/components/console/use-now";
 import { ResourceMark } from "@/components/marks";
@@ -125,8 +126,9 @@ export function GroupHeader({ group }: { group: string }) {
     <header className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-          <h1 className="min-w-0 font-calistoga text-3xl leading-tight break-words text-accent-strong">
-            {group}
+          <h1 className="flex min-w-0 items-center gap-3 font-calistoga text-3xl leading-tight break-words text-accent-strong">
+            <GroupIcon name={group} size="lg" />
+            <span className="min-w-0">{group}</span>
           </h1>
           {data ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

@@ -51,6 +51,7 @@ import {
 import { useQuery } from "@/lib/platform-store";
 import { ComboboxList, type ComboboxOption } from "./combobox";
 import { HealthDot, LogoMark, StateDot } from "./glyphs";
+import { GroupIcon, SiteFavicon } from "./group-icon";
 import { OperationsIndicator } from "./operations-indicator";
 
 const NAV_ICON: Record<(typeof PLATFORM_TABS)[number]["href"], LucideIcon> = {
@@ -72,26 +73,6 @@ const RAIL_ITEM = "justify-center px-0";
 const ALL_GROUPS = "__all";
 const NEW_GROUP = "__new";
 
-function Monogram({
-  name,
-  className,
-}: {
-  name: string | null;
-  className?: string;
-}) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex size-6 shrink-0 items-center justify-center rounded-sm bg-accent/45 font-calistoga text-[13px] leading-none text-accent-strong uppercase dark:bg-accent/25",
-        className,
-      )}
-    >
-      {name ? name.charAt(0) : <LayoutGrid className="size-3.5" />}
-    </span>
-  );
-}
-
 function switcherOptions(summaries: GroupSummary[]): ComboboxOption[] {
   const sorted = [...summaries].sort(
     (a, b) =>
@@ -111,7 +92,15 @@ function switcherOptions(summaries: GroupSummary[]): ComboboxOption[] {
       label: summary.group.name,
       group: summary.product ?? "Other",
       keywords: Object.values(summary.group.tags),
-      icon: <HealthDot health={summary.health} />,
+      icon: (
+        <span className="relative">
+          <GroupIcon name={summary.group.name} size="sm" />
+          <HealthDot
+            health={summary.health}
+            className="absolute -right-0.5 -bottom-0.5 size-1.5 ring-2 ring-popover"
+          />
+        </span>
+      ),
       hint: summary.stage ?? undefined,
     })),
   ];
@@ -152,7 +141,7 @@ function GroupSwitcher({
           )}
         >
           <span className="relative">
-            <Monogram name={group} />
+            <GroupIcon name={group} />
             {current ? (
               <HealthDot
                 health={current.health}
@@ -269,6 +258,14 @@ function GroupResources({
                     <span className="min-w-0 flex-1 truncate">
                       {resource.name}
                     </span>
+                    {resource.type === "Deniz.Web/sites" ? (
+                      <SiteFavicon
+                        group={group}
+                        siteId={resource.id}
+                        name={resource.name}
+                        className="size-3.5"
+                      />
+                    ) : null}
                     <StateDot state={resource.provisioningState} />
                   </Link>
                 </li>

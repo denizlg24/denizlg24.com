@@ -674,6 +674,40 @@ async function captureSeededScreenshots(
   return captured;
 }
 
+/** Sites that went ready before icons existed, or whose fetch failed, get another go on boot. */
+async function backfillSiteIcons(
+  apiUrl: string,
+  cookie: string,
+): Promise<number> {
+  const rows = (
+    await psql(
+      `select g.name, r.name
+       from rm_resources r
+       join rm_resource_groups g on g.id = r.group_id
+       where r.type = 'Deniz.Web/sites' and r.deleted_at is null
+         and r.backing_type = 'deploy_target'
+         and not exists (select 1 from deploy_site_icons i where i.target_id::text = r.backing_id)
+         and exists (select 1 from deployments d where d.target_id::text = r.backing_id
+                     and d.kind = 'production' and d.status = 'ready')
+       order by g.name, r.name`,
+      true,
+    )
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("|") as [string, string]);
+  let stored = 0;
+  for (const [group, site] of rows) {
+    const response = await fetch(
+      `${apiUrl}/platform/v1/resourceGroups/${group}/providers/Deniz.Web/sites/${site}/icon`,
+      { method: "POST", headers: { cookie, origin: CLOUD_ORIGIN } },
+    );
+    if (response.ok) stored += 1;
+    else log(`icon ${group}/${site}: ${response.status}`);
+  }
+  return stored;
+}
+
 async function bootApi(
   db: Database,
   dockerSocket: string,
@@ -870,6 +904,11 @@ async function main(): Promise<void> {
       (error) => log(`screenshots failed: ${String(error)}`),
     );
   }
+
+  void backfillSiteIcons(apiUrl, cookie).then(
+    (count) => log(`icons: ${count} stored`),
+    (error) => log(`icons failed: ${String(error)}`),
+  );
 
   const secretBase32 = base32(Buffer.from(OWNER.totpSecret));
   console.log(`

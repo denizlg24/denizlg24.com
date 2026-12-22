@@ -134,6 +134,14 @@ async function image(path: string): Promise<Blob> {
   return response.blob();
 }
 
+export const icons = {
+  /** The group's icon; 404 when none of its sites has one. */
+  group: (group: string): Promise<Blob> =>
+    image(`${PLATFORM_API_PREFIX}/resourceGroups/${group}/icon`),
+  site: (siteId: string): Promise<Blob> =>
+    image(`${PLATFORM_API_PREFIX}${siteId}/icon`),
+};
+
 export const screenshots = {
   /** One deployment's capture; 404 until it exists. */
   deployment: (siteId: string, deploymentId: string): Promise<Blob> =>
