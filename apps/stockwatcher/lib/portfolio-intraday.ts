@@ -146,8 +146,8 @@ export function intradayCurve(input: {
   const dayBase = legs.reduce(
     (sum, leg) =>
       sum +
-      leg.move.previousValue * leg.previousRate +
-      leg.move.bought * leg.rate,
+      Math.abs(leg.move.previousValue) * leg.previousRate +
+      leg.move.opened * leg.rate,
     0,
   );
   const bench = input.benchmark?.quote?.previous

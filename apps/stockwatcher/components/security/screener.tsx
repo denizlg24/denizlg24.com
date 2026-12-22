@@ -1,44 +1,38 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import useSWR from "swr";
+import { Segment } from "@/components/alt/market";
+import { sortStocks } from "@/components/markets/columns";
+import { FilterFields } from "@/components/markets/filter-fields";
+import { UniverseGate, UniverseSource } from "@/components/markets/provenance";
 import {
-  api,
-  Change,
-  Empty,
-  Failure,
-  Loading,
-  SortHead,
-  useSort,
-} from "@/components/shared";
+  StockList,
+  type StockListProps,
+  useScreenState,
+} from "@/components/markets/universe-list";
+import {
+  remembered,
+  type UniverseData,
+  useUniverse,
+} from "@/components/markets/use-universe";
+import { Change } from "@/components/shared";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
-import constituents from "@/data/sp500.json";
-import { downloadCsv } from "@/lib/export";
-import type { Quote } from "@/lib/models";
 import {
-  type Lookback,
   lookbackKeys,
   type Range,
+  runScreen,
   type Screen,
-  screenLookbacks,
 } from "@/lib/screens";
-import { amount, compact } from "@/lib/utils";
+import { yahooSector } from "@/lib/sectors";
+import {
+  applyUniverse,
+  type FilterMetric,
+  parseAmount,
+  summarize,
+  type UniverseFilter,
+  universeFilterSchema,
+} from "@/lib/universe";
 
-type Row = {
-  symbol: string;
-  name: string;
-  sector: string;
-  price: number | null;
-  day: number | null;
-  period: number | null;
-  position: number | null;
-  turnover: number | null;
-  cap: number | null;
-};
-
-const lookbacks = screenLookbacks;
-const sectors = [...new Set(constituents.map((item) => item.sector))].sort();
-const sectorOf = new Map(constituents.map((item) => [item.symbol, item]));
 const empty: Range = ["", ""];
 const blank: Screen = {
   name: "",
@@ -51,6 +45,7 @@ const blank: Screen = {
   turnover: "",
   lookback: "YTD",
 };
+const anyFilter = universeFilterSchema.parse({});
 const builtIns: Screen[] = [
   { ...blank, name: "Near 52-week highs", position: ["95", ""] },
   { ...blank, name: "Near 52-week lows", position: ["", "5"] },
@@ -63,22 +58,42 @@ const builtIns: Screen[] = [
     period: ["20", ""],
     turnover: "1000000000",
   },
+  {
+    ...blank,
+    name: "Unusual volume",
+    filter: { ...anyFilter, relativeVolume: { min: 2, max: null } },
+  },
+  {
+    ...blank,
+    name: "Large, cheap and paying",
+    filter: {
+      ...anyFilter,
+      marketCap: { min: 10e9, max: null },
+      forwardPE: { min: 0, max: 15 },
+      dividendYield: { min: 3, max: null },
+    },
+  },
 ];
+const extraMetrics: readonly FilterMetric[] = [
+  "marketCap",
+  "averageVolume",
+  "relativeVolume",
+  "trailingPE",
+  "forwardPE",
+  "priceToBook",
+  "dividendYield",
+];
+const turnovers = [
+  ["", "Any"],
+  ["100000000", "100M"],
+  ["500000000", "500M"],
+  ["1000000000", "1B"],
+  ["5000000000", "5B"],
+] as const;
+const lookbackOptions = lookbackKeys.map((key) => [key, key] as const);
 
-function sinceDate(lookback: Lookback) {
-  const date = new Date();
-  if (lookback === "YTD") return `${date.getFullYear()}-01-01`;
-  date.setDate(date.getDate() - lookbacks[lookback]);
-  return date.toISOString().slice(0, 10);
-}
-
-const within = (value: number | null, [lo, hi]: Range) => {
-  if (lo === "" && hi === "") return true;
-  if (value == null) return false;
-  if (lo !== "" && value < Number(lo)) return false;
-  if (hi !== "" && value > Number(hi)) return false;
-  return true;
-};
+const useScreen = remembered<Screen>(builtIns[0]);
+const useScope = remembered<"universe" | "all">("universe");
 
 function RangeField({
   label,
@@ -91,143 +106,103 @@ function RangeField({
   onChange: (next: Range) => void;
   unit?: string;
 }) {
+  const bound = (index: 0 | 1, placeholder: string) => (
+    <input
+      className="studio-select"
+      placeholder={placeholder}
+      maxLength={20}
+      value={value[index]}
+      aria-label={`${label} ${index ? "maximum" : "minimum"}`}
+      aria-invalid={parseAmount(value[index]) === undefined || undefined}
+      onChange={(event) =>
+        onChange(
+          index
+            ? [value[0], event.target.value]
+            : [event.target.value, value[1]],
+        )
+      }
+    />
+  );
   return (
-    <fieldset className="eqs-range">
+    <fieldset className="range-input">
       <legend>
         {label}
         {unit ? <small> {unit}</small> : null}
       </legend>
-      <input
-        className="studio-select"
-        inputMode="decimal"
-        placeholder="min"
-        value={value[0]}
-        aria-label={`${label} minimum`}
-        onChange={(event) => onChange([event.target.value, value[1]])}
-      />
-      <input
-        className="studio-select"
-        inputMode="decimal"
-        placeholder="max"
-        value={value[1]}
-        aria-label={`${label} maximum`}
-        onChange={(event) => onChange([value[0], event.target.value])}
-      />
+      <div>
+        {bound(0, "Min")}
+        {bound(1, "Max")}
+      </div>
     </fieldset>
   );
 }
 
-export function Screener({
-  select,
+export type ScreenerSetup = {
+  universe: { name: string; filter: UniverseFilter };
+  list: StockListProps;
+};
+type ScreenerProps = ScreenerSetup & {
+  saved: Screen[];
+  saveScreens: (next: Screen[]) => Promise<void>;
+  correlate: (symbols: string[]) => void;
+  overlay: (symbols: string[]) => void;
+  refresh: boolean;
+};
+
+export function Screener(props: ScreenerProps) {
+  const state = useUniverse(props.refresh);
+  return (
+    <UniverseGate state={state}>
+      {(data) => <ScreenerView data={data} {...props} />}
+    </UniverseGate>
+  );
+}
+
+function ScreenerView({
+  data,
+  universe,
+  list,
   correlate,
   overlay,
   saved,
   saveScreens,
-}: {
-  saved: Screen[];
-  saveScreens: (next: Screen[]) => Promise<void>;
-  select: (symbol: string) => void;
-  correlate: (symbols: string[]) => void;
-  overlay: (symbols: string[]) => void;
-}) {
-  const [screen, setScreen] = useState<Screen>(builtIns[0]);
+}: ScreenerProps & { data: UniverseData }) {
+  const [screen, setScreen] = useScreen();
+  const [scope, setScope] = useScope();
+  const [view, setView] = useScreenState();
   const [naming, setNaming] = useState(false);
-  const universe = encodeURIComponent("S&P 500");
-  const day = useSWR<{ quotes: Quote[] }>(
-    `/api/market?universe=${universe}`,
-    api,
-    {
-      revalidateOnFocus: false,
-      errorRetryCount: 1,
-    },
-  );
-  const period = useSWR<{ quotes: Quote[] }>(
-    `/api/market?universe=${universe}&since=${sinceDate(screen.lookback)}`,
-    api,
-    { revalidateOnFocus: false, errorRetryCount: 1, keepPreviousData: true },
-  );
-  const rows = useMemo<Row[]>(() => {
-    const periods = new Map(
-      period.data?.quotes.map((quote) => [
-        quote.symbol,
-        quote.periodPercent ?? null,
-      ]),
-    );
-    return (day.data?.quotes ?? []).map((quote) => {
-      const info = sectorOf.get(quote.symbol);
-      const span =
-        quote.yearHigh != null &&
-        quote.yearLow != null &&
-        quote.yearHigh > quote.yearLow
-          ? ((quote.price - quote.yearLow) / (quote.yearHigh - quote.yearLow)) *
-            100
-          : null;
-      return {
-        symbol: quote.symbol,
-        name: info?.name ?? quote.name,
-        sector: info?.sector ?? "Other",
-        price: quote.price,
-        day: quote.percent,
-        period: periods.get(quote.symbol) ?? null,
-        position: span,
-        turnover: quote.volume != null ? quote.volume * quote.price : null,
-        cap: quote.cap,
-      };
-    });
-  }, [day.data, period.data]);
-
-  const query = screen.query.trim().toLowerCase();
-  const matches = useMemo(
+  const rows = useMemo(
     () =>
-      rows.filter(
-        (row) =>
-          (!screen.sectors.length || screen.sectors.includes(row.sector)) &&
-          (!query ||
-            row.symbol.toLowerCase().includes(query) ||
-            row.name.toLowerCase().includes(query)) &&
-          within(row.price, screen.price) &&
-          within(row.day, screen.day) &&
-          within(row.period, screen.period) &&
-          within(row.position, screen.position) &&
-          (screen.turnover === "" ||
-            (row.turnover ?? 0) >= Number(screen.turnover)),
+      scope === "all" ? data.rows : applyUniverse(data.rows, universe.filter),
+    [data.rows, scope, universe.filter],
+  );
+  const matches = useMemo(() => runScreen(rows, screen), [rows, screen]);
+  const sectors = useMemo(
+    () =>
+      summarize(data.rows, "sector")
+        .map((item) => item.name)
+        .sort(),
+    [data.rows],
+  );
+  const stats = useMemo(
+    () =>
+      summarize(matches, "sector").sort(
+        (a, b) => (b.performance["1D"] ?? 0) - (a.performance["1D"] ?? 0),
       ),
-    [rows, screen, query],
+    [matches],
   );
-  const accessors = useMemo(
-    () => ({
-      symbol: (row: Row) => row.symbol,
-      name: (row: Row) => row.name,
-      sector: (row: Row) => row.sector,
-      price: (row: Row) => row.price,
-      day: (row: Row) => row.day,
-      period: (row: Row) => row.period,
-      position: (row: Row) => row.position,
-      turnover: (row: Row) => row.turnover,
-    }),
-    [],
+  const top = useMemo(
+    () =>
+      sortStocks(matches, view.sort)
+        .slice(0, 12)
+        .map((row) => row.symbol),
+    [matches, view.sort],
   );
-  const { sorted, sort, toggle } = useSort(matches, accessors, {
-    key: "day",
-    dir: "desc",
-  });
-  const sectorStats = useMemo(() => {
-    const groups = new Map<string, number[]>();
-    for (const row of matches)
-      if (row.day != null)
-        groups.set(row.sector, [...(groups.get(row.sector) ?? []), row.day]);
-    return [...groups.entries()]
-      .map(([sector, values]) => ({
-        sector,
-        count: values.length,
-        average: values.reduce((sum, value) => sum + value, 0) / values.length,
-      }))
-      .sort((a, b) => b.average - a.average);
-  }, [matches]);
-  const update = (patch: Partial<Screen>) => setScreen({ ...screen, ...patch });
+  const update = (patch: Partial<Screen>) =>
+    setScreen({ ...screen, name: "", ...patch });
   const persist = (next: Screen[]) =>
     void saveScreens(next).catch(() => undefined);
-  const top = sorted.slice(0, 12).map((row) => row.symbol);
+  const chosen = screen.sectors.map(yahooSector);
 
   return (
     <div className="eqs">
@@ -238,48 +213,44 @@ export function Screener({
             className="studio-select"
             value=""
             onChange={(event) => {
-              const all = [...builtIns, ...saved];
-              const chosen = all.find(
-                (item) => item.name === event.target.value,
-              );
-              if (chosen) setScreen(chosen);
+              const [group, index] = event.target.value.split(":");
+              const picked = (group === "saved" ? saved : builtIns)[
+                Number(index)
+              ];
+              if (picked) setScreen(picked);
             }}
           >
             <option value="">{screen.name || "Custom"}</option>
             <optgroup label="Built in">
-              {builtIns.map((item) => (
-                <option key={item.name}>{item.name}</option>
+              {builtIns.map((item, index) => (
+                <option key={item.name} value={`built:${index}`}>
+                  {item.name}
+                </option>
               ))}
             </optgroup>
             {saved.length ? (
               <optgroup label="Saved">
-                {saved.map((item) => (
-                  <option key={item.name}>{item.name}</option>
+                {saved.map((item, index) => (
+                  <option key={item.name} value={`saved:${index}`}>
+                    {item.name}
+                  </option>
                 ))}
               </optgroup>
             ) : null}
           </select>
         </label>
-        <input
-          className="studio-select eqs-block"
-          placeholder="Name or ticker contains"
-          value={screen.query}
-          onChange={(event) => update({ query: event.target.value, name: "" })}
-          aria-label="Name or ticker"
-        />
         <fieldset className="eqs-sectors">
           <legend>Sector</legend>
           {sectors.map((sector) => (
             <label key={sector}>
               <input
                 type="checkbox"
-                checked={screen.sectors.includes(sector)}
+                checked={chosen.includes(sector)}
                 onChange={() =>
                   update({
-                    name: "",
-                    sectors: screen.sectors.includes(sector)
-                      ? screen.sectors.filter((item) => item !== sector)
-                      : [...screen.sectors, sector],
+                    sectors: chosen.includes(sector)
+                      ? chosen.filter((item) => item !== sector)
+                      : [...chosen, sector],
                   })
                 }
               />
@@ -289,57 +260,61 @@ export function Screener({
         </fieldset>
         <RangeField
           label="Price"
+          unit="USD"
           value={screen.price}
-          onChange={(price) => update({ price, name: "" })}
+          onChange={(price) => update({ price })}
         />
         <RangeField
           label="Day change"
           unit="%"
           value={screen.day}
-          onChange={(value) => update({ day: value, name: "" })}
+          onChange={(day) => update({ day })}
         />
         <div className="eqs-period">
           <RangeField
             label="Period change"
             unit="%"
             value={screen.period}
-            onChange={(value) => update({ period: value, name: "" })}
+            onChange={(period) => update({ period })}
           />
-          <div className="seg seg-tight" role="group" aria-label="Period">
-            {lookbackKeys.map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={screen.lookback === key}
-                onClick={() => update({ lookback: key })}
-              >
-                {key}
-              </button>
-            ))}
-          </div>
+          <Segment
+            label="Period"
+            value={screen.lookback}
+            options={lookbackOptions}
+            onChange={(lookback) => update({ lookback })}
+          />
         </div>
         <RangeField
           label="52-week position"
           unit="% of range"
           value={screen.position}
-          onChange={(position) => update({ position, name: "" })}
+          onChange={(position) => update({ position })}
         />
         <label className="graph-select eqs-block">
           Min turnover
           <select
             className="studio-select"
             value={screen.turnover}
-            onChange={(event) =>
-              update({ turnover: event.target.value, name: "" })
-            }
+            onChange={(event) => update({ turnover: event.target.value })}
           >
-            <option value="">Any</option>
-            <option value="100000000">100M</option>
-            <option value="500000000">500M</option>
-            <option value="1000000000">1B</option>
-            <option value="5000000000">5B</option>
+            {turnovers.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+            {turnovers.some(([value]) => value === screen.turnover) ? null : (
+              <option value={screen.turnover}>{screen.turnover}</option>
+            )}
           </select>
         </label>
+        <details className="eqs-more" open={screen.filter !== undefined}>
+          <summary>Size, volume and valuation</summary>
+          <FilterFields
+            filter={screen.filter ?? anyFilter}
+            onChange={(filter) => update({ filter })}
+            only={extraMetrics}
+          />
+        </details>
         <div className="row-actions">
           <button
             type="button"
@@ -381,7 +356,7 @@ export function Screener({
           <button
             type="button"
             className="chip"
-            onClick={() => setScreen({ ...blank, name: "" })}
+            onClick={() => setScreen(blank)}
           >
             Reset
           </button>
@@ -390,9 +365,18 @@ export function Screener({
       <div className="term-stack eqs-results">
         <div className="term-toolbar">
           <strong className="eqs-count">
-            {matches.length} <span>of {rows.length} S&amp;P 500 members</span>
+            {matches.length} <span>of {rows.length} stocks</span>
           </strong>
           <div className="row-actions">
+            <Segment
+              label="Stocks screened"
+              value={scope}
+              options={[
+                ["universe", universe.name],
+                ["all", "All stocks"],
+              ]}
+              onChange={setScope}
+            />
             <button
               type="button"
               className="chip"
@@ -411,161 +395,41 @@ export function Screener({
             >
               G top {Math.min(6, top.length)}
             </button>
-            <button
-              type="button"
-              className="chip"
-              disabled={!sorted.length}
-              onClick={() =>
-                downloadCsv(
-                  sorted.map((row) => ({ ...row })),
-                  "equity-screen",
-                )
-              }
-            >
-              Export CSV
-            </button>
           </div>
         </div>
-        {sectorStats.length > 1 ? (
-          <ul
-            className="eqs-sector-bar"
-            aria-label="Average day change by sector"
-          >
-            {sectorStats.map((item) => (
-              <li key={item.sector}>
+        {stats.length > 1 ? (
+          <ul className="eqs-sector-bar" aria-label="Day change by sector">
+            {stats.map((item) => (
+              <li key={item.name}>
                 <button
                   type="button"
-                  aria-pressed={
-                    screen.sectors.length === 1 &&
-                    screen.sectors[0] === item.sector
-                  }
-                  onClick={() => update({ sectors: [item.sector], name: "" })}
+                  aria-pressed={chosen.length === 1 && chosen[0] === item.name}
+                  onClick={() => update({ sectors: [item.name] })}
                 >
-                  <span>{item.sector}</span>
-                  <Change value={item.average} />
+                  <span>{item.name}</span>
+                  <Change value={item.performance["1D"]} />
                   <small>{item.count}</small>
                 </button>
               </li>
             ))}
           </ul>
         ) : null}
-        <Failure
-          error={day.error ?? period.error}
-          retry={() => void day.mutate()}
+        <StockList
+          rows={matches}
+          view={{ ...view, query: screen.query }}
+          onView={(next) => {
+            setView(next);
+            if (next.query !== screen.query)
+              update({ query: next.query.slice(0, 80) });
+          }}
+          file="equity-screen"
+          label="Stocks matching the screen"
+          {...list}
         />
-        {day.isLoading ? (
-          <Loading message="Loading 500 quotes" />
-        ) : !sorted.length ? (
-          <Empty title="No matches">Loosen a criterion.</Empty>
-        ) : (
-          <div className="desk-table-wrap term-table-wrap">
-            <table className="data-table term-table">
-              <thead>
-                <tr>
-                  <SortHead
-                    label="Ticker"
-                    column="symbol"
-                    sort={sort}
-                    toggle={toggle}
-                  />
-                  <SortHead
-                    label="Name"
-                    column="name"
-                    sort={sort}
-                    toggle={toggle}
-                  />
-                  <SortHead
-                    label="Sector"
-                    column="sector"
-                    sort={sort}
-                    toggle={toggle}
-                  />
-                  <SortHead
-                    label="Last"
-                    column="price"
-                    sort={sort}
-                    toggle={toggle}
-                    numeric
-                  />
-                  <SortHead
-                    label="Day"
-                    column="day"
-                    sort={sort}
-                    toggle={toggle}
-                    numeric
-                  />
-                  <SortHead
-                    label={screen.lookback}
-                    column="period"
-                    sort={sort}
-                    toggle={toggle}
-                    numeric
-                  />
-                  <SortHead
-                    label="52W pos."
-                    column="position"
-                    sort={sort}
-                    toggle={toggle}
-                    numeric
-                  />
-                  <SortHead
-                    label="Turnover"
-                    column="turnover"
-                    sort={sort}
-                    toggle={toggle}
-                    numeric
-                  />
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.slice(0, 300).map((row) => (
-                  <tr key={row.symbol}>
-                    <td>
-                      <button
-                        type="button"
-                        className="security-link"
-                        onClick={() => select(row.symbol)}
-                      >
-                        {row.symbol}
-                      </button>
-                    </td>
-                    <td className="eqs-name">{row.name}</td>
-                    <td className="muted">{row.sector}</td>
-                    <td className="num">{amount(row.price)}</td>
-                    <td className="num">
-                      <Change value={row.day} />
-                    </td>
-                    <td className="num">
-                      <Change value={row.period} />
-                    </td>
-                    <td className="num">
-                      {row.position == null ? (
-                        "—"
-                      ) : (
-                        <span
-                          className="range-bar"
-                          title={`${row.position.toFixed(0)}% of the 52-week range`}
-                        >
-                          <i
-                            style={{
-                              left: `${Math.min(100, Math.max(0, row.position))}%`,
-                            }}
-                          />
-                        </span>
-                      )}
-                    </td>
-                    <td className="num">{compact(row.turnover)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <p className="term-source">
-          S&amp;P 500 constituents · exchange-delayed Yahoo Finance quotes ·
-          turnover is volume × last price. Saved screens sync with your
-          workspace.
-        </p>
+        <UniverseSource data={data}>
+          turnover is volume × last price · sector day change is weighted by
+          market cap
+        </UniverseSource>
       </div>
     </div>
   );

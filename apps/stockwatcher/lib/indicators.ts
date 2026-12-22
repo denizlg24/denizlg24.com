@@ -26,6 +26,8 @@ export const studyKeys = [
   "ichimoku",
   "prevClose",
   "volume",
+  "volumeRoc",
+  "relVolume",
   "rsi",
   "macd",
   "stoch",
@@ -45,7 +47,12 @@ export type StudyInfo = {
   short: string;
   description: string;
   pane: "price" | "volume" | "lower";
-  group: "Moving averages" | "Bands & channels" | "Overlays" | "Oscillators";
+  group:
+    | "Moving averages"
+    | "Bands & channels"
+    | "Overlays"
+    | "Volume"
+    | "Oscillators";
   lookback: number;
 };
 
@@ -182,8 +189,26 @@ export const studies: StudyInfo[] = [
     short: "Vol",
     description: "Bar volume with its 20-bar average",
     pane: "volume",
-    group: "Oscillators",
+    group: "Volume",
     lookback: 20,
+  },
+  {
+    key: "volumeRoc",
+    label: "Volume rate of change",
+    short: "VROC 20",
+    description: "Volume against the volume 20 bars earlier, in percent",
+    pane: "lower",
+    group: "Volume",
+    lookback: 20,
+  },
+  {
+    key: "relVolume",
+    label: "Relative volume",
+    short: "RVOL 20",
+    description: "Volume as a multiple of the average of the 20 bars before it",
+    pane: "lower",
+    group: "Volume",
+    lookback: 21,
   },
   {
     key: "rsi",
@@ -236,7 +261,7 @@ export const studies: StudyInfo[] = [
     short: "OBV",
     description: "Cumulative volume signed by close direction",
     pane: "lower",
-    group: "Oscillators",
+    group: "Volume",
     lookback: 0,
   },
   {
@@ -263,7 +288,7 @@ export const studies: StudyInfo[] = [
     short: "MFI",
     description: "Volume-weighted RSI (14)",
     pane: "lower",
-    group: "Oscillators",
+    group: "Volume",
     lookback: 15,
   },
 ];
@@ -540,6 +565,23 @@ export function psar(bars: Bar[], step = 0.02, max = 0.2): Series {
   return out;
 }
 
+/** Percent change of volume against the bar `period` bars earlier; null when either is missing or the earlier one is zero. */
+export function volumeRoc(volumes: Series, period = 20): Series {
+  return volumes.map((value, i) => {
+    const earlier = i >= period ? volumes[i - period] : null;
+    return value == null || !earlier ? null : (value / earlier - 1) * 100;
+  });
+}
+
+/** Volume divided by the mean of the `period` bars before it, so a bar never dampens its own reading. */
+export function relativeVolume(volumes: Series, period = 20): Series {
+  const average = sma(volumes, period);
+  return volumes.map((value, i) => {
+    const usual = i > 0 ? average[i - 1] : null;
+    return value == null || !usual ? null : value / usual;
+  });
+}
+
 const sessionKey = (time: number) =>
   new Date(time * 1000).toISOString().slice(0, 10);
 
@@ -691,6 +733,12 @@ export function computeStudies(bars: Bar[], keys: StudyKey[]): StudyRow[] {
             20,
           ),
         );
+        break;
+      case "volumeRoc":
+        set("volumeRoc", volumeRoc(bars.map((bar) => bar.volume)));
+        break;
+      case "relVolume":
+        set("relVolume", relativeVolume(bars.map((bar) => bar.volume)));
         break;
       case "rsi":
         set("rsi", rsi(closes));
