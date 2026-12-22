@@ -11,7 +11,6 @@ args=(
   --replSet rs0
   --keyFile /tmp/replica-keyfile
   --quiet
-  --setParameter diagnosticDataCollectionEnabled=false
 )
 
 if [[ "${MONGO_SEARCH_ENABLED:-true}" == "true" ]]; then

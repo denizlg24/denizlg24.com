@@ -156,7 +156,7 @@ groups:
         expr: >-
           node:filesystem_usage:percent{mountpoint="/mnt/ssd/db"} > 70
           or node:filesystem_usage:percent{mountpoint="/var/lib/containerd"} > 80
-          or node:filesystem_usage:percent{mountpoint="/mnt/ssd/deniz-cloud"} > 80
+          or node:filesystem_usage:percent{mountpoint="/mnt/ssd"} > 80
           or node:filesystem_usage:percent{mountpoint="/mnt/ssd/prometheus"} > 90
           or node:filesystem_usage:percent{mountpoint="/"} > 75
           or node:filesystem_usage:percent{mountpoint="/mnt/hdd"} > 80
@@ -171,11 +171,9 @@ groups:
         # RequiresMountsFor= so they fail instead of writing to root.
         expr: >-
           absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd8"})
-          or absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd1a"})
-          or absent(node_filesystem_size_bytes{mountpoint="/mnt/disks/hdd1b"})
           or absent(node_filesystem_size_bytes{mountpoint="/mnt/hdd"})
           or absent(node_filesystem_size_bytes{mountpoint="/mnt/ssd/db"})
-          or absent(node_filesystem_size_bytes{mountpoint="/mnt/ssd/deniz-cloud"})
+          or absent(node_filesystem_size_bytes{mountpoint="/mnt/ssd"})
         for: 2m
         labels: { severity: page }
         annotations:
@@ -219,13 +217,16 @@ groups:
           summary: "Recovery drive has {{ $value | humanizePercentage }} free"
 
       - alert: LocalCaptureStale
-        # profile="pi" older than 26 h, profile="forge" older than 8 h (040).
+        # profile="pi" older than 26 h, profile="forge" older than 8 h (040), or
+        # a profile that has never succeeded on this host.
         expr: >-
           time() - deniz_dr_capture_last_success_timestamp_seconds{profile="pi"} > 26 * 3600
           or time() - deniz_dr_capture_last_success_timestamp_seconds{profile="forge"} > 8 * 3600
+          or absent_over_time(deniz_dr_capture_last_success_timestamp_seconds{profile="pi"}[26h])
+          or absent_over_time(deniz_dr_capture_last_success_timestamp_seconds{profile="forge"}[8h])
         labels: { severity: page }
         annotations:
-          summary: "{{ $labels.profile }} local capture is {{ $value | humanizeDuration }} old"
+          summary: "No recent {{ $labels.profile }} backup"
 
       - alert: WalArchiveLag
         expr: deniz_dr_wal_lag_seconds > 900

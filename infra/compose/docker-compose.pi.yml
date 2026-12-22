@@ -324,6 +324,10 @@ services:
       AGENT_RUNNER_CLIENT_IDS: ${AGENT_RUNNER_CLIENT_IDS:-}
       ALERTMANAGER_WEBHOOK_TOKEN: ${ALERTMANAGER_WEBHOOK_TOKEN:-}
       API_METRICS_TOKEN: ${API_METRICS_TOKEN:-}
+      # The monitoring stack's relay on this network.
+      PROMETHEUS_URL: ${PROMETHEUS_URL-http://observability:9090}
+      LOKI_URL: ${LOKI_URL-http://observability:3100}
+      ALERTMANAGER_URL: ${ALERTMANAGER_URL-http://observability:9093}
       BACKUP_DIR: /backups
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       ACTIVITY_LOG_RETENTION_DAYS: ${ACTIVITY_LOG_RETENTION_DAYS:-30}

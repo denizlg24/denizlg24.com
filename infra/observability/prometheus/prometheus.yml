@@ -14,7 +14,7 @@ alerting:
         - targets: ["127.0.0.1:9093"]
 
 # Every stack service shares the host network and listens on loopback only, so
-# every target is 127.0.0.1. Ports are the ones in docker-compose.observability.yml.
+# every target but the agent is 127.0.0.1. 9100 is the resource agent's. Ports are the ones in docker-compose.observability.yml.
 scrape_configs:
   - job_name: prometheus
     static_configs: [{ targets: ["127.0.0.1:9090"] }]
@@ -28,7 +28,7 @@ scrape_configs:
     static_configs: [{ targets: ["127.0.0.1:3300"] }]
 
   - job_name: node
-    static_configs: [{ targets: ["127.0.0.1:9100"] }]
+    static_configs: [{ targets: ["127.0.0.1:9101"] }]
   - job_name: cadvisor
     static_configs: [{ targets: ["127.0.0.1:8081"] }]
   - job_name: smartctl
@@ -37,9 +37,6 @@ scrape_configs:
     scrape_interval: 60s
     scrape_timeout: 30s
     static_configs: [{ targets: ["127.0.0.1:9633"] }]
-  - job_name: nut
-    metrics_path: /ups_metrics
-    static_configs: [{ targets: ["127.0.0.1:9199"] }]
 
   - job_name: postgres
     static_configs: [{ targets: ["127.0.0.1:9187"] }]
@@ -48,9 +45,9 @@ scrape_configs:
   - job_name: redis
     static_configs: [{ targets: ["127.0.0.1:9121"] }]
 
-  # Caddy's admin listener (agent-managed, caddy.ts DEFAULT_ADMIN_LISTEN). The
-  # generated config must also carry the `metrics` global option before this
-  # target returns anything.
+  # Caddy's admin listener (agent-managed, caddy.ts DEFAULT_ADMIN_LISTEN). It
+  # answers with Go runtime series only: per-request ones need the `metrics`
+  # global option in the generated config.
   - job_name: caddy
     static_configs: [{ targets: ["127.0.0.1:2019"] }]
 
@@ -65,9 +62,9 @@ scrape_configs:
       credentials_file: /etc/prometheus/secrets/api-metrics-token
     static_configs: [{ targets: ["127.0.0.1:3001"] }]
 
-  # The agent binds AGENT_BIND_ADDRESS (/etc/forge/agent.env), not necessarily
-  # loopback; point this target at that address:AGENT_PORT at rollout.
+  # The agent binds AGENT_BIND_ADDRESS (/etc/forge/agent.env): the host's
+  # tailnet address, not loopback.
   - job_name: deploy-agent
     authorization:
       credentials_file: /etc/prometheus/secrets/agent-metrics-token
-    static_configs: [{ targets: ["127.0.0.1:4010"] }]
+    static_configs: [{ targets: ["100.114.10.73:4010"] }]
