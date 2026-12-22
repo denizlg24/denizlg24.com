@@ -57,9 +57,9 @@ const steps: Step[] = [
   {
     hash: "security?ticker=AAPL&fn=GP",
     element: ".function-bar",
-    title: "Security functions",
+    title: "Ticker functions",
     description:
-      "Fifteen functions per security: GP chart, DES profile, FA financials, ANR analysts, ERN earnings, HDS holders, MGMT, DVD dividends, RELS relationships, SPLC supply chain, CN news, HVT volatility, BETA, SEAS seasonality and BTST backtests. Click one or type its number.",
+      "Open any ticker from a table, a watchlist or the command line to get its functions: GP chart, DES profile, FA financials, ANR analysts, ERN earnings, HDS holders, MGMT, DVD dividends, RELS relationships, SPLC supply chain, CN news, HVT volatility, BETA, SEAS seasonality and BTST backtests. Click one or type its number.",
     side: "bottom",
   },
   {
@@ -133,7 +133,7 @@ const steps: Step[] = [
     element: ".eqs-filters",
     title: "Equity screener",
     description:
-      "Screen the S&P 500 by sector, price, day and period moves, 52-week position and turnover. Save screens, then send the results to CORR or a G overlay.",
+      "Screen your universe, or every US stock, by sector, size, valuation, moves, 52-week position and turnover. Save screens, then send the results to CORR or a G overlay.",
     side: "right",
   },
   {
@@ -161,12 +161,20 @@ const steps: Step[] = [
     side: "bottom",
   },
   {
-    hash: "markets",
-    element: '.sidebar a[href="#markets"]',
-    title: "Markets",
+    hash: "markets?fn=LIST",
+    element: ".mkt-universe",
+    title: "Markets & sectors",
     description:
-      "Heat maps for market groups and a relative-performance comparison of up to six symbols.",
-    side: "right",
+      "Every US stock your universe keeps, searchable and sortable. Choose size bands here or open Filters for market cap, volume, valuation, sectors and single tickers, and save as many universes as you like. The screener and Sectors use the same one.",
+    side: "bottom",
+  },
+  {
+    hash: "markets?fn=SECT",
+    element: ".mkt-groups",
+    title: "Sectors",
+    description:
+      "<kbd>SECT</kbd> compares sectors from a day to a year: returns, breadth, volume, a map and charts. Select a sector for its industries and stocks. Map &amp; compare keeps the market-group heat maps and the comparison of up to six symbols.",
+    side: "top",
   },
   {
     element: '.sidebar a[href="#portfolio"]',
