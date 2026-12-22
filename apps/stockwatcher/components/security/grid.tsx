@@ -57,7 +57,7 @@ function Cell({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const { data, error, isLoading, mutate } = useSWR<MarketSeries>(
-    marketURL({ symbol, range, warmup: "1" }),
+    marketURL({ symbol, range, interval: "auto", warmup: "1" }),
     api,
     { errorRetryCount: 1, revalidateOnFocus: false },
   );
@@ -116,6 +116,8 @@ function Cell({
             points={data.points}
             lead={lead}
             range={range}
+            interval={data.interval}
+            timeZone={data.timezone}
             style={style}
             scale={scale}
             studies={volume ? ["volume"] : []}

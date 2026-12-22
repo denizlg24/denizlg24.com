@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Papa from "papaparse";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -31,13 +31,17 @@ import {
 import {
   type Quote,
   type Trade,
+  tradeSides,
   type Workspace,
   workspaceSchema,
 } from "@/lib/models";
 import {
   activeToday,
   bookDay,
+  exposureOf,
   type Position,
+  type PositionSide,
+  positionSide,
   positionsFor,
   quotedSymbols,
   recentCutoff,
@@ -47,9 +51,11 @@ import type { Holding } from "@/lib/portfolio-analytics";
 import { type HoldingProfile, scaleProfile } from "@/lib/portfolio-analytics";
 import type { TradeTicket } from "@/lib/terminal";
 import { amount, number, percent, today, tone } from "@/lib/utils";
+import { ExposureLegs, type LegFigures } from "./book/legs";
 import { BookOverview, useProfiles } from "./book/overview";
 import { PositionTags, RangeBar } from "./book/position-tags";
 import { type OrderTicket, Rebalance } from "./book/rebalance";
+import { ShortBook } from "./book/short-book";
 import { BrokerBookNote, BrokerConnect } from "./broker-link";
 import { Field, FormDialog, RemoveDialog, type Save, value } from "./forms";
 import { useQuotes } from "./market-widgets";
@@ -80,6 +86,16 @@ const columns = [
   "currency",
   "fees",
 ];
+const sideLabels: Record<Trade["side"], string> = {
+  buy: "Buy",
+  sell: "Sell",
+  short: "Short",
+  cover: "Cover",
+};
+const netAmount = ({ side, quantity, price, fees }: Trade) =>
+  side === "buy" || side === "cover"
+    ? -(quantity * price + fees)
+    : quantity * price - fees;
 
 type PositionRow = Position &
   ReturnType<typeof valuePosition> & {
@@ -109,7 +125,7 @@ function Weight({ value }: { value: number | null }) {
     <span className="weight">
       {number(value)}%
       <span className="weight-bar" aria-hidden>
-        <i style={{ inlineSize: `${Math.min(100, Math.max(0, value))}%` }} />
+        <i style={{ inlineSize: `${Math.min(100, Math.abs(value))}%` }} />
       </span>
     </span>
   );
@@ -204,7 +220,7 @@ export function Portfolio({
     [workspace.trades, book?.id],
   );
   const positions = useMemo(() => positionsFor(trades), [trades]);
-  const open = positions.filter((item) => item.quantity > 0);
+  const open = positions.filter((item) => item.quantity !== 0);
   const quoted = useMemo(
     () => quotedSymbols(positions, recentCutoff()).slice(0, 120),
     [positions],
@@ -228,7 +244,7 @@ export function Portfolio({
           ...item,
           ...valuePosition(item, quoteBySymbol.get(item.symbol), tradingDay),
         }));
-      const match = active.filter((item) => item.quantity > 0);
+      const match = active.filter((item) => item.quantity !== 0);
       const priced = match.filter((item) => item.marketValue != null);
       const value = priced.reduce(
         (sum, item) => sum + (item.marketValue ?? 0),
@@ -239,20 +255,46 @@ export function Portfolio({
         moved.reduce((total, item) => total + (read(item) ?? 0), 0);
       const day = sum((item) => item.dayChange);
       const dayBase = sum((item) => item.dayBase);
-      const pricedCost = priced.reduce((sum, item) => sum + item.cost, 0);
+      const pricedCost = priced.reduce(
+        (sum, item) => sum + Math.abs(item.cost),
+        0,
+      );
       const unrealized = priced.reduce(
         (sum, item) => sum + (item.unrealized ?? 0),
         0,
       );
+      const leg = (side: PositionSide): LegFigures => {
+        const own = active.filter((item) => positionSide(item) === side);
+        const total = (read: (item: (typeof own)[number]) => number | null) =>
+          own.reduce((sum, item) => sum + (read(item) ?? 0), 0);
+        const gain = total((item) => item.unrealized);
+        const cost = total((item) =>
+          item.marketValue == null ? 0 : Math.abs(item.cost),
+        );
+        const change = total((item) => item.dayChange);
+        const base = total((item) => item.dayBase);
+        return {
+          dayChange: change,
+          dayPercent: base ? (change / base) * 100 : null,
+          unrealized: gain,
+          unrealizedPercent: cost ? (gain / cost) * 100 : null,
+        };
+      };
       return {
         currency,
         value,
-        cost: match.reduce((sum, item) => sum + item.cost, 0),
+        exposure: exposureOf(priced.map((item) => item.marketValue ?? 0)),
+        hasShort: match.some((item) => item.quantity < 0),
+        long: leg("long"),
+        short: leg("short"),
+        pricedCost,
+        cost: match.reduce((sum, item) => sum + Math.abs(item.cost), 0),
         missing: match.length - priced.length,
         count: match.length,
         day,
         dayBase,
         previousValue: sum((item) => item.previousValue),
+        grossPreviousValue: sum((item) => item.grossPreviousValue),
         netFlow: sum((item) => item.netFlow),
         dayPercent: dayBase ? (day / dayBase) * 100 : null,
         unrealized,
@@ -292,10 +334,11 @@ export function Portfolio({
               positions: item.count,
               unpriced: item.missing,
               marketValue: item.value,
-              cost: item.value - item.unrealized,
+              cost: item.pricedCost,
               unrealized: item.unrealized,
               dayChange: item.day,
               previousValue: item.previousValue,
+              grossPreviousValue: item.grossPreviousValue,
               netFlow: item.netFlow,
               dayBase: item.dayBase,
             })),
@@ -307,6 +350,13 @@ export function Portfolio({
             .filter((time) => time > 0);
           return {
             ...valuation.block,
+            exposure: exposureOf(
+              totals.flatMap((item) => {
+                const rate = rates.get(item.currency)?.rate ?? 0;
+                return [item.exposure.long * rate, -item.exposure.short * rate];
+              }),
+            ),
+            hasShort: totals.some((item) => item.hasShort),
             asOf: stamps.length ? Math.min(...stamps) : null,
           };
         })()
@@ -322,11 +372,11 @@ export function Portfolio({
       average: item.cost / item.quantity,
       unrealizedPercent:
         valued.unrealized != null && item.cost
-          ? (valued.unrealized / item.cost) * 100
+          ? (valued.unrealized / Math.abs(item.cost)) * 100
           : null,
       weight:
-        total?.value && !total.missing && valued.marketValue != null
-          ? (valued.marketValue / total.value) * 100
+        total?.exposure.gross && !total.missing && valued.marketValue != null
+          ? (valued.marketValue / total.exposure.gross) * 100
           : null,
     };
   });
@@ -392,8 +442,9 @@ export function Portfolio({
       unitFactor(quoteBySymbol.get(row.symbol)?.currency, row.currency) ?? 1,
     ]),
   );
-  const mainCurrency = [...totals].sort((a, b) => b.value - a.value)[0]
-    ?.currency;
+  const mainCurrency = [...totals].sort(
+    (a, b) => b.exposure.gross - a.exposure.gross,
+  )[0]?.currency;
   const holdings: Holding[] = rows.flatMap((row) =>
     row.currency === mainCurrency &&
     row.marketValue != null &&
@@ -581,6 +632,9 @@ export function Portfolio({
                   <span className="figure-sub">At current FX</span>
                 </div>
               </div>
+              {nav.hasShort ? (
+                <ExposureLegs currency={nav.currency} exposure={nav.exposure} />
+              ) : null}
             </div>
           ) : null}
           {totals.length ? (
@@ -588,56 +642,69 @@ export function Portfolio({
               {totals.map((item) => {
                 const unpriced = item.count > 0 && item.missing === item.count;
                 return (
-                  <div className="stat-row" key={item.currency}>
-                    <div className="figure figure-lg">
-                      <span className="figure-label">
-                        Market value · {item.currency}
-                        {item.missing && !unpriced ? " · partial" : ""}
-                      </span>
-                      <strong className="figure-value">
-                        {unpriced ? "—" : amount(item.value)}
-                      </strong>
-                      <span className="figure-sub">
-                        {item.count
-                          ? `${item.count} ${item.count === 1 ? "position" : "positions"} · cost ${amount(item.cost)}`
-                          : "No open positions"}
-                      </span>
+                  <Fragment key={item.currency}>
+                    <div className="stat-row">
+                      <div className="figure figure-lg">
+                        <span className="figure-label">
+                          {item.hasShort ? "Net value" : "Market value"} ·{" "}
+                          {item.currency}
+                          {item.missing && !unpriced ? " · partial" : ""}
+                        </span>
+                        <strong className="figure-value">
+                          {unpriced ? "—" : amount(item.value)}
+                        </strong>
+                        <span className="figure-sub">
+                          {item.count
+                            ? `${item.count} ${item.count === 1 ? "position" : "positions"} · cost ${amount(item.cost)}`
+                            : "No open positions"}
+                        </span>
+                      </div>
+                      <div className="figure">
+                        <span className="figure-label">Day P/L</span>
+                        <strong className={`figure-value ${tone(item.day)}`}>
+                          {unpriced || !item.count ? "—" : signed(item.day)}
+                        </strong>
+                        <span className={`figure-sub ${tone(item.dayPercent)}`}>
+                          {percent(item.dayPercent)}
+                        </span>
+                      </div>
+                      <div className="figure">
+                        <span className="figure-label">Unrealized P/L</span>
+                        <strong
+                          className={`figure-value ${tone(item.unrealized)}`}
+                        >
+                          {unpriced || !item.count
+                            ? "—"
+                            : signed(item.unrealized)}
+                        </strong>
+                        <span
+                          className={`figure-sub ${tone(item.unrealizedPercent)}`}
+                        >
+                          {percent(item.unrealizedPercent)}
+                          {item.unrealizedPercent != null ? " on cost" : ""}
+                        </span>
+                      </div>
+                      <div className="figure">
+                        <span className="figure-label">Realized P/L</span>
+                        <strong
+                          className={`figure-value ${tone(item.realized)}`}
+                        >
+                          {signed(item.realized)}
+                        </strong>
+                        <span className="figure-sub">
+                          Closed lots, net of fees
+                        </span>
+                      </div>
                     </div>
-                    <div className="figure">
-                      <span className="figure-label">Day P/L</span>
-                      <strong className={`figure-value ${tone(item.day)}`}>
-                        {unpriced || !item.count ? "—" : signed(item.day)}
-                      </strong>
-                      <span className={`figure-sub ${tone(item.dayPercent)}`}>
-                        {percent(item.dayPercent)}
-                      </span>
-                    </div>
-                    <div className="figure">
-                      <span className="figure-label">Unrealized P/L</span>
-                      <strong
-                        className={`figure-value ${tone(item.unrealized)}`}
-                      >
-                        {unpriced || !item.count
-                          ? "—"
-                          : signed(item.unrealized)}
-                      </strong>
-                      <span
-                        className={`figure-sub ${tone(item.unrealizedPercent)}`}
-                      >
-                        {percent(item.unrealizedPercent)}
-                        {item.unrealizedPercent != null ? " on cost" : ""}
-                      </span>
-                    </div>
-                    <div className="figure">
-                      <span className="figure-label">Realized P/L</span>
-                      <strong className={`figure-value ${tone(item.realized)}`}>
-                        {signed(item.realized)}
-                      </strong>
-                      <span className="figure-sub">
-                        Closed lots, net of fees
-                      </span>
-                    </div>
-                  </div>
+                    {item.hasShort ? (
+                      <ExposureLegs
+                        currency={item.currency}
+                        exposure={item.exposure}
+                        long={item.long}
+                        short={item.short}
+                      />
+                    ) : null}
+                  </Fragment>
                 );
               })}
             </div>
@@ -793,6 +860,9 @@ export function Portfolio({
                                 label={item.name}
                               />
                               <small>{item.currency}</small>
+                              {item.quantity < 0 ? (
+                                <span className="side side-short">Short</span>
+                              ) : null}
                             </span>
                             <PositionTags profile={profiles.get(item.symbol)} />
                           </TableCell>
@@ -845,7 +915,7 @@ export function Portfolio({
                   </Table>
                 ) : (
                   <Empty title="No open positions">
-                    Record a buy or import your transaction history.
+                    Record a buy or short, or import your transaction history.
                   </Empty>
                 )}
                 {rows.some((item) => item.marketValue == null) ? (
@@ -854,6 +924,7 @@ export function Portfolio({
                     exclude positions with missing or mismatched quotes.
                   </p>
                 ) : null}
+                <ShortBook holdings={rows} select={select} />
                 {sorted.length ? (
                   <SectionFoot>
                     <span>
@@ -861,7 +932,11 @@ export function Portfolio({
                       {quotedAt ? ` · as of ${quoteTime(quotedAt)}` : ""}
                     </span>
                     <span>
-                      Weights within each currency · totals never mix currencies
+                      Weights within each currency
+                      {totals.some((item) => item.hasShort)
+                        ? ", on gross exposure"
+                        : ""}{" "}
+                      · totals never mix currencies
                     </span>
                   </SectionFoot>
                 ) : null}
@@ -944,7 +1019,7 @@ export function Portfolio({
                             <TableCell className="sym">{item.symbol}</TableCell>
                             <TableCell>
                               <span className={`side side-${item.side}`}>
-                                {item.side === "buy" ? "Buy" : "Sell"}
+                                {sideLabels[item.side]}
                               </span>
                             </TableCell>
                             <TableCell className="text-right">
@@ -957,11 +1032,7 @@ export function Portfolio({
                               {amount(item.fees)}
                             </TableCell>
                             <TableCell className="text-right">
-                              {signed(
-                                item.side === "buy"
-                                  ? -(item.quantity * item.price + item.fees)
-                                  : item.quantity * item.price - item.fees,
-                              )}
+                              {signed(netAmount(item))}
                             </TableCell>
                             <TableCell className="muted">
                               {item.currency}
@@ -1000,7 +1071,7 @@ export function Portfolio({
                   </Table>
                 ) : (
                   <Empty title="No transactions">
-                    The ledger records buys, sells, and fees.
+                    The ledger records buys, sells, shorts, covers and fees.
                   </Empty>
                 )}
               </TabsContent>
@@ -1051,8 +1122,11 @@ export function Portfolio({
                 name="side"
                 defaultValue={trade?.side ?? draft?.side ?? "buy"}
               >
-                <option value="buy">Buy</option>
-                <option value="sell">Sell</option>
+                {tradeSides.map((side) => (
+                  <option key={side} value={side}>
+                    {sideLabels[side]}
+                  </option>
+                ))}
               </select>
             </Field>
             <Field label="Trade date">
@@ -1107,7 +1181,7 @@ export function Portfolio({
       {book && !synced && dialog === "import" ? (
         <FormDialog
           title="Import transactions"
-          description={`Add transactions to ${book.name} from a CSV. Required columns are date (YYYY-MM-DD), symbol, side, quantity, price, and currency. Fees are optional.`}
+          description={`Add transactions to ${book.name} from a CSV. Required columns are date (YYYY-MM-DD), symbol, side (buy, sell, short or cover), quantity, price, and currency. Fees are optional.`}
           close={close}
           label="Import trades"
           submit={async (fields) => {
