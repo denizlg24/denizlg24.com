@@ -195,6 +195,19 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getFearGreedHistory": "Fear & Greed history",
   "tool-readFiling": "Filing",
   "tool-getOptions": "Options",
+  "tool-getImpliedVolatility": "Implied volatility",
+  "tool-getOptionsFlow": "Options flow",
+  "tool-screenUniverse": "Universe screen",
+  "tool-getSectorPerformance": "Sector performance",
+  "tool-listUniverses": "Universes",
+  "tool-saveUniverse": "Universes",
+  "tool-setActiveUniverse": "Universes",
+  "tool-deleteUniverse": "Universes",
+  "tool-getBetaStudy": "Beta study",
+  "tool-setBetaDefaults": "Beta settings",
+  "tool-getDebtRating": "Debt ratings",
+  "tool-getEtfFlows": "Fund flows",
+  "tool-getVolumeTrends": "Volume trends",
   "tool-getCongressTrades": "Congress trades",
   "tool-getCongressMember": "Congress member",
   "tool-getCongressHolders": "Congress holders",
@@ -400,6 +413,36 @@ export function runningLabel(part: ToolPart): string {
       return part.input?.symbol
         ? `Reading ${part.input.symbol} options chain`
         : "Reading options chain";
+    case "tool-getImpliedVolatility":
+      return part.input?.symbol
+        ? `Reading ${part.input.symbol} implied volatility`
+        : "Reading implied volatility";
+    case "tool-getOptionsFlow":
+      return part.input?.symbol
+        ? `Reading ${part.input.symbol} options flow`
+        : "Reading options flow";
+    case "tool-screenUniverse":
+      return "Screening your universe";
+    case "tool-getSectorPerformance":
+      return "Comparing sector performance";
+    case "tool-listUniverses":
+      return "Reading your universes";
+    case "tool-saveUniverse":
+      return "Saving the universe";
+    case "tool-setActiveUniverse":
+      return "Switching universe";
+    case "tool-deleteUniverse":
+      return "Deleting the universe";
+    case "tool-getBetaStudy":
+      return "Estimating beta";
+    case "tool-setBetaDefaults":
+      return "Saving beta settings";
+    case "tool-getDebtRating":
+      return "Reading debt ratings";
+    case "tool-getEtfFlows":
+      return "Loading fund flows";
+    case "tool-getVolumeTrends":
+      return "Measuring volume";
     case "tool-getCongressTrades":
     case "tool-getCongressMember":
     case "tool-getCongressHolders":

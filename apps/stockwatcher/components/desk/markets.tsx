@@ -167,7 +167,7 @@ export function ChartWidget({ widget, ctx }: WidgetProps<"chart">) {
   const preferences = workspace.settings.chart;
   const range = widget.range ?? "1M";
   const { data, error, mutate, isLoading } = useSWR<MarketSeries>(
-    `/api/market?${new URLSearchParams({ symbol: widget.symbol, range, warmup: "1" })}`,
+    `/api/market?${new URLSearchParams({ symbol: widget.symbol, range, interval: "auto", warmup: "1" })}`,
     api,
     { refreshInterval: refresh ? 75_000 : 0, errorRetryCount: 1 },
   );
@@ -254,6 +254,8 @@ export function ChartWidget({ widget, ctx }: WidgetProps<"chart">) {
             points={data.points}
             lead={data.lead}
             range={range}
+            interval={data.interval}
+            timeZone={data.timezone}
             style={preferences.style}
             studies={preferences.studies}
             log={preferences.log}
