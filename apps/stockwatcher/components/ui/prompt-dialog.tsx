@@ -20,6 +20,7 @@ export function PromptDialog({
   placeholder,
   maxLength = 120,
   confirmLabel = "Save",
+  problem,
   onSubmit,
   onClose,
 }: {
@@ -30,11 +31,14 @@ export function PromptDialog({
   placeholder?: string;
   maxLength?: number;
   confirmLabel?: string;
+  /** Why a value cannot be used, shown under the field, or null. */
+  problem?: (value: string) => string | null;
   onSubmit: (value: string) => void;
   onClose: () => void;
 }) {
   const [value, setValue] = useState(initial);
   const trimmed = value.trim();
+  const refused = trimmed ? (problem?.(trimmed) ?? null) : null;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="prompt-dialog">
@@ -42,7 +46,7 @@ export function PromptDialog({
           className="form-stack"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!trimmed) return;
+            if (!trimmed || refused) return;
             onSubmit(trimmed.slice(0, maxLength));
             onClose();
           }}
@@ -64,11 +68,16 @@ export function PromptDialog({
               onFocus={(event) => event.target.select()}
             />
           </label>
+          {refused ? (
+            <p className="text-xs text-loss" role="alert">
+              {refused}
+            </p>
+          ) : null}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={!trimmed}>
+            <Button type="submit" disabled={!trimmed || refused !== null}>
               {confirmLabel}
             </Button>
           </DialogFooter>
