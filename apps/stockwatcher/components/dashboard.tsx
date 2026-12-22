@@ -13,19 +13,28 @@ import {
   dashboardLink,
 } from "@/lib/assistant-types";
 import type { WorkspaceRecord } from "@/lib/db";
-import type { ChartPreferences, ChartTemplate, Drawing } from "@/lib/models";
+import type {
+  ChartPreferences,
+  ChartRequest,
+  ChartTemplate,
+  Drawing,
+} from "@/lib/models";
 import { encodeOverlay } from "@/lib/overlay";
 import {
   type Command,
   functionKeys,
+  type MarketTab,
   type MonitorFunction,
+  marketTabs,
   monitorFunctions,
   parseCommand,
   type SecurityFunction,
   securityFunctions,
   type TradeTicket,
 } from "@/lib/terminal";
+import { activeUniverseOf } from "@/lib/universe";
 import type { Universe } from "@/lib/universes";
+import { pruneWatchPositions } from "@/lib/watch-performance";
 import type { AlertDraft } from "./alerts/alert-editor";
 import { useAlertAnnouncer } from "./alerts/browser-alerts";
 import { useChannels } from "./alerts/use-channels";
@@ -62,6 +71,10 @@ const ComparePanel = dynamic(() => import("./comparison"), {
   ssr: false,
   loading: () => <Loading />,
 });
+const MarketsView = dynamic(
+  () => import("./markets/markets-view").then((mod) => mod.MarketsView),
+  { loading: () => <Loading /> },
+);
 const Portfolio = dynamic(
   () => import("./portfolio").then((module) => module.Portfolio),
   { loading: () => <Loading /> },
@@ -164,6 +177,16 @@ export function Dashboard({
     universe,
     symbols: viewState?.symbols,
   };
+  // A state that names stocks, a group or a start date asks for the map view.
+  const marketTab: MarketTab =
+    marketTabs.find((item) => item.code === viewState?.fn)?.code ??
+    (viewState?.symbols ||
+    viewState?.universe ||
+    viewState?.ticker ||
+    viewState?.since
+      ? "MAP"
+      : "LIST");
+  const onMap = view === "markets" && marketTab === "MAP";
   const refresh = workspace.settings.refresh;
 
   const [watchlist, setWatchlist] = useState(
@@ -175,6 +198,7 @@ export function Dashboard({
   const [help, setHelp] = useState(false);
   const liveStatus = useLiveStatus();
   const [modal, setModal] = useState<"symbol" | "list" | null>(null);
+  const [chartRequest, setChartRequest] = useState<ChartRequest>();
   const [proposed, setProposed] = useState<AlertProposal | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
@@ -259,7 +283,7 @@ export function Dashboard({
   }
   function choose(symbol: string) {
     link(
-      view === "markets"
+      onMap
         ? { ...marketState, ticker: symbol }
         : {
             view: "security",
@@ -350,6 +374,12 @@ export function Dashboard({
       if (view !== "portfolio") go("portfolio");
     } else if (command.kind === "portfolio")
       link({ view: "portfolio", portfolioTab: command.tab });
+    else if (command.kind === "market")
+      link({
+        ...(view === "markets" ? viewState : undefined),
+        view: "markets",
+        fn: command.tab,
+      });
     else if (command.kind === "monitor")
       link({ view: "monitor", fn: command.fn, symbols: command.symbols });
     else if (command.kind === "overlay")
@@ -449,12 +479,12 @@ export function Dashboard({
       ...next,
       watchlists: next.watchlists.map((item) =>
         item.id === shortlist.id
-          ? {
+          ? pruneWatchPositions({
               ...item,
               symbols: watched
                 ? item.symbols.filter((symbol) => symbol !== ticker)
                 : [...new Set([...item.symbols, ticker])],
-            }
+            })
           : item,
       ),
     }))
@@ -476,9 +506,11 @@ export function Dashboard({
     link(state);
     remember(state);
   }
+  const chartRequestDone = useCallback(() => setChartRequest(undefined), []);
   const openView = useCallback(
-    (state: DashboardState) => {
+    ({ chart, ...state }: DashboardState & { chart?: ChartRequest }) => {
       setSheet(false);
+      setChartRequest(state.view === "security" ? chart : undefined);
       link(state);
       remember(state);
     },
@@ -528,7 +560,9 @@ export function Dashboard({
 
   const currentDashboard =
     view === "markets"
-      ? marketState
+      ? onMap
+        ? marketState
+        : { view: "markets" as const, fn: marketTab }
       : view === "security"
         ? { view: "security" as const, ticker, fn: securityFn(viewState?.fn) }
         : view === "overlay"
@@ -546,7 +580,8 @@ export function Dashboard({
   const context: AssistantContext = {
     view,
     dashboard: currentDashboard,
-    ticker: currentDashboard ? ticker : undefined,
+    ticker:
+      currentDashboard && (view !== "markets" || onMap) ? ticker : undefined,
   };
 
   return (
@@ -580,7 +615,7 @@ export function Dashboard({
         onSettings={() => go("settings")}
         onMemory={() => go("memory")}
         security={
-          view === "security" || view === "markets" || view === "research"
+          view === "security" || onMap || view === "research"
             ? ticker
             : undefined
         }
@@ -589,7 +624,7 @@ export function Dashboard({
       <TickerStrip
         inert={fullScreen}
         symbols={workspace.settings.ticker}
-        selected={view === "markets" || view === "security" ? ticker : ""}
+        selected={onMap || view === "security" ? ticker : ""}
         refresh={refresh}
         onSymbol={choose}
         onEdit={() => setTickerEditing(true)}
@@ -623,7 +658,7 @@ export function Dashboard({
                     ? "G · Overlay"
                     : viewLabel(view)}
             </h1>
-            {view === "markets" || view === "security" ? (
+            {onMap || view === "security" ? (
               <span className="meta">
                 {liveStatus === "live"
                   ? "Streaming quotes · history from Yahoo Finance"
@@ -643,56 +678,85 @@ export function Dashboard({
             />
           ) : null}
           {view === "markets" ? (
-            <div className="stack-layout">
-              {viewState?.symbols?.length === 0 && !universe ? null : (
-                <ChartPanel
-                  key={ticker}
-                  ticker={ticker}
-                  refresh={refresh}
-                  watch={watched}
-                  onWatch={toggleWatch}
-                  onResearch={() =>
-                    link({ view: "research", ticker, researchTab: "company" })
-                  }
-                  onFunction={(fn) => link({ view: "security", ticker, fn })}
-                  preferences={workspace.settings.chart}
-                  savePreferences={savePreferences}
-                  since={since}
-                  clearSince={() => link({ ...marketState, since: undefined })}
-                  drawings={workspace.drawings}
-                  saveDrawings={saveDrawings}
-                  alerts={workspace.alerts}
-                  createAlert={createAlert}
-                  templates={workspace.chartTemplates}
-                  saveTemplates={saveTemplates}
-                />
-              )}
-              <MarketMap
-                universe={universe}
-                setUniverse={(next: Universe) =>
-                  link({ view: "markets", ticker, universe: next, since })
-                }
-                custom={custom}
-                excluded={viewState?.excluded}
-                since={since}
-                select={choose}
-                refresh={refresh}
-              />
-              <FearGreedPanel refresh={refresh} />
-              <ComparePanel
-                key={custom.length > 1 ? custom.join(",") : "empty"}
-                symbols={custom.slice(0, 6)}
-                apply={(symbols) =>
-                  link({ view: "markets", ticker: symbols[0], symbols, since })
-                }
-                since={since}
-              />
-            </div>
+            <MarketsView
+              tab={marketTab}
+              setTab={(fn) => link({ ...viewState, view: "markets", fn })}
+              open={link}
+              workspace={workspace}
+              save={save}
+              select={(symbol) =>
+                link({ view: "security", ticker: symbol, fn: "GP" })
+              }
+              notify={notify}
+              refresh={refresh}
+              map={
+                <div className="stack-layout">
+                  {viewState?.symbols?.length === 0 && !universe ? null : (
+                    <ChartPanel
+                      key={ticker}
+                      ticker={ticker}
+                      refresh={refresh}
+                      watch={watched}
+                      onWatch={toggleWatch}
+                      onResearch={() =>
+                        link({
+                          view: "research",
+                          ticker,
+                          researchTab: "company",
+                        })
+                      }
+                      onFunction={(fn) =>
+                        link({ view: "security", ticker, fn })
+                      }
+                      preferences={workspace.settings.chart}
+                      savePreferences={savePreferences}
+                      since={since}
+                      clearSince={() =>
+                        link({ ...marketState, since: undefined })
+                      }
+                      drawings={workspace.drawings}
+                      saveDrawings={saveDrawings}
+                      alerts={workspace.alerts}
+                      createAlert={createAlert}
+                      templates={workspace.chartTemplates}
+                      saveTemplates={saveTemplates}
+                    />
+                  )}
+                  <MarketMap
+                    universe={universe}
+                    setUniverse={(next: Universe) =>
+                      link({ view: "markets", ticker, universe: next, since })
+                    }
+                    custom={custom}
+                    excluded={viewState?.excluded}
+                    since={since}
+                    select={choose}
+                    refresh={refresh}
+                  />
+                  <FearGreedPanel refresh={refresh} />
+                  <ComparePanel
+                    key={custom.length > 1 ? custom.join(",") : "empty"}
+                    symbols={custom.slice(0, 6)}
+                    apply={(symbols) =>
+                      link({
+                        view: "markets",
+                        ticker: symbols[0],
+                        symbols,
+                        since,
+                      })
+                    }
+                    since={since}
+                  />
+                </div>
+              }
+            />
           ) : null}
           {view === "security" ? (
             <SecurityView
               ticker={ticker}
               fn={securityFn(viewState?.fn)}
+              chartRequest={chartRequest}
+              onChartRequest={chartRequestDone}
               setFn={(fn) => link({ view: "security", ticker, fn })}
               refresh={refresh}
               preferences={workspace.settings.chart}
@@ -720,6 +784,16 @@ export function Dashboard({
                   (error: Error) => notify(error.message, true),
                 )
               }
+              beta={workspace.settings.beta}
+              saveBeta={(beta) =>
+                save((current) => ({
+                  ...current,
+                  settings: { ...current.settings, beta },
+                })).then(
+                  () => notify("Beta study saved."),
+                  (error: Error) => notify(error.message, true),
+                )
+              }
               hiddenLinks={workspace.hiddenLinks}
               saveHiddenLinks={(hiddenLinks) =>
                 void save((current) => ({ ...current, hiddenLinks })).catch(
@@ -744,6 +818,17 @@ export function Dashboard({
                 runCommand({ kind: "overlay", series: symbols })
               }
               screens={workspace.screens}
+              screener={{
+                universe: activeUniverseOf(workspace),
+                list: {
+                  open: link,
+                  select: (symbol) =>
+                    link({ view: "security", ticker: symbol, fn: "GP" }),
+                  save,
+                  notify,
+                  watchlists: workspace.watchlists,
+                },
+              }}
               books={workspace.books}
               trades={workspace.trades}
               watchlists={workspace.watchlists}

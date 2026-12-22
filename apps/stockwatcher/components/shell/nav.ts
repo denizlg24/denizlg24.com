@@ -25,7 +25,7 @@ export const views = [
   { view: "security", label: "Security", icon: ChartCandlestick },
   { view: "monitor", label: "Monitor", icon: MonitorDot },
   { view: "overlay", label: "Charts", icon: ChartSpline },
-  { view: "markets", label: "Markets", icon: Activity },
+  { view: "markets", label: "Markets & sectors", icon: Activity },
   { view: "commodities", label: "Commodities", icon: Barrel },
   { view: "bonds", label: "Bonds", icon: Landmark },
   { view: "portfolio", label: "Portfolio", icon: Wallet },
@@ -81,7 +81,7 @@ export const homeOptions: {
   label: string;
 }[] = [
   { value: "overview", label: "Desk" },
-  { value: "markets", label: "Markets" },
+  { value: "markets", label: "Markets & sectors" },
   { value: "commodities", label: "Commodities" },
   { value: "bonds", label: "Bonds" },
   { value: "portfolio", label: "Portfolio" },
