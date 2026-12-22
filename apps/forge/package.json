@@ -12,6 +12,7 @@
   "dependencies": {
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/cloud-ui": "workspace:*",
+    "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
     "lucide-react": "^1.85.0",

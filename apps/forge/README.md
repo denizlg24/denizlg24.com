@@ -1,8 +1,9 @@
 # forge
 
-Superuser-only Forge host and deployment dashboard. It combines host and
-Forge-scoped Docker telemetry from `deploy-agent`, deployment history from the
-cloud API, and live build/runtime logs.
+Superuser-only infrastructure console for the Forge host: host health, the
+health sentinel's checks, engines (with a SQL console and a Mongo explorer),
+storage and tiering, and every container with live logs. Sites and
+deployments live in the resource console (apps/cloud).
 
 ## Local development
 
@@ -12,12 +13,6 @@ just forge up
 
 The app listens on `http://localhost:3006` and defaults to the API at
 `http://localhost:3001`.
-
-Ready preview deployment pages expose a share control with links that can use a
-selected expiration period or have no expiry. The first visit exchanges the URL
-token for a host-only HttpOnly cookie and removes the token from the address
-bar; normal preview visits reuse the Forge superuser session and return to the
-requested preview after login.
 
 ## Deployment
 

@@ -22,6 +22,7 @@ import {
 import {
   deploymentFeedItemSchema,
   deploymentFeedQuerySchema,
+  deploymentParamsSchema,
 } from "./deployments";
 import {
   githubBadgeListSchema,
@@ -1199,6 +1200,16 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
         tag: ACTIVITY_TAG,
         parameters: parametersOf("query", deploymentFeedQuerySchema),
         ok: jsonResponse("Deployments", "DeploymentFeed"),
+      }),
+    },
+    "/deployments/{deploymentId}": {
+      get: operation({
+        operationId: "getDeployment",
+        summary:
+          "One deploy run as the feed lists it; 404 DEPLOYMENT_NOT_FOUND when it does not exist or its target has no site",
+        tag: ACTIVITY_TAG,
+        parameters: parametersOf("path", deploymentParamsSchema),
+        ok: jsonResponse("Deployment", "DeploymentFeedItem"),
       }),
     },
     "/icons": {

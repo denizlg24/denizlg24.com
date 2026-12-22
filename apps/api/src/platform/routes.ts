@@ -1,6 +1,7 @@
 import type { AuthVariables, Database } from "@repo/cloud-core";
 import {
   createProviderRegistry,
+  getDeploymentFeedItem,
   getGroup,
   getResource,
   listAllActivity,
@@ -21,6 +22,7 @@ import {
   buildPlatformOpenApiDocument,
   childResourceParamsSchema,
   deploymentFeedQuerySchema,
+  deploymentParamsSchema,
   groupParamsSchema,
   listQuerySchema,
   referenceQuerySchema,
@@ -163,6 +165,11 @@ export function resourceManagerRoutes(options: ResourceManagerRouteOptions) {
       ),
     ),
   );
+
+  app.get("/deployments/:deploymentId", async (context) => {
+    const { deploymentId } = deploymentParamsSchema.parse(context.req.param());
+    return context.json(await getDeploymentFeedItem(db, deploymentId));
+  });
 
   app.get("/resourceGroups/:group/references", async (context) => {
     const { group } = groupParamsSchema.parse(context.req.param());

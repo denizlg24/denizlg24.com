@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
+import { statfs } from "node:fs/promises";
 
-import type { DeploymentStatus } from "@repo/schemas/cloud";
+import type { DeploymentStatus, ForgeFilesystem } from "@repo/schemas/cloud";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 
@@ -13,6 +14,9 @@ import {
   createExecSocket,
   type ExecSocketData,
 } from "../../../deploy-agent/src/exec-socket";
+import { HealthService } from "../../../deploy-agent/src/health";
+import { HostCollector } from "../../../deploy-agent/src/host";
+import { ForgeTelemetry } from "../../../deploy-agent/src/telemetry";
 import {
   type BuildLogSpec,
   buildLogTimeline,
@@ -28,6 +32,8 @@ export interface DevAgentOptions {
   port: number;
   token: string;
   dockerSocket: string;
+  /** Reported as a filesystem beside `/`, since macOS has no /proc/mounts. */
+  dataDir: string;
   lookupDeployment: (id: string) => Promise<DevDeployment | null>;
   log: (message: string) => void;
 }
@@ -38,13 +44,32 @@ function tokenMatches(presented: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+async function readFilesystem(mount: string): Promise<ForgeFilesystem> {
+  const stats = await statfs(mount);
+  const totalBytes = stats.blocks * stats.bsize;
+  const freeBytes = stats.bavail * stats.bsize;
+  const usedBytes = (stats.blocks - stats.bfree) * stats.bsize;
+  const usable = usedBytes + freeBytes;
+  return {
+    mount,
+    device: "dev",
+    fstype: process.platform === "darwin" ? "apfs" : "local",
+    totalBytes,
+    usedBytes,
+    freeBytes,
+    usagePercent: usable > 0 ? (usedBytes / usable) * 100 : 0,
+  };
+}
+
 /**
  * The deploy agent as far as the console is concerned. Runtime logs and the
  * exec socket are the real agent's own code driven against the local docker
  * daemon, so a shell opened here behaves exactly as it will on Forge; only the
  * build log is invented (a finished deployment replays its whole log, an open
  * one is a fresh simulated build for every viewer). Every other route answers
- * `{}` and does nothing, as the previous stub did.
+ * `{}` and does nothing, as the previous stub did. `/telemetry` is the real
+ * `ForgeTelemetry` over the real host collector and docker client; where the
+ * host has no /proc the filesystems are read with statfs instead.
  */
 export function startDevAgent(options: DevAgentOptions) {
   const docker = new DockerClient({ socketPath: options.dockerSocket });
@@ -64,8 +89,44 @@ export function startDevAgent(options: DevAgentOptions) {
     logger,
   });
 
+  const startedAt = Date.now();
+  const health = new HealthService({
+    docker,
+    dockerDataRoot: options.dataDir,
+    version: "platform-dev",
+    queue: () => ({ running: 0, capacity: 1, deploymentIds: [] }),
+    memoryHeadroomMb: 0,
+    buildReserveMb: 0,
+    startedAt,
+  });
+  const hostCollector = new HostCollector();
+  const telemetry = new ForgeTelemetry({
+    docker,
+    health,
+    host: {
+      collect: async () => {
+        const host = await hostCollector.collect();
+        if (host.filesystems.length > 0) return host;
+        const filesystems = await Promise.all(
+          ["/", options.dataDir].map((mount) =>
+            readFilesystem(mount).catch(() => null),
+          ),
+        );
+        return {
+          ...host,
+          filesystems: filesystems.filter(
+            (filesystem): filesystem is ForgeFilesystem => filesystem !== null,
+          ),
+        };
+      },
+    },
+  });
+
   const app = new Hono();
-  app.get("/healthz", (context) => context.json({ status: "ok" }));
+  app.get("/healthz", async (context) => {
+    const report = await health.check();
+    return context.json(report, report.status === "unavailable" ? 503 : 200);
+  });
   app.use("*", async (context, next) => {
     const header = context.req.header("authorization") ?? "";
     const presented = header.startsWith("Bearer ") ? header.slice(7) : "";
@@ -77,6 +138,10 @@ export function startDevAgent(options: DevAgentOptions) {
     }
     return next();
   });
+
+  app.get("/telemetry", async (context) =>
+    context.json({ snapshot: await telemetry.snapshot() }),
+  );
 
   app.get("/deployments/:id/logs", async (context) => {
     const deployment = await options.lookupDeployment(context.req.param("id"));

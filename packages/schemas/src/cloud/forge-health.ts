@@ -135,3 +135,13 @@ export const forgeHealthSiteListSchema = z.object({
   sites: z.array(forgeHealthSiteSchema),
 });
 export type ForgeHealthSiteList = z.infer<typeof forgeHealthSiteListSchema>;
+
+export const forgeHealthSnapshotReadSchema = z.object({
+  configured: z.boolean(),
+  snapshot: forgeHealthSnapshotSchema.nullable(),
+  error: z.string().nullable(),
+  readAt: z.iso.datetime(),
+});
+export type ForgeHealthSnapshotRead = z.infer<
+  typeof forgeHealthSnapshotReadSchema
+>;

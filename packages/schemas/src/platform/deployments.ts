@@ -41,3 +41,5 @@ export const deploymentFeedQuerySchema = listQuerySchema.extend({
   status: deploymentStatusSchema.optional(),
 });
 export type DeploymentFeedQuery = z.infer<typeof deploymentFeedQuerySchema>;
+
+export const deploymentParamsSchema = z.object({ deploymentId: z.uuid() });

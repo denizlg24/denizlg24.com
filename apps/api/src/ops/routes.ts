@@ -140,6 +140,10 @@ export function opsRoutes(options: OpsRouteOptions) {
     });
   });
 
+  app.get("/health/snapshot", async (context) =>
+    context.json({ data: await options.health.readForgeSnapshot() }),
+  );
+
   app.get("/health", async (context) =>
     context.json({ data: await options.health.check() }),
   );

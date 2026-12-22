@@ -1,0 +1,103 @@
+import type {
+  ContainerSnapshot,
+  ForgeHealthSnapshotRead,
+  ForgeOverview,
+  LargestFile,
+  MetricsResponse,
+  MongoCollection,
+  MongoDatabase,
+  OpsHealth,
+  OpsOverview,
+  PgDatabase,
+  PgTable,
+  PgTableDetail,
+  S3BucketUsage,
+  StorageStats,
+  StorageTypeBreakdown,
+  TieringSettings,
+  UserStorageStat,
+} from "@repo/schemas/cloud";
+import { api } from "./api";
+import { createQuery } from "./query";
+
+/** Every single-answer read is keyed `ALL`. */
+export const ALL = "ALL";
+
+export const agentQuery = createQuery<ForgeOverview>(() => api.host.agent());
+export const platformQuery = createQuery<OpsOverview>(() =>
+  api.host.platform(),
+);
+export const checksQuery = createQuery<OpsHealth>(() => api.health.checks());
+export const snapshotQuery = createQuery<ForgeHealthSnapshotRead>(() =>
+  api.health.snapshot(),
+);
+export const platformContainersQuery = createQuery<ContainerSnapshot[]>(() =>
+  api.containers.platform(),
+);
+
+export const pgDatabasesQuery = createQuery<PgDatabase[]>(() =>
+  api.postgres.databases(),
+);
+/** Key: the database. Tables in `public`. */
+export const pgTablesQuery = createQuery<PgTable[]>((database) =>
+  api.postgres.tables(database),
+);
+
+export function tableKey(database: string, table: string): string {
+  return `${database}\u0000${table}`;
+}
+
+/** Key: `tableKey`. */
+export const pgTableQuery = createQuery<PgTableDetail>((key) => {
+  const [database = "", table = ""] = key.split("\u0000");
+  return api.postgres.table(database, table);
+});
+
+export const mongoDatabasesQuery = createQuery<MongoDatabase[]>(() =>
+  api.mongo.databases(),
+);
+/** Key: the database. */
+export const mongoCollectionsQuery = createQuery<MongoCollection[]>(
+  (database) => api.mongo.collections(database),
+);
+
+export const storageStatsQuery = createQuery<StorageStats>(() =>
+  api.storage.stats(),
+);
+export const storageTypesQuery = createQuery<StorageTypeBreakdown[]>(() =>
+  api.storage.byType(),
+);
+export const storageUsersQuery = createQuery<UserStorageStat[]>(() =>
+  api.storage.byUser(),
+);
+export const largestFilesQuery = createQuery<LargestFile[]>(() =>
+  api.storage.largestFiles(),
+);
+export const bucketsQuery = createQuery<S3BucketUsage[]>(() =>
+  api.storage.buckets(),
+);
+export const tieringQuery = createQuery<TieringSettings>(() =>
+  api.storage.tiering(),
+);
+
+/** Background refresh cadence for live host pages. */
+export const LIVE_MS = 10_000;
+export const SLOW_MS = 60_000;
+
+export const HOST_SERIES = {
+  cpu: "forge-host:cpu.usage_percent",
+  memory: "forge-host:memory.usage_percent",
+  load: "forge-host:load.1",
+} as const;
+
+/** Key: hours of history. CPU, memory and load, one point every few minutes. */
+export const hostHistoryQuery = createQuery<MetricsResponse>((hours) => {
+  const to = new Date();
+  const span = Math.max(1, Number(hours) || 6);
+  return api.host.history({
+    series: Object.values(HOST_SERIES),
+    from: new Date(to.getTime() - span * 3_600_000).toISOString(),
+    to: to.toISOString(),
+    step: Math.max(60, Math.round((span * 3_600) / 120)),
+  });
+});
