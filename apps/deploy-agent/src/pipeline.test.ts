@@ -11,6 +11,7 @@ import {
 } from "./fixtures";
 import { createDeploymentRunner, type PipelineOptions } from "./pipeline";
 import { PortAllocator } from "./ports";
+import type { RecoveryPushJob } from "./recovery-push";
 import type { RouteManager } from "./run";
 
 function routeRecorder(): RouteManager & { published: number[] } {
@@ -32,6 +33,7 @@ function harness(
   const routes = routeRecorder();
   const ports = new PortAllocator({ probe: async () => false });
   const logs = new BuildLogStore({ root: join(dir, "logs") });
+  const scheduled: { job: RecoveryPushJob; logClosed: boolean }[] = [];
   const runner = createDeploymentRunner({
     exec: exec.exec,
     logs,
@@ -43,13 +45,9 @@ function harness(
     drainMs: 10_000,
     healthPollMs: 1,
     healthProbe: async () => 200,
-    recoveryImagePublisher: async ({ request }) => {
-      const digest = `sha256:${"a".repeat(64)}`;
-      return {
-        reference: `ghcr.io/denizlg24/forge-recovery/${request.projectSlug}@${digest}`,
-        digest,
-        deploymentTag: "test",
-      };
+    scheduleRecoveryPush: (job) => {
+      const live = logs.get(job.request.deploymentId);
+      scheduled.push({ job, logClosed: live === null || live.closed });
     },
     sleep: async () => {},
     ...overrides,
@@ -67,7 +65,94 @@ function harness(
       released.push([...updates]);
     },
   };
-  return { runner, context, updates, released, routes, ports, logs };
+  return { runner, context, updates, released, routes, ports, logs, scheduled };
+}
+
+function summary(updates: readonly DeploymentStatusUpdate[]): string[] {
+  return updates.map((update) => `${update.status}:${update.phase ?? "-"}`);
+}
+
+/**
+ * Answers `docker inspect --format` for any template over `.State`, so the
+ * fake does not depend on which fields the agent happens to ask for.
+ */
+function inspectState(
+  template: string,
+  state: {
+    Status: string;
+    Running: boolean;
+    Restarting: boolean;
+    OOMKilled: boolean;
+    ExitCode: number;
+  },
+): string {
+  return template
+    .replace(/\{\{\s*json\s+\.State\s*\}\}/g, JSON.stringify(state))
+    .replace(/\{\{\s*\.State\.(\w+)\s*\}\}/g, (_match, key: string) => {
+      switch (key) {
+        case "Status":
+          return state.Status;
+        case "Running":
+          return String(state.Running);
+        case "Restarting":
+          return String(state.Restarting);
+        case "OOMKilled":
+          return String(state.OOMKilled);
+        case "ExitCode":
+          return String(state.ExitCode);
+        default:
+          return "";
+      }
+    });
+}
+
+const RUNNING = {
+  Status: "running",
+  Running: true,
+  Restarting: false,
+  OOMKilled: false,
+  ExitCode: 0,
+};
+
+const EXITED = {
+  Status: "exited",
+  Running: false,
+  Restarting: false,
+  OOMKilled: false,
+  ExitCode: 1,
+};
+
+/** A container that started and then exited, so the health gate fails at once. */
+function exitedExec(): FakeExec {
+  return fakeExec((call) => {
+    if (call.command[0] === "docker" && call.command[1] === "run") {
+      return { stdout: "container-abc\n" };
+    }
+    const template = call.command.find((part) => part.includes("{{.State."));
+    if (template !== undefined) {
+      return { stdout: `${inspectState(template, EXITED)}\n` };
+    }
+    if (call.command.includes("ps")) return { stdout: "" };
+    return undefined;
+  });
+}
+
+/** One superseded production container on the target, for the reap. */
+function supersedingExec(): FakeExec {
+  return fakeExec((call) => {
+    if (call.command[0] === "docker" && call.command[1] === "run") {
+      return { stdout: "container-new\n" };
+    }
+    const template = call.command.find((part) => part.includes("{{.State."));
+    if (template !== undefined) {
+      return { stdout: `${inspectState(template, RUNNING)}\n` };
+    }
+    if (call.command.includes("{{.Size}}")) return { stdout: "4096\n" };
+    if (call.command.includes("ps")) {
+      return { stdout: "container-old\tdeployment-old\n" };
+    }
+    return undefined;
+  });
 }
 
 function happyExec(): FakeExec {
@@ -84,7 +169,7 @@ function happyExec(): FakeExec {
 }
 
 describe("createDeploymentRunner", () => {
-  it("runs clone → build → run → health → route and reports ready", async () => {
+  it("runs clone → build → run → health → route and reports ready while backing up", async () => {
     await withTempDir(async (dir) => {
       const exec = happyExec();
       const { runner, context, updates, routes } = harness(dir, exec);
@@ -92,34 +177,39 @@ describe("createDeploymentRunner", () => {
 
       const final = await runner(request, context);
 
-      expect(
-        updates.map((update) => `${update.status}:${update.phase ?? "-"}`),
-      ).toEqual([
+      expect(summary(updates)).toEqual([
         "building:cloning",
         "building:building",
         "deploying:starting",
         "deploying:health-check",
         "deploying:routing",
-        // Ready the moment it is serving; the archive that follows is a phase
-        // on a live deployment rather than a silent extension of the probe.
+        // The archive is no longer part of the run: the run ends on the
+        // report that says the site is serving and the push is outstanding.
         "ready:backing-up",
-        "ready:-",
       ]);
       expect(final.status).toBe("ready");
+      expect(final.phase).toBe("backing-up");
       expect(final.containerId).toBe("container-abc");
       expect(final.imageSizeBytes).toBe(4096);
       expect(final.port).toBe(routes.published[0]);
-      // Deploying reports the local build while ready records the digest-only
-      // recovery artifact that is published after the health gate. The first
-      // ready write cannot carry a digest the push has not produced yet.
       expect(updates[2]?.imageTag).toStartWith("forge/hello-world:");
-      expect(updates[5]?.imageDigest).toBeNull();
-      expect(final.imageDigest).toStartWith("sha256:");
-      expect(final.imageTag).toStartWith(
-        "ghcr.io/denizlg24/forge-recovery/hello-world@sha256:",
-      );
       expect(updates[2]?.port).toBe(final.port);
       expect(exec.find("nixpacks build")).toBeDefined();
+    });
+  });
+
+  it("returns the ready update it reported, with no digest", async () => {
+    await withTempDir(async (dir) => {
+      const { runner, context, updates } = harness(dir, happyExec());
+
+      const final = await runner(
+        deploymentRequest({ kind: "production" }),
+        context,
+      );
+
+      expect(final).toEqual(updates.at(-1) ?? { status: "failed" });
+      expect(final.imageDigest ?? null).toBeNull();
+      expect(final.imageTag).toStartWith("forge/hello-world:");
     });
   });
 
@@ -171,80 +261,64 @@ describe("createDeploymentRunner", () => {
   });
 
   /**
-   * The container is serving and the routes are published by the time the
-   * digest is written. Failing the deployment over that write would release a
-   * live container's port and mark a working deployment failed.
+   * The digest is the scheduler's to write now. A run that wrote it, or
+   * cleared `backing-up` itself, would tell the DR inventory the archive is
+   * done before it exists.
    */
-  it("stays ready when the digest write fails", async () => {
+  it("never reports a digest or clears the backing-up phase itself", async () => {
     await withTempDir(async (dir) => {
-      const { runner, ports } = harness(dir, happyExec());
-      const reports: DeploymentStatusUpdate[] = [];
-      const context = {
-        signal: new AbortController().signal,
-        report: async (update: DeploymentStatusUpdate) => {
-          reports.push(update);
-          // Only the final one, which is the write this test is about.
-          if (update.status === "ready" && update.phase === null) {
-            throw new Error("control plane unreachable");
-          }
-        },
-        releaseBuildSlot: () => {},
-      };
-
+      const { runner, context, updates, ports } = harness(dir, happyExec());
       const request = deploymentRequest({ kind: "production" });
 
-      const final = await runner(request, context);
+      await runner(request, context);
 
-      expect(final.status).toBe("ready");
-      expect(final.imageDigest).toStartWith("sha256:");
-      // The live container is still holding its port; the catch would have
-      // handed it back to the next build to collide with at `docker run`.
+      for (const update of updates) {
+        expect(update.imageDigest ?? null).toBeNull();
+      }
+      const readies = updates.filter((update) => update.status === "ready");
+      expect(readies).toHaveLength(1);
+      expect(readies[0]?.phase).toBe("backing-up");
+      // The live container keeps its port once the run hands over.
       expect([...ports.reservations().values()]).toContain(
         request.deploymentId,
       );
     });
   });
 
-  /**
-   * The push used to sit inside the health `try`, whose catch removes the
-   * container and rethrows. So a slow GHCR, a dropped network or a push simply
-   * exceeding its 15-minute ceiling tore down a deployment that had already
-   * answered HTTP 200. The recovery image is a disaster-recovery convenience;
-   * failing to archive one is not a reason to reject a build that works.
-   */
-  it("keeps a serving deployment when the recovery push fails", async () => {
+  it("schedules the recovery push exactly once, after the log is closed", async () => {
     await withTempDir(async (dir) => {
-      const exec = happyExec();
-      const { runner, context, updates, routes } = harness(dir, exec, {
-        recoveryImagePublisher: async () => {
-          throw new Error("push recovery image timed out after 900000ms");
-        },
-      });
+      const { runner, context, updates, scheduled } = harness(dir, happyExec());
       const request = deploymentRequest({ kind: "production" });
 
       const final = await runner(request, context);
 
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]?.logClosed).toBe(true);
+      expect(scheduled[0]?.job.request.deploymentId).toBe(request.deploymentId);
+      expect(scheduled[0]?.job.serving).toEqual(final);
+      const deploying = updates.find((update) => update.status === "deploying");
+      expect(scheduled[0]?.job.localImage).toBe(deploying?.imageTag ?? "");
+    });
+  });
+
+  /**
+   * The push used to sit inside the health `try`, whose catch removes the
+   * container and rethrows, and later at the end of the run. Now the run is
+   * over before the push starts, so nothing it does can reach the container.
+   */
+  it("finishes without waiting on the push and never tears down the serving container", async () => {
+    await withTempDir(async (dir) => {
+      const exec = happyExec();
+      const { runner, context, routes, scheduled } = harness(dir, exec);
+      const request = deploymentRequest({ kind: "production" });
+
+      // Nothing ever completes the scheduled job; the run must not care.
+      const final = await runner(request, context);
+
       expect(final.status).toBe("ready");
-      expect(final.error).toBeNull();
+      expect(final.error ?? null).toBeNull();
+      expect(scheduled).toHaveLength(1);
       expect(routes.published).toHaveLength(1);
-      // No digest to record, so the row falls back to the local build tag —
-      // exactly the state a null recoveryImage already produced.
-      expect(final.imageTag).toStartWith("forge/hello-world:");
-      expect(final.imageDigest).toBeNull();
-      expect(
-        updates.map((update) => `${update.status}:${update.phase ?? "-"}`),
-      ).toEqual([
-        "building:cloning",
-        "building:building",
-        "deploying:starting",
-        "deploying:health-check",
-        "deploying:routing",
-        "ready:backing-up",
-        "ready:-",
-      ]);
-      // A stale container of the same name is cleared *before* the run, so the
-      // assertion has to be about teardown after the container exists: nothing
-      // past `docker run` may remove the one now serving.
       const started = exec.commands.findIndex((command) =>
         command.startsWith("docker run"),
       );
@@ -259,63 +333,250 @@ describe("createDeploymentRunner", () => {
     });
   });
 
-  it("hands the host mutation lock back before the recovery push", async () => {
-    await withTempDir(async (dir) => {
-      const events: string[] = [];
-      let held = false;
-      const base = happyExec();
-      const guardedExec: FakeExec = {
+  function lockRecorder() {
+    const events: string[] = [];
+    const violations: string[] = [];
+    let held = false;
+    let acquired = 0;
+    let releasedCount = 0;
+    return {
+      events,
+      violations,
+      get held() {
+        return held;
+      },
+      get acquired() {
+        return acquired;
+      },
+      get released() {
+        return releasedCount;
+      },
+      acquire: async (owner: string) => {
+        if (!/^deployment:/.test(owner)) violations.push(`owner ${owner}`);
+        if (held) violations.push("acquired while already held");
+        held = true;
+        acquired += 1;
+        events.push("acquire");
+        return async () => {
+          if (!held) violations.push("released while not held");
+          held = false;
+          releasedCount += 1;
+          events.push("release");
+        };
+      },
+      guard: (base: FakeExec): FakeExec => ({
         ...base,
         exec: async (options) => {
+          const [binary, verb, ...rest] = options.command;
           if (
-            options.command[0] === "docker" &&
-            ["run", "stop", "rm"].includes(options.command[1] ?? "")
+            binary === "docker" &&
+            (verb === "run" || verb === "stop" || verb === "rm")
           ) {
-            expect(held).toBe(true);
-            events.push(`docker:${options.command[1]}`);
+            if (!held) violations.push(`docker ${verb} without the lock`);
+            events.push(`docker:${verb}:${rest.join(" ")}`);
           }
           return base.exec(options);
         },
-      };
-      const { runner, context } = harness(dir, guardedExec, {
-        acquireHostMutationLock: async (owner) => {
-          expect(owner).toMatch(/^deployment:/);
-          expect(held).toBe(false);
-          held = true;
-          events.push("acquire");
-          return async () => {
-            expect(held).toBe(true);
-            held = false;
-            events.push("release");
-          };
-        },
-        recoveryImagePublisher: async () => {
-          // The push uploads layers to GHCR and touches nothing on this host.
-          // Holding the lock through it serialises every other deployment on
-          // the box behind an upload for no reason.
-          expect(held).toBe(false);
-          events.push("publish-recovery");
-          const digest = `sha256:${"a".repeat(64)}`;
-          return {
-            reference: `ghcr.io/denizlg24/forge-recovery/test@${digest}`,
-            digest,
-            deploymentTag: "test",
-          };
+      }),
+      note: (event: string, mustHold: boolean) => {
+        if (held !== mustHold)
+          violations.push(`${event} with the lock ${held ? "held" : "free"}`);
+        events.push(event);
+      },
+    };
+  }
+
+  it("schedules the recovery push with the host mutation lock released", async () => {
+    await withTempDir(async (dir) => {
+      const lock = lockRecorder();
+      const heldAtSchedule: boolean[] = [];
+      const { runner, context } = harness(dir, lock.guard(happyExec()), {
+        acquireHostMutationLock: lock.acquire,
+        scheduleRecoveryPush: () => {
+          heldAtSchedule.push(lock.held);
         },
       });
 
       await runner(deploymentRequest({ kind: "production" }), context);
 
-      expect(held).toBe(false);
-      expect(events[0]).toBe("acquire");
-      expect(events).toContain("docker:run");
-      expect(events.at(-1)).toBe("publish-recovery");
-      expect(events.indexOf("release")).toBeLessThan(
-        events.indexOf("publish-recovery"),
+      expect(heldAtSchedule).toEqual([false]);
+      expect(lock.violations).toEqual([]);
+      expect(lock.held).toBe(false);
+      expect(lock.released).toBe(lock.acquired);
+    });
+  });
+
+  it("takes the lock separately for container start, route publish and reap-stop", async () => {
+    await withTempDir(async (dir) => {
+      const lock = lockRecorder();
+      const { runner, context } = harness(dir, lock.guard(supersedingExec()), {
+        acquireHostMutationLock: lock.acquire,
+        routes: {
+          publish: async () => {
+            lock.note("publish", true);
+          },
+          withdraw: async () => {},
+        },
+      });
+
+      await runner(deploymentRequest({ kind: "production" }), context);
+
+      expect(lock.violations).toEqual([]);
+      const run = lock.events.findIndex((event) =>
+        event.startsWith("docker:run"),
       );
-      // Released once, by the early hand-back — the `finally` must not fire a
-      // second time behind it.
-      expect(events.filter((event) => event === "release")).toHaveLength(1);
+      const publish = lock.events.indexOf("publish");
+      const stop = lock.events.findIndex(
+        (event) =>
+          event.startsWith("docker:stop") && event.includes("container-old"),
+      );
+      expect(run).toBeGreaterThan(-1);
+      expect(publish).toBeGreaterThan(run);
+      expect(stop).toBeGreaterThan(publish);
+      // A release and a fresh acquire between each pair: three holds, not one.
+      const between = (from: number, to: number) => lock.events.slice(from, to);
+      expect(between(run, publish)).toContain("release");
+      expect(between(run, publish)).toContain("acquire");
+      expect(between(publish, stop)).toContain("release");
+      expect(between(publish, stop)).toContain("acquire");
+      expect(lock.held).toBe(false);
+      expect(lock.released).toBe(lock.acquired);
+    });
+  });
+
+  it("does not hold the lock while polling health or sleeping through the drain", async () => {
+    await withTempDir(async (dir) => {
+      const lock = lockRecorder();
+      let probes = 0;
+      let sleeps = 0;
+      const { runner, context } = harness(dir, lock.guard(supersedingExec()), {
+        acquireHostMutationLock: lock.acquire,
+        healthProbe: async () => {
+          probes += 1;
+          lock.note("probe", false);
+          return probes < 3 ? null : 200;
+        },
+        sleep: async () => {
+          sleeps += 1;
+          lock.note("sleep", false);
+        },
+      });
+
+      const final = await runner(
+        deploymentRequest({ kind: "production" }),
+        context,
+      );
+
+      expect(final.status).toBe("ready");
+      expect(probes).toBe(3);
+      expect(sleeps).toBeGreaterThan(0);
+      expect(lock.violations).toEqual([]);
+    });
+  });
+
+  it("takes the lock again to clean up a container that failed its health gate", async () => {
+    await withTempDir(async (dir) => {
+      const lock = lockRecorder();
+      const { runner, context } = harness(dir, lock.guard(exitedExec()), {
+        acquireHostMutationLock: lock.acquire,
+        healthProbe: async () => null,
+      });
+      const request = deploymentRequest({ kind: "production" });
+
+      await expect(runner(request, context)).rejects.toThrow();
+
+      expect(lock.violations).toEqual([]);
+      const run = lock.events.findIndex((event) =>
+        event.startsWith("docker:run"),
+      );
+      const cleanup = lock.events.findIndex(
+        (event, index) =>
+          index > run &&
+          event.startsWith("docker:rm") &&
+          event.includes(`dpl-${request.deploymentId}`),
+      );
+      expect(run).toBeGreaterThan(-1);
+      expect(cleanup).toBeGreaterThan(run);
+      expect(lock.events.slice(run, cleanup)).toContain("release");
+      expect(lock.events.slice(run, cleanup)).toContain("acquire");
+      expect(lock.held).toBe(false);
+      expect(lock.released).toBe(lock.acquired);
+    });
+  });
+
+  it("builds, allocates a port, starts, reaps, then reports ready", async () => {
+    await withTempDir(async (dir) => {
+      const timeline: string[] = [];
+      const base = supersedingExec();
+      const exec: FakeExec = {
+        ...base,
+        exec: async (options) => {
+          const line = options.command.join(" ");
+          if (line.includes("nixpacks build")) timeline.push("build");
+          if (line.startsWith("docker run")) timeline.push("run");
+          if (line.startsWith("docker stop") && line.includes("container-old"))
+            timeline.push("reap");
+          return base.exec(options);
+        },
+      };
+      class RecordingPorts extends PortAllocator {
+        override async allocate(owner: string): Promise<number> {
+          timeline.push("allocate");
+          return super.allocate(owner);
+        }
+      }
+      const { runner } = harness(dir, exec, {
+        ports: new RecordingPorts({ probe: async () => false }),
+      });
+      const context = {
+        signal: new AbortController().signal,
+        report: async (update: DeploymentStatusUpdate) => {
+          if (update.status === "ready") timeline.push("ready");
+        },
+        releaseBuildSlot: () => {},
+      };
+
+      await runner(deploymentRequest({ kind: "production" }), context);
+
+      const at = (event: string) => timeline.indexOf(event);
+      expect(at("build")).toBeGreaterThan(-1);
+      expect(at("allocate")).toBeGreaterThan(at("build"));
+      expect(at("run")).toBeGreaterThan(at("allocate"));
+      expect(at("reap")).toBeGreaterThan(at("run"));
+      expect(at("ready")).toBeGreaterThan(at("reap"));
+    });
+  });
+
+  it("releases the port when the container fails to start", async () => {
+    await withTempDir(async (dir) => {
+      const exec = fakeExec((call) =>
+        call.command[0] === "docker" && call.command[1] === "run"
+          ? { exitCode: 1, stderr: "port is already allocated" }
+          : undefined,
+      );
+      const { runner, context, ports, scheduled } = harness(dir, exec);
+
+      await expect(
+        runner(deploymentRequest({ kind: "production" }), context),
+      ).rejects.toThrow();
+
+      expect(ports.reservations().size).toBe(0);
+      expect(scheduled).toHaveLength(0);
+    });
+  });
+
+  it("releases the port when the container fails its health gate", async () => {
+    await withTempDir(async (dir) => {
+      const { runner, context, ports, scheduled } = harness(dir, exitedExec(), {
+        healthProbe: async () => null,
+      });
+
+      await expect(
+        runner(deploymentRequest({ kind: "production" }), context),
+      ).rejects.toThrow();
+
+      expect(ports.reservations().size).toBe(0);
+      expect(scheduled).toHaveLength(0);
     });
   });
 
@@ -381,7 +642,7 @@ describe("createDeploymentRunner", () => {
     });
   });
 
-  it("reaps the superseded production container after reporting ready", async () => {
+  it("reaps the superseded production container before reporting ready", async () => {
     await withTempDir(async (dir) => {
       const exec = fakeExec((call) => {
         if (call.command[0] === "docker" && call.command[1] === "run") {
@@ -400,11 +661,14 @@ describe("createDeploymentRunner", () => {
 
       expect(updates.at(-1)?.status).toBe("ready");
       expect(exec.find("docker stop")?.command).toContain("container-old");
-      // The list happens after the ready report, never before it.
       const psIndex = exec.commands.findIndex((command) =>
         command.startsWith("docker ps"),
       );
       expect(psIndex).toBeGreaterThan(-1);
+      // Exactly one ready report, and it is the last thing the run says.
+      expect(
+        updates.filter((update) => update.status === "ready"),
+      ).toHaveLength(1);
     });
   });
 

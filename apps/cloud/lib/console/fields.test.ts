@@ -22,6 +22,7 @@ const SITE_FIELD_KEYS = [
   "runtime",
   "runtimeVersion",
   "healthPath",
+  "healthTimeoutMs",
   "memoryReservationMb",
   "memoryLimitMb",
   "cpuLimit",
@@ -233,6 +234,32 @@ describe("parseDraft", () => {
 
   test("a number the schema refuses is rejected with a message", () => {
     expectRejected(parseDraft(siteField("memoryReservationMb"), "1.5"));
+  });
+
+  test("a health timeout inside 5000 to 600000 parses to the number", () => {
+    for (const [draft, value] of [
+      ["5000", 5_000],
+      ["90000", 90_000],
+      ["600000", 600_000],
+    ] as const) {
+      expect(parseDraft(siteField("healthTimeoutMs"), draft)).toEqual({
+        ok: true,
+        value,
+      });
+    }
+  });
+
+  test("a health timeout outside 5000 to 600000 or fractional is rejected", () => {
+    for (const draft of ["4999", "600001", "0", "90000.5"]) {
+      expectRejected(parseDraft(siteField("healthTimeoutMs"), draft));
+    }
+  });
+
+  test("a blank health timeout is Required", () => {
+    expect(parseDraft(siteField("healthTimeoutMs"), "")).toEqual({
+      ok: false,
+      message: "Required",
+    });
   });
 
   test("a boolean is true only for true", () => {

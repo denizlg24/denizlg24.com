@@ -26,7 +26,15 @@
   same job. The final write happens inside the queued task, so the reboot
   drain (queue, then `recoveryPushes`) also waits for the digest. The DR
   invariant is unchanged: a live row with no recovery image stops backups
-  until a push or the retry net fills it. The control plane runs ready side
+  until a push or the retry net fills it.
+  The same narrowing is why the backup's container comparison is semantic: the
+  inventory returns `transitioning` (production deployments of non-paused
+  targets that are `deploying`, `building` with a container, or `ready` in an
+  in-flight phase) and each image carries its `targetId`. `forge_images` accepts
+  a snapshot when every running production container is an image or
+  transitioning, and every image without a running container belongs to a
+  target with a transitioning deployment; anything else STOPs naming the ids.
+  A target caught mid-deploy is restored at its previous live version. The control plane runs ready side
   effects only on the transition into `ready` (`recordDeploymentStatusWrite`),
   so the repeated `ready` writes are inert, and ignores reports that would
   revive a finished row.

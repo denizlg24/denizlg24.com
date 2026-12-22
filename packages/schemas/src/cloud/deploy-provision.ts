@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import { createDeployTargetInputSchema } from "./deploy";
+import {
+  createDeployDomainInputSchema,
+  createDeployTargetInputSchema,
+} from "./deploy";
 import { deployEnvVarInputSchema } from "./deploy-env";
 import { createProjectInputSchema } from "./projects";
 
@@ -27,11 +30,21 @@ export const createDeployTargetRequestSchema = createDeployTargetInputSchema
      * full replace and would delete the seeds it never saw.
      */
     env: z.array(deployEnvVarInputSchema).max(500).optional(),
+    /**
+     * Attached after the generated name, which stays as the CNAME anchor for any
+     * external one.
+     */
+    domains: z.array(createDeployDomainInputSchema).max(10).optional(),
   })
   .refine(
     (input) =>
       (input.projectId === undefined) !== (input.project === undefined),
     { message: "Provide exactly one of projectId or project" },
+  )
+  .refine(
+    (input) =>
+      (input.domains ?? []).filter((domain) => domain.isPrimary).length <= 1,
+    { message: "At most one domain can be primary", path: ["domains"] },
   );
 export type CreateDeployTargetRequest = z.infer<
   typeof createDeployTargetRequestSchema

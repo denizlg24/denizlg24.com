@@ -5,9 +5,9 @@ import {
   type CompleteSignupInput,
   type CompleteSignupResult,
   completeSignupResultSchema,
+  type ForgeDeploymentDetail,
   type ForgeDeploymentPage,
   type ForgeDeploymentQuery,
-  type ForgeDeploymentSummary,
   type ForgeOverview,
   type ForgePreviewShare,
   type ForgeProjectMetricName,
@@ -16,8 +16,8 @@ import {
   type ForgeRequestLogQuery,
   type ForgeRequestLogs,
   type ForgeRequestLogsQuery,
+  forgeDeploymentDetailSchema,
   forgeDeploymentPageSchema,
-  forgeDeploymentSummarySchema,
   forgeOverviewSchema,
   forgePreviewShareSchema,
   forgeProjectMetricsResponseSchema,
@@ -190,9 +190,9 @@ export const api = {
           until: query.until,
         },
       }),
-    deployment: (deploymentId: string): Promise<ForgeDeploymentSummary> =>
+    deployment: (deploymentId: string): Promise<ForgeDeploymentDetail> =>
       data(
-        forgeDeploymentSummarySchema,
+        forgeDeploymentDetailSchema,
         `/api/forge/deployments/${encodeURIComponent(deploymentId)}`,
       ),
     createPreviewShare: (

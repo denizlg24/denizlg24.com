@@ -60,6 +60,7 @@ function target(
     runtime: "node",
     runtimeVersion: null,
     healthPath: "/",
+    healthTimeoutMs: 90_000,
     memoryReservationMb: 256,
     memoryLimitMb: 512,
     cpuLimit: "1",
@@ -602,6 +603,49 @@ describe("diffRegistry", () => {
     expect(
       countChanges(diffRegistry(plan.desired, materialize(plan.desired))),
     ).toBe(0);
+  });
+
+  test("carries the target's health timeout into the site's properties", () => {
+    const snapshot = baseSnapshot();
+    snapshot.targets[0] = target({
+      id: IDS.acmeWeb,
+      name: "acme-web",
+      healthTimeoutMs: 240_000,
+    });
+    const plan = planDesiredRegistry(
+      snapshot,
+      manifestFor(snapshot, BASE_GROUPS),
+    );
+
+    const site = plan.desired.resources.find(
+      (resource) =>
+        resource.type === "Deniz.Web/sites" && resource.name === "acme-web",
+    );
+    expect(site?.properties.healthTimeoutMs).toBe(240_000);
+  });
+
+  test("updates the site when only the target's health timeout changed", () => {
+    const existing = materialize(basePlan().desired);
+    const snapshot = baseSnapshot();
+    snapshot.targets[0] = target({
+      id: IDS.acmeWeb,
+      name: "acme-web",
+      healthTimeoutMs: 300_000,
+    });
+    const after = planDesiredRegistry(
+      snapshot,
+      manifestFor(snapshot, BASE_GROUPS),
+    ).desired;
+
+    const changes = diffRegistry(after, existing);
+    const siteRow = existing.resources.find(
+      (resource) =>
+        resource.backingId === IDS.acmeWeb &&
+        resource.backingType === "deploy_target",
+    );
+    expect(changes.updateResources.map((update) => update.id)).toEqual([
+      siteRow?.id ?? "missing",
+    ]);
   });
 
   test("updates a backfill-written resource whose backing row changed", () => {

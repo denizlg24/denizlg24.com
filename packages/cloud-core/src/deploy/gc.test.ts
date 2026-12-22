@@ -10,6 +10,7 @@ import {
   planDeploymentDnsCleanup,
   planForgeDnsReconciliation,
   selectForgeKeepSet,
+  targetsPinnedToDeploymentHostname,
 } from "./gc";
 
 function candidate(
@@ -385,5 +386,48 @@ describe("planForgeDnsReconciliation", () => {
       known,
     );
     expect(removed.map((r) => r.id)).toEqual(["1"]);
+  });
+});
+
+describe("targetsPinnedToDeploymentHostname", () => {
+  it("pins a target whose only live domains are custom hostnames", () => {
+    expect(
+      targetsPinnedToDeploymentHostname([
+        { targetId: "target-a", mode: "custom_hostname" },
+        { targetId: "target-a", mode: "custom_hostname" },
+      ]),
+    ).toEqual(new Set(["target-a"]));
+  });
+
+  it("does not pin a target that also has a managed-zone domain", () => {
+    expect(
+      targetsPinnedToDeploymentHostname([
+        { targetId: "target-a", mode: "custom_hostname" },
+        { targetId: "target-a", mode: "zone_record" },
+      ]),
+    ).toEqual(new Set());
+  });
+
+  it("does not pin a target with only managed-zone domains", () => {
+    expect(
+      targetsPinnedToDeploymentHostname([
+        { targetId: "target-a", mode: "zone_record" },
+      ]),
+    ).toEqual(new Set());
+  });
+
+  it("decides each target on its own domains", () => {
+    expect(
+      targetsPinnedToDeploymentHostname([
+        { targetId: "target-a", mode: "zone_record" },
+        { targetId: "target-b", mode: "custom_hostname" },
+        { targetId: "target-a", mode: "custom_hostname" },
+        { targetId: "target-c", mode: "zone_record" },
+      ]),
+    ).toEqual(new Set(["target-b"]));
+  });
+
+  it("pins nothing when there are no live domains", () => {
+    expect(targetsPinnedToDeploymentHostname([])).toEqual(new Set());
   });
 });
