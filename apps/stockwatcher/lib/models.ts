@@ -1,11 +1,14 @@
 import { z } from "zod";
 import { dashboardSchema } from "./assistant-types";
+import { betaConfigSchema, defaultBetaConfig } from "./beta-config";
+import type { BarSize } from "./chart-interval";
 import { deskSchema } from "./desk";
 import { studyKeySchema } from "./indicators";
 import { overlayRanges, overlaySpecSchema } from "./overlay";
 import { screenSchema } from "./screens";
 import { defaultTicker, maxTickerSymbols } from "./ticker";
-import { rangeKeys, symbolPattern } from "./universes";
+import { savedUniverseSchema } from "./universe";
+import { chartIntervals, rangeKeys, symbolPattern } from "./universes";
 
 export const symbolSchema = z
   .string()
@@ -49,6 +52,8 @@ export const oscillatorKinds = [
   "stdev",
   "williams",
   "cci",
+  "vroc",
+  "rvol",
 ] as const;
 export type OscillatorKind = (typeof oscillatorKinds)[number];
 export const customPaneSchema = z.object({
@@ -82,16 +87,47 @@ export const defaultAppearance: ChartAppearance = {
 };
 export const chartScales = ["linear", "log", "percent"] as const;
 export type ChartScale = (typeof chartScales)[number];
+export const volumePanePeriods = [
+  "bar",
+  "day",
+  "week",
+  "month",
+  "quarter",
+  "year",
+] as const;
+export type VolumePanePeriod = (typeof volumePanePeriods)[number];
+export const chartVolumeSchema = z.object({
+  /** Shows the volume pane under candles without choosing the study. */
+  auto: z.boolean().default(true),
+  /** Period each bar of the volume pane totals. */
+  period: z.enum(volumePanePeriods).default("bar"),
+});
+export type ChartVolume = z.infer<typeof chartVolumeSchema>;
+export const defaultChartVolume: ChartVolume = { auto: true, period: "bar" };
 export const chartPreferencesSchema = z.object({
   style: z.enum(chartStyles).default("area"),
   range: z.enum(rangeKeys).default("1M"),
+  /** Bar size; `auto` picks the densest the range supports. */
+  interval: z.enum(chartIntervals).default("auto"),
   studies: z.array(studyKeySchema).max(12).default([]),
   log: z.boolean().default(false),
   scale: z.enum(chartScales).optional(),
   averages: z.array(customAverageSchema).max(8).default([]),
   panes: z.array(customPaneSchema).max(4).default([]),
   appearance: chartAppearanceSchema.default(defaultAppearance),
+  volume: chartVolumeSchema.default(defaultChartVolume),
 });
+/** What the assistant may set on the open price chart; nothing is saved. */
+export const chartRequestSchema = z.object({
+  range: z.enum(rangeKeys).optional(),
+  interval: z.enum(chartIntervals).optional(),
+  style: z.enum(chartStyles).optional(),
+  scale: z.enum(chartScales).optional(),
+  studies: z.array(studyKeySchema).max(12).optional(),
+  volumePeriod: z.enum(volumePanePeriods).optional(),
+  compare: z.array(z.string().regex(symbolPattern)).max(4).optional(),
+});
+export type ChartRequest = z.infer<typeof chartRequestSchema>;
 
 export const drawingKinds = [
   "trend",
@@ -138,19 +174,33 @@ export const chartTemplateSchema = z.object({
   averages: z.array(customAverageSchema).max(8),
   panes: z.array(customPaneSchema).max(4).default([]),
   appearance: chartAppearanceSchema,
+  volume: chartVolumeSchema.optional(),
 });
 export type ChartTemplate = z.infer<typeof chartTemplateSchema>;
 export type ChartPreferences = z.infer<typeof chartPreferencesSchema>;
 export const defaultChartPreferences: ChartPreferences = {
   style: "area",
   range: "1M",
+  interval: "auto",
   studies: [],
   log: false,
   averages: [],
   panes: [],
   appearance: defaultAppearance,
+  volume: defaultChartVolume,
 };
 const title = z.string().trim().min(1).max(120);
+
+export const watchPositionSchema = z.object({
+  side: z.enum(["long", "short"]),
+  since: z.iso.date(),
+  price: z.number().positive().max(1e12),
+});
+export type WatchPosition = z.infer<typeof watchPositionSchema>;
+
+/** `short` sells shares the book does not hold; `cover` buys them back. */
+export const tradeSides = ["buy", "sell", "short", "cover"] as const;
+export type TradeSide = (typeof tradeSides)[number];
 
 export const brokerBookSchema = z.object({
   provider: z.literal("ibkr"),
@@ -343,7 +393,16 @@ export type Routine = z.infer<typeof routineSchema>;
 export const workspaceSchema = z.object({
   watchlists: z
     .array(
-      z.object({ id, name: title, symbols: z.array(symbolSchema).max(120) }),
+      z.object({
+        id,
+        name: title,
+        symbols: z.array(symbolSchema).max(120),
+        /** Paper positions: the side, date and price each symbol is tracked from. */
+        positions: z
+          .record(symbolSchema, watchPositionSchema)
+          .refine((value) => Object.keys(value).length <= 120)
+          .optional(),
+      }),
     )
     .max(30),
   books: z
@@ -366,7 +425,7 @@ export const workspaceSchema = z.object({
         id,
         bookId: id,
         symbol: symbolSchema,
-        side: z.enum(["buy", "sell"]),
+        side: z.enum(tradeSides),
         quantity: z.number().positive().max(1e12),
         price: z.number().positive().max(1e12),
         fees: z.number().min(0).max(1e12),
@@ -405,6 +464,9 @@ export const workspaceSchema = z.object({
     .default([]),
   drawings: z.array(drawingSchema).max(600).default([]),
   screens: z.array(screenSchema).max(20).default([]),
+  universes: z.array(savedUniverseSchema).max(20).default([]),
+  /** The saved universe Markets and the screener use; null is the default filter. */
+  activeUniverse: z.uuid().nullable().default(null),
   relations: z.array(relationNoteSchema).max(400).default([]),
   /** Supply-chain links the user hid: owner|role|ticker-or-name keys. */
   hiddenLinks: z.array(z.string().max(200)).max(1000).default([]),
@@ -447,6 +509,7 @@ export const workspaceSchema = z.object({
       .regex(/^[A-Z]{3}$/)
       .default("USD"),
     chart: chartPreferencesSchema.default(defaultChartPreferences),
+    beta: betaConfigSchema.default(defaultBetaConfig),
     ticker: z
       .array(symbolSchema)
       .max(maxTickerSymbols)
@@ -493,6 +556,10 @@ export type MarketSeries = {
   points: ChartPoint[];
   /** Leading bars fetched only to warm up indicators; not part of the range. */
   lead?: number;
+  /** Bar size of `points`, when the request named one or asked for `auto`. */
+  interval?: BarSize;
+  /** IANA zone of the exchange; dates and times on an axis use it. */
+  timezone?: string;
   source?: string;
   events?: CorporateEvent[];
 };

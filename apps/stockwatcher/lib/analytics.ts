@@ -69,6 +69,39 @@ export function align(a: ChartPoint[], b: ChartPoint[]) {
   return pairs;
 }
 
+/** True when the spread is only rounding error around a constant. */
+const isFlat = (squares: number, average: number, count: number) =>
+  squares <= count * (1e-10 * average) ** 2;
+
+/** OLS of `ys` on `xs`; null when either side does not vary. Alpha is per period. */
+export function leastSquares(xs: number[], ys: number[]) {
+  const mx = mean(xs);
+  const my = mean(ys);
+  let sxy = 0;
+  let sxx = 0;
+  let syy = 0;
+  for (let i = 0; i < xs.length; i++) {
+    sxy += (xs[i] - mx) * (ys[i] - my);
+    sxx += (xs[i] - mx) ** 2;
+    syy += (ys[i] - my) ** 2;
+  }
+  if (isFlat(sxx, mx, xs.length) || isFlat(syy, my, ys.length)) return null;
+  const beta = sxy / sxx;
+  const alpha = my - beta * mx;
+  const correlation = sxy / Math.sqrt(sxx * syy);
+  let residual = 0;
+  for (let i = 0; i < xs.length; i++)
+    residual += (ys[i] - alpha - beta * xs[i]) ** 2;
+  return {
+    beta,
+    alpha,
+    correlation,
+    r2: correlation ** 2,
+    standardError: Math.sqrt(residual / Math.max(1, xs.length - 2) / sxx),
+    observations: xs.length,
+  };
+}
+
 export type Regression = {
   beta: number;
   alpha: number;
@@ -100,34 +133,9 @@ export function regression(
     ys.push(y);
     points.push({ x: x * 100, y: y * 100, time: pairs[i].time });
   }
-  const mx = mean(xs);
-  const my = mean(ys);
-  let sxy = 0;
-  let sxx = 0;
-  let syy = 0;
-  for (let i = 0; i < xs.length; i++) {
-    sxy += (xs[i] - mx) * (ys[i] - my);
-    sxx += (xs[i] - mx) ** 2;
-    syy += (ys[i] - my) ** 2;
-  }
-  if (!sxx || !syy) return null;
-  const beta = sxy / sxx;
-  const alpha = my - beta * mx;
-  const correlation = sxy / Math.sqrt(sxx * syy);
-  const residual = ys.reduce(
-    (sum, y, i) => sum + (y - alpha - beta * xs[i]) ** 2,
-    0,
-  );
-  const periods = TRADING_DAYS / step;
-  return {
-    beta,
-    alpha: alpha * periods * 100,
-    r2: correlation ** 2,
-    correlation,
-    standardError: Math.sqrt(residual / Math.max(1, xs.length - 2) / sxx),
-    observations: xs.length,
-    points,
-  };
+  const fit = leastSquares(xs, ys);
+  if (!fit) return null;
+  return { ...fit, alpha: fit.alpha * (TRADING_DAYS / step) * 100, points };
 }
 
 /** Beta over a trailing window, per bar. */
