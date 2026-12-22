@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import type { BarSize } from "./chart-interval";
 import type { ChartPoint, MarketSeries, Quote } from "./models";
 import { relayDataset } from "./relay-datasets";
 import type { Range } from "./universes";
@@ -113,15 +114,18 @@ export async function moexSeries(
   const now = new Date();
   const from = new Date(now);
   if (range === "YTD") from.setUTCMonth(0, 1);
+  else if (range === "MAX") from.setTime(0);
   else {
-    const days: Record<Exclude<Range, "YTD">, number> = {
+    const days: Record<Exclude<Range, "YTD" | "MAX">, number> = {
       "1D": 1,
       "5D": 7,
       "1M": 30,
       "3M": 90,
       "6M": 185,
       "1Y": 365,
+      "2Y": 731,
       "5Y": 1826,
+      "10Y": 3653,
     };
     from.setUTCDate(from.getUTCDate() - days[range]);
   }
@@ -135,20 +139,28 @@ export async function moexSeries(
       ? "10"
       : range === "5D"
         ? "60"
-        : range === "5Y"
+        : range === "5Y" || range === "10Y" || range === "MAX"
           ? "7"
           : "24";
-  const path = `/securities/${encodeURIComponent(symbol.slice(0, -3))}/candles.json`;
-  const points: ChartPoint[] = [];
   const quote = moexQuotes([symbol])
     .then((items) => items[0] ?? null)
     .catch(() => null);
-  for (let offset = 0; offset < 3000; ) {
-    const result = await iss(path, {
-      from: start,
-      interval,
-      start: String(offset),
-    });
+  const points = await candles(symbol, start, interval, 3000);
+  return { quote: await quote, points, source: "Moscow Exchange" };
+}
+
+const DATED = new Set(["24", "7", "31"]);
+
+async function candles(
+  symbol: string,
+  from: string,
+  interval: string,
+  limit: number,
+): Promise<ChartPoint[]> {
+  const path = `/securities/${encodeURIComponent(symbol.slice(0, -3))}/candles.json`;
+  const points: ChartPoint[] = [];
+  for (let offset = 0; offset < limit; ) {
+    const result = await iss(path, { from, interval, start: String(offset) });
     const page = rows(result.candles);
     for (const row of page) {
       const open = number(row.open),
@@ -157,7 +169,7 @@ export async function moexSeries(
         close = number(row.close);
       const time =
         typeof row.begin === "string"
-          ? interval === "24" || interval === "7"
+          ? DATED.has(interval)
             ? Date.parse(`${row.begin.slice(0, 10)}T12:00:00Z`) / 1000
             : localTime(row.begin)
           : NaN;
@@ -181,5 +193,61 @@ export async function moexSeries(
     if (page.length < 500) break;
     offset += page.length;
   }
-  return { quote: await quote, points, source: "Moscow Exchange" };
+  return points;
+}
+
+/** Merges bars into clock-aligned buckets of `minutes`. */
+export function mergeBars(points: ChartPoint[], minutes: number): ChartPoint[] {
+  const merged: ChartPoint[] = [];
+  const seconds = minutes * 60;
+  for (const point of points) {
+    const time = Math.floor(point.time / seconds) * seconds;
+    const last = merged.at(-1);
+    if (last?.time !== time) {
+      merged.push({ ...point, time });
+      continue;
+    }
+    last.high = Math.max(last.high, point.high);
+    last.low = Math.min(last.low, point.low);
+    last.close = point.close;
+    if (point.volume != null) last.volume = (last.volume ?? 0) + point.volume;
+  }
+  return merged;
+}
+
+const issIntervals: Partial<Record<BarSize, string>> = {
+  "1m": "1",
+  "10m": "10",
+  // Built from 10-minute candles; the exchange has no half-hour series.
+  "30m": "10",
+  "1h": "60",
+  "1d": "24",
+  "1wk": "7",
+  "1mo": "31",
+};
+
+/** Candles from `from` (unix seconds) to now at one bar size. */
+export async function moexBars(symbol: string, from: number, size: BarSize) {
+  const interval = issIntervals[size];
+  if (!interval)
+    throw new Error("Moscow Exchange does not publish this bar size.");
+  const [quote, points] = await Promise.all([
+    moexQuotes([symbol])
+      .then((items) => items[0] ?? null)
+      .catch(() => null),
+    // Candles come oldest first, so a cap that bites would drop the latest.
+    candles(
+      symbol,
+      new Date(from * 1000).toISOString().slice(0, 10),
+      interval,
+      15_000,
+    ),
+  ]);
+  return {
+    quote,
+    points: size === "30m" ? mergeBars(points, 30) : points,
+    offset: 3 * 3600,
+    timezone: "Europe/Moscow",
+    source: "Moscow Exchange",
+  };
 }

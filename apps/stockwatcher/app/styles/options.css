@@ -1,0 +1,213 @@
+/* Options: chain, flows, strikes, volatility */
+/* landing.css styles its terminal demo through the same class names unscoped. */
+.opt .term-source {
+  margin-top: 4px !important;
+  color: var(--muted-foreground);
+}
+.opt,
+.opt .term-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.opt .term-table :is(th, td):not(.num, .text-right, .opt-strike) {
+  text-align: left;
+}
+.opt-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.opt-number {
+  width: 64px;
+}
+.opt-search {
+  width: 92px;
+}
+.opt-stats {
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+}
+.opt-stats dd {
+  text-align: right;
+  white-space: nowrap;
+}
+.opt-expiries {
+  display: flex;
+  gap: 4px;
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.opt-expiries .chip {
+  flex: none;
+}
+.opt-expiries .chip small {
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.opt-expiries .chip[aria-pressed="true"] small {
+  color: inherit;
+}
+.opt-expiries .chip:disabled {
+  opacity: 0.45;
+}
+.opt-note {
+  max-width: 75ch;
+  margin: 0;
+  color: var(--term-header);
+  font-size: var(--fs-xs);
+}
+.opt-columns {
+  max-height: min(420px, 70vh);
+  overflow-y: auto;
+}
+
+.opt-scroll {
+  max-height: 640px;
+  overflow: auto;
+}
+.opt-scroll thead,
+.opt-list thead {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  background: var(--background);
+}
+.opt-chain :is(th, td) {
+  padding-inline: 6px;
+}
+.opt .opt-chain .opt-sides th {
+  padding-bottom: 2px;
+  border-bottom: 0;
+  text-align: left;
+}
+.opt .opt-chain .opt-sides th:first-child:not(.opt-strike) {
+  text-align: right;
+}
+/* Sticks to whichever edge it would scroll past, so it is always in view. */
+.opt .opt-chain .opt-strike {
+  position: sticky;
+  z-index: 2;
+  right: 0;
+  left: 0;
+  min-width: 68px;
+  background: var(--background);
+  text-align: center;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.opt-chain tbody .opt-strike {
+  padding-bottom: 0;
+  color: var(--foreground);
+  vertical-align: middle;
+  border: 0;
+  box-shadow:
+    inset 1px 0 var(--rule),
+    inset -1px 0 var(--rule),
+    inset 0 -1px var(--rule);
+  font-size: var(--fs-xs);
+}
+.opt-chain td[data-itm],
+.opt-list tr[data-itm] td {
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+.opt-chain .opt-spot td {
+  height: 20px;
+  border-bottom: 1px solid var(--foreground);
+  padding: 0;
+}
+.opt-chain .opt-spot span,
+.opt-chain .opt-expiry-row span {
+  position: sticky;
+  left: 50%;
+  display: inline-block;
+  transform: translateX(-50%);
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+}
+.opt-chain .opt-expiry-row th {
+  padding: 10px 0 4px;
+  border-bottom: 1px solid var(--strong-border);
+  color: var(--term-header);
+}
+/* Contains the screen-reader text, which would otherwise widen the page. */
+.opt-list {
+  position: relative;
+  max-height: 640px;
+}
+
+.opt-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: var(--fs-2xs);
+}
+.opt-copy:hover svg {
+  color: var(--foreground);
+}
+.opt-copy svg {
+  color: var(--muted-foreground);
+}
+.opt-copy:hover > span:not(.sr-only) {
+  text-decoration: underline;
+}
+.opt-hot {
+  color: var(--term-header);
+  font-weight: 650;
+}
+.opt-derived {
+  font-style: italic;
+}
+.opt-side::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  background: var(--chart-3);
+  content: "";
+}
+.opt-side[data-side="put"]::before {
+  background: var(--chart-2);
+}
+.opt-split {
+  display: flex;
+  gap: 2px;
+  width: 120px;
+  height: 8px;
+}
+
+.opt-legend li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.opt-legend i {
+  width: 14px;
+  border-top: 2px solid;
+}
+.opt-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.opt-tip-row i {
+  width: 8px;
+  height: 8px;
+}
+.opt-tip-row b {
+  margin-left: auto;
+  padding-left: 8px;
+}
+@media (max-width: 760px) {
+  .opt-split-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .opt-scroll,
+  .opt-list {
+    max-height: 70vh;
+  }
+}

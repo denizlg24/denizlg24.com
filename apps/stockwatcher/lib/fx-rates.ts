@@ -153,11 +153,13 @@ export type CurrencyTotal = {
   cost: number;
   unrealized: number;
   dayChange: number;
-  /** Shares held at the previous close, valued at it. */
+  /** Shares held at the previous close, valued at it (net of shorts). */
   previousValue: number;
+  /** `previousValue` with shorts counted as positive; defaults to its size. */
+  grossPreviousValue?: number;
   /** Money put in this session: purchases less sale proceeds. */
   netFlow: number;
-  /** Previous close value plus this session's purchases. */
+  /** Gross previous close value plus this session's purchases and shorts. */
   dayBase: number;
 };
 
@@ -194,10 +196,11 @@ export function baseValuation(
     marketValue += item.marketValue * fx.rate;
     cost += item.cost * fx.rate;
     unrealized += item.unrealized * fx.rate;
-    const before = item.previousValue * (fx.previousRate ?? fx.rate);
-    previousValue += before;
+    const previousRate = fx.previousRate ?? fx.rate;
+    const gross = item.grossPreviousValue ?? Math.abs(item.previousValue);
+    previousValue += item.previousValue * previousRate;
     flow += item.netFlow * fx.rate;
-    dayBase += before + (item.dayBase - item.previousValue) * fx.rate;
+    dayBase += gross * previousRate + (item.dayBase - gross) * fx.rate;
   }
   // Start of session at the previous close and FX rate, end at live ones; the
   // session's own trades are converted at the live rate.
