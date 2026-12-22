@@ -76,6 +76,7 @@ import { Button } from "@/components/ui/button";
 import type { StockwatcherMessage } from "@/lib/ai/tools";
 import type { AskUserOutput, DashboardState } from "@/lib/assistant-types";
 import { documentExtensions } from "@/lib/documents/types";
+import type { ChartRequest } from "@/lib/models";
 import {
   creditsKey,
   formatCredits,
@@ -126,7 +127,7 @@ export type AssistantPanelProps = {
   /** Omitted where only one mode exists (phones), which hides the toggle. */
   onModeChange?: (mode: AssistantMode) => void;
   context: AssistantContext;
-  onOpenView: (state: DashboardState) => void;
+  onOpenView: (state: DashboardState & { chart?: ChartRequest }) => void;
   onProposeAlert: (proposal: AlertProposal) => void;
   onWorkspaceChanged: () => void;
   onOpenSymbol: (symbol: string) => void;
@@ -341,6 +342,10 @@ export function AssistantPanel({
           case "tool-manageRelations":
           case "tool-manageChartTemplates":
           case "tool-updateSettings":
+          case "tool-saveUniverse":
+          case "tool-setActiveUniverse":
+          case "tool-deleteUniverse":
+          case "tool-setBetaDefaults":
             handled.current.add(part.toolCallId);
             if (!("error" in part.output)) {
               onWorkspaceChanged();
