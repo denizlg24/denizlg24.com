@@ -3,12 +3,20 @@ set -Eeuo pipefail
 umask 077
 profile="${1:-}"
 fallback="${2:-}"
+coresident=false; [[ "${3:-}" != coresident ]] || coresident=true
 [[ "$profile" == pi || "$profile" == forge || "$profile" == all ]] || exit 2
 ((EUID == 0)) || exit 1
 root=/opt/deniz-cloud/infra/dr
 source "$root/lib/common.sh"
-install -m 0755 "$root/lib/r2-object" /usr/local/bin/r2-object
-install -m 0644 "$root"/systemd/deniz-dr-r2-{sync,retention}@.{service,timer} /etc/systemd/system/
+# Shared with the Forge profile: a co-resident host keeps the copies it has.
+if [[ "$coresident" == false || ! -e /usr/local/bin/r2-object ]]; then
+  install -m 0755 "$root/lib/r2-object" /usr/local/bin/r2-object
+fi
+for unit in "$root"/systemd/deniz-dr-r2-{sync,retention}@.{service,timer}; do
+  if [[ "$coresident" == false || ! -e "/etc/systemd/system/$(basename "$unit")" ]]; then
+    install -m 0644 "$unit" /etc/systemd/system/
+  fi
+done
 systemctl daemon-reload
 touch /etc/deniz-dr/allowed_signers
 for selected in pi forge; do

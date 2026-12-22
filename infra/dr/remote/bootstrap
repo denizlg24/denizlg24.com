@@ -7,6 +7,7 @@ profile=""
 packages=""
 versions=""
 tailscale_key_file=""
+coresident=false
 samba_preferences=""
 cleanup() {
   [[ -z "$tailscale_key_file" ]] || rm -f -- "$tailscale_key_file"
@@ -19,12 +20,17 @@ while (($#)); do
     --packages) packages="${2:-}"; shift 2 ;;
     --versions) versions="${2:-}"; shift 2 ;;
     --tailscale-key-file) tailscale_key_file="${2:-}"; shift 2 ;;
-    *) echo "Usage: bootstrap --profile pi|forge|all --packages JSON --versions JSON --tailscale-key-file FILE" >&2; exit 2 ;;
+    --coresident) coresident=true; shift ;;
+    *) echo "Usage: bootstrap --profile pi|forge|all --packages JSON --versions JSON --tailscale-key-file FILE | --coresident" >&2; exit 2 ;;
   esac
 done
 [[ "$profile" == pi || "$profile" == forge || "$profile" == all ]] || exit 2
 ((EUID == 0)) || { echo "STOP: remote bootstrap requires root" >&2; exit 1; }
-[[ -f "$packages" && -f "$versions" && -f "$tailscale_key_file" ]] || { echo "STOP: bootstrap inputs are missing" >&2; exit 1; }
+# A co-resident Pi restore joins a host that already runs Forge, tailnet
+# membership included, so it brings no auth key and adds only the Pi pieces.
+[[ "$coresident" == false || "$profile" == pi ]] || { echo "STOP: --coresident is only valid for the pi profile" >&2; exit 1; }
+[[ -f "$packages" && -f "$versions" ]] || { echo "STOP: bootstrap inputs are missing" >&2; exit 1; }
+[[ "$coresident" == true || -f "$tailscale_key_file" ]] || { echo "STOP: bootstrap inputs are missing" >&2; exit 1; }
 [[ "$(. /etc/os-release; printf '%s' "$VERSION_ID")" == 24.04 ]] || { echo "STOP: Ubuntu 24.04 is required" >&2; exit 1; }
 [[ "$(uname -m)" == x86_64 ]] || { echo "STOP: x86_64 is required" >&2; exit 1; }
 # The caller consumes stdout as JSON. Package managers and firewall tools emit
@@ -37,10 +43,20 @@ export DEBIAN_FRONTEND=noninteractive
 # a restored production tunnel before the recovery firewall and explicit
 # cutover unit exist. The DR storage service invokes smbd directly; the DR
 # tunnel has its own unit, so these vendor units remain masked.
-systemctl mask smbd.service nmbd.service samba-ad-dc.service cloudflared.service >/dev/null 2>&1 || true
+# Forge's own cloudflared stays unmasked on a co-resident host.
+if [[ "$coresident" == true ]]; then
+  systemctl mask smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 || true
+else
+  systemctl mask smbd.service nmbd.service samba-ad-dc.service cloudflared.service >/dev/null 2>&1 || true
+fi
 apt-get update -qq
-apt-get install -y ca-certificates curl gnupg jq zstd acl attr ufw fail2ban openssl dnsutils
+if [[ "$coresident" == true ]]; then
+  apt-get install -y --no-upgrade ca-certificates curl gnupg jq zstd acl attr openssl dnsutils
+else
+  apt-get install -y ca-certificates curl gnupg jq zstd acl attr ufw fail2ban openssl dnsutils
+fi
 
+if [[ "$coresident" == false ]]; then
 install -d -m 0755 /etc/apt/keyrings
 if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -62,6 +78,7 @@ printf 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.clou
   > /etc/apt/sources.list.d/cloudflared.list
 
 apt-get update -qq
+fi
 if [[ "$profile" == pi || "$profile" == all ]]; then
   # Samba's binary packages depend on exactly matching sibling versions.
   # Prefer the captured source family together, including libldb's distinct
@@ -103,8 +120,24 @@ required_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-p
 if [[ "$profile" == pi || "$profile" == all ]]; then
   required_packages+=(cifs-utils fuse3 nftables samba samba-common-bin samba-vfs-modules smbclient)
 fi
-for package in "${required_packages[@]}"; do
+forge_runtime_packages=(docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin tailscale cloudflared)
+# Forge's runtime is never reinstalled or downgraded; a missing or older one
+# would need an upgrade that restarts what Forge runs, so it stops here.
+# Everything else is installed only when absent or older than recorded.
+install_coresident_package() {
+  local package="$1" recorded installed
+  recorded="$(jq -r --arg package "$package" '.[$package] // empty' "$packages")"
+  [[ -n "$recorded" ]] || { echo "STOP: snapshot did not record ${package}" >&2; return 1; }
+  installed="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
+  if [[ -n "$installed" ]] && dpkg --compare-versions "$installed" ge "$recorded"; then return; fi
+  if [[ " ${forge_runtime_packages[*]} " == *" ${package} "* ]]; then
+    echo "STOP: Forge runtime package ${package} is ${installed:-missing}, older than the reviewed baseline ${recorded}" >&2
+    return 1
+  fi
   install_exact_or_stop "$package"
+}
+for package in "${required_packages[@]}"; do
+  if [[ "$coresident" == true ]]; then install_coresident_package "$package"; else install_exact_or_stop "$package"; fi
 done
 if [[ "$profile" == pi || "$profile" == all ]]; then
   mergerfs_version="$(jq -er '.mergerfs.version' "$versions")"
@@ -114,42 +147,55 @@ if [[ "$profile" == pi || "$profile" == all ]]; then
      "$mergerfs_url" == "https://github.com/trapexit/mergerfs/releases/download/${mergerfs_version}/mergerfs_${mergerfs_version}.ubuntu-noble_amd64.deb" &&
      "$mergerfs_sha256" =~ ^[0-9a-f]{64}$ ]] \
     || { echo "STOP: mergerfs recovery artifact contract is invalid" >&2; exit 1; }
-  mergerfs_deb="$(mktemp /tmp/mergerfs.XXXXXX.deb)"
-  curl --proto '=https' --tlsv1.2 -fsSL "$mergerfs_url" -o "$mergerfs_deb"
-  [[ "$(sha256sum "$mergerfs_deb" | awk '{print $1}')" == "$mergerfs_sha256" ]] \
-    || { rm -f -- "$mergerfs_deb"; echo "STOP: mergerfs recovery artifact checksum failed" >&2; exit 1; }
-  [[ "$(dpkg-deb -f "$mergerfs_deb" Version)" == "$mergerfs_version"* ]] \
-    || { rm -f -- "$mergerfs_deb"; echo "STOP: mergerfs recovery artifact version differs" >&2; exit 1; }
-  apt-get install -y "$mergerfs_deb"
-  rm -f -- "$mergerfs_deb"
-  [[ "$(mergerfs --version | awk 'NR==1{sub(/^v/,"",$NF);print $NF}')" == "$mergerfs_version" ]] \
-    || { echo "STOP: installed mergerfs version differs" >&2; exit 1; }
+  mergerfs_installed="$(dpkg-query -W -f='${Version}' mergerfs 2>/dev/null || true)"
+  if [[ "$coresident" == true && -n "$mergerfs_installed" ]] && dpkg --compare-versions "$mergerfs_installed" ge "$mergerfs_version"; then
+    echo "mergerfs ${mergerfs_installed} already installed; left as is" >&2
+  else
+    mergerfs_deb="$(mktemp /tmp/mergerfs.XXXXXX.deb)"
+    curl --proto '=https' --tlsv1.2 -fsSL "$mergerfs_url" -o "$mergerfs_deb"
+    [[ "$(sha256sum "$mergerfs_deb" | awk '{print $1}')" == "$mergerfs_sha256" ]] \
+      || { rm -f -- "$mergerfs_deb"; echo "STOP: mergerfs recovery artifact checksum failed" >&2; exit 1; }
+    [[ "$(dpkg-deb -f "$mergerfs_deb" Version)" == "$mergerfs_version"* ]] \
+      || { rm -f -- "$mergerfs_deb"; echo "STOP: mergerfs recovery artifact version differs" >&2; exit 1; }
+    apt-get install -y "$mergerfs_deb"
+    rm -f -- "$mergerfs_deb"
+    [[ "$(mergerfs --version | awk 'NR==1{sub(/^v/,"",$NF);print $NF}')" == "$mergerfs_version" ]] \
+      || { echo "STOP: installed mergerfs version differs" >&2; exit 1; }
+  fi
 fi
 cloudflared_package="$(jq -r '.cloudflared' "$packages")"
 dpkg --compare-versions "$cloudflared_package" ge 2025.4.0 \
   || { echo "STOP: recorded cloudflared lacks token-file support" >&2; exit 1; }
 
-systemctl enable --now docker tailscaled
-key="$(cat "$tailscale_key_file")"
-[[ -n "$key" && "$key" != *$'\n'* ]] || { echo "STOP: empty or unsafe Tailscale credential" >&2; exit 1; }
-unset key
-tailscale up --auth-key="file:${tailscale_key_file}" --advertise-tags=tag:dr --hostname="deniz-dr-$(date -u +%Y%m%d)"
-rm -f -- "$tailscale_key_file"
+if [[ "$coresident" == false ]]; then
+  systemctl enable --now docker tailscaled
+  key="$(cat "$tailscale_key_file")"
+  [[ -n "$key" && "$key" != *$'\n'* ]] || { echo "STOP: empty or unsafe Tailscale credential" >&2; exit 1; }
+  unset key
+  tailscale up --auth-key="file:${tailscale_key_file}" --advertise-tags=tag:dr --hostname="deniz-dr-$(date -u +%Y%m%d)"
+  rm -f -- "$tailscale_key_file"
+fi
 tailnet_ip="$(tailscale ip -4 | head -1)"
 [[ "$tailnet_ip" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || { echo "STOP: Tailscale did not assign an IPv4 address" >&2; exit 1; }
 
 getent group deniz-dr >/dev/null || groupadd --system deniz-dr
-getent group forge >/dev/null || groupadd --system forge
-id forge >/dev/null 2>&1 || useradd --system --gid forge --groups docker,deniz-dr --home-dir /srv/forge --shell /usr/sbin/nologin forge
-usermod -a -G docker,deniz-dr forge
+if [[ "$coresident" == false ]]; then
+  getent group forge >/dev/null || groupadd --system forge
+  id forge >/dev/null 2>&1 || useradd --system --gid forge --groups docker,deniz-dr --home-dir /srv/forge --shell /usr/sbin/nologin forge
+  usermod -a -G docker,deniz-dr forge
+fi
 getent group pi-terminal >/dev/null || groupadd --system pi-terminal
 id pi-terminal >/dev/null 2>&1 || useradd --system --gid pi-terminal --home-dir /var/lib/pi-terminal --shell /usr/sbin/nologin pi-terminal
 
-install -d -m 0750 -o forge -g forge /srv/forge /srv/forge/caddy /srv/forge/access
-install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/locks
-setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/locks
-install -d -m 0700 /srv/deniz-dr /srv/deniz-dr/pi /srv/deniz-dr/forge
+if [[ "$coresident" == false ]]; then
+  install -d -m 0750 -o forge -g forge /srv/forge /srv/forge/caddy /srv/forge/access
+  install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/locks
+  setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/locks
+  install -d -m 0700 /srv/deniz-dr /srv/deniz-dr/pi /srv/deniz-dr/forge
+else
+  install -d -m 0700 /srv/deniz-dr /srv/deniz-dr/pi
+fi
 install -d -m 0750 /srv/deniz-dr/pi/postgres /srv/deniz-dr/pi/mongodb /srv/deniz-dr/pi/redis /srv/deniz-dr/pi/meili /srv/deniz-dr/pi/mongot
 install -d -m 0700 \
   /srv/deniz-dr/pi/member-ssd/deniz-cloud/namespace \
@@ -174,6 +220,15 @@ if [[ "$profile" == pi || "$profile" == all ]]; then
     /srv/deniz-cloud/api-storage
   chmod 0755 /mnt/ssd/deniz-cloud/internal/.capacity /mnt/hdd/deniz-cloud/internal/.capacity
 fi
+if [[ "$coresident" == true ]]; then
+  # Forge's mounts, swap, networks and firewall policy stay as they are. Rules
+  # are only added, and only when ufw is already enforcing; 443 belongs to
+  # Forge's edge, so the Pi storage health-probe rule is not added.
+  if ufw status | grep -q '^Status: active'; then
+    ufw allow in on tailscale0 to any port 445 proto tcp comment 'SMB via Tailscale'
+    ufw allow in on tailscale0 to any port 3001 proto tcp comment 'Pi API via Tailscale'
+  fi
+else
 install -d -m 0755 /mnt/storage
 if ! mountpoint -q /mnt/storage; then
   install -d -m 0755 /srv/deniz-dr/forge/storage
@@ -207,5 +262,6 @@ ufw allow 41641/udp comment 'Tailscale direct'
 # --no-cutover therefore leaves the restored target private to the tailnet.
 ufw --force enable >/dev/null
 systemctl enable --now fail2ban
-jq -n --arg profile "$profile" --arg tailnetIp "$tailnet_ip" \
-  '{bootstrapped:true,profile:$profile,tailnetIp:$tailnetIp,publicCutover:false}' >&3
+fi
+jq -n --arg profile "$profile" --arg tailnetIp "$tailnet_ip" --argjson coresident "$coresident" \
+  '{bootstrapped:true,profile:$profile,tailnetIp:$tailnetIp,publicCutover:false,coresident:$coresident}' >&3
