@@ -1,8 +1,16 @@
 import { supportedStartDate } from "@/lib/assistant-types";
 import { currentUser, json } from "@/lib/auth";
-import { comparison, members, quotes, search, series } from "@/lib/market";
+import {
+  comparison,
+  IntervalError,
+  members,
+  quotes,
+  search,
+  series,
+} from "@/lib/market";
 import { isMoex } from "@/lib/moex";
 import {
+  chartIntervals,
   type Range,
   ranges,
   symbolPattern,
@@ -46,11 +54,16 @@ export async function GET(request: Request) {
       const range = args.get("range") || "1M";
       if (!symbolPattern.test(symbol) || !Object.hasOwn(ranges, range))
         return json({ error: "Invalid symbol or period." }, 400);
+      const requested = args.get("interval");
+      const interval = chartIntervals.find((item) => item === requested);
+      if (requested != null && !interval)
+        return json({ error: "Unknown bar size." }, 400);
       const result = await series(
         symbol,
         range as Range,
         since,
         args.get("warmup") === "1",
+        interval,
       );
       return json(result);
     }
@@ -109,6 +122,8 @@ export async function GET(request: Request) {
           : "Yahoo Finance",
     });
   } catch (error) {
+    if (error instanceof IntervalError)
+      return json({ error: error.message }, 400);
     const message =
       error instanceof Error ? error.message : "Market data unavailable.";
     return json({ error: message }, message === "Symbol not found" ? 404 : 502);

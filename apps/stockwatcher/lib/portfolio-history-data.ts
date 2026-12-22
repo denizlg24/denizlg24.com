@@ -215,7 +215,7 @@ export async function portfolioHistory(
     to,
     focus,
   });
-  if (!built.days.some((day) => day.value > 0))
+  if (!built.days.some((day) => day.value !== 0 || day.change))
     throw new Error(
       `No price history is available for these holdings right now${built.missing.length ? ` (missing: ${built.missing.join(", ")})` : ""}.`,
     );
@@ -240,11 +240,12 @@ export async function portfolioHistory(
   }));
   let value = 0;
   let costBase = 0;
+  let grossCost = 0;
   let localPnl = 0;
   let priceAsOf = 0;
   let fxAsOf = 0;
-  for (const [key, lot] of lots) {
-    const close = prices.get(key)?.at(-1);
+  for (const lot of lots.values()) {
+    const close = prices.get(positionKey(lot))?.at(-1);
     const rate =
       lot.currency === base
         ? { close: 1, time: 0 }
@@ -262,13 +263,14 @@ export async function portfolioHistory(
     }
     value += lot.quantity * close.close * rate.close;
     costBase += lot.costBase;
+    grossCost += Math.abs(lot.costBase);
     localPnl += (lot.quantity * close.close - lot.costLocal) * rate.close;
     priceAsOf = Math.max(priceAsOf, close.time);
     fxAsOf = Math.max(fxAsOf, rate.time);
   }
   const unrealized = value - costBase;
   const r = (n: number) => Math.round(n * 100) / 100;
-  const known = costBase > 0;
+  const known = grossCost > 0;
   const stamp = (time: number) =>
     time > 0 ? new Date(time * 1000).toISOString() : null;
 
@@ -285,7 +287,7 @@ export async function portfolioHistory(
       value: known ? r(value) : null,
       cost: known ? r(costBase) : null,
       unrealized: known ? r(unrealized) : null,
-      unrealizedPercent: known ? r((unrealized / costBase) * 100) : null,
+      unrealizedPercent: known ? r((unrealized / grossCost) * 100) : null,
       priceEffect: known ? r(localPnl) : null,
       fxEffect: known ? r(unrealized - localPnl) : null,
       excluded,
@@ -297,7 +299,7 @@ export async function portfolioHistory(
     assumptions: snapshotAsOf.size
       ? "Broker-synced positions are snapshots without trade history, so they are valued as held at today's size throughout the window; their cost basis is left out when the statement gives no open date."
       : null,
-    method: `Holdings rebuilt from trades as of each day, valued at that day's close (split-adjusted, not dividend-adjusted; trades restated to today's share units across splits, prices converted to the trade's unit for pence/cents listings) and converted to ${base} at that day's FX close; today uses the latest price. A buy counts as capital from the start of its day, a sale leaves at the end of it. Day change excludes money moved in by trades and any position without a price on either side of the day; the time-weighted return chains those daily changes. Dividends are not tracked. costBasis converts each buy at its own trade-date FX rate (average cost per book), so fxEffect is the currency gain or loss since purchase; excluded lists holdings left out of it.`,
+    method: `Holdings rebuilt from trades as of each day, valued at that day's close (split-adjusted, not dividend-adjusted; trades restated to today's share units across splits, prices converted to the trade's unit for pence/cents listings) and converted to ${base} at that day's FX close; today uses the latest price. A buy counts as capital from the start of its day, a sale leaves at the end of it. Day change excludes money moved in by trades and any position without a price on either side of the day; the time-weighted return chains those daily changes. Short positions have negative value; percentages are on gross exposure (longs plus shorts), and legs splits P&L and return between long and short holdings. Borrow fees are not included. Dividends are not tracked. costBasis converts each buy at its own trade-date FX rate (average cost per book), so fxEffect is the currency gain or loss since purchase; excluded lists holdings left out of it.`,
     window: { from: isoDay(from), to: isoDay(to) },
   };
 }

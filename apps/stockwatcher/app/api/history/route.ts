@@ -31,7 +31,11 @@ export async function GET(request: Request) {
       400,
     );
   const results = await Promise.allSettled(
-    symbols.map((symbol) => history(symbol, years, interval)),
+    symbols.map((symbol) =>
+      history(symbol, years, interval, {
+        adjusted: args.get("adjusted") !== "0",
+      }),
+    ),
   );
   const series = results.flatMap((result) =>
     result.status === "fulfilled" && result.value.points.length
