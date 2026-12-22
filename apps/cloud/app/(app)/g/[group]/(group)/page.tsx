@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
-import { GroupView } from "./group-view";
+import { GroupDashboard } from "@/components/product/group-dashboard";
 
 export async function generateMetadata({
   params,
@@ -11,9 +10,5 @@ export async function generateMetadata({
 
 export default async function GroupPage({ params }: PageProps<"/g/[group]">) {
   const { group } = await params;
-  return (
-    <Suspense>
-      <GroupView group={group} />
-    </Suspense>
-  );
+  return <GroupDashboard group={group} />;
 }

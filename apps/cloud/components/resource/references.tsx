@@ -9,13 +9,18 @@ import { Skeleton } from "@repo/ui/skeleton";
 import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 import { FilterBar } from "@/components/console/filter-bar";
-import { KindIcon } from "@/components/console/glyphs";
 import { useUrlState } from "@/components/console/use-url-state";
-import { kindOf, TYPE_LABEL } from "@/lib/console/kinds";
+import { frameworkOf, ResourceMark } from "@/components/marks";
+import { TYPE_LABEL, topLevelId } from "@/lib/console/kinds";
 import { groupHref, resourceHref } from "@/lib/console/routes";
 import { matchesQuery } from "@/lib/console/search";
 import { settingPathsTo, siteSettingsId } from "@/lib/console/settings-model";
-import { groupReferencesQuery, resourceQuery } from "@/lib/platform-queries";
+import {
+  ALL,
+  estateQuery,
+  groupReferencesQuery,
+  resourceQuery,
+} from "@/lib/platform-queries";
 import { useQuery } from "@/lib/platform-store";
 import { useReferenceCatalog } from "./use-catalog";
 
@@ -88,14 +93,20 @@ function ReferenceRow({
   const other = direction === "uses" ? reference.to : reference.from;
   const parsed = parseResourceId(other);
   const href = resourceHref(other);
+  const estate = useQuery(estateQuery, ALL);
+  const frameworks = new Map(
+    (estate.data ?? []).map((resource) => [resource.id, frameworkOf(resource)]),
+  );
   const name = parsed?.names.join("/") ?? other;
   return (
     <li className={`${ROW} border-b border-border/60 text-[13px]`}>
       <span className="flex min-w-0 items-center gap-2">
         {parsed ? (
-          <KindIcon
-            kind={kindOf(parsed.type)}
-            className="text-muted-foreground"
+          <ResourceMark
+            type={parsed.type}
+            framework={frameworks.get(topLevelId(other) ?? "") ?? null}
+            size="sm"
+            className="text-accent-strong"
           />
         ) : null}
         {href ? (

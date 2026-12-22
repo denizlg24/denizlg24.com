@@ -24,7 +24,8 @@ function tabsFor(scope: ConsoleScope): { tabs: Tab[]; roots: string[] } {
       const base = groupHref(scope.group);
       return {
         tabs: [
-          { href: base, label: "Resources" },
+          { href: base, label: "Overview" },
+          { href: `${base}/resources`, label: "Resources" },
           { href: `${base}/activity`, label: "Activity" },
           { href: `${base}/settings`, label: "Settings" },
         ],
