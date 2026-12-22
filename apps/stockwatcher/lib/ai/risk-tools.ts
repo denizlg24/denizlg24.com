@@ -12,12 +12,7 @@ import {
 import { history, quotes } from "@/lib/market";
 import type { ChartPoint } from "@/lib/models";
 import { mapLimit } from "@/lib/pool";
-import {
-  mergePositions,
-  type Position,
-  positionsFor,
-  valuePosition,
-} from "@/lib/portfolio";
+import { bookPositions, exposureOf, valuePosition } from "@/lib/portfolio";
 import {
   annualise,
   closeOnOrBefore,
@@ -76,20 +71,9 @@ async function loadHoldings(user: Identity, bookId?: string): Promise<Loaded> {
     : data.books;
   if (bookId && !books.length)
     throw new Error("That portfolio does not exist.");
-  const aggregate = new Map<string, Position>();
-  for (const book of books)
-    for (const position of positionsFor(
-      data.trades.filter((trade) => trade.bookId === book.id),
-    )) {
-      if (position.quantity <= 0) continue;
-      const key = `${position.symbol}:${position.currency}`;
-      const current = aggregate.get(key);
-      aggregate.set(
-        key,
-        current ? mergePositions(current, position) : position,
-      );
-    }
-  const open = [...aggregate.values()];
+  const open = bookPositions(books, data.trades).filter(
+    (position) => position.quantity !== 0,
+  );
   if (!open.length)
     throw new Error(
       bookId
@@ -105,7 +89,7 @@ async function loadHoldings(user: Identity, bookId?: string): Promise<Loaded> {
   for (const position of open) {
     const quote = bySymbol.get(position.symbol);
     const { marketValue } = valuePosition(position, quote);
-    if (!marketValue || marketValue <= 0) {
+    if (!marketValue) {
       unpriced.push(position.symbol);
       continue;
     }
@@ -121,9 +105,9 @@ async function loadHoldings(user: Identity, bookId?: string): Promise<Loaded> {
   if (!byCurrency.size)
     throw new Error("None of the open positions could be priced right now.");
   const groups = [...byCurrency].map(([currency, list]): Group => {
-    const sorted = list.sort((a, b) => b.value - a.value);
+    const sorted = list.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
     const kept = sorted.slice(0, MAX_HOLDINGS);
-    const total = kept.reduce((sum, item) => sum + item.value, 0);
+    const total = exposureOf(kept.map((item) => item.value)).gross;
     return {
       currency,
       total,
@@ -178,6 +162,8 @@ const pct = (value: number | null | undefined, digits = 2) =>
 const header = (loaded: Loaded) => ({
   scope: loaded.scope,
   unpricedPositions: loaded.unpriced,
+  exposureNote:
+    "Shorts carry negative quantity, value and weight; values, weights and returns are on gross exposure (longs plus shorts). Borrow fees are not included.",
   currencyNote:
     "Each currency book is analysed separately; nothing is converted or netted across currencies.",
 });
@@ -360,7 +346,7 @@ async function attribution(
     const missing = group.holdings
       .filter((holding) => !rows.some((row) => row.holding === holding))
       .map((holding) => holding.symbol);
-    const start = rows.reduce((sum, row) => sum + row.startValue, 0);
+    const start = exposureOf(rows.map((row) => row.startValue)).gross;
     if (!start)
       throw new Error("No holding has price history covering the period.");
     const positions = rows
@@ -381,7 +367,7 @@ async function attribution(
       0,
     );
     const covered =
-      rows.reduce((sum, row) => sum + row.holding.value, 0) / group.total;
+      exposureOf(rows.map((row) => row.holding.value)).gross / group.total;
     return {
       currency: group.currency,
       value: round(group.total),
@@ -494,9 +480,9 @@ function stressScenario(
     }))
     .sort((a, b) => a.pnl - b.pnl);
   const pnl = detailed.reduce((sum, row) => sum + row.pnl, 0);
-  const proxiedValue = rows
-    .filter((row) => row.proxied)
-    .reduce((sum, row) => sum + row.holding.value, 0);
+  const proxiedValue = exposureOf(
+    rows.filter((row) => row.proxied).map((row) => row.holding.value),
+  ).gross;
   return {
     key: scenario.key,
     label: scenario.label,

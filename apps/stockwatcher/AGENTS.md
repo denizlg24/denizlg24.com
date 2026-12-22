@@ -347,4 +347,38 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   if it is neither. `scripts/mcp-e2e.ts` checks it against a running app.
   OAuth for claude.ai connectors needs a tenant MCP resource in `apps/api`
   first.
-
+- **Shorts are signed quantities.** Ledger sides are `buy | sell | short |
+  cover`; `cover` cannot cross zero and one symbol can be long in one book
+  and short in another. Quantity, cost and value come out negative for a
+  short, so merge books with `bookPositions`, never by symbol, and divide by
+  gross exposure, never net. An exposure bucket's `weight` is its gross share
+  and `net` subtracts shorts; `activeWeights` compares `net` with the
+  benchmark. IBKR sync imports short stock, options stay "not tracked".
+  Borrow fees are shown but never deducted from P&L. Compute scripts keep
+  longs in `positions` and get shorts in `shorts`, so older signals still
+  read what they were written for. Watchlist entry prices are not
+  split-adjusted.
+- **Markets & sectors runs on one universe.** `lib/universe.ts` filters the
+  relay's `universe.stocks` snapshot (US stocks above $300M) through
+  `/api/universe`; `workspace.universes` holds saved filters,
+  `activeUniverse` the one LIST, SECT, OFLO, EQS and the assistant's
+  `screenUniverse` / `getSectorPerformance` use, and with none it is $2B and
+  up. Group returns weigh each stock by its market cap at the start of the
+  window, not today's.
+- **The price chart is its own SVG renderer** (`components/chart`), not
+  recharts: panning and hovering must not re-render the candles. The bar size
+  is `settings.chart.interval`; `auto` takes the densest the range supports
+  (`lib/chart-interval.ts`), and a size the range cannot serve falls back
+  without being forgotten. The assistant changes the open chart with
+  `openView`'s `chart` field, which saves nothing; `updateSettings` changes
+  the defaults.
+- **Option volume has no side.** OFLO and OMON rank contracts by
+  volume, volume over open interest and premium (volume x mid x 100). Yahoo
+  has no trade tape, so nothing may call it buying, selling or sweeps. IV
+  history before the relay's own archive comes from AlphaQuery (about three
+  months) and Cboe's index files: show the rank's sample length.
+- **Debt ratings are what issuers state in SEC filings** (term sheets, 10-K,
+  10-Q), each with its date and quote; a statement older than three years
+  stays in the history only. The coverage-based estimate is a separate field
+  and is never shown as an agency rating. ETF flows are daily from SSGA and
+  iShares, else monthly from N-PORT about two months behind.

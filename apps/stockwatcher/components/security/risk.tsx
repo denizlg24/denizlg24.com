@@ -16,7 +16,7 @@ import { portfolioRisk } from "@/lib/analytics";
 import { downloadCsv } from "@/lib/export";
 import { fxSymbols, resolveFxRates, unitFactor } from "@/lib/fx-rates";
 import type { Workspace } from "@/lib/models";
-import { positionsFor } from "@/lib/portfolio";
+import { bookPositions, exposureOf } from "@/lib/portfolio";
 import { compact, number, percent, tone } from "@/lib/utils";
 import { useHistory } from "./quant";
 
@@ -46,25 +46,11 @@ export function PortfolioRiskView({
   const holdings = useMemo(() => {
     const chosen =
       book === "all" ? books : books.filter((item) => item.id === book);
-    const merged = new Map<
-      string,
-      { symbol: string; currency: string; quantity: number }
-    >();
-    for (const item of chosen)
-      for (const position of positionsFor(
-        trades.filter((trade) => trade.bookId === item.id),
-      )) {
-        if (position.quantity <= 0) continue;
-        const key = `${position.symbol}:${position.currency}`;
-        const prior = merged.get(key);
-        merged.set(key, {
-          ...position,
-          quantity: (prior?.quantity ?? 0) + position.quantity,
-        });
-      }
-    return [...merged.values()];
+    return bookPositions(chosen, trades).filter(
+      (position) => position.quantity !== 0,
+    );
   }, [book, books, trades]);
-  const symbols = holdings.map((item) => item.symbol);
+  const symbols = [...new Set(holdings.map((item) => item.symbol))];
   const quotes = useQuotes(
     [
       ...symbols,
@@ -96,7 +82,8 @@ export function PortfolioRiskView({
     const usd = price != null && fx != null ? item.quantity * price * fx : null;
     return { ...item, price, usd };
   });
-  const totalUsd = valued.reduce((sum, item) => sum + (item.usd ?? 0), 0);
+  const exposure = exposureOf(valued.map((item) => item.usd ?? 0));
+  const totalUsd = exposure.gross;
   const unpriced = valued
     .filter((item) => item.usd == null)
     .map((item) => item.symbol);
@@ -207,6 +194,20 @@ export function PortfolioRiskView({
               <dt>Gross value</dt>
               <dd>${compact(totalUsd)}</dd>
             </div>
+            {exposure.short ? (
+              <>
+                <div>
+                  <dt>Long / short</dt>
+                  <dd>
+                    ${compact(exposure.long)} / ${compact(exposure.short)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Net value</dt>
+                  <dd>${compact(exposure.net)}</dd>
+                </div>
+              </>
+            ) : null}
             <div title="Annualised standard deviation of daily returns at today's weights">
               <dt>Volatility</dt>
               <dd>{pct(risk.volatility)}</dd>
@@ -260,7 +261,7 @@ export function PortfolioRiskView({
                   {[...risk.contributions]
                     .sort((a, b) => b.contribution - a.contribution)
                     .map((row) => (
-                      <tr key={row.symbol}>
+                      <tr key={`${row.symbol}:${row.weight < 0}`}>
                         <td>
                           <button
                             type="button"
@@ -418,6 +419,9 @@ export function PortfolioRiskView({
         days: today&apos;s positions applied to past daily returns, valued in
         USD at today&apos;s FX rates. Risk share is each position&apos;s
         contribution to portfolio variance.
+        {exposure.short
+          ? " Shorts carry negative weight over gross exposure; borrow fees are not included."
+          : ""}
         {unpriced.length ? ` Not priced: ${unpriced.join(", ")}.` : ""}
       </p>
     </div>
