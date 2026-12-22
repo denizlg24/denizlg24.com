@@ -24,7 +24,6 @@ import {
   Monitor,
   Moon,
   Plus,
-  Server,
   Sun,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
@@ -38,7 +37,6 @@ import { summarizeGroups } from "@/lib/console/estate";
 import { kindOf, TYPE_LABEL } from "@/lib/console/kinds";
 import {
   groupHref,
-  INFRA_PAGES,
   PLATFORM_TABS,
   resourceHref,
   scopeOf,
@@ -230,21 +228,6 @@ export function CommandPalette({
                 >
                   {tab.href === "/groups" ? <LayoutGrid /> : <ArrowRight />}
                   {tab.label}
-                </CommandItem>
-              ))}
-              {INFRA_PAGES.map((page) => (
-                <CommandItem
-                  key={page.href}
-                  value={`page:${page.href}`}
-                  keywords={[page.label, "infrastructure"]}
-                  onSelect={() => go(page.href)}
-                  className={ITEM}
-                >
-                  <Server />
-                  {page.label}
-                  <span className="ml-auto text-xs text-muted-foreground">
-                    Infrastructure
-                  </span>
                 </CommandItem>
               ))}
             </CommandGroup>

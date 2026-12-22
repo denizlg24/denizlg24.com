@@ -14,6 +14,7 @@ import { cn } from "@repo/ui/utils";
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { CopyInline, ErrorBlock } from "@/components/console/code-block";
 import { FilterBar } from "@/components/console/filter-bar";
 import {
   CallerIcon,
@@ -24,7 +25,6 @@ import { ConsolePage, LoadFailure } from "@/components/console/page";
 import { SortHeader } from "@/components/console/sort-header";
 import { useNow } from "@/components/console/use-now";
 import { useUrlState } from "@/components/console/use-url-state";
-import { ErrorDetail } from "@/components/create/shared";
 import { operationDuration, splitOperations } from "@/lib/console/feeds";
 import {
   describeAction,
@@ -93,7 +93,7 @@ function OperationRow({
     operation.status === "Running" || operation.status === "Accepted";
   const detailId = `operation-${operation.id}`;
   return (
-    <li className="-mx-2 rounded-md px-2 transition-colors hover:bg-surface/50">
+    <li className="-mx-2 px-2 transition-colors hover:bg-surface/50">
       <div className={cn(ROW, "min-h-9 py-1.5 md:py-0")}>
         <OperationDot status={operation.status} />
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-[13px]">
@@ -186,14 +186,16 @@ function OperationRow({
       {expanded && operation.error ? (
         <div
           id={detailId}
-          className="mb-2 ml-[calc(0.375rem+0.75rem)] flex flex-col gap-1 border-l-2 border-status-critical py-1 pl-3"
+          className="mb-3 ml-[calc(0.375rem+0.75rem)] flex flex-col gap-1.5 pt-1"
         >
-          <ErrorDetail error={operation.error} />
-          <p className="font-mono text-[11px] text-muted-foreground">
-            {operation.id}
-            {operation.endedAt
-              ? ` · ended ${new Date(operation.endedAt).toLocaleString()}`
-              : ""}
+          <ErrorBlock error={operation.error} />
+          <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-muted-foreground">
+            <CopyInline value={operation.id} label="Copy operation id" />
+            {operation.endedAt ? (
+              <span>
+                · ended {new Date(operation.endedAt).toLocaleString()}
+              </span>
+            ) : null}
           </p>
         </div>
       ) : null}
