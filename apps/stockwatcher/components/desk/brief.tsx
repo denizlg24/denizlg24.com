@@ -381,8 +381,8 @@ function Agenda({
       ]);
   const main = [...byCurrency.values()].sort(
     (a, b) =>
-      b.reduce((sum, item) => sum + item.marketValue, 0) -
-      a.reduce((sum, item) => sum + item.marketValue, 0),
+      b.reduce((sum, item) => sum + Math.abs(item.marketValue), 0) -
+      a.reduce((sum, item) => sum + Math.abs(item.marketValue), 0),
   )[0];
   const items: AgendaItem[] = [];
 
@@ -407,9 +407,13 @@ function Agenda({
   for (const book of workspace.books) {
     const targets = book.targets ?? {};
     if (!Object.keys(targets).length) continue;
-    const held = positionsFor(
+    const positions = positionsFor(
       workspace.trades.filter((trade) => trade.bookId === book.id),
-    ).filter((position) => position.quantity > 0);
+    );
+    const held = positions.filter((position) => position.quantity > 0);
+    const shorted = new Set(
+      positions.flatMap((item) => (item.quantity < 0 ? [item.symbol] : [])),
+    );
     const values = held.flatMap((position) => {
       const last = price.get(position.symbol);
       return last == null
@@ -419,6 +423,7 @@ function Agenda({
     const nav = values.reduce((sum, item) => sum + item.value, 0);
     if (!nav) continue;
     const drifts = Object.entries(targets)
+      .filter(([symbol]) => !shorted.has(symbol))
       .map(([symbol, target]) => ({
         symbol,
         drift:
@@ -459,10 +464,10 @@ function Agenda({
     const low = rawLow != null && factor != null ? rawLow * factor : null;
     if (low && row.price != null && row.price <= low * 1.05)
       items.push({
-        key: `low:${row.symbol}`,
+        key: `low:${row.symbol}:${row.quantity < 0}`,
         tag: "Low",
         symbol: row.symbol,
-        text: `within 5% of its 52-week low (${amount(low)})`,
+        text: `${row.quantity < 0 ? "short, " : ""}within 5% of its 52-week low (${amount(low)})`,
       });
   }
 

@@ -82,7 +82,7 @@ function Impact({
 }
 
 export function Rebalance({
-  holdings,
+  holdings: positions,
   currency,
   saved,
   brokerCash,
@@ -106,6 +106,11 @@ export function Rebalance({
   record?: (orders: OrderTicket[]) => Promise<void>;
   select: (symbol: string) => void;
 }) {
+  // Targets are long weights: shorts are left as they are, and named below.
+  const holdings = positions.filter((item) => item.quantity > 0);
+  const shorts = positions
+    .filter((item) => item.quantity < 0)
+    .map((item) => item.symbol);
   const [draft, setDraft] = useState<Record<string, string>>(() =>
     asDraft(saved),
   );
@@ -119,7 +124,9 @@ export function Rebalance({
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
   const held = new Set(holdings.map((item) => item.symbol));
-  const extra = Object.keys(draft).filter((symbol) => !held.has(symbol));
+  const extra = Object.keys(draft).filter(
+    (symbol) => !held.has(symbol) && !shorts.includes(symbol),
+  );
   const { data: quoteData } = useQuotes(extra);
   const prices = useMemo(
     () =>
@@ -138,7 +145,7 @@ export function Rebalance({
   const targets = parseTargets(draft);
   const cashDelta = Number(cash) || 0;
   const plan = rebalance(
-    holdings,
+    positions,
     targets,
     prices,
     cashDelta,
@@ -267,6 +274,12 @@ export function Rebalance({
 
   return (
     <div className="book-rebalance">
+      {shorts.length ? (
+        <p className="book-none">
+          Short positions are left out of targets and orders:{" "}
+          {shorts.join(", ")}. Weights below are of the long book.
+        </p>
+      ) : null}
       <div className="book-rebalance-bar">
         <div className="row-actions">
           <Button

@@ -125,6 +125,15 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
     register(server, "getMacroCalendar", t.getMacroCalendar);
     register(server, "getRiskAnalytics", t.getRiskAnalytics);
     register(server, "getOptions", t.getOptions);
+    register(server, "getImpliedVolatility", t.getImpliedVolatility);
+    register(server, "getOptionsFlow", t.getOptionsFlow);
+    register(server, "screenUniverse", t.screenUniverse);
+    register(server, "getSectorPerformance", t.getSectorPerformance);
+    register(server, "listUniverses", t.listUniverses);
+    register(server, "getBetaStudy", t.getBetaStudy);
+    register(server, "getDebtRating", t.getDebtRating);
+    register(server, "getEtfFlows", t.getEtfFlows);
+    register(server, "getVolumeTrends", t.getVolumeTrends);
     register(server, "getInsiderBuying", t.getInsiderBuying);
     register(server, "getActivistStakes", t.getActivistStakes);
     register(server, "getCongressTrades", t.getCongressTrades);
@@ -168,6 +177,10 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
       register(server, "manageNotes", t.manageNotes, true);
       register(server, "managePortfolios", t.managePortfolios, true);
       register(server, "manageScreens", t.manageScreens, true);
+      register(server, "saveUniverse", t.saveUniverse, true);
+      register(server, "setActiveUniverse", t.setActiveUniverse, true);
+      register(server, "deleteUniverse", t.deleteUniverse, true);
+      register(server, "setBetaDefaults", t.setBetaDefaults, true);
       register(server, "manageSignals", t.manageSignals, true);
       register(server, "remember", t.remember, true);
       register(server, "forget", t.forget, true);
