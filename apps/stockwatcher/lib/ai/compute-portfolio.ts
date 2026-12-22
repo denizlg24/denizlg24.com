@@ -5,7 +5,8 @@ import { positionsFor } from "@/lib/portfolio";
 /**
  * Replaces `portfolio: true` in a compute data request with the user's books
  * and open positions, read from their workspace, and asks for quotes on every
- * held symbol. Any `portfolioData` the caller sent is replaced. Data passed
+ * held symbol. Longs are in `positions`, shorts (negative quantity and cost) in
+ * `shorts`, so saved scripts that only read `positions` keep their meaning. Any `portfolioData` the caller sent is replaced. Data passed
  * without the flag only ever reaches the caller's own sandbox.
  */
 export async function withPortfolio(
@@ -22,25 +23,29 @@ export async function withPortfolio(
   >;
   if (!userId) throw new Error("data.portfolio needs a signed-in user.");
   const workspace = (await readWorkspace(userId)).data;
-  const books = workspace.books.map((book) => ({
-    id: book.id,
-    name: book.name,
-    broker: Boolean(book.broker),
-    targets: book.targets ?? {},
-    positions: positionsFor(
+  const books = workspace.books.map((book) => {
+    const open = positionsFor(
       workspace.trades.filter((trade) => trade.bookId === book.id),
     )
-      .filter((position) => position.quantity > 0)
+      .filter((position) => position.quantity !== 0)
       .map(({ symbol, currency, quantity, cost, realized }) => ({
         symbol,
         currency,
         quantity,
         cost,
         realized,
-      })),
-  }));
+      }));
+    return {
+      id: book.id,
+      name: book.name,
+      broker: Boolean(book.broker),
+      targets: book.targets ?? {},
+      positions: open.filter((position) => position.quantity > 0),
+      shorts: open.filter((position) => position.quantity < 0),
+    };
+  });
   const held = books.flatMap((book) =>
-    book.positions.map((position) => position.symbol),
+    [...book.positions, ...book.shorts].map((position) => position.symbol),
   );
   const symbols = Array.isArray(rest.symbols)
     ? (rest.symbols as unknown[]).filter(

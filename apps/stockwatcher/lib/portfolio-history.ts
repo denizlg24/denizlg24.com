@@ -1,4 +1,5 @@
 import type { ChartPoint, Trade } from "./models";
+import { type PositionSide, tradeLeg } from "./portfolio";
 import { closesOn, dayOf, isoDay, parseDay } from "./portfolio-risk";
 
 /**
@@ -8,7 +9,11 @@ import { closesOn, dayOf, isoDay, parseDay } from "./portfolio-risk";
  *
  * Flow timing: the ledger has trade dates, not times, so a buy is treated as
  * money that arrived at the start of its day (it is part of the day's capital)
- * and a sale as money that left at the end of it (it is not).
+ * and a sale as money that left at the end of it (it is not). A short sale
+ * opens capital at work the same way a buy does, so returns are measured on
+ * gross exposure.
+ *
+ * Long and short holdings of one listing are separate legs and never netted.
  */
 
 export type HistoryInput = {
@@ -29,6 +34,16 @@ export type HistoryInput = {
 
 export const positionKey = (trade: Pick<Trade, "symbol" | "currency">) =>
   `${trade.symbol}:${trade.currency}`;
+
+/** A trade's holding: its listing and whether it works the long or short leg. */
+const legKey = (trade: Trade) =>
+  `${positionKey(trade)}:${tradeLeg(trade.side)}`;
+
+const legOfKey = (key: string): PositionSide =>
+  key.endsWith(":short") ? "short" : "long";
+
+const direction = (side: Trade["side"]) =>
+  side === "buy" || side === "cover" ? 1 : -1;
 
 const round = (value: number, places = 2) => {
   const scale = 10 ** places;
@@ -58,7 +73,7 @@ function fxOn(input: HistoryInput, currency: string, days: number[]) {
 
 /** Amount a trade moved into (+) or out of (−) the book, in its currency. */
 const tradeFlow = (trade: Trade) =>
-  trade.side === "buy"
+  direction(trade.side) > 0
     ? trade.quantity * trade.price + trade.fees
     : -(trade.quantity * trade.price - trade.fees);
 
@@ -66,7 +81,7 @@ const events = (trades: Trade[]) =>
   trades
     .map((trade) => ({
       day: parseDay(trade.date),
-      key: positionKey(trade),
+      key: legKey(trade),
       trade,
     }))
     .sort((a, b) => a.day - b.day);
@@ -75,13 +90,15 @@ type KeyDay = { value: number; flow: number; inflow: number };
 
 export function buildPortfolioHistory(input: HistoryInput) {
   const days = tradingDays(input);
-  const keys = [...new Set(input.trades.map(positionKey))];
-  const symbolOf = new Map(
-    input.trades.map((trade) => [positionKey(trade), trade]),
-  );
+  const keys = [...new Set(input.trades.map(legKey))];
+  const symbolOf = new Map(input.trades.map((trade) => [legKey(trade), trade]));
   const quantities = new Map(keys.map((k) => [k, 0]));
   const closes = new Map(
-    keys.map((k) => [k, closesOn(input.prices.get(k) ?? [], days)]),
+    keys.map((k) => {
+      const trade = symbolOf.get(k);
+      const points = trade ? input.prices.get(positionKey(trade)) : undefined;
+      return [k, closesOn(points ?? [], days)];
+    }),
   );
   const currencies = [...new Set(input.trades.map((t) => t.currency))];
   const rates = new Map(currencies.map((c) => [c, fxOn(input, c, days)]));
@@ -108,20 +125,21 @@ export function buildPortfolioHistory(input: HistoryInput) {
       const event = queue[pointer++];
       const held = quantities.get(event.key) ?? 0;
       const { trade } = event;
-      const next = held + (trade.side === "buy" ? 1 : -1) * trade.quantity;
+      const next = held + direction(trade.side) * trade.quantity;
       quantities.set(event.key, Math.abs(next) < 1e-8 ? 0 : next);
       const rate = rates.get(trade.currency)?.[i] ?? null;
       if (rate == null) continue;
       const amount = tradeFlow(trade) * rate;
       const target = entry(event.key);
       target.flow += amount;
-      if (amount > 0) target.inflow += amount;
+      if (trade.side === "short") target.inflow += Math.abs(amount);
+      else if (trade.side === "buy" && amount > 0) target.inflow += amount;
     }
     let value = 0;
     const unpriced = new Set<string>();
     for (const k of keys) {
       const quantity = quantities.get(k) ?? 0;
-      if (quantity <= 0) continue;
+      if (quantity === 0) continue;
       const trade = symbolOf.get(k);
       const close = closes.get(k)?.[i] ?? null;
       const rate = trade ? (rates.get(trade.currency)?.[i] ?? null) : null;
@@ -150,15 +168,15 @@ export function buildPortfolioHistory(input: HistoryInput) {
     if (!now && !before) return null;
     return (now?.value ?? 0) - (before?.value ?? 0) - (now?.flow ?? 0);
   };
-  const day = (i: number) => {
+  const day = (i: number, only = keys) => {
     let change = 0;
     let capital = 0;
-    for (const k of keys) {
+    for (const k of only) {
       const moved = keyChange(i, k);
       if (moved == null) continue;
       change += moved;
       capital +=
-        (rows[i - 1].byKey.get(k)?.value ?? 0) +
+        Math.abs(rows[i - 1].byKey.get(k)?.value ?? 0) +
         (rows[i].byKey.get(k)?.inflow ?? 0);
     }
     return { change, capital };
@@ -212,11 +230,47 @@ export function buildPortfolioHistory(input: HistoryInput) {
     }
   const start = rows[0];
   const end = rows.at(-1);
-  const startCapital = (start?.value ?? 0) + Math.max(netFlows, 0);
+  const legFlows = (leg: PositionSide) =>
+    rows
+      .slice(1)
+      .reduce(
+        (sum, row) =>
+          sum +
+          [...row.byKey].reduce(
+            (total, [k, item]) =>
+              legOfKey(k) === leg ? total + item.flow : total,
+            0,
+          ),
+        0,
+      );
+  const startCapital =
+    [...(start?.byKey.values() ?? [])].reduce(
+      (sum, item) => sum + Math.abs(item.value),
+      0,
+    ) +
+    Math.max(legFlows("long"), 0) +
+    Math.max(-legFlows("short"), 0);
+  const legPerformance = (leg: PositionSide) => {
+    const own = keys.filter((k) => legOfKey(k) === leg);
+    if (!own.length) return null;
+    let total = 0;
+    let compounded = 1;
+    for (let i = 1; i < rows.length; i++) {
+      const { change, capital } = day(i, own);
+      total += change;
+      if (capital > 0) compounded *= 1 + change / capital;
+    }
+    return {
+      pnl: round(total),
+      timeWeightedReturnPercent:
+        rows.length > 1 ? round((compounded - 1) * 100) : null,
+    };
+  };
   const positions = [...pnlByKey]
     .map(([k, amount]) => ({
       symbol: symbolOf.get(k)?.symbol ?? k,
       currency: symbolOf.get(k)?.currency ?? "",
+      side: legOfKey(k),
       pnl: round(amount),
       contributionPercent: pct(amount, startCapital),
     }))
@@ -238,6 +292,7 @@ export function buildPortfolioHistory(input: HistoryInput) {
             return [
               {
                 symbol: symbolOf.get(k)?.symbol ?? k,
+                ...(legOfKey(k) === "short" ? { side: legOfKey(k) } : {}),
                 change: round(change),
                 priceChangePercent:
                   today != null && prior
@@ -276,6 +331,7 @@ export function buildPortfolioHistory(input: HistoryInput) {
       worstDay: worst,
     },
     positions,
+    legs: { long: legPerformance("long"), short: legPerformance("short") },
     focus,
     missing: [...missing],
   };
@@ -284,6 +340,7 @@ export function buildPortfolioHistory(input: HistoryInput) {
 export type CostLot = {
   symbol: string;
   currency: string;
+  /** Signed: negative for a short, as are the costs (proceeds received). */
   quantity: number;
   costLocal: number;
   costBase: number;
@@ -293,8 +350,9 @@ export type CostLot = {
 
 /**
  * Average-cost basis per book (a sale in one book never consumes another's
- * cost), converting each buy at its own trade-date FX rate. Lots of the same
- * position in several books are combined only after each book's sales.
+ * cost), converting each buy or short sale at its own trade-date FX rate. Lots
+ * of the same position in several books are combined only after each book's
+ * sales. Short lots are keyed `symbol:currency:short`.
  */
 export function fxInclusiveCost(
   trades: Trade[],
@@ -305,9 +363,11 @@ export function fxInclusiveCost(
   const lots = new Map<string, Lot>();
   const missing = new Set<string>();
   const lotOf = (trade: Trade) => {
-    const id = `${trade.bookId}|${positionKey(trade)}`;
+    const key =
+      tradeLeg(trade.side) === "short" ? legKey(trade) : positionKey(trade);
+    const id = `${trade.bookId}|${key}`;
     const found = lots.get(id) ?? {
-      key: positionKey(trade),
+      key,
       symbol: trade.symbol,
       currency: trade.currency,
       quantity: 0,
@@ -321,13 +381,13 @@ export function fxInclusiveCost(
   for (const event of events(trades)) {
     const { trade } = event;
     const lot = lotOf(trade);
-    if (trade.side === "buy") {
+    if (trade.side === "buy" || trade.side === "short") {
       const rate =
         trade.currency === base
           ? 1
           : closesOn(fx.get(trade.currency) ?? [], [event.day])[0];
-      const cost = trade.quantity * trade.price + trade.fees;
-      lot.quantity += trade.quantity;
+      const cost = tradeFlow(trade);
+      lot.quantity += direction(trade.side) * trade.quantity;
       lot.costLocal += cost;
       if (rate == null) {
         lot.incomplete = true;
@@ -335,12 +395,13 @@ export function fxInclusiveCost(
       } else lot.costBase += cost * rate;
       continue;
     }
-    if (lot.quantity <= 0) continue;
-    const share = Math.min(1, trade.quantity / lot.quantity);
+    const open = Math.abs(lot.quantity);
+    if (open <= 0) continue;
+    const share = Math.min(1, trade.quantity / open);
     lot.costLocal -= lot.costLocal * share;
     lot.costBase -= lot.costBase * share;
-    lot.quantity -= trade.quantity;
-    if (lot.quantity <= 1e-8) {
+    lot.quantity += direction(trade.side) * trade.quantity;
+    if (share >= 1 || Math.abs(lot.quantity) <= 1e-8) {
       lot.quantity = 0;
       lot.costLocal = 0;
       lot.costBase = 0;
@@ -349,7 +410,7 @@ export function fxInclusiveCost(
   }
   const combined = new Map<string, CostLot>();
   for (const lot of lots.values()) {
-    if (lot.quantity <= 0) continue;
+    if (lot.quantity === 0) continue;
     const sum = combined.get(lot.key);
     combined.set(lot.key, {
       symbol: lot.symbol,
