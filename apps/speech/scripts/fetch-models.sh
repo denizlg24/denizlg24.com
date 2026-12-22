@@ -9,6 +9,9 @@ mkdir -p "$target"
 cd "$target"
 
 sherpa="https://github.com/k2-fsa/sherpa-onnx/releases/download"
+# The GitHub release archive of this model is replaced in place under the same
+# name (2026-12-14, a different encoder), so it is pinned by revision instead.
+parakeet="https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8"
 smart_turn="https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
 
 verify() {
@@ -50,8 +53,15 @@ kokoro="kokoro-multi-lang-v1_0"
 
 archive "$sherpa/asr-models/$streaming.tar.bz2" "$streaming" \
   c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a
-archive "$sherpa/asr-models/$offline.tar.bz2" "$offline" \
-  1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9
+mkdir -p "$offline"
+fetch "$parakeet/encoder.int8.onnx" "$offline/encoder.int8.onnx" \
+  1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479
+fetch "$parakeet/decoder.int8.onnx" "$offline/decoder.int8.onnx" \
+  0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5
+fetch "$parakeet/joiner.int8.onnx" "$offline/joiner.int8.onnx" \
+  cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98
+fetch "$parakeet/tokens.txt" "$offline/tokens.txt" \
+  d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d
 archive "$sherpa/tts-models/$kokoro.tar.bz2" "$kokoro" \
   60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4
 fetch "$sherpa/asr-models/silero_vad_v5.onnx" silero_vad_v5.onnx \
