@@ -1,0 +1,267 @@
+# promtool unit tests for alerts.yml:
+#   docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /w/tests/alerts.test.yml
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---- ContainerCrashLoop ----
+  - name: container restarting three times in 15m pages
+    interval: 1m
+    input_series:
+      # Start time changes at 6m, 7m and 8m, then holds.
+      - series: 'container_start_time_seconds{name="x"}'
+        values: '100x5 200 300 400x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ContainerCrashLoop
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              name: x
+            exp_annotations:
+              replaces: container_crash_loop
+              summary: x restarted 3 times in 15 m
+      # The three changes have left the 15m window.
+      - eval_time: 30m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+
+  - name: container restarting twice in 15m does not page
+    interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{name="y"}'
+        values: '100x5 200 300x40'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+
+  - name: three restarts spread wider than 15m do not page
+    interval: 1m
+    input_series:
+      # Changes at 5m, 13m and 21m: no 15m window holds all three.
+      - series: 'container_start_time_seconds{name="z"}'
+        values: '100x4 200x7 300x7 400x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+
+  - name: an unnamed cgroup restarting does not page
+    interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{id="/system.slice/foo.service"}'
+        values: '100x5 200 300 400 500x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContainerCrashLoop
+        exp_alerts: []
+
+  - name: only the crash-looping container pages
+    interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{name="loop"}'
+        values: '100x5 200 300 400x40'
+      - series: 'container_start_time_seconds{name="steady"}'
+        values: '100x50'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContainerCrashLoop
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              name: loop
+            exp_annotations:
+              replaces: container_crash_loop
+              summary: loop restarted 3 times in 15 m
+
+  # ---- ApiErrorRateHigh ----
+  - name: a sustained 5xx share above 10% pages only after 10m
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="api",status_class="2xx"}'
+        values: '1000+10x60'
+      # No errors until 20m, then 5 per minute. The 15m share first exceeds
+      # 10% at 24m (5k / (140 + 5k) > 0.1 needs k >= 4 minutes of errors).
+      - series: 'http_requests_total{job="api",status_class="5xx"}'
+        values: '1000x20 1005+5x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      # Condition true since 24m, held under 10m.
+      - eval_time: 30m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      # Window (19m, 34m]: 70 errors of 210 requests = 33%.
+      - eval_time: 34m
+        alertname: ApiErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              replaces: api_error_rate
+              summary: 33% of API requests are answering 5xx
+      - eval_time: 45m
+        alertname: ApiErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              replaces: api_error_rate
+              summary: 33% of API requests are answering 5xx
+
+  - name: a high 5xx share on fewer than 20 requests does not page
+    interval: 1m
+    input_series:
+      # Every request fails, but only 15 arrive per 15m.
+      - series: 'http_requests_total{job="api",status_class="5xx"}'
+        values: '1000+1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: a 5xx share of exactly 10% does not page
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="api",status_class="2xx"}'
+        values: '1000+9x90'
+      - series: 'http_requests_total{job="api",status_class="5xx"}'
+        values: '1000+1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: a 5% 5xx share does not page
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="api",status_class="2xx"}'
+        values: '1000+19x90'
+      - series: 'http_requests_total{job="api",status_class="5xx"}'
+        values: '1000+1x90'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  - name: 5xx on low but sufficient volume pages
+    interval: 1m
+    input_series:
+      # 2 requests a minute (30 per 15m), half failing.
+      - series: 'http_requests_total{job="api",status_class="2xx"}'
+        values: '1000+1x60'
+      - series: 'http_requests_total{job="api",status_class="5xx"}'
+        values: '1000+1x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ApiErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              replaces: api_error_rate
+              summary: 50% of API requests are answering 5xx
+
+  - name: 5xx from another job does not page the API alert
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="web",status_class="5xx"}'
+        values: '1000+50x60'
+      - series: 'http_requests_total{job="api",status_class="2xx"}'
+        values: '1000+10x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ApiErrorRateHigh
+        exp_alerts: []
+
+  # ---- AuthFailureBurst ----
+  - name: ten sign-in failures within an hour warn
+    interval: 1m
+    input_series:
+      # Counter at 0, ten failures land at 20m.
+      - series: 'auth_sign_in_failures_total{job="api",instance="api:3000"}'
+        values: '0x19 10x120'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuthFailureBurst
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+              job: api
+              instance: api:3000
+            exp_annotations:
+              replaces: auth_failure_burst
+              summary: 10 failed sign-ins in the last hour
+      # The jump at 20m has left the 1h window.
+      - eval_time: 90m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+
+  - name: nine sign-in failures within an hour do not warn
+    interval: 1m
+    input_series:
+      - series: 'auth_sign_in_failures_total{job="api",instance="api:3000"}'
+        values: '0x19 9x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+
+  - name: failures spread over more than an hour do not warn
+    interval: 1m
+    input_series:
+      # One failure every 10 minutes: at most 6 inside any hour.
+      - series: 'auth_sign_in_failures_total{job="api",instance="api:3000"}'
+        values: '0x9 1x9 2x9 3x9 4x9 5x9 6x9 7x9 8x9 9x9 10x9 11x9 12x9'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: AuthFailureBurst
+        exp_alerts: []
+
+  - name: sign-in failures from another job do not warn
+    interval: 1m
+    input_series:
+      - series: 'auth_sign_in_failures_total{job="other"}'
+        values: '0x19 50x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuthFailureBurst
+        exp_alerts: []

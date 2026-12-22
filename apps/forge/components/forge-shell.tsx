@@ -9,6 +9,7 @@ import {
   BellRing,
   Boxes,
   CalendarClock,
+  ChartLine,
   Container,
   Cpu,
   Database,
@@ -16,6 +17,7 @@ import {
   HardDrive,
   HeartPulse,
   Play,
+  ScrollText,
   SquareTerminal,
   Users,
 } from "lucide-react";
@@ -35,9 +37,11 @@ import {
   healthRowsFromChecks,
   healthRowsFromSnapshot,
 } from "@/lib/health";
+import { alertSeverity, isFiring, STARTER_QUERIES } from "@/lib/observability";
 import {
   ALL,
   agentQuery,
+  alertsQuery,
   checksQuery,
   LIVE_MS,
   platformContainersQuery,
@@ -102,6 +106,8 @@ export function ForgeShell({ children }: { children: ReactNode }) {
   const failedTasks = (tasks.data?.tasks ?? []).filter(
     (task) => task.enabled && latestRuns.get(task.id)?.status === "failed",
   ).length;
+  const alerts = useQuery(alertsQuery, ALL, { intervalMs: 30_000 });
+  const firing = (alerts.data?.alerts ?? []).filter(isFiring);
 
   const containers = mergeContainers(
     agent.data?.agent?.containers ?? null,
@@ -186,16 +192,35 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           keywords: ["audit", "log", "requests", "events"],
         },
         {
-          href: "/operations/alerts",
-          label: "Alerts",
-          icon: BellRing,
-          keywords: ["rules", "notifications", "thresholds"],
-        },
-        {
           href: "/terminal",
           label: "Terminal",
           icon: SquareTerminal,
           keywords: ["shell", "tmux", "ssh"],
+        },
+      ],
+    },
+    {
+      label: "Observability",
+      items: [
+        {
+          href: "/observability",
+          label: "Metrics",
+          icon: ChartLine,
+          match: "exact",
+          keywords: ["prometheus", "promql", "graph", "explore"],
+        },
+        {
+          href: "/observability/logs",
+          label: "Logs",
+          icon: ScrollText,
+          keywords: ["loki", "logql"],
+        },
+        {
+          href: "/observability/alerts",
+          label: "Alerts",
+          icon: BellRing,
+          badge: <Badge count={firing.length} />,
+          keywords: ["alertmanager", "silences", "rules", "targets", "firing"],
         },
       ],
     },
@@ -265,6 +290,39 @@ export function ForgeShell({ children }: { children: ReactNode }) {
         },
       ];
     }),
+    ...[...Map.groupBy(firing, (alert) => alert.name)].map(([name, group]) => {
+      const first = group[0];
+      const critical = group.some(
+        (alert) => alertSeverity(alert) === "critical",
+      );
+      return {
+        id: `alert:${name}`,
+        label:
+          first && first.summary !== name ? `${name} · ${first.summary}` : name,
+        group: "Firing alerts",
+        icon: <Dot tone={critical ? "critical" : "warning"} />,
+        hint:
+          group.length > 1
+            ? `×${group.length}`
+            : (first?.severity ?? undefined),
+        keywords: [
+          name,
+          ...group.flatMap((alert) => [
+            alert.summary,
+            ...Object.values(alert.labels),
+          ]),
+        ],
+        href: `/observability/alerts?q=${encodeURIComponent(name)}`,
+      };
+    }),
+    ...STARTER_QUERIES.map((starter) => ({
+      id: `metric:${starter.id}`,
+      label: starter.label,
+      group: "Metrics",
+      icon: <ChartLine />,
+      keywords: [starter.label, starter.query, "promql", "metrics"],
+      href: `/observability?query=${encodeURIComponent(starter.query)}`,
+    })),
     ...healthRows
       .filter((row) => row.status !== "ok")
       .map((row) => ({

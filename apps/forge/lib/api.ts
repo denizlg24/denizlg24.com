@@ -12,12 +12,7 @@ import {
   type ActivityExportQuery,
   type ActivityFacets,
   type ActivityQuery,
-  type AlertRule,
-  type AlertRuleCreate,
-  type AlertRuleUpdate,
   activityFacetsSchema,
-  alertRuleListResponseSchema,
-  alertRuleResponseSchema,
   type CompleteSignupInput,
   type CompleteSignupResult,
   type ContainerSnapshot,
@@ -32,20 +27,35 @@ import {
   forgeOverviewSchema,
   type LargestFile,
   largestFileSchema,
-  type MetricCatalogEntry,
   type MetricsResponse,
   type MongoCollection,
   type MongoDatabase,
   type MongoFindResult,
-  metricCatalogResponseSchema,
   metricsResponseSchema,
   mongoCollectionSchema,
   mongoDatabaseSchema,
   mongoFindResultSchema,
-  type NotificationTestResult,
-  notificationTestResultSchema,
+  type ObservabilityAlertsResult,
+  type ObservabilityInstantResult,
+  type ObservabilityLogsResult,
+  type ObservabilityNamesResult,
+  type ObservabilityRangeResult,
+  type ObservabilityRulesResult,
+  type ObservabilitySilence,
+  type ObservabilitySilenceInput,
+  type ObservabilitySilencesResult,
+  type ObservabilityTargetsResult,
   type OpsHealth,
   type OpsOverview,
+  observabilityAlertsResultSchema,
+  observabilityInstantResultSchema,
+  observabilityLogsResultSchema,
+  observabilityNamesResultSchema,
+  observabilityRangeResultSchema,
+  observabilityRulesResultSchema,
+  observabilitySilenceSchema,
+  observabilitySilencesResultSchema,
+  observabilityTargetsResultSchema,
   opsHealthSchema,
   opsOverviewSchema,
   type PgDatabase,
@@ -59,7 +69,6 @@ import {
   pgTableSchema,
   type S3BucketUsage,
   type SafeActivityEntry,
-  type SafeNotificationEvent,
   type SafeScheduledTask,
   type SafeTaskRun,
   type SafeUser,
@@ -67,7 +76,6 @@ import {
   type StorageTypeBreakdown,
   s3BucketUsageSchema,
   safeActivityEntrySchema,
-  safeNotificationEventSchema,
   safeScheduledTaskSchema,
   safeTaskRunSchema,
   safeUserSchema,
@@ -144,6 +152,8 @@ export async function streamLog(
     if (done) return;
   }
 }
+
+const OBS = "/api/forge/observability";
 
 const path = (...segments: string[]) =>
   segments.map((segment) => encodeURIComponent(segment)).join("/");
@@ -391,47 +401,6 @@ export const api = {
       }),
   },
 
-  alerts: {
-    rules: async (): Promise<AlertRule[]> =>
-      (await requestData(alertRuleListResponseSchema, "/api/ops/alert-rules"))
-        .rules,
-    catalog: async (): Promise<MetricCatalogEntry[]> =>
-      (
-        await requestData(
-          metricCatalogResponseSchema,
-          "/api/ops/alert-rules/catalog",
-        )
-      ).series,
-    create: async (input: AlertRuleCreate): Promise<AlertRule> =>
-      (
-        await requestData(alertRuleResponseSchema, "/api/ops/alert-rules", {
-          method: "POST",
-          body: input,
-        })
-      ).rule,
-    update: async (id: string, input: AlertRuleUpdate): Promise<AlertRule> =>
-      (
-        await requestData(
-          alertRuleResponseSchema,
-          `/api/ops/alert-rules/${path(id)}`,
-          { method: "PATCH", body: input },
-        )
-      ).rule,
-    remove: (id: string): Promise<unknown> =>
-      rawRequest(`/api/ops/alert-rules/${path(id)}`, { method: "DELETE" }),
-    notifications: (limit = 50): Promise<SafeNotificationEvent[]> =>
-      requestData(
-        z.array(safeNotificationEventSchema),
-        "/api/ops/notifications",
-        { query: { limit } },
-      ),
-    testNotification: (): Promise<NotificationTestResult> =>
-      requestData(notificationTestResultSchema, "/api/ops/notifications/test", {
-        method: "POST",
-        timeoutMs: SLOW_TIMEOUT_MS,
-      }),
-  },
-
   terminal: {
     /** Without an id the API mints a new session; with one it reattaches. */
     ticket: (
@@ -447,6 +416,85 @@ export const api = {
       requestData(successSchema, `/api/ops/terminal/sessions/${path(id)}`, {
         method: "DELETE",
       }),
+  },
+
+  observability: {
+    query: (
+      query: string,
+      time?: string,
+    ): Promise<ObservabilityInstantResult> =>
+      requestData(observabilityInstantResultSchema, `${OBS}/query`, {
+        query: { query, time },
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+    queryRange: (input: {
+      query: string;
+      start: string;
+      end: string;
+      step: string;
+    }): Promise<ObservabilityRangeResult> =>
+      requestData(observabilityRangeResultSchema, `${OBS}/query_range`, {
+        query: input,
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+    /** Label names; `match` narrows them to the series of one selector. */
+    labels: (match?: string): Promise<ObservabilityNamesResult> =>
+      requestData(observabilityNamesResultSchema, `${OBS}/labels`, {
+        query: { "match[]": match },
+      }),
+    labelValues: (
+      name: string,
+      match?: string,
+    ): Promise<ObservabilityNamesResult> =>
+      requestData(
+        observabilityNamesResultSchema,
+        `${OBS}/label/${path(name)}/values`,
+        { query: { "match[]": match } },
+      ),
+    logs: (input: {
+      query: string;
+      start?: string;
+      end?: string;
+      limit?: number;
+      direction?: "backward" | "forward";
+    }): Promise<ObservabilityLogsResult> =>
+      requestData(observabilityLogsResultSchema, `${OBS}/logs`, {
+        query: input,
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
+    logLabels: (start?: string): Promise<ObservabilityNamesResult> =>
+      requestData(observabilityNamesResultSchema, `${OBS}/logs/labels`, {
+        query: { start },
+      }),
+    logLabelValues: (
+      name: string,
+      input: { query?: string; start?: string } = {},
+    ): Promise<ObservabilityNamesResult> =>
+      requestData(
+        observabilityNamesResultSchema,
+        `${OBS}/logs/label/${path(name)}/values`,
+        { query: input },
+      ),
+    alerts: (): Promise<ObservabilityAlertsResult> =>
+      requestData(observabilityAlertsResultSchema, `${OBS}/alerts`),
+    silences: (): Promise<ObservabilitySilencesResult> =>
+      requestData(observabilitySilencesResultSchema, `${OBS}/silences`),
+    createSilence: async (
+      input: ObservabilitySilenceInput,
+    ): Promise<ObservabilitySilence> =>
+      (
+        await requestData(
+          z.object({ silence: observabilitySilenceSchema }),
+          `${OBS}/silences`,
+          { method: "POST", body: input },
+        )
+      ).silence,
+    expireSilence: (id: string): Promise<unknown> =>
+      rawRequest(`${OBS}/silences/${path(id)}`, { method: "DELETE" }),
+    rules: (): Promise<ObservabilityRulesResult> =>
+      requestData(observabilityRulesResultSchema, `${OBS}/rules`),
+    targets: (): Promise<ObservabilityTargetsResult> =>
+      requestData(observabilityTargetsResultSchema, `${OBS}/targets`),
   },
 
   /** A deployment's group and site, to send an old Forge link to Cloud. */

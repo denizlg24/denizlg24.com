@@ -1,9 +1,9 @@
-import type { AlertRuleUnit } from "@repo/schemas/cloud";
+import type { MetricUnit } from "@repo/schemas/cloud";
 
 export interface MetricDescription {
   label: string;
   group: string;
-  unit: AlertRuleUnit;
+  unit: MetricUnit;
 }
 
 export interface DescribeMetricOptions {
@@ -15,7 +15,7 @@ export interface DescribeMetricOptions {
  * Suffix-driven, so a collector that follows the naming convention gets the
  * right unit without being registered anywhere.
  */
-export function inferMetricUnit(series: string): AlertRuleUnit {
+export function inferMetricUnit(series: string): MetricUnit {
   if (series.endsWith("_percent")) return "percent";
   if (series.endsWith("_bytes_per_second")) return "bytes_per_second";
   if (series.endsWith("_bytes")) return "bytes";

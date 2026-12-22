@@ -31,9 +31,7 @@ restart.
   its Docker sees. `lib/containers.ts` merges them; the agent's record wins.
 - **Tasks** edit config field by field from `TASK_CONFIG_SCHEMAS[type]`
   (`lib/tasks.ts`); a PATCH replaces the whole config, so every write sends
-  the full parsed config. Alert rule PATCHes likewise send every field
-  (`ruleInput` in `lib/alerts.ts`): the update schema is a zod 4 `.partial()`
-  that fills omitted fields with defaults.
+  the full parsed config.
 - **Terminal** never mints a session by visiting: it reattaches to the most
   recent one, and only New session creates one.
 - **Health** prefers the forge-health sentinel's snapshot

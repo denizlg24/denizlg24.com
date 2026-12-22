@@ -45,7 +45,7 @@
   nothing and restarts nothing. A poller polls picron history every minute and
   raises `job_failed` once per streak; migration 0068 holds its state.
 - **`FORGE_HEALTH_READ_TOKEN` beside `FORGE_HEALTH_URL` makes the API a reader of
-  the sentinel** — an interim bridge until phase 7 retires this alert engine.
+  the sentinel**.
   `OpsHealthService.check()` then builds the whole result from
   `<FORGE_HEALTH_URL origin>/v1/snapshot` (`ops/forge-health-reader.ts`):
   postgres, mongodb/mongot, redis (only the instance named `shared` in the
@@ -55,8 +55,7 @@
   (both) and forge. A slow check reads degraded, a name the sentinel does not
   run is `unknown`. An unreadable snapshot (401/404/5xx, a network error or a
   parse failure) is `forge: down` naming the cause, with the engines `unknown`;
-  unknown areas and checks in a newer sentinel's snapshot are ignored. `/healthz/status` and `service_down`
-  serve that. Without the token, or without the URL, today's live probes run
+  unknown areas and checks in a newer sentinel's snapshot are ignored. `/healthz/status` serves that. Without the token, or without the URL, today's live probes run
   (the `platform-dev` fallback). `FORGE_HEALTH_API_TOKEN` (>= 32 chars) opens
   `GET /healthz/status/forge-health/deep` (runs `DeepSyntheticService.check()`;
   503 when down; 503 "not configured" without `DR_SYNTHETIC_TOKEN`) and `/sites` (live production slots: stable `name` (primary domain, else the

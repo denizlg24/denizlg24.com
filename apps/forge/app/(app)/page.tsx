@@ -43,6 +43,7 @@ import {
 import {
   ALL,
   agentQuery,
+  alertsQuery,
   checksQuery,
   HOST_SERIES,
   hostHistoryQuery,
@@ -84,6 +85,7 @@ function Overview() {
   });
   const snapshot = useQuery(snapshotQuery, ALL, { intervalMs: LIVE_MS });
   const checks = useQuery(checksQuery, ALL, { intervalMs: 30_000 });
+  const alerts = useQuery(alertsQuery, ALL, { intervalMs: 30_000 });
   const history = useQuery(hostHistoryQuery, String(hours), {
     intervalMs: 60_000,
   });
@@ -125,7 +127,12 @@ function Overview() {
     (a, b) => b.usagePercent - a.usagePercent,
   );
   const fullest = filesystems[0] ?? null;
-  const attention = attentionItems({ host, containers, health: healthRows });
+  const attention = attentionItems({
+    host,
+    containers,
+    health: healthRows,
+    alerts: alerts.data?.alerts ?? [],
+  });
   const pressure = host?.pressure ?? null;
   const series = (name: string) =>
     history.data?.series.find((entry) => entry.name === name)?.points ?? [];

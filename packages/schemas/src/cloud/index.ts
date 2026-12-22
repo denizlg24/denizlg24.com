@@ -1,5 +1,4 @@
 export * from "./activity";
-export * from "./alert-rules";
 export * from "./alertmanager";
 export * from "./auth";
 export * from "./common";
@@ -13,8 +12,10 @@ export * from "./file-types";
 export * from "./forge";
 export * from "./forge-hardware";
 export * from "./forge-health";
+export * from "./metric-catalog";
 export * from "./notifications";
 export * from "./oauth";
+export * from "./observability";
 export * from "./operations";
 export * from "./ops";
 export * from "./projects";

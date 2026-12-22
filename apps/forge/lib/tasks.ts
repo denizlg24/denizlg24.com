@@ -81,11 +81,6 @@ export const TASK_TYPE_META: Record<
     group: "Monitoring",
     cron: "0 * * * *",
   },
-  alert_evaluation: {
-    label: "Alert evaluation",
-    group: "Monitoring",
-    cron: "*/5 * * * *",
-  },
 };
 
 /** Task types in picker order: by group, then as listed above. */

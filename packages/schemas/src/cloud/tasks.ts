@@ -17,7 +17,6 @@ export const TASK_TYPES = [
   "reboot_server",
   "tiering_pass",
   "metrics_rollup",
-  "alert_evaluation",
   "run_command",
   "namespace_scan",
   "namespace_tiering",
@@ -319,24 +318,6 @@ export const metricsRollupTaskConfigSchema = z.object({
   rawRetentionHours: z.number().int().min(24).max(168).default(24),
   rollupRetentionDays: z.number().int().min(1).max(365).default(90),
 });
-export const alertEvaluationTaskConfigSchema = z.object({
-  diskUsagePercent: z.number().min(1).max(100).default(90),
-  diskCriticalPercent: z.number().min(1).max(100).default(96),
-  memoryUsagePercent: z.number().min(1).max(100).default(90),
-  temperatureCelsius: z.number().min(1).max(150).default(80),
-  notifyServiceDown: z.boolean().default(true),
-  notifyOom: z.boolean().default(true),
-  notifyCrashLoop: z.boolean().default(true),
-  /** Restarts within the lookback window that count as a crash loop. */
-  crashLoopRestarts: z.number().int().min(2).max(100).default(3),
-  /** Percentage of logged requests returning 5xx that raises api_error_rate. */
-  apiErrorRatePercent: z.number().min(1).max(100).default(10),
-  /** Failed sign-ins in the lookback window that raise auth_failure_burst. */
-  authFailureBurstCount: z.number().int().min(1).max(1_000).default(10),
-  /** How far back the activity-log derived checks look. */
-  lookbackMinutes: z.number().int().min(5).max(1_440).default(60),
-  throttleMinutes: z.number().int().min(1).max(1_440).default(360),
-});
 // Runs argv directly — no shell, so quoting and metacharacters carry no
 // meaning. Anything shell-shaped goes through an explicit `sh -c` in args.
 export const runCommandTaskConfigSchema = z.object({
@@ -365,9 +346,6 @@ export type RestartContainerTaskConfig = z.infer<
 export type TieringPassTaskConfig = z.infer<typeof tieringPassTaskConfigSchema>;
 export type MetricsRollupTaskConfig = z.infer<
   typeof metricsRollupTaskConfigSchema
->;
-export type AlertEvaluationTaskConfig = z.infer<
-  typeof alertEvaluationTaskConfigSchema
 >;
 export type NamespaceScanTaskConfig = z.infer<
   typeof namespaceScanTaskConfigSchema
@@ -431,7 +409,6 @@ export const TASK_CONFIG_SCHEMAS = {
   reboot_server: rebootServerTaskConfigSchema,
   tiering_pass: tieringPassTaskConfigSchema,
   metrics_rollup: metricsRollupTaskConfigSchema,
-  alert_evaluation: alertEvaluationTaskConfigSchema,
   run_command: runCommandTaskConfigSchema,
   namespace_scan: namespaceScanTaskConfigSchema,
   namespace_tiering: namespaceTieringTaskConfigSchema,
@@ -458,7 +435,6 @@ export const taskRunMetadataSchema = z.object({
   samplesRolledUp: z.number().int().nonnegative().optional(),
   samplesPruned: z.number().int().nonnegative().optional(),
   activityPruned: z.number().int().nonnegative().optional(),
-  alerts: z.array(z.string()).optional(),
   exitCode: z.number().int().optional(),
   namespaceScan: namespaceScanReportSchema.optional(),
   namespaceTiering: storedNamespaceTieringReportSchema.optional(),

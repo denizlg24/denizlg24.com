@@ -33,3 +33,19 @@ body {
   font-style: normal;
   font-display: block;
 }
+
+/* Multi-series lines: the chart tokens that stay distinct (and legible on the
+   page) in each theme. Past four, the explorer adds a dash pattern. */
+:root {
+  --series-1: var(--chart-2);
+  --series-2: var(--chart-4);
+  --series-3: var(--chart-6);
+  --series-4: var(--chart-1);
+}
+
+.dark {
+  --series-1: var(--chart-4);
+  --series-2: var(--chart-5);
+  --series-3: var(--chart-6);
+  --series-4: var(--chart-1);
+}

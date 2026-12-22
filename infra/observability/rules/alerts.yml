@@ -88,11 +88,26 @@ groups:
       - alert: EngineDown
         # Needs the exporters' `*_up` series; Redis and Mongo exporters report
         # 0 when the engine refuses them, not when the exporter is down.
-        expr: pg_up == 0 or mongodb_up == 0 or redis_up == 0
+        # Meilisearch has no exporter: its own scrape failing is the signal.
+        expr: >-
+          pg_up == 0 or mongodb_up == 0 or redis_up == 0
+          or up{job="meilisearch"} == 0
         for: 2m
         labels: { severity: page }
         annotations:
-          summary: "A database engine stopped answering its exporter"
+          replaces: "service_down (postgres, mongodb, redis, meilisearch)"
+          summary: "A database or search engine stopped answering"
+
+      - alert: ContainerCrashLoop
+        # replaces: container_crash_loop (>= 3 Docker restarts between polls).
+        # cAdvisor recreates the cgroup on every restart, so the start time of
+        # one container id changes once per restart. A reboot is one change per
+        # container and a deploy mints a new id (a new series), so neither trips it.
+        expr: changes(container_start_time_seconds{name!=""}[15m]) >= 3
+        labels: { severity: page }
+        annotations:
+          replaces: "container_crash_loop"
+          summary: "{{ $labels.name }} restarted {{ $value | printf \"%.0f\" }} times in 15 m"
 
       - alert: DiskFillsWithin24h
         expr: >-
@@ -103,6 +118,34 @@ groups:
         annotations:
           replaces: "forge runtime disk low, forge build disk low"
           summary: "{{ $labels.mountpoint }} is projected full within 24 h"
+
+  # ---- The API's own symptoms (job "api", the control plane's /metrics) ----
+  - name: api-symptoms
+    rules:
+      - alert: ApiErrorRateHigh
+        # replaces: api_error_rate (>= 10 % of >= 20 logged requests answered 5xx
+        # over 60 m). Same thresholds over 15 m, held 10 m so one bad deploy
+        # minute does not page. Counted from http_requests_total, so it includes
+        # every route the API serves, not only the activity-logged ones.
+        expr: >-
+          100 * sum(increase(http_requests_total{job="api",status_class="5xx"}[15m]))
+          / sum(increase(http_requests_total{job="api"}[15m])) > 10
+          and sum(increase(http_requests_total{job="api"}[15m])) >= 20
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          replaces: "api_error_rate"
+          summary: "{{ $value | printf \"%.0f\" }}% of API requests are answering 5xx"
+
+      - alert: AuthFailureBurst
+        # replaces: auth_failure_burst (>= 10 failed sign-ins in 60 m). The
+        # counter lives in the API process, so a burst straddling an API restart
+        # is counted from the restart.
+        expr: increase(auth_sign_in_failures_total{job="api"}[1h]) >= 10
+        labels: { severity: warn }
+        annotations:
+          replaces: "auth_failure_burst"
+          summary: "{{ $value | printf \"%.0f\" }} failed sign-ins in the last hour"
 
   # ---- Plan 040 section 6 ----
   - name: storage

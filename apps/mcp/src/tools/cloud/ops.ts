@@ -1,8 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   activityQuerySchema,
-  alertRuleCreateSchema,
-  alertRuleUpdateSchema,
   createTaskInputSchema,
   metricsQuerySchema,
   runCommandTaskConfigSchema,
@@ -25,7 +23,6 @@ import {
 } from "../define";
 
 const taskId = uuid.describe("Scheduled task id");
-const ruleId = uuid.describe("Alert rule id");
 const ONE_OFF_PARK_MS = 365 * 24 * 3600 * 1000;
 
 export function registerCloudOps(server: McpServer, api: Api) {
@@ -103,51 +100,6 @@ export function registerCloudOps(server: McpServer, api: Api) {
       "Sends a test event through every channel, bypassing cooldowns.",
     input: z.object({}),
     run: () => api.cloud.post("/api/ops/notifications/test"),
-  });
-
-  defineTool(server, {
-    name: "cloud_alert_rules_list",
-    title: "Cloud: alert rules",
-    description: "Metric alert rules with their current state.",
-    input: z.object({}),
-    annotations: { readOnlyHint: true },
-    run: () => api.cloud.get("/api/ops/alert-rules"),
-  });
-
-  defineTool(server, {
-    name: "cloud_alert_rules_catalog",
-    title: "Cloud: alertable metrics",
-    description: "Series an alert rule can watch, with units.",
-    input: z.object({}),
-    annotations: { readOnlyHint: true },
-    run: () => api.cloud.get("/api/ops/alert-rules/catalog"),
-  });
-
-  defineTool(server, {
-    name: "cloud_alert_rule_create",
-    title: "Cloud: create alert rule",
-    description: "Adds a threshold rule over a metric series.",
-    input: z.object(alertRuleCreateSchema.shape),
-    run: (body) => api.cloud.post("/api/ops/alert-rules", body),
-  });
-
-  defineTool(server, {
-    name: "cloud_alert_rule_update",
-    title: "Cloud: update alert rule",
-    description: "Changes any field of a rule, including enabled.",
-    input: z.object({ ruleId, ...alertRuleUpdateSchema.shape }),
-    annotations: { idempotentHint: true },
-    run: ({ ruleId, ...body }) =>
-      api.cloud.patch(p`/api/ops/alert-rules/${ruleId}`, body),
-  });
-
-  defineTool(server, {
-    name: "cloud_alert_rule_delete",
-    title: "Cloud: delete alert rule",
-    description: "Removes a rule.",
-    input: z.object({ ruleId }),
-    annotations: { destructiveHint: true, idempotentHint: true },
-    run: ({ ruleId }) => api.cloud.delete(p`/api/ops/alert-rules/${ruleId}`),
   });
 
   defineActions(server, {
@@ -232,7 +184,7 @@ export function registerCloudOps(server: McpServer, api: Api) {
     name: "cloud_tasks_list",
     title: "Cloud: scheduled tasks",
     description:
-      "Backups, tiering, GC, metrics rollups, alert evaluation, run_command… with last run.",
+      "Backups, tiering, GC, metrics rollups, run_command… with last run.",
     input: z.object({ page, limit }),
     annotations: { readOnlyHint: true },
     run: (query) => api.cloud.get("/api/ops/tasks", query),
