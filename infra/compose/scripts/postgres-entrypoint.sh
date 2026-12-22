@@ -18,4 +18,16 @@ case "${POSTGRES_TLS_MODE:-off}" in
     ;;
 esac
 
+# Set by docker-compose.walg.yml. The key is staged where the postgres user
+# can read it because the mounted source keeps the host's root-only mode.
+if [ "${POSTGRES_WALG_ARCHIVE:-off}" = on ] && [ "${1:-}" = postgres ]; then
+  install -d -o postgres -g postgres -m 0700 /run/walg
+  install -o postgres -g postgres -m 0400 /run/walg-key-src /run/walg/libsodium.key
+  chown postgres:postgres "$WALG_FILE_PREFIX"
+  set -- "$@" \
+    -c archive_mode=on \
+    -c "archive_command=wal-g wal-push %p" \
+    -c "archive_timeout=${POSTGRES_WALG_ARCHIVE_TIMEOUT:-300}"
+fi
+
 exec docker-entrypoint.sh "$@"

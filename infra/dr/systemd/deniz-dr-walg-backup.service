@@ -1,0 +1,23 @@
+[Unit]
+Description=Deniz Postgres WAL-G base backup and retention
+After=docker.service
+Requires=docker.service
+# A missing D5 must fail the run, never write the repository onto the root disk.
+RequiresMountsFor=/mnt/disks/hdd8
+ConditionPathExists=/etc/deniz-dr/walg.env
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/deniz-dr/walg.env
+ExecStart=/opt/deniz-cloud/infra/dr/walg backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=yes
+ProtectHome=yes
+RuntimeDirectory=deniz-dr-walg
+Environment=DOCKER_CONFIG=/run/deniz-dr-walg/docker
+UMask=0077
+TimeoutStartSec=4h

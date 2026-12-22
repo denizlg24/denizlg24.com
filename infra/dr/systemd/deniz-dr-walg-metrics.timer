@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect Postgres WAL archive metrics every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=10s
+Unit=deniz-dr-walg-metrics.service
+
+[Install]
+WantedBy=timers.target

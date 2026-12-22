@@ -32,6 +32,9 @@ for script in \
   "$dr_root"/sign-isolation-evidence \
   "$dr_root"/status \
   "$dr_root"/weekly-alert-test \
+  "$dr_root"/walg \
+  "$dr_root"/pitr \
+  "$dr_root"/rehearse-pitr \
   "$dr_root"/macos/dr-sync \
   "$dr_root"/macos/dr-r2 \
   "$dr_root"/macos/dr-backups.in \

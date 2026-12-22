@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/common.sh
+source "${script_dir}/lib/common.sh"
+# shellcheck source=lib/walg.sh
+source "${script_dir}/lib/walg.sh"
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage:
+  pitr restore [--target-time TS | --target-lsn LSN | --target-name NAME | --latest]
+               [--backup NAME] [--repo DIR] [--key-file FILE] [--image IMAGE]
+               [--name NAME] [--data-dir DIR] [--prepare-only] [--keep]
+               [--db-user ROLE] [--no-verify] [--timeout SECONDS]
+  pitr remove --name NAME
+  pitr gate
+
+restore  Fetch a base backup and replay WAL to the target into a scratch
+         container (or, with --prepare-only, only into --data-dir so a real
+         Postgres can be started on it). --latest, the default, replays to the
+         end of the archive. The repository is mounted read-only and the scratch
+         cluster never archives. Prints one JSON document on stdout.
+remove   Delete a scratch container and volume left behind by --keep.
+gate     Against the live Postgres: write a restore point, wait for it to be
+         archived, restore to it in a scratch container and verify.
+
+Defaults: --repo WALG_REPO_DIR (/mnt/disks/hdd8/system/wal), --key-file
+WALG_KEY_FILE (/etc/deniz-cloud/walg/libsodium.key), --image
+POSTGRES_WALG_IMAGE (deniz-cloud-postgres-walg:16), --backup LATEST, --db-user
+postgres (the bootstrap superuser; the live stack uses POSTGRES_USER).
+USAGE
+}
+
+mode="${1:-}"
+[[ -n "$mode" ]] || { usage; exit 2; }
+shift
+
+repo="${WALG_REPO_DIR:-/mnt/disks/hdd8/system/wal}"
+key_file="${WALG_KEY_FILE:-/etc/deniz-cloud/walg/libsodium.key}"
+image="${POSTGRES_WALG_IMAGE:-deniz-cloud-postgres-walg:16}"
+backup_name=LATEST
+target_kind=latest
+target_value=""
+name=""
+data_dir=""
+prepare_only=false
+keep=false
+verify=true
+timeout_seconds=300
+db_user=postgres
+
+while (($#)); do
+  case "$1" in
+    --target-time) target_kind="time"; target_value="${2:?}"; shift 2 ;;
+    --target-lsn) target_kind="lsn"; target_value="${2:?}"; shift 2 ;;
+    --target-name) target_kind="name"; target_value="${2:?}"; shift 2 ;;
+    --latest) target_kind="latest"; target_value=""; shift ;;
+    --backup) backup_name="${2:?}"; shift 2 ;;
+    --repo) repo="${2:?}"; shift 2 ;;
+    --key-file) key_file="${2:?}"; shift 2 ;;
+    --image) image="${2:?}"; shift 2 ;;
+    --name) name="${2:?}"; shift 2 ;;
+    --data-dir) data_dir="${2:?}"; shift 2 ;;
+    --prepare-only) prepare_only=true; shift ;;
+    --keep) keep=true; shift ;;
+    --no-verify) verify=false; shift ;;
+    --db-user) db_user="${2:?}"; shift 2 ;;
+    --timeout) timeout_seconds="${2:?}"; shift 2 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+
+dr_require_commands docker jq
+
+scratch_label=walg-pitr=1
+walg_env=(
+  -e WALG_FILE_PREFIX=/walg/repo
+  -e WALG_COMPRESSION_METHOD=zstd
+  -e WALG_LIBSODIUM_KEY_PATH=/run/walg/libsodium.key
+  -e WALG_LIBSODIUM_KEY_TRANSFORM=hex
+)
+stage_key='install -d -o postgres -g postgres -m 0700 /run/walg && install -o postgres -g postgres -m 0400 /run/walg-key-src /run/walg/libsodium.key'
+
+remove_scratch() {
+  docker rm -f "$1" >/dev/null 2>&1 || true
+  docker volume rm "${1}-data" >/dev/null 2>&1 || true
+}
+
+if [[ "$mode" == remove ]]; then
+  [[ "$name" =~ ^walg-[a-z0-9-]+$ ]] || dr_die "--name must be a walg-* scratch name"
+  remove_scratch "$name"
+  exit 0
+fi
+
+# Restore settings are written into postgresql.auto.conf, so every value has to
+# be validated: it is the only place a caller's text reaches a Postgres config.
+validate_target() {
+  case "$target_kind" in
+    time) [[ "$target_value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[\ T][0-9:.]+(Z|[+-][0-9:]+)?$ ]] \
+      || dr_die "--target-time must look like 2026-12-18 10:30:00+00" ;;
+    lsn) [[ "$target_value" =~ ^[0-9A-Fa-f]+/[0-9A-Fa-f]+$ ]] || dr_die "--target-lsn must look like 0/3000060" ;;
+    name) [[ "$target_value" =~ ^[A-Za-z0-9_.-]+$ ]] || dr_die "--target-name may only use letters, digits, . _ -" ;;
+    latest) ;;
+  esac
+  [[ "$backup_name" == LATEST || "$backup_name" =~ ^base_[0-9A-Za-z_]+$ ]] || dr_die "--backup must be LATEST or a base_* name"
+  [[ "$db_user" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || dr_die "--db-user is not a plain role name"
+  [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || dr_die "--timeout must be a whole number of seconds"
+}
+
+recovery_settings() {
+  case "$target_kind" in
+    time) printf "recovery_target_time = '%s'\n" "$target_value" ;;
+    lsn) printf "recovery_target_lsn = '%s'\n" "$target_value" ;;
+    name) printf "recovery_target_name = '%s'\n" "$target_value" ;;
+    latest) ;;
+  esac
+  printf "recovery_target_action = 'promote'\n"
+  printf "restore_command = 'wal-g wal-fetch \"%%f\" \"%%p\"'\n"
+}
+
+run_restore() {
+  [[ -d "$repo" ]] || dr_die "WAL-G repository is missing: ${repo}"
+  [[ -f "$key_file" ]] || dr_die "WAL-G key file is missing: ${key_file}"
+  validate_target
+  [[ -n "$name" ]] || name="walg-pitr-$(date +%s)"
+  [[ "$name" =~ ^walg-[a-z0-9-]+$ ]] || dr_die "--name must be a walg-* scratch name"
+
+  local data_mount settings="" extra_settings=""
+  if [[ -n "$data_dir" ]]; then
+    [[ "$data_dir" == /* ]] || dr_die "--data-dir must be absolute"
+    mkdir -p "$data_dir"
+    [[ -z "$(ls -A "$data_dir")" ]] || dr_die "--data-dir is not empty: ${data_dir}"
+    data_mount="$data_dir"
+  else
+    data_mount="${name}-data"
+    docker volume create --label "$scratch_label" "$data_mount" >/dev/null
+  fi
+  if [[ "$keep" != true && "$prepare_only" != true ]]; then
+    dr_on_exit "remove_scratch $(dr_quote "$name")"
+  fi
+
+  settings="$(recovery_settings)"
+  [[ "$prepare_only" == true ]] || extra_settings="archive_mode = 'off'"
+
+  dr_note "fetching base backup ${backup_name} from ${repo}"
+  docker run --rm --name "${name}-fetch" --label "$scratch_label" --entrypoint sh \
+    -v "${data_mount}:/var/lib/postgresql/data" -v "${repo}:/walg/repo:ro" \
+    -v "${key_file}:/run/walg-key-src:ro" "${walg_env[@]}" \
+    -e "BACKUP_NAME=${backup_name}" -e "RECOVERY_SETTINGS=${settings}" -e "EXTRA_SETTINGS=${extra_settings}" \
+    "$image" -ceu "
+      ${stage_key}
+      chown postgres:postgres /var/lib/postgresql/data
+      chmod 0700 /var/lib/postgresql/data
+      # wal-g retries a part it cannot decrypt for the better part of an hour,
+      # so a wrong key would hang here; the first extraction error is final.
+      su-exec postgres wal-g backup-fetch /var/lib/postgresql/data \"\$BACKUP_NAME\" >/tmp/fetch.log 2>&1 &
+      fetch=\$!
+      while kill -0 \"\$fetch\" 2>/dev/null; do
+        if grep -q 'Extraction error' /tmp/fetch.log; then
+          kill \"\$fetch\"
+          cat /tmp/fetch.log >&2
+          exit 1
+        fi
+        sleep 1
+      done
+      wait \"\$fetch\" || { cat /tmp/fetch.log >&2; exit 1; }
+      cat /tmp/fetch.log >&2
+      cd /var/lib/postgresql/data
+      # The primary's own limits: a hot-standby start refuses lower ones.
+      su-exec postgres pg_controldata . | awk -F: '
+        /^max_connections setting/ {gsub(/ /,\"\",\$2); print \"max_connections = \" \$2}
+        /^max_worker_processes setting/ {gsub(/ /,\"\",\$2); print \"max_worker_processes = \" \$2}
+        /^max_wal_senders setting/ {gsub(/ /,\"\",\$2); print \"max_wal_senders = \" \$2}
+        /^max_prepared_xacts setting/ {gsub(/ /,\"\",\$2); print \"max_prepared_transactions = \" \$2}
+        /^max_locks_per_xact setting/ {gsub(/ /,\"\",\$2); print \"max_locks_per_transaction = \" \$2}' \
+        | su-exec postgres tee -a postgresql.auto.conf >/dev/null
+      printf '%s\n' \"\$RECOVERY_SETTINGS\" | su-exec postgres tee -a postgresql.auto.conf >/dev/null
+      [ -z \"\$EXTRA_SETTINGS\" ] || printf '%s\n' \"\$EXTRA_SETTINGS\" | su-exec postgres tee -a postgresql.auto.conf >/dev/null
+      su-exec postgres touch recovery.signal
+    " || dr_die "base backup fetch failed"
+
+  if [[ "$prepare_only" == true ]]; then
+    jq -n --arg dataDir "$data_dir" --arg kind "$target_kind" --arg target "$target_value" --arg backup "$backup_name" \
+      '{prepared:true,dataDir:$dataDir,targetKind:$kind,target:$target,backup:$backup,
+        next:"start postgres on this data directory with docker-compose.walg.yml; it replays WAL and promotes"}'
+    return 0
+  fi
+
+  dr_note "replaying WAL in ${name}"
+  docker run -d --name "$name" --label "$scratch_label" --entrypoint sh \
+    -v "${data_mount}:/var/lib/postgresql/data" -v "${repo}:/walg/repo:ro" \
+    -v "${key_file}:/run/walg-key-src:ro" "${walg_env[@]}" \
+    "$image" -ceu "${stage_key}; exec docker-entrypoint.sh postgres" >/dev/null
+
+  wait_for_promotion
+  [[ "$verify" != true ]] || verify_restored
+  report
+}
+
+state_of() {
+  docker exec -u postgres "$name" psql -X -qAt -U "$db_user" -d postgres -c "$1" 2>/dev/null || true
+}
+
+wait_for_promotion() {
+  local deadline=$((SECONDS + timeout_seconds)) running
+  while ((SECONDS < deadline)); do
+    running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
+    if [[ "$running" != true ]]; then
+      docker logs "$name" 2>&1 | tail -n 25 >&2
+      dr_die "scratch postgres exited before recovery finished"
+    fi
+    [[ "$(state_of 'SELECT pg_is_in_recovery()')" == f ]] && return 0
+    sleep 1
+  done
+  docker logs "$name" 2>&1 | tail -n 25 >&2
+  dr_die "recovery did not finish within ${timeout_seconds}s"
+}
+
+# Captured before grepping: `grep -q` closing the pipe early fails the pipeline under pipefail.
+stopping_line() {
+  local logs
+  logs="$(docker logs "$1" 2>&1)"
+  grep -E 'recovery stopping (before|after|at restore point)' <<<"$logs" | tail -n 1
+}
+
+verify_restored() {
+  if [[ "$target_kind" != latest ]]; then
+    stopping_line "$name" >/dev/null || dr_die "recovery never stopped at the requested target"
+  fi
+  docker exec -u postgres "$name" pg_amcheck -U "$db_user" --all --install-missing >&2 \
+    || dr_die "pg_amcheck found corruption in the restored cluster"
+}
+
+report() {
+  local stopped
+  stopped="$(stopping_line "$name" | sed 's/^.*LOG: *//' || true)"
+  jq -n --arg container "$name" --arg kind "$target_kind" --arg target "$target_value" --arg backup "$backup_name" \
+    --arg stopped "$stopped" --arg lsn "$(state_of 'SELECT pg_current_wal_lsn()')" \
+    --arg timeline "$(state_of 'SELECT timeline_id FROM pg_control_checkpoint()')" \
+    --arg databases "$(state_of "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE NOT datistemplate")" \
+    --argjson verified "$verify" --argjson kept "$keep" \
+    '{restored:true,container:$container,targetKind:$kind,target:$target,backup:$backup,stoppedAt:$stopped,
+      recoveredLsn:$lsn,timeline:($timeline|tonumber),databases:($databases|split(",")),verified:$verified,kept:$kept}'
+}
+
+run_gate() {
+  container="$(walg_find_container)"
+  local live_repo live_key live_image point lsn walfile deadline before pending
+  live_repo="$(walg_mount_source "$container" /walg/repo)"
+  live_key="$(walg_mount_source "$container" /run/walg-key-src)"
+  db_user="$(docker exec "$container" printenv PGUSER)"
+  live_image="$(docker inspect -f '{{.Config.Image}}' "$container")"
+  [[ -n "$live_repo" && -n "$live_key" ]] || dr_die "the live postgres has no WAL-G mounts; start it with docker-compose.walg.yml"
+  [[ "$(sql 'SHOW archive_mode')" == on ]] || dr_die "archive_mode is off on the live postgres"
+  [[ "$(in_postgres wal-g backup-list --json | jq 'length')" -gt 0 ]] || dr_die "no base backup exists yet; run walg backup first"
+
+  point="deniz-gate-$(date -u +%Y%m%dt%H%M%Sz)"
+  before="$(sql "SELECT coalesce(extract(epoch FROM last_archived_time), 0)::bigint FROM pg_stat_archiver")"
+  lsn="$(sql "SELECT pg_create_restore_point('${point}')")"
+  walfile="$(sql "SELECT pg_walfile_name('${lsn}')")"
+  sql 'SELECT pg_switch_wal()' >/dev/null
+  deadline=$((SECONDS + 180))
+  while :; do
+    pending="$(sql "SELECT last_archived_wal >= '${walfile}' FROM pg_stat_archiver")"
+    [[ "$pending" == t ]] && break
+    ((SECONDS < deadline)) || dr_die "restore point ${point} was not archived within 180s (last archived epoch was ${before})"
+    sleep 2
+  done
+
+  repo="$live_repo"
+  key_file="$live_key"
+  image="$live_image"
+  target_kind=name
+  target_value="$point"
+  name="walg-gate-$(date +%s)"
+  keep=true
+  dr_on_exit "remove_scratch $(dr_quote "$name")"
+  run_restore >"${TMPDIR:-/tmp}/${name}.json"
+  local restored_lsn
+  restored_lsn="$(jq -r .recoveredLsn "${TMPDIR:-/tmp}/${name}.json")"
+  [[ "$(docker exec -u postgres "$name" psql -X -qAt -U "$db_user" -d postgres \
+    -c "SELECT '${restored_lsn}'::pg_lsn >= '${lsn}'::pg_lsn")" == t ]] \
+    || dr_die "restored cluster ended before the restore point ${lsn}"
+  jq --arg point "$point" --arg lsn "$lsn" '. + {gate:"passed",restorePoint:$point,restorePointLsn:$lsn}' \
+    "${TMPDIR:-/tmp}/${name}.json"
+  rm -f -- "${TMPDIR:-/tmp}/${name}.json"
+}
+
+dr_install_exit_cleanup
+case "$mode" in
+  restore) run_restore ;;
+  gate) run_gate ;;
+  *) usage; exit 2 ;;
+esac

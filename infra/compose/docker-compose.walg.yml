@@ -1,0 +1,41 @@
+# WAL archiving and point-in-time recovery for the platform Postgres (plan 040
+# section 5, T1+). Layered over docker-compose.pi.yml:
+#
+#   docker compose -p deniz-cloud --env-file .env.pi \
+#     -f docker-compose.pi.yml -f docker-compose.walg.yml up -d --build postgres
+#
+# Postgres is recreated with archive_mode on (see scripts/postgres-entrypoint.sh,
+# which appends the archive settings); nothing else changes. Without this file
+# the stack is exactly what it was.
+#
+# The repository is a bind of D5's system area. It is long-form with
+# create_host_path off so an unmounted disk stops Postgres instead of quietly
+# archiving WAL into the root filesystem.
+services:
+  postgres:
+    image: ${POSTGRES_WALG_IMAGE:-deniz-cloud-postgres-walg:16}
+    build:
+      context: ./postgres-walg
+      args:
+        POSTGRES_IMAGE: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_WALG_ARCHIVE: "on"
+      POSTGRES_WALG_ARCHIVE_TIMEOUT: ${POSTGRES_WALG_ARCHIVE_TIMEOUT:-300}
+      PGUSER: ${POSTGRES_USER:-denizcloud}
+      PGDATABASE: ${POSTGRES_DB:-denizcloud}
+      WALG_FILE_PREFIX: /walg/repo
+      WALG_COMPRESSION_METHOD: zstd
+      WALG_LIBSODIUM_KEY_PATH: /run/walg/libsodium.key
+      WALG_LIBSODIUM_KEY_TRANSFORM: hex
+    volumes:
+      - type: bind
+        source: ${WALG_REPO_DIR:-/mnt/disks/hdd8/system/wal}
+        target: /walg/repo
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WALG_KEY_FILE:-/etc/deniz-cloud/walg/libsodium.key}
+        target: /run/walg-key-src
+        read_only: true
+        bind:
+          create_host_path: false
