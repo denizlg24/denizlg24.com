@@ -87,8 +87,11 @@ export function statusMonitoringRoutes(options: {
   health: OpsHealthService;
   synthetic: DeepSyntheticService | null;
   extraProbes?: z.infer<typeof statusProbeSchema>[];
+  /** The sentinel's routes (`forgeHealthRoutes`), under their own bearer token. */
+  forgeHealth?: Hono;
 }) {
   const app = new Hono();
+  if (options.forgeHealth) app.route("/forge-health", options.forgeHealth);
   app.get("/", async (context) => {
     if (
       !acceptsStatusToken(

@@ -21,6 +21,15 @@ probes of every app, the API's `/healthz/status`, Better Stack monitors and
 heartbeats. Design and rollout: `docs/internal/plans/022-status-incident-rules-and-agent.md`;
 operator side: `docs/internal/runbooks/status-incident-agent.md`.
 
+- **`STATUS_FORGE_HEALTH_URL` + `STATUS_FORGE_HEALTH_TOKEN` make the collector
+  a reader of the forge-health sentinel.** It fetches `/v1/snapshot` once and
+  takes "Application runtime" evidence (`· container`, `· edge`) for every site
+  from it, skipping the `appOrigins` fan-out; unset keeps the probes. A site
+  maps to a service by its stable name (the primary domain) against `appOrigins` (`lib/forge-health.ts`,
+  overrides in `SITE_SERVICE_OVERRIDES`); services with no site read
+  `unknown`, and a site with no service is a collector warning. An unreadable
+  or unknown-shaped snapshot never throws: app services read `unknown` with a
+  warning. A slow check is operational here. Better Stack stays the outside view.
 - **One failed observation is a degradation, three in a row are an outage.**
   `confirmStatus` in `lib/health.ts` derives the status the page shows from
   the raw verdict (`observed`) and the preceding samples' raw verdicts: `down`

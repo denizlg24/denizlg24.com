@@ -7,8 +7,8 @@ Description=Forge health sentinel
 # even under global pressure and MemoryLow is the soft tier above it; MemoryMax
 # bounds a leak so the sentinel cannot become the thing that starves the box.
 MemoryMin=64M
-MemoryLow=128M
-MemoryMax=256M
+MemoryLow=256M
+MemoryMax=512M
 # Maximum weight: under contention it runs before builds and deployments, which
 # is what keeps a busy host reading as slow instead of unreachable.
 CPUWeight=10000
