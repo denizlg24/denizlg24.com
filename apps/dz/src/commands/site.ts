@@ -4,6 +4,10 @@ import {
   DEPLOY_RUNTIMES,
 } from "@repo/schemas/cloud";
 import {
+  type DeploymentFeedItem,
+  deploymentFeedItemSchema,
+  deploySiteRequestSchema,
+  deploySiteResponseSchema,
   domainSchema,
   formatSettingValue,
   parseSettingValue,
@@ -13,7 +17,7 @@ import {
   siteSchema,
 } from "@repo/schemas/platform";
 import type { Command, Ctx, OptionSpecs } from "../command";
-import { ApiError, UsageError } from "../errors";
+import { ApiError, CliError, UsageError } from "../errors";
 import { idFor } from "../ids";
 import { parseTags } from "../input";
 import { cell, listEnvelope } from "../output";
@@ -31,6 +35,8 @@ const SITE_TYPE = "Deniz.Web/sites";
 const DOMAIN_TYPE = "Deniz.Web/sites/domains";
 const SETTINGS_TYPE = "Deniz.Web/sites/settings";
 const DEFAULT_SLOT = "default";
+const DEPLOY_TIMEOUT_SECONDS = 1800;
+const DEPLOY_POLL_SECONDS = 3;
 
 const SITE_FLAGS: OptionSpecs = {
   slug: { type: "string", description: "project slug (default: site name)" },
@@ -171,6 +177,52 @@ async function writeSettings(
   ctx.print(renderWrite(outcome, id));
 }
 
+/** Worth another poll: the run goes on whatever happened to this request. */
+function isTransient(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 429 || error.status >= 500;
+  }
+  return error instanceof CliError && error.code === "NETWORK_ERROR";
+}
+
+/** Polls until the deployment is terminal, reporting each change on stderr. */
+async function followDeployment(
+  ctx: Ctx,
+  deploymentId: string,
+  timeoutSeconds: number,
+): Promise<DeploymentFeedItem> {
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  let seen = "";
+  for (;;) {
+    let seconds = DEPLOY_POLL_SECONDS;
+    try {
+      const { data, response } = await ctx.api.json(
+        deploymentFeedItemSchema,
+        "GET",
+        `/deployments/${deploymentId}`,
+        { signal: AbortSignal.timeout(Math.max(deadline - Date.now(), 1)) },
+      );
+      const phase = data.phase ? ` (${data.phase})` : "";
+      const state = `${data.status}${phase}`;
+      if (state !== seen) console.error(`${deploymentId}: ${state}`);
+      seen = state;
+      if (data.terminal) return data;
+      const hinted = Number(response.headers.get("retry-after"));
+      if (hinted > 0) seconds = Math.min(hinted, 10);
+    } catch (error) {
+      if (!isTransient(error)) throw error;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new CliError(
+        "DEPLOY_TIMEOUT",
+        `Deployment ${deploymentId} not finished after ${timeoutSeconds}s (${seen || "no status"})`,
+      );
+    }
+    await Bun.sleep(Math.min(seconds * 1000, remaining));
+  }
+}
+
 const SLOT_OPTION: OptionSpecs = {
   slot: {
     type: "string",
@@ -297,6 +349,85 @@ export const siteCommands: Command[] = [
         waitOptions(ctx),
       );
       ctx.print(renderWrite(outcome, id));
+      return undefined;
+    },
+  },
+  {
+    path: ["site", "deploy"],
+    summary: "Deploy a site's production branch",
+    usage: "<name> -g group [--sha <commit> [--force|--reuse-live]] [--wait]",
+    options: {
+      sha: {
+        type: "string",
+        description: "full commit id on the production branch",
+      },
+      force: {
+        type: "boolean",
+        description: "queue even if already in flight",
+      },
+      "reuse-live": {
+        type: "boolean",
+        description: "accept the commit already serving",
+      },
+      wait: {
+        type: "boolean",
+        description: "follow the run and fail unless ready",
+      },
+      timeout: {
+        type: "string",
+        description: `seconds --wait allows (default ${DEPLOY_TIMEOUT_SECONDS})`,
+      },
+    },
+    async run(ctx) {
+      ctx.exactly(1);
+      const { id } = sitePath(ctx);
+      const sha = ctx.str("sha");
+      const force = ctx.bool("force");
+      const reuseLive = ctx.bool("reuse-live");
+      if (sha === undefined && (force || reuseLive)) {
+        throw new UsageError("--force and --reuse-live need --sha");
+      }
+      const request = deploySiteRequestSchema.safeParse({
+        sha,
+        force: force || undefined,
+        reuseLive: reuseLive || undefined,
+      });
+      if (!request.success) {
+        throw new UsageError(
+          request.error.issues.map((issue) => issue.message).join("; "),
+        );
+      }
+      const timeout = ctx.int("timeout") ?? DEPLOY_TIMEOUT_SECONDS;
+      const { data: queued } = await ctx.api.json(
+        deploySiteResponseSchema,
+        "POST",
+        `${id}/deploy`,
+        { body: request.data },
+      );
+      if (!ctx.bool("wait")) {
+        ctx.print({
+          data: queued,
+          table: {
+            columns: ["DEPLOYMENT", "REUSED"],
+            rows: [[queued.deploymentId, queued.reused ? "yes" : "no"]],
+          },
+        });
+        return undefined;
+      }
+      const run = await followDeployment(ctx, queued.deploymentId, timeout);
+      if (run.status !== "ready") {
+        throw new CliError(
+          run.failure?.code ?? `DEPLOYMENT_${run.status.toUpperCase()}`,
+          run.failure?.message ?? `Deployment ${run.id} ${run.status}`,
+        );
+      }
+      ctx.print({
+        data: run,
+        table: {
+          columns: ["DEPLOYMENT", "STATUS", "SHA", "HOSTNAME"],
+          rows: [[run.id, run.status, run.gitSha.slice(0, 7), run.hostname]],
+        },
+      });
       return undefined;
     },
   },

@@ -96,16 +96,49 @@ may drop custom verbs.
 
 `backend.tf` holds no credentials, and the API accepts only the normal bearer
 token on these routes (no Basic auth). `dz tofu [--] <tofu args>` (alias
-`dz tf`) supplies it: it gets a fresh access token (session, or
-`DZ_CLIENT_ID`/`DZ_CLIENT_SECRET`), writes a 0600 temp backend-config file with
-`headers = { Authorization = "Bearer <token>" }`, runs
-`tofu init -input=false -reconfigure -backend-config=<file>` quietly (output only
-on failure), then `tofu <args>` in the current directory with stdio inherited,
-exits with tofu's exit code and deletes the file. For `dz tofu init ...` the
-backend-config (and `-reconfigure`) are added to that init instead. tofu also
-gets `DENIZ_API_URL` and `DENIZ_TOKEN`, so the provider needs no setup. The
-binary is `$DZ_TOFU`, else `tofu`, else `terraform` on PATH. The token is cached
-in `.terraform/terraform.tfstate` (gitignored), hence `-reconfigure` each run.
+`dz tf`) supplies it without handing tofu a token:
+
+- It listens on `127.0.0.1` on a random port for as long as tofu runs. Requests
+  must carry a per-run secret (Bearer, or Basic with user `dz`); only paths
+  under `/platform/v1/` are forwarded, to the configured API, each with a
+  current access token (refreshed before expiry, and once more on a 401).
+- tofu gets `DENIZ_API_URL`/`DENIZ_TOKEN` (the proxy and the secret) for the
+  provider, and `TF_HTTP_ADDRESS`, `TF_HTTP_LOCK_ADDRESS`,
+  `TF_HTTP_UNLOCK_ADDRESS`, `TF_HTTP_USERNAME`, `TF_HTTP_PASSWORD` for the
+  backend. Nothing per-run reaches `.terraform/` or a saved plan, so
+  `plan -out` in one `dz tofu` and `apply` in another works.
+  `DZ_CLIENT_SECRET`, `DENIZ_CLIENT_SECRET` and `DZ_ACCESS_TOKEN_COMMAND` are
+  removed from tofu's environment.
+- Arguments in a backend block beat the environment, so while it runs dz
+  writes `zzz_dz_override.tf` next to `backend.tf` (the same block without
+  addresses or credentials) and removes it on exit. One left by a killed
+  process is safe to delete. Two `dz tofu` runs in one directory share it, and
+  the first to exit removes it.
+- Only a backend whose address is on the configured API is redirected; a
+  platform state address on another origin is an error, and any other backend
+  is left alone. An `api_url` written in a provider block is not redirected.
+- It first runs `tofu init -input=false -reconfigure` quietly (output only on
+  failure; with any leading `-chdir`), then `tofu <args>` with stdio
+  inherited, and exits with tofu's exit code. `dz tofu init ...` runs only
+  that init, with `-reconfigure` added.
+- On SIGINT/SIGTERM the proxy stays up until tofu has unlocked and exited.
+  Off a terminal tofu runs in its own process group and dz forwards signals.
+
+`Location` and `Operation-Location` headers naming the API are rewritten to the
+proxy.
+
+### GitHub Actions
+
+With `DZ_GITHUB_PROFILE=plan|apply` and `DZ_GITHUB_WORKSPACE=<site>`, dz
+exchanges the job's OIDC token (`permissions: id-token: write`) for a
+15-minute platform token and exchanges again before it expires. This wins over
+every other source. Both tokens are registered with `::add-mask::` on stderr,
+and tofu gets neither `ACTIONS_ID_TOKEN_*` nor `DZ_GITHUB_*`. What each
+profile may do is in `@repo/schemas` `platform/github-oidc.ts`.
+
+The binary is `$DZ_TOFU`, else `tofu`, else `terraform` on PATH. Otherwise
+tokens come from `DZ_ACCESS_TOKEN_COMMAND`, else `DZ_CLIENT_ID`/`DZ_CLIENT_SECRET`, else
+the `dz login` session.
 
 Without dz: `tofu init -reconfigure -backend-config=backend.hcl` with
 `headers = { Authorization = "Bearer <token>" }`, and the provider's

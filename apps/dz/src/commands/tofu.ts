@@ -1,10 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { getAccessToken } from "../auth/session";
+import { resolve } from "node:path";
+import { usesGithub } from "../auth/github";
+import { tokenSource } from "../auth/session";
 import type { Command, Ctx } from "../command";
 import { CliError } from "../errors";
-import { hclValue } from "../terraform/hcl";
+import { type Backend, redirectBackend } from "../tofu/backend";
+import { PROXY_USERNAME, type Proxy, startProxy } from "../tofu/proxy";
 
 function tofuBinary(): string {
   const configured = process.env.DZ_TOFU;
@@ -19,41 +19,82 @@ function tofuBinary(): string {
   return found;
 }
 
+const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+type ForwardedSignal = (typeof FORWARDED_SIGNALS)[number];
+const SIGNAL_EXIT: Record<ForwardedSignal, number> = {
+  SIGINT: 130,
+  SIGTERM: 143,
+};
+
+/** Long-lived or real credentials the child has no use for behind the proxy. */
+const WITHHELD = [
+  "DZ_CLIENT_SECRET",
+  "DZ_ACCESS_TOKEN_COMMAND",
+  "DENIZ_CLIENT_SECRET",
+];
+/** Anything that would let the child mint a token of its own on a runner. */
+const GITHUB_VARIABLES = /^(ACTIONS_ID_TOKEN_|DZ_GITHUB_)/;
+
+function childDirectory(globals: string[]): string {
+  const chdir = globals.filter((arg) => arg.startsWith("-chdir=")).at(-1);
+  return resolve(chdir ? chdir.slice("-chdir=".length) : ".");
+}
+
 async function runTofu(ctx: Ctx): Promise<number> {
   const args = ctx.args[0] === "--" ? ctx.args.slice(1) : ctx.args;
+  const at = args.findIndex((arg) => !arg.startsWith("-"));
+  const globals = at < 0 ? [] : args.slice(0, at);
+  const [subcommand, ...rest] = at < 0 ? args : args.slice(at);
   const binary = tofuBinary();
-  const token = await getAccessToken(ctx.settings);
-  const env = {
-    ...process.env,
-    DENIZ_API_URL: ctx.settings.apiUrl,
-    DENIZ_TOKEN: token,
-  };
+  const source = tokenSource(ctx.settings);
+  // Fail before tofu starts when there is no way to get a token at all.
+  await source.token({});
 
-  const directory = await mkdtemp(join(tmpdir(), "dz-tofu-"));
-  const backendConfig = join(directory, "backend.hcl");
-  // The child shares the terminal's process group and handles its own
-  // interrupts; dz stays alive to propagate the exit code and clean up.
-  const ignore = () => {};
-  process.on("SIGINT", ignore);
-  process.on("SIGTERM", ignore);
+  // At a terminal the child shares dz's process group, so Ctrl-C already
+  // reaches it and forwarding would be a second interrupt, which makes tofu
+  // quit without unlocking. Elsewhere it gets its own group and dz forwards.
+  const detached = !process.stdin.isTTY;
+  let child: Bun.Subprocess | null = null;
+  let interrupted: ForwardedSignal | null = null;
+  const forward = (signal: ForwardedSignal) => {
+    interrupted = signal;
+    if (detached || signal === "SIGTERM") child?.kill(signal);
+  };
+  const listeners = FORWARDED_SIGNALS.map((signal) => {
+    const listener = () => forward(signal);
+    process.on(signal, listener);
+    return { signal, listener };
+  });
+
+  let proxy: Proxy | null = null;
+  let backend: Backend | null = null;
   try {
-    // Bun.write ignores `mode`; writeFile applies it when it creates the file.
-    await writeFile(
-      backendConfig,
-      `headers = ${hclValue({ Authorization: `Bearer ${token}` }, "")}\n`,
-      { mode: 0o600, flag: "wx" },
-    );
-    if (args[0] !== "init") {
+    proxy = await startProxy({ apiUrl: ctx.settings.apiUrl, source });
+    backend = await redirectBackend({
+      directory: childDirectory(globals),
+      apiUrl: ctx.settings.apiUrl,
+      proxyUrl: proxy.url,
+      credentials: { username: PROXY_USERNAME, password: proxy.secret },
+    });
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      ...backend.env,
+      DENIZ_API_URL: proxy.url,
+      DENIZ_TOKEN: proxy.secret,
+    };
+    for (const name of WITHHELD) delete env[name];
+    if (usesGithub(ctx.settings)) {
+      for (const name of Object.keys(env)) {
+        if (GITHUB_VARIABLES.test(name)) delete env[name];
+      }
+    }
+
+    if (subcommand !== "init") {
       const init = Bun.spawn(
-        [
-          binary,
-          "init",
-          "-input=false",
-          "-reconfigure",
-          `-backend-config=${backendConfig}`,
-        ],
-        { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+        [binary, ...globals, "init", "-input=false", "-reconfigure"],
+        { env, detached, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
       );
+      child = init;
       const [stdout, stderr, code] = await Promise.all([
         new Response(init.stdout).text(),
         new Response(init.stderr).text(),
@@ -64,32 +105,37 @@ async function runTofu(ctx: Ctx): Promise<number> {
         process.stderr.write(stderr);
         return code;
       }
+      if (interrupted) return SIGNAL_EXIT[interrupted];
     }
     const forwarded =
-      args[0] === "init"
+      subcommand === "init"
         ? [
+            ...globals,
             "init",
-            ...(args.includes("-reconfigure") ? [] : ["-reconfigure"]),
-            `-backend-config=${backendConfig}`,
-            ...args.slice(1),
+            ...(rest.includes("-reconfigure") ? [] : ["-reconfigure"]),
+            ...rest,
           ]
         : args;
     const main = Bun.spawn([binary, ...forwarded], {
       env,
+      detached,
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
     });
+    child = main;
     return await main.exited;
   } finally {
-    process.off("SIGINT", ignore);
-    process.off("SIGTERM", ignore);
-    await rm(directory, { recursive: true, force: true });
+    for (const { signal, listener } of listeners) {
+      process.off(signal, listener);
+    }
+    await backend?.restore();
+    await proxy?.close();
   }
 }
 
 const summary =
-  "Run tofu with a fresh access token for the state backend and the provider";
+  "Run tofu with the state backend and the provider behind a token-refreshing proxy";
 const usage = "[--] <tofu args…>";
 
 export const tofuCommands: Command[] = [

@@ -2,6 +2,7 @@ import { OAUTH_SUPERUSER_SCOPE } from "@repo/schemas/cloud";
 import { z } from "zod";
 import { requireClientId, type Settings } from "../config";
 import { CliError, messageOf } from "../errors";
+import { githubSource, usesGithub } from "./github";
 import { listenForRedirect } from "./loopback";
 import { codeChallenge, randomToken } from "./pkce";
 import {
@@ -10,8 +11,14 @@ import {
   type StoredSession,
   saveSession,
 } from "./store";
+import {
+  cachedSource,
+  commandSource,
+  type IssuedToken,
+  REFRESH_MARGIN_MS,
+  type TokenSource,
+} from "./token-source";
 
-const REFRESH_MARGIN_MS = 30_000;
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const USER_SCOPE = "openid offline_access";
 
@@ -188,9 +195,6 @@ export async function logout(settings: Settings): Promise<boolean> {
   return true;
 }
 
-let refreshing: Promise<string> | null = null;
-let servicePrincipalToken: { token: string; expiresAt: number } | null = null;
-
 async function refresh(
   settings: Settings,
   current: StoredSession,
@@ -224,13 +228,9 @@ async function refresh(
   }
 }
 
-async function clientCredentialsToken(settings: Settings): Promise<string> {
-  if (
-    servicePrincipalToken &&
-    servicePrincipalToken.expiresAt - Date.now() > REFRESH_MARGIN_MS
-  ) {
-    return servicePrincipalToken.token;
-  }
+async function clientCredentialsToken(
+  settings: Settings,
+): Promise<IssuedToken> {
   if (!settings.clientId || !settings.clientSecret)
     throw new NotSignedInError();
   try {
@@ -244,37 +244,64 @@ async function clientCredentialsToken(settings: Settings): Promise<string> {
       },
       { id: settings.clientId, secret: settings.clientSecret },
     );
-    servicePrincipalToken = {
+    return {
       token: tokens.access_token,
       expiresAt: Date.now() + tokens.expires_in * 1000,
     };
-    return tokens.access_token;
   } catch (error) {
     throw new CliError("TOKEN_REQUEST_FAILED", messageOf(error));
   }
 }
 
-/**
- * A token good for at least the refresh margin. Pass the token a request was
- * just refused with as `rejected`: a session that has already moved past it
- * returns the newer token without spending another refresh token.
- */
-export async function getAccessToken(
+function sessionSource(settings: Settings): TokenSource {
+  let inflight: Promise<string> | null = null;
+
+  async function read(rejected: string | undefined): Promise<string> {
+    const current = await loadSession(settings.issuer);
+    if (!current) throw new NotSignedInError();
+    const stale =
+      current.accessToken === rejected ||
+      current.accessTokenExpiresAt - Date.now() <= REFRESH_MARGIN_MS;
+    return stale ? refresh(settings, current) : current.accessToken;
+  }
+
+  // Single-flight covers the load too, so no caller refreshes with a token
+  // another has already spent.
+  const shared = (rejected: string | undefined) => {
+    inflight ??= read(rejected).finally(() => {
+      inflight = null;
+    });
+    return inflight;
+  };
+
+  return {
+    async token({ rejected }) {
+      const token = await shared(rejected);
+      return rejected && token === rejected ? shared(rejected) : token;
+    },
+  };
+}
+
+const sources = new WeakMap<Settings, TokenSource>();
+
+function createSource(settings: Settings): TokenSource {
+  if (usesGithub(settings)) return githubSource(settings);
+  if (settings.tokenCommand) return commandSource(settings.tokenCommand);
+  if (settings.clientSecret) {
+    return cachedSource(() => clientCredentialsToken(settings));
+  }
+  return sessionSource(settings);
+}
+
+export function tokenSource(settings: Settings): TokenSource {
+  const source = sources.get(settings) ?? createSource(settings);
+  sources.set(settings, source);
+  return source;
+}
+
+export function getAccessToken(
   settings: Settings,
   options: { rejected?: string } = {},
 ): Promise<string> {
-  if (settings.clientSecret) {
-    if (options.rejected) servicePrincipalToken = null;
-    return clientCredentialsToken(settings);
-  }
-  const current = await loadSession(settings.issuer);
-  if (!current) throw new NotSignedInError();
-  const stale =
-    current.accessToken === options.rejected ||
-    current.accessTokenExpiresAt - Date.now() <= REFRESH_MARGIN_MS;
-  if (!stale) return current.accessToken;
-  refreshing ??= refresh(settings, current).finally(() => {
-    refreshing = null;
-  });
-  return refreshing;
+  return tokenSource(settings).token(options);
 }

@@ -15,11 +15,13 @@ import {
   CI_CLIENT_ID,
   CI_CLIENT_SECRET,
   FakeApi,
+  jwtExpiringIn,
   login,
   NATIVE_CLIENT_ID,
   PREFIX,
   Sandbox,
   s256,
+  TokenCommand,
 } from "./harness";
 
 setDefaultTimeout(40_000);
@@ -367,6 +369,128 @@ describe("client credentials", () => {
     expect(result.exitCode).toBe(0);
     const grant = api.grants("client_credentials")[0];
     expect(grant?.path.startsWith("/custom/issuer/")).toBe(true);
+  });
+});
+
+describe("DZ_ACCESS_TOKEN_COMMAND", () => {
+  async function listWith(
+    command: string | undefined,
+    env: Record<string, string | undefined> = {},
+    auth: "client" | "session" = "client",
+  ) {
+    return await sandbox.run(api, ["group", "list"], {
+      auth,
+      env: { DZ_ACCESS_TOKEN_COMMAND: command, ...env },
+    });
+  }
+
+  test("its output is the token, ahead of DZ_CLIENT_SECRET", async () => {
+    api.validTokens.add("from-command");
+    const result = await listWith("echo from-command");
+    expect(result.exitCode).toBe(0);
+    expect(bearer(0)).toBe("Bearer from-command");
+    expect(api.tokenRequests).toEqual([]);
+  });
+
+  test("it also comes ahead of a stored session", async () => {
+    await signedIn(3600);
+    api.validTokens.add("from-command");
+    const result = await listWith("echo from-command", {}, "session");
+    expect(result.exitCode).toBe(0);
+    expect(bearer(0)).toBe("Bearer from-command");
+  });
+
+  test("DZ_CLIENT_SECRET comes ahead of a stored session", async () => {
+    const stored = await signedIn(3600);
+    const result = await listWith(undefined);
+    expect(result.exitCode).toBe(0);
+    expect(api.grants("client_credentials")).toHaveLength(1);
+    expect(bearer(0)).not.toBe(`Bearer ${stored}`);
+  });
+
+  test("an empty command is as good as none", async () => {
+    const client = await listWith("");
+    expect(client.exitCode).toBe(0);
+    expect(api.grants("client_credentials")).toHaveLength(1);
+
+    const stored = await signedIn(3600);
+    const session = await listWith("", {}, "session");
+    expect(session.exitCode).toBe(0);
+    expect(bearer(0)).toBe(`Bearer ${stored}`);
+  });
+
+  test("it is a shell line: variables, pipes and quotes work", async () => {
+    api.validTokens.add("shell-token");
+    const result = await listWith(
+      `printf '%s' "$RAW_TOKEN" | tr A-Z a-z && true`,
+      { RAW_TOKEN: "SHELL-TOKEN" },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(bearer(0)).toBe("Bearer shell-token");
+  });
+
+  test("whitespace around the token is trimmed", async () => {
+    api.validTokens.add("padded-token");
+    const result = await listWith("printf '\\n  padded-token \\t\\r\\n\\n'");
+    expect(result.exitCode).toBe(0);
+    expect(bearer(0)).toBe("Bearer padded-token");
+  });
+
+  const failures: Record<string, string> = {
+    "a non-zero exit": "echo printed-secret; exit 3",
+    "no output": "true",
+    "only whitespace": "printf ' \\n\\t '",
+    "a space inside": "echo 'printed-secret and more'",
+    "two lines": "printf 'printed-secret\\nsecond-line\\n'",
+    "a missing program": "/nonexistent/token-helper",
+  };
+  for (const [name, command] of Object.entries(failures)) {
+    test(`${name} fails TOKEN_COMMAND_FAILED without quoting the output`, async () => {
+      const result = await listWith(command);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("TOKEN_COMMAND_FAILED");
+      const all = result.stdout + result.stderr;
+      expect(all).not.toContain("printed-secret");
+      expect(all).not.toContain("second-line");
+      expect(api.apiRequests()).toEqual([]);
+      expect(api.tokenRequests).toEqual([]);
+    });
+  }
+
+  test("one run serves all of a command's requests", async () => {
+    for (const token of ["opaque-token", jwtExpiringIn(3600)]) {
+      api.requests = [];
+      api.validTokens.add(token);
+      const own = await Sandbox.create();
+      try {
+        const command = await TokenCommand.create(own, [token]);
+        const result = await own.run(api, ["resource", "list"], {
+          env: { DZ_ACCESS_TOKEN_COMMAND: command.line },
+        });
+        expect(result.exitCode).toBe(0);
+        expect(api.platform("GET").length).toBeGreaterThanOrEqual(4);
+        expect(await command.runs()).toBe(1);
+      } finally {
+        await own.dispose();
+      }
+    }
+  });
+
+  test("a 401 runs it again and retries with the new token", async () => {
+    api.validTokens.add("second-token");
+    const command = await TokenCommand.create(sandbox, [
+      "first-token",
+      "second-token",
+    ]);
+    const result = await listWith(command.line);
+    expect(result.exitCode).toBe(0);
+    expect(await command.runs()).toBe(2);
+    expect(
+      api.apiRequests().map((r) => [r.headers.get("authorization"), r.status]),
+    ).toEqual([
+      ["Bearer first-token", 401],
+      ["Bearer second-token", 200],
+    ]);
   });
 });
 

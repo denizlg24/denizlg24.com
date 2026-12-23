@@ -19,6 +19,7 @@ import {
   terraformAttributes,
   terraformTypeFor,
 } from "./mapping";
+import { OVERRIDE_FILE } from "./override";
 
 export const PROVIDER_SOURCE = "registry.denizlg24.com/denizlg24/deniz";
 export const PROVIDER_VERSION_CONSTRAINT = ">= 0.1.0";
@@ -37,7 +38,14 @@ export type TerraformFiles = Record<
   string
 >;
 
-const GITIGNORE = "*.auto.tfvars\n.terraform/\n*.tfstate*\n";
+// The provider is built from this repository, so its lock hash differs per platform.
+const GITIGNORE = `*.auto.tfvars
+.terraform/
+.terraform.lock.hcl
+*.tfstate*
+*.tfplan
+${OVERRIDE_FILE}
+`;
 
 export interface ExportInput {
   group: ResourceGroup;
