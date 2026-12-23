@@ -1,0 +1,62 @@
+# The gateway's tests skip themselves without a database, so ci.yml proves
+# nothing about them.
+name: LLM gateway
+
+on:
+  pull_request:
+    paths: &paths
+      - "apps/llm-gateway/**"
+      - "packages/llm-core/**"
+      - "bun.lock"
+      - ".github/workflows/llm-gateway.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-gateway-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Gateway tests and schema drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: llms_test
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Detect uncommitted schema drift
+        working-directory: packages/llm-core
+        run: |
+          bunx drizzle-kit generate --name=ci_drift_check
+          test -z "$(git status --porcelain drizzle)"
+      # Every suite drops its own database, and each drop waits for a checkpoint.
+      - name: Make the disposable Postgres skip fsync
+        env:
+          PGPASSWORD: ci
+        run: psql -h 127.0.0.1 -U postgres -c "alter system set fsync = off" -c "select pg_reload_conf()"
+      - name: Test
+        working-directory: apps/llm-gateway
+        env:
+          LLMS_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/llms_test"
+        run: bun test --parallel --timeout 20000 src

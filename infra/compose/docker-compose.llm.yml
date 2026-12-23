@@ -59,7 +59,7 @@ services:
       - --min-p
       - "0"
     ports:
-      # Loopback only: `tailscale serve` fronts it for the owner's devices.
+      # Loopback only, for Prometheus. Callers go through apps/llm-gateway.
       - "127.0.0.1:${LLM_PORT:-8090}:8080"
     networks:
       forge-apps:
@@ -86,6 +86,27 @@ services:
       driver: journald
       options:
         tag: llm
+
+  gpu:
+    image: utkuozdemir/nvidia_gpu_exporter:1.4.1@sha256:b921d70484ea3dcb7bd6baee52befbe80f818f71067f4ba04013e96aaf563562
+    restart: unless-stopped
+    cgroup_parent: observability.slice
+    devices:
+      - nvidia.com/gpu=all
+    ports:
+      - "127.0.0.1:9835:9835"
+    networks:
+      forge-apps:
+        aliases: [llm-gpu]
+    mem_limit: 64m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: journald
+      options:
+        tag: llm-gpu
 
 networks:
   forge-apps:

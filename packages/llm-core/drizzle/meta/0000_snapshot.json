@@ -163,9 +163,7 @@
         "api_keys_hash_unique": {
           "name": "api_keys_hash_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "hash"
-          ]
+          "columns": ["hash"]
         }
       },
       "policies": {},
@@ -323,12 +321,8 @@
           "name": "dataset_items_dataset_id_datasets_id_fk",
           "tableFrom": "dataset_items",
           "tableTo": "datasets",
-          "columnsFrom": [
-            "dataset_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["dataset_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -385,9 +379,7 @@
         "datasets_name_unique": {
           "name": "datasets_name_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "name"
-          ]
+          "columns": ["name"]
         }
       },
       "policies": {},
@@ -463,12 +455,8 @@
           "name": "eval_results_run_id_eval_runs_id_fk",
           "tableFrom": "eval_results",
           "tableTo": "eval_runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -476,12 +464,8 @@
           "name": "eval_results_item_id_dataset_items_id_fk",
           "tableFrom": "eval_results",
           "tableTo": "dataset_items",
-          "columnsFrom": [
-            "item_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["item_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -489,10 +473,7 @@
       "compositePrimaryKeys": {
         "eval_results_run_id_item_id_pk": {
           "name": "eval_results_run_id_item_id_pk",
-          "columns": [
-            "run_id",
-            "item_id"
-          ]
+          "columns": ["run_id", "item_id"]
         }
       },
       "uniqueConstraints": {},
@@ -649,12 +630,8 @@
           "name": "eval_runs_dataset_id_datasets_id_fk",
           "tableFrom": "eval_runs",
           "tableTo": "datasets",
-          "columnsFrom": [
-            "dataset_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["dataset_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -662,14 +639,8 @@
           "name": "eval_runs_prompt_id_prompt_version_prompt_versions_prompt_id_version_fk",
           "tableFrom": "eval_runs",
           "tableTo": "prompt_versions",
-          "columnsFrom": [
-            "prompt_id",
-            "prompt_version"
-          ],
-          "columnsTo": [
-            "prompt_id",
-            "version"
-          ],
+          "columnsFrom": ["prompt_id", "prompt_version"],
+          "columnsTo": ["prompt_id", "version"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -729,12 +700,8 @@
           "name": "model_revisions_model_id_models_id_fk",
           "tableFrom": "model_revisions",
           "tableTo": "models",
-          "columnsFrom": [
-            "model_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["model_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -742,10 +709,7 @@
       "compositePrimaryKeys": {
         "model_revisions_model_id_revision_pk": {
           "name": "model_revisions_model_id_revision_pk",
-          "columns": [
-            "model_id",
-            "revision"
-          ]
+          "columns": ["model_id", "revision"]
         }
       },
       "uniqueConstraints": {},
@@ -949,12 +913,8 @@
           "name": "prompt_versions_prompt_id_prompts_id_fk",
           "tableFrom": "prompt_versions",
           "tableTo": "prompts",
-          "columnsFrom": [
-            "prompt_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["prompt_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -962,10 +922,7 @@
       "compositePrimaryKeys": {
         "prompt_versions_prompt_id_version_pk": {
           "name": "prompt_versions_prompt_id_version_pk",
-          "columns": [
-            "prompt_id",
-            "version"
-          ]
+          "columns": ["prompt_id", "version"]
         }
       },
       "uniqueConstraints": {},
@@ -1038,9 +995,7 @@
         "prompts_name_unique": {
           "name": "prompts_name_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "name"
-          ]
+          "columns": ["name"]
         }
       },
       "policies": {},
@@ -1147,10 +1102,7 @@
       "compositePrimaryKeys": {
         "samples_model_id_at_pk": {
           "name": "samples_model_id_at_pk",
-          "columns": [
-            "model_id",
-            "at"
-          ]
+          "columns": ["model_id", "at"]
         }
       },
       "uniqueConstraints": {},
@@ -1241,12 +1193,8 @@
           "name": "scores_trace_id_traces_id_fk",
           "tableFrom": "scores",
           "tableTo": "traces",
-          "columnsFrom": [
-            "trace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["trace_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1382,12 +1330,8 @@
           "name": "spans_trace_id_traces_id_fk",
           "tableFrom": "spans",
           "tableTo": "traces",
-          "columnsFrom": [
-            "trace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["trace_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1455,12 +1399,8 @@
           "name": "trace_payloads_trace_id_traces_id_fk",
           "tableFrom": "trace_payloads",
           "tableTo": "traces",
-          "columnsFrom": [
-            "trace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["trace_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1837,12 +1777,8 @@
           "name": "traces_key_id_api_keys_id_fk",
           "tableFrom": "traces",
           "tableTo": "api_keys",
-          "columnsFrom": [
-            "key_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["key_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1918,12 +1854,8 @@
           "name": "usage_counters_key_id_api_keys_id_fk",
           "tableFrom": "usage_counters",
           "tableTo": "api_keys",
-          "columnsFrom": [
-            "key_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["key_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1931,11 +1863,7 @@
       "compositePrimaryKeys": {
         "usage_counters_key_id_window_window_start_pk": {
           "name": "usage_counters_key_id_window_window_start_pk",
-          "columns": [
-            "key_id",
-            "window",
-            "window_start"
-          ]
+          "columns": ["key_id", "window", "window_start"]
         }
       },
       "uniqueConstraints": {},

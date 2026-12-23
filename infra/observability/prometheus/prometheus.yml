@@ -74,3 +74,11 @@ scrape_configs:
     authorization:
       credentials_file: /etc/prometheus/secrets/llm-api-key
     static_configs: [{ targets: ["127.0.0.1:8090"] }]
+  - job_name: gpu
+    static_configs: [{ targets: ["127.0.0.1:9835"] }]
+  # Deployments have no fixed port, so the gateway is scraped at its edge.
+  - job_name: llm-gateway
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/secrets/llm-gateway-token
+    static_configs: [{ targets: ["llms.denizlg24.com"] }]
