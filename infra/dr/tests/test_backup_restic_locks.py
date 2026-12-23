@@ -191,7 +191,9 @@ class LockContract:
 
     def backup(self):
         return self.host.exec("bash", "-c", "set -a; . /etc/deniz-dr/forge.env; set +a; "
-                              "exec /opt/deniz-cloud/infra/dr/backup --profile forge --execute")
+                              "exec /opt/deniz-cloud/infra/dr/backup --profile forge --execute",
+                              # The quarter may turn between seeding and this run.
+                              env={"DR_GENERATION": self.seeded.generation})
 
     def hook(self, name, body):
         self.host.sh(f"cat > /hooks/{name}; chmod +x /hooks/{name}", data=f"#!/usr/bin/env bash\nset -e\n{body}\n")
