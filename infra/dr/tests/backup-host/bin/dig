@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The active-site lease: this host is home.
+echo '"home"'

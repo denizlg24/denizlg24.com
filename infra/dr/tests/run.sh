@@ -67,6 +67,7 @@ suites=(
   "$dr_root/tests|test_mongo_ttl_plan.py"
   "$dr_root/tests|test_cutover_contract.py"
   "$dr_root/tests|test_backup_inventory.py"
+  "$dr_root/tests|test_backup_restic_locks.py"
   "$dr_root/tests|test_namespace_pack.py"
   "$dr_root/tests|test_storage_reconcile.py"
   "$dr_root/tests|test_deploy_fences.py"
