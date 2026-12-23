@@ -8,16 +8,18 @@ import { loadSiteTarget, type SiteOperations } from "@repo/cloud-core/platform";
 import {
   deploySiteRequestSchema,
   resourceParamsSchema,
+  settingsSourcePreviewRequestSchema,
+  settingsSourceRequestSchema,
 } from "@repo/schemas/platform";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 
 import { guarded } from "./github-routes";
-import { jsonBody, parsedIdOrThrow } from "./http";
+import { jsonBody, parsedIdOrThrow, writeOptions } from "./http";
 
 export interface SiteRouteOptions {
   db: Database;
-  /** Null on a host with no deploy agent; deploy-now then answers 503. */
-  sites: Pick<SiteOperations, "deploy"> | null;
+  /** Null on a host with no deploy agent; its actions then answer 503. */
+  sites: Pick<SiteOperations, "deploy" | "settingsSource"> | null;
 }
 
 const SITE = "/resourceGroups/:group/providers/Deniz.Web/sites/:name";
@@ -44,34 +46,36 @@ export function siteRoutes(options: SiteRouteOptions) {
   const { db, sites } = options;
   const app = new Hono<{ Variables: AuthVariables }>();
 
+  const siteOf = (context: Context) => {
+    const { group, name } = resourceParamsSchema.parse({
+      ...context.req.param(),
+      provider: "Deniz.Web",
+      type: "sites",
+    });
+    return parsedIdOrThrow(
+      `/resourceGroups/${group}/providers/Deniz.Web/sites/${name}`,
+    );
+  };
+  const noAgent = (context: Context) =>
+    context.json(
+      {
+        error: {
+          code: "DEPLOY_AGENT_NOT_CONFIGURED",
+          message: "This host has no deploy agent",
+        },
+      },
+      503,
+    );
+
   app.post(
     `${SITE}/deploy`,
     guarded(async (context) => {
-      if (!sites) {
-        return context.json(
-          {
-            error: {
-              code: "DEPLOY_AGENT_NOT_CONFIGURED",
-              message: "This host has no deploy agent",
-            },
-          },
-          503,
-        );
-      }
-      const { group, name } = resourceParamsSchema.parse({
-        ...context.req.param(),
-        provider: "Deniz.Web",
-        type: "sites",
-      });
+      if (!sites) return noAgent(context);
+      const id = siteOf(context);
       const request = deploySiteRequestSchema.parse(
         await jsonBody(context, true),
       );
-      const target = await loadSiteTarget(
-        db,
-        parsedIdOrThrow(
-          `/resourceGroups/${group}/providers/Deniz.Web/sites/${name}`,
-        ),
-      );
+      const target = await loadSiteTarget(db, id);
       if (target.pausedAt !== null) {
         throw new ConflictError(
           "This site is paused. Resume it before deploying.",
@@ -83,6 +87,49 @@ export function siteRoutes(options: SiteRouteOptions) {
         : request;
       return context.json(
         await sites.deploy(target, body, context.get("user").id),
+      );
+    }),
+  );
+
+  app.get(
+    `${SITE}/settingsSource`,
+    guarded(async (context) => {
+      const target = await loadSiteTarget(db, siteOf(context));
+      return context.json({ source: target.settingsSource });
+    }),
+  );
+
+  app.post(
+    `${SITE}/settingsSource/preview`,
+    guarded(async (context) => {
+      if (!sites) return noAgent(context);
+      const id = siteOf(context);
+      const { source } = settingsSourcePreviewRequestSchema.parse(
+        await jsonBody(context, true),
+      );
+      return context.json(
+        await sites.settingsSource.preview(
+          id,
+          await loadSiteTarget(db, id),
+          source,
+        ),
+      );
+    }),
+  );
+
+  app.put(
+    `${SITE}/settingsSource`,
+    guarded(async (context) => {
+      if (!sites) return noAgent(context);
+      const id = siteOf(context);
+      const body = settingsSourceRequestSchema.parse(await jsonBody(context));
+      return context.json(
+        await sites.settingsSource.switch(
+          id,
+          await loadSiteTarget(db, id),
+          body,
+          writeOptions(context).caller,
+        ),
       );
     }),
   );

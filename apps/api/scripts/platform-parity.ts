@@ -18,6 +18,7 @@ import {
 } from "@repo/cloud-core/deploy";
 import {
   countChanges,
+  createResourceReader,
   DEFAULT_KMS_DIRECTORY,
   diffRegistry,
   loadRootKeyRing,
@@ -26,6 +27,8 @@ import {
   readLegacySnapshot,
   readSecretValue,
   readSiteSettings,
+  readSlotSettings,
+  referenceSiteOf,
   type ShadowResolution,
   shadowResolveDeploymentEnv,
 } from "@repo/cloud-core/platform";
@@ -234,7 +237,7 @@ await runScript("platform-parity", async (flags, log) => {
         .select()
         .from(deployEnvVars)
         .where(eq(deployEnvVars.targetId, target.id));
-      const settings = await readSiteSettings(db, target.id);
+      const site = await referenceSiteOf(db, target.id);
       for (const kind of ["production", "preview"] as const) {
         const id = randomUUID();
         const result = await shadowResolveDeploymentEnv({
@@ -270,7 +273,16 @@ await runScript("platform-parity", async (flags, log) => {
             issueS3CredentialIfMissing: false,
           }),
           decrypt: (row) => decryptDeployEnvValue(row, envKey),
-          settings,
+          settings: await readSlotSettings(db, target.id, { kind }),
+          readResource: site
+            ? createResourceReader(db, {
+                ...site,
+                deploymentKind: kind,
+                environmentId: null,
+                encryptionSecret: databaseKey,
+                hosts: databaseHosts,
+              })
+            : async () => null,
           readSecret: (vault, secret) =>
             readSecretValue({ db, kms }, vault, secret),
         });

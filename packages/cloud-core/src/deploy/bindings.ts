@@ -2,7 +2,12 @@ import type { DbType, DeploymentKind } from "@repo/schemas/cloud";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
-import { type DeployEnvVarRow, projects, s3Credentials } from "../db/schema";
+import {
+  type DeployEnvVarRow,
+  projects,
+  type ResourceRow,
+  s3Credentials,
+} from "../db/schema";
 import { NotFoundError } from "../errors";
 import {
   formatDatabaseResource,
@@ -49,7 +54,12 @@ export function decryptDeployEnvValue(
   >,
   key: string,
 ): string {
-  if (!row.encryptedValue || !row.valueIv || !row.valueAuthTag) {
+  // The ciphertext of an empty string is itself empty.
+  if (
+    row.encryptedValue === null ||
+    row.valueIv === null ||
+    row.valueAuthTag === null
+  ) {
     throw new Error(`Env var ${row.key} has no stored value`);
   }
   return decryptS3Secret(
@@ -106,32 +116,50 @@ function databaseNamespace(
       projectId: input.projectId,
     });
     if (!connected) return null;
-    const { resource } = connected;
-    const record = databaseCredentials(resource);
-    const password = decryptS3Secret(
-      record.encryptedPassword,
-      record.iv,
-      record.authTag,
-      input.encryptionSecret,
-    );
-    const contract = formatDatabaseResource(
-      resource,
+    const values = databaseConnectionValues(
+      connected.resource,
       input.projectId,
-      password,
+      input.encryptionSecret,
       input.hosts,
     );
-    // The external URI, not the internal one: a deployment runs on the forge
-    // host and reaches the Pi over the tailnet. The internal host names a
-    // compose service that does not resolve from over there.
-    const [host = "", port = ""] = externalHost(type, input.hosts).split(":");
     return {
-      url: contract.uris.external,
-      host,
-      port,
-      user: record.username,
-      password,
-      ...(type === "redis" ? {} : { database: record.dbName }),
+      url: values.url,
+      host: values.host,
+      port: values.port,
+      user: values.username,
+      password: values.password,
+      ...(type === "redis" ? {} : { database: values.dbName }),
     };
+  };
+}
+
+/** What a deployment is handed to reach one database resource. */
+export function databaseConnectionValues(
+  resource: ResourceRow,
+  projectId: string,
+  encryptionSecret: string,
+  hosts: ProjectDatabaseHosts,
+) {
+  const record = databaseCredentials(resource);
+  const password = decryptS3Secret(
+    record.encryptedPassword,
+    record.iv,
+    record.authTag,
+    encryptionSecret,
+  );
+  const contract = formatDatabaseResource(resource, projectId, password, hosts);
+  // The external URI, not the internal one: a deployment runs on the forge
+  // host and reaches the Pi over the tailnet. The internal host names a
+  // compose service that does not resolve from over there.
+  const [host = "", port = ""] = externalHost(record.type, hosts).split(":");
+  return {
+    type: record.type,
+    url: contract.uris.external,
+    host,
+    port,
+    username: record.username,
+    password,
+    dbName: record.dbName,
   };
 }
 
@@ -188,6 +216,8 @@ export interface DeployS3BindingOptions {
   region: string;
   credentialEncryptionKey: string;
   issueCredentialIfMissing: boolean;
+  /** Stands in for a credential that does not exist and may not be issued. */
+  unissuedCredential?: string;
 }
 
 /**
@@ -240,7 +270,21 @@ function s3Namespace(db: Database, input: DeployS3BindingOptions) {
           }
         : null;
     const current = resolveExisting(await findExisting(db));
-    if (!current && !input.issueCredentialIfMissing) return null;
+    const location = {
+      endpoint: input.endpoint,
+      region: input.region,
+      bucket: connected?.resource.bucket ?? input.projectSlug,
+    };
+    if (!current && !input.issueCredentialIfMissing) {
+      const placeholder = input.unissuedCredential;
+      return placeholder === undefined
+        ? null
+        : {
+            ...location,
+            accessKeyId: placeholder,
+            secretAccessKey: placeholder,
+          };
+    }
     const issued =
       current ??
       (await db.transaction(async (tx) => {
@@ -257,9 +301,7 @@ function s3Namespace(db: Database, input: DeployS3BindingOptions) {
         );
       }));
     return {
-      endpoint: input.endpoint,
-      region: input.region,
-      bucket: connected?.resource.bucket ?? input.projectSlug,
+      ...location,
       accessKeyId: issued.credential.accessKeyId,
       secretAccessKey: issued.secretAccessKey,
     };
@@ -288,6 +330,7 @@ export interface DeployBindingResolverOptions {
   s3CredentialEncryptionKey: string;
   /** DR inventory and preflight are read-only and must never mint state. */
   issueS3CredentialIfMissing?: boolean;
+  unissuedS3Credential?: string;
 }
 
 export function createDeployBindingResolvers(
@@ -324,6 +367,7 @@ export function createDeployBindingResolvers(
       region: options.s3Region,
       credentialEncryptionKey: options.s3CredentialEncryptionKey,
       issueCredentialIfMissing: options.issueS3CredentialIfMissing ?? true,
+      unissuedCredential: options.unissuedS3Credential,
     }),
   };
 }

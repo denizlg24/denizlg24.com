@@ -1,0 +1,419 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import {
+  type ParsedResourceId,
+  parseResourceId,
+  type SettingValue,
+} from "@repo/schemas/platform";
+import { eq, sql } from "drizzle-orm";
+
+import { createDb } from "../db";
+import {
+  deployEnvironments,
+  deployEnvVars,
+  deployTargets,
+  kvSecrets,
+  kvSecretVersions,
+  kvVaults,
+  projects,
+  resourceConnections,
+  resources,
+  rmActivity,
+  rmReferences,
+  rmResourceGroups,
+  rmResources,
+  users,
+} from "../db/schema";
+import { CloudCoreError } from "../errors";
+import {
+  assertSlotReferences,
+  createRootKeyRing,
+  previewSettingsSource,
+  putVault,
+  type SettingsSlot,
+  type SettingsSourceContext,
+  setSecret,
+  switchSettingsSource,
+  type VaultContext,
+  writeSiteSettings,
+} from "./index";
+
+/**
+ * Needs a migrated, disposable Postgres whose database name ends in `_test`:
+ * the registry, vault, project and deploy tables are truncated before every
+ * test. What each source renders is faked through `slotResolvers`, which is
+ * also where a test changes something while a comparison is running.
+ */
+const DATABASE_URL = process.env.PLATFORM_TEST_DATABASE_URL;
+const describeDb = DATABASE_URL ? describe : describe.skip;
+
+const GROUP = "race";
+const OWNER = "5e770000-0000-4000-8000-0000000000ff";
+const PROJECT = "5e770000-0000-4000-8000-000000000001";
+const SETTINGS: Record<string, SettingValue> = {
+  MODE: { kind: "plain", value: "one" },
+  TOKEN: { kind: "vault", vault: "race-kv", secret: "token" },
+};
+
+type Env = Record<string, string>;
+
+async function codeOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof CloudCoreError) return `${error.status} ${error.code}`;
+    throw error;
+  }
+  throw new Error("expected a CloudCoreError");
+}
+
+function siteId(name: string): ParsedResourceId {
+  const id = parseResourceId(
+    `/resourceGroups/${GROUP}/providers/Deniz.Web/sites/${name}`,
+  );
+  if (id === null) throw new Error(`bad site name ${name}`);
+  return id;
+}
+
+describeDb("settings source switch", () => {
+  const db = createDb(DATABASE_URL ?? "postgresql://unset/unset_test", {
+    max: 4,
+  });
+  const vaults: VaultContext = {
+    db,
+    kms: createRootKeyRing(new Map([["root-1", randomBytes(32)]])),
+  };
+
+  let groupId = "";
+  let site = "";
+  let neighbour = "";
+  let staging = "";
+  let database = "";
+
+  async function addSite(name: string): Promise<string> {
+    const [target] = await db
+      .insert(deployTargets)
+      .values({
+        projectId: PROJECT,
+        name,
+        repoOwner: "denizlg24",
+        repoName: name,
+      })
+      .returning({ id: deployTargets.id });
+    if (target === undefined) throw new Error("no target");
+    await db.insert(rmResources).values({
+      groupId,
+      type: "Deniz.Web/sites",
+      name,
+      properties: {},
+      provisioningState: "Succeeded",
+      backingType: "deploy_target",
+      backingId: target.id,
+      createdBy: "portal",
+      lastModifiedBy: "portal",
+    });
+    return target.id;
+  }
+
+  async function addDatabase(name: string): Promise<string> {
+    const [row] = await db
+      .insert(resources)
+      .values({
+        kind: "postgres",
+        name,
+        dbName: name,
+        username: name,
+        encryptedPassword: "sealed",
+        iv: "iv",
+        authTag: "tag",
+      })
+      .returning({ id: resources.id });
+    if (row === undefined) throw new Error("no resource");
+    return row.id;
+  }
+
+  beforeEach(async () => {
+    const name = new URL(DATABASE_URL ?? "").pathname.slice(1);
+    if (!name.endsWith("_test"))
+      throw new Error("PLATFORM_TEST_DATABASE_URL must end in _test");
+    await db.execute(
+      sql`TRUNCATE TABLE ${deployEnvVars}, ${deployEnvironments}, ${deployTargets}, ${resourceConnections}, ${resources}, ${projects}, ${kvSecretVersions}, ${kvSecrets}, ${kvVaults}, ${rmActivity}, ${rmReferences}, ${rmResources}, ${rmResourceGroups}, ${users} CASCADE`,
+    );
+    await db.insert(users).values({
+      id: OWNER,
+      email: "owner@example.com",
+      passwordHash: "not-a-real-hash",
+      role: "superuser",
+      status: "active",
+      totpEnabled: true,
+      username: "owner",
+    });
+    await db
+      .insert(projects)
+      .values({ id: PROJECT, name: "race", slug: "race", ownerId: OWNER });
+    const [group] = await db
+      .insert(rmResourceGroups)
+      .values({ name: GROUP, createdBy: "portal", lastModifiedBy: "portal" })
+      .returning({ id: rmResourceGroups.id });
+    if (group === undefined) throw new Error("no group");
+    groupId = group.id;
+    site = await addSite("web");
+    neighbour = await addSite("docs");
+    const [environment] = await db
+      .insert(deployEnvironments)
+      .values({ targetId: site, name: "staging", hostname: "staging.test" })
+      .returning({ id: deployEnvironments.id });
+    if (environment === undefined) throw new Error("no environment");
+    staging = environment.id;
+    database = await addDatabase("race_db");
+    await db.insert(resourceConnections).values({
+      resourceId: database,
+      projectId: PROJECT,
+      scopes: "production",
+    });
+    await db.insert(deployEnvVars).values({
+      targetId: site,
+      key: "PROJECT",
+      source: "binding",
+      reference: "project.slug",
+    });
+    await putVault(vaults, GROUP, "race-kv", {});
+    await setSecret(vaults, GROUP, "race-kv", "token", { value: "first" });
+    await writeSiteSettings(db, site, SETTINGS);
+    await writeSiteSettings(db, neighbour, SETTINGS);
+  });
+
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+  });
+
+  async function targetRow() {
+    const [row] = await db
+      .select()
+      .from(deployTargets)
+      .where(eq(deployTargets.id, site));
+    if (row === undefined) throw new Error("no target");
+    return row;
+  }
+
+  /**
+   * Renders the same environment on both sides, unless `platform` says
+   * otherwise, and runs `during` once every slot has been rendered.
+   */
+  async function context(
+    options: {
+      platform?: (slot: SettingsSlot) => Env;
+      during?: () => Promise<unknown>;
+    } = {},
+  ): Promise<SettingsSourceContext> {
+    const legacy: Env = { MODE: "one", TOKEN: "first" };
+    let left = 6;
+    const rendered = async (env: Env): Promise<Env> => {
+      left -= 1;
+      if (left === 0) await options.during?.();
+      return env;
+    };
+    return {
+      db,
+      id: siteId("web"),
+      target: await targetRow(),
+      slotResolvers: (slot) => ({
+        legacy: () => rendered(legacy),
+        platform: () => rendered(options.platform?.(slot) ?? legacy),
+      }),
+    };
+  }
+
+  const toPlatform = {
+    source: "platform",
+    accept: [],
+    caller: "cli",
+  } as const;
+
+  async function activity() {
+    return (await db.select().from(rmActivity)).filter(({ action }) =>
+      action.startsWith("Deniz.Web/sites/settingsSource"),
+    );
+  }
+
+  test("compares production, preview and each environment, naming its kind", async () => {
+    const preview = await previewSettingsSource(await context(), "platform");
+    expect(
+      preview.environments
+        .map(({ environment, kind }) => `${environment}:${kind}`)
+        .sort(),
+    ).toEqual([
+      "preview:preview",
+      "production:production",
+      "staging:environment",
+    ]);
+    expect(preview.ready).toBe(true);
+  });
+
+  test("records the switch once, with the caller and the site", async () => {
+    const result = await switchSettingsSource(await context(), toPlatform);
+    expect(result.changed).toBe(true);
+    expect((await targetRow()).settingsSource).toBe("platform");
+    expect(await activity()).toMatchObject([
+      {
+        action: "Deniz.Web/sites/settingsSource:platform",
+        caller: "cli",
+        resourceId: `/resourceGroups/${GROUP}/providers/Deniz.Web/sites/web`,
+      },
+    ]);
+  });
+
+  test("an environment's difference needs accepting for that environment", async () => {
+    const differs = () =>
+      context({
+        platform: ({ label }) => ({
+          MODE: label === "staging" ? "two" : "one",
+          TOKEN: "first",
+        }),
+      });
+    expect(
+      await codeOf(
+        switchSettingsSource(await differs(), {
+          ...toPlatform,
+          accept: [
+            { environment: "production", key: "MODE" },
+            { environment: "preview", key: "MODE" },
+          ],
+        }),
+      ),
+    ).toBe("409 SETTINGS_SOURCE_DIFFERS");
+    const result = await switchSettingsSource(await differs(), {
+      ...toPlatform,
+      accept: [{ environment: "staging", key: "MODE" }],
+    });
+    expect(result.changed).toBe(true);
+  });
+
+  const changes: [string, () => Promise<unknown>][] = [
+    [
+      "a setting's value",
+      () =>
+        writeSiteSettings(db, site, {
+          ...SETTINGS,
+          MODE: { kind: "plain", value: "two" },
+        }),
+    ],
+    [
+      "a new slot document",
+      () =>
+        writeSiteSettings(
+          db,
+          site,
+          { MODE: { kind: "plain", value: "two" } },
+          "cli",
+          "production",
+        ),
+    ],
+    [
+      "a new legacy row",
+      () =>
+        db.insert(deployEnvVars).values({
+          targetId: site,
+          key: "SHA",
+          source: "binding",
+          reference: "deployment.sha",
+        }),
+    ],
+    [
+      "an edited legacy row",
+      () =>
+        db
+          .update(deployEnvVars)
+          .set({ reference: "project.name" })
+          .where(eq(deployEnvVars.targetId, site)),
+    ],
+    [
+      "a removed legacy row",
+      () => db.delete(deployEnvVars).where(eq(deployEnvVars.targetId, site)),
+    ],
+    [
+      "a new environment",
+      () =>
+        db
+          .insert(deployEnvironments)
+          .values({ targetId: site, name: "qa", hostname: "qa.test" }),
+    ],
+    [
+      "a removed environment",
+      () =>
+        db.delete(deployEnvironments).where(eq(deployEnvironments.id, staging)),
+    ],
+    [
+      "a new connection",
+      async () =>
+        db.insert(resourceConnections).values({
+          resourceId: await addDatabase("second_db"),
+          projectId: PROJECT,
+        }),
+    ],
+    [
+      "a rescoped connection",
+      () =>
+        db
+          .update(resourceConnections)
+          .set({ scopes: "both" })
+          .where(eq(resourceConnections.resourceId, database)),
+    ],
+    [
+      "a removed connection",
+      () =>
+        db
+          .delete(resourceConnections)
+          .where(eq(resourceConnections.resourceId, database)),
+    ],
+    [
+      "a new version of a referenced secret",
+      () => setSecret(vaults, GROUP, "race-kv", "token", { value: "second" }),
+    ],
+  ];
+
+  for (const [label, during] of changes) {
+    test(`${label} during the comparison is 409 SETTINGS_SOURCE_CHANGED`, async () => {
+      let ran = false;
+      const racing = await context({
+        during: async () => {
+          await during();
+          ran = true;
+        },
+      });
+      expect(await codeOf(switchSettingsSource(racing, toPlatform))).toBe(
+        "409 SETTINGS_SOURCE_CHANGED",
+      );
+      expect(ran).toBe(true);
+      expect((await targetRow()).settingsSource).toBe("legacy");
+      expect(await activity()).toEqual([]);
+      const retried = await switchSettingsSource(await context(), toPlatform);
+      expect(retried.changed).toBe(true);
+    });
+  }
+
+  test("another site's settings changing does not refuse the switch", async () => {
+    const racing = await context({
+      during: () =>
+        writeSiteSettings(db, neighbour, {
+          MODE: { kind: "plain", value: "elsewhere" },
+        }),
+    });
+    expect((await switchSettingsSource(racing, toPlatform)).changed).toBe(true);
+  });
+
+  test("the deploy check names the settings a slot cannot reach and no others", async () => {
+    const settings: Record<string, SettingValue> = {
+      GREETING: { kind: "plain", value: "fake-password-value-12" },
+      LOST: { kind: "resource", resource: "never-made", property: "host" },
+    };
+    const slot = { deploymentKind: "production", environmentId: null } as const;
+    const check = assertSlotReferences(db, site, settings, slot);
+    expect(await codeOf(check)).toBe("400 PLATFORM_SETTING_UNRESOLVABLE");
+    const message = await check.catch((error: Error) => error.message);
+    expect(message).toContain("LOST");
+    expect(message).not.toContain("GREETING");
+    expect(message).not.toContain("fake-password-value-12");
+    await assertSlotReferences(db, site, SETTINGS, slot);
+  });
+});
