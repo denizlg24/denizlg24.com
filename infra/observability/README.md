@@ -81,7 +81,7 @@ Historical: the rows below are what the seeded rules became.
 `MemoryPressureSustained` (PSI) was dropped: with swap on and OOM kills
 alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 
-## Final alerts (24)
+## Final alerts (25)
 
 | Alert | Severity | Why |
 |---|---|---|
@@ -89,6 +89,7 @@ alerted, it only adds a stalled-but-surviving host, which nothing here acts on.
 | `MongodbConnectionsHigh` | page | Same, Mongo |
 | `PostgresIdleInTransaction` | warn | Sessions pinning slots |
 | `DeployAgentDown` | page | No builds, Caddy or DR |
+| `LlmDown` | warn | The local model has not answered for 10 min |
 | `FileDescriptorsHigh` | warn | Host or API descriptors leaking |
 | `CpuTemperatureHigh` | warn | Sustained thermal risk |
 | `OomKilled` | page | Memory exhaustion killed a process |

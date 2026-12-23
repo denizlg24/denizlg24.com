@@ -21,6 +21,7 @@ from their own container images.
 | `tailscale/` | Private management network configuration |
 | `flatten/` | The [guest-to-host flatten tooling](flatten/README.md) and its Docker rehearsal |
 | `dr/` | The [disaster-recovery system](dr/README.md) |
+| `llm/` | The [local language model](llm/README.md) on the Forge GPU |
 | `forge/` | The [Forge host](forge/README.md) definitions |
 
 A copy of this tree is deployed on the Pi. The production environment file

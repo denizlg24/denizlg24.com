@@ -265,3 +265,141 @@ tests:
       - eval_time: 30m
         alertname: AuthFailureBurst
         exp_alerts: []
+
+  # ---- LlmDown ----
+  - name: the language model down for 10m warns until it answers again
+    interval: 30s
+    input_series:
+      # Fails every scrape from 5m, answers again at 25m.
+      - series: 'up{job="llm",instance="127.0.0.1:8090"}'
+        values: '1x9 0x39 1x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LlmDown
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+              job: llm
+              instance: 127.0.0.1:8090
+            exp_annotations:
+              summary: The local language model is not answering
+      - eval_time: 24m
+        alertname: LlmDown
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+              job: llm
+              instance: 127.0.0.1:8090
+            exp_annotations:
+              summary: The local language model is not answering
+      - eval_time: 25m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LlmDown
+        exp_alerts: []
+
+  - name: a language model restart of 3m does not warn
+    interval: 30s
+    input_series:
+      # Down from 5m, back at 8m.
+      - series: 'up{job="llm",instance="127.0.0.1:8090"}'
+        values: '1x9 0x5 1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LlmDown
+        exp_alerts: []
+
+  - name: two 9m language model outages with a recovery between do not warn
+    interval: 30s
+    input_series:
+      # Down 5m to 14m, up for 1m, down 15m to 24m.
+      - series: 'up{job="llm",instance="127.0.0.1:8090"}'
+        values: '1x9 0x17 1x1 0x17 1x40'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LlmDown
+        exp_alerts: []
+
+  - name: another job down while the language model is up does not warn
+    interval: 30s
+    input_series:
+      - series: 'up{job="llm",instance="127.0.0.1:8090"}'
+        values: '1x80'
+      - series: 'up{job="deploy-agent",instance="127.0.0.1:9000"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LlmDown
+        exp_alerts: []
+
+  - name: no language model target does not warn
+    interval: 30s
+    input_series:
+      - series: 'up{job="deploy-agent",instance="127.0.0.1:9000"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LlmDown
+        exp_alerts: []
+
+  - name: only the language model warns when another job is down too
+    interval: 30s
+    input_series:
+      - series: 'up{job="llm",instance="127.0.0.1:8090"}'
+        values: '1x9 0x60'
+      - series: 'up{job="deploy-agent",instance="127.0.0.1:9000"}'
+        values: '0x80'
+    alert_rule_test:
+      # deploy-agent has been down for 14m, the model for only 9m.
+      - eval_time: 14m
+        alertname: LlmDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LlmDown
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+              job: llm
+              instance: 127.0.0.1:8090
+            exp_annotations:
+              summary: The local language model is not answering
