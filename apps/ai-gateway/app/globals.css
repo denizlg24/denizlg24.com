@@ -1,0 +1,50 @@
+@import "tailwindcss";
+@import "@repo/ui/theme.css";
+@source "../../../packages/ui/src/**/*.{ts,tsx}";
+@source "../../../packages/console/src/**/*.{ts,tsx}";
+
+@theme inline {
+  --font-sans: var(--font-geist);
+  --font-mono: var(--font-geist-mono);
+  --font-calistoga: var(--font-calistoga);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+}
+
+/* The house chart tokens repeat a colour in light and sit a step apart in
+   dark; these four are the ones that stay distinct side by side in each. */
+:root {
+  --series-1: var(--chart-1);
+  --series-2: var(--chart-2);
+  --series-3: var(--chart-6);
+  --series-4: var(--chart-4);
+}
+.dark {
+  --series-2: var(--chart-4);
+  --series-4: var(--chart-5);
+}
+
+body {
+  font-family: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a,
+button,
+summary,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "workspace": "ai-gateway",
+  "migrates": "None: the gateway owns the schema"
+}

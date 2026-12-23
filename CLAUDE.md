@@ -81,8 +81,10 @@ Web, desktop and the cloud:
   socket Jarvis talks to; every model on CPU. Not a workspace.
 - `apps/llm-gateway/` — Hono + Bun gateway in front of the local model (Forge,
   `llms.denizlg24.com`): OpenAI and Anthropic dialects, API keys, limits,
-  queue, traces, evaluations.
-  The engine is `infra/llm`.
+  queue, traces, evaluations. The engine is `infra/llm`.
+- `apps/ai-gateway/` — Next.js console over the gateway's Postgres (Forge,
+  `ai-gateway.denizlg24.com`): traces, keys, limits, models, prompts,
+  datasets, evals, playground.
 - `apps/agent-runner/` — compiled Bun daemon on the Forge host (systemd, not a
   deployment) running sprint slots: headless Claude Code in gVisor.
 - `apps/agent-canvas/` — local Tauri app hosting Codex and Claude Code PTYs.
@@ -441,7 +443,7 @@ you are touching before changing it:
 | Shared admin UI for web and desktop | `packages/admin/AGENTS.md` |
 | MCP server tools and catalog | `apps/mcp/AGENTS.md` |
 | Speech service (realtime voice, transcription, synthesis) | `apps/speech/AGENTS.md` |
-| LLM gateway | `apps/llm-gateway/AGENTS.md` |
+| LLM gateway · its console | `apps/llm-gateway/AGENTS.md` · `apps/ai-gateway/AGENTS.md` |
 | The agent's browser | `apps/browser/AGENTS.md` |
 | Sprint agent | `apps/agent-runner/AGENTS.md` |
 | PiCron (cron executor, resolver jobs, wire facts the API depends on) | `apps/picron/AGENTS.md` |
