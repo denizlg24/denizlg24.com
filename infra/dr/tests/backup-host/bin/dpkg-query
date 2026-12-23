@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+for package in docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin restic cloudflared tailscale; do
+  printf '%s\t1.0\n' "$package"
+done

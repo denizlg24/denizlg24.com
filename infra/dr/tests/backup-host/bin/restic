@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# The selected real restic. A test may drop an executable in /hooks to run
+# before or after one subcommand, or instead of it. A hook leaves
+# /hooks/<name>.ran behind so the test can prove it fired.
+subcommand=
+for argument in "$@"; do
+  case "$argument" in
+    backup|cat|check|copy|dump|forget|init|key|list|ls|prune|restore|snapshots|stats|tag|unlock|version)
+      subcommand="$argument"; break ;;
+  esac
+done
+hook() {
+  [[ -x "/hooks/$1-$subcommand" ]] || return 1
+  touch "/hooks/$1-$subcommand.ran"
+}
+if hook instead; then exec "/hooks/instead-$subcommand"; fi
+if hook before; then "/hooks/before-$subcommand" >/dev/null 2>&1 || exit 99; fi
+/opt/restic/selected "$@"
+status=$?
+if (( status == 0 )) && hook after; then "/hooks/after-$subcommand" >/dev/null 2>&1 || exit 99; fi
+exit "$status"

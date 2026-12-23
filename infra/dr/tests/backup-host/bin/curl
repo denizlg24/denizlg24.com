@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The control plane's recovery inventory: one recoverable production image.
+digest="sha256:$(printf 'a%.0s' {1..64})"
+jq -n --arg digest "$digest" --arg hmac "$(printf 'b%.0s' {1..64})" '{expected: 1, transitioning: [], images: [{
+  service: "web", targetId: "t1", deploymentId: "11111111-1111-4111-8111-111111111111", recoverable: true,
+  reference: ("ghcr.io/example/app@" + $digest), digest: $digest, platform: "linux/amd64", imageSizeBytes: 1024,
+  environmentHmacSha256: $hmac, environmentCipher: {encrypted: "x", iv: "y", authTag: "z"},
+  domain: "app.example.com"}]}'

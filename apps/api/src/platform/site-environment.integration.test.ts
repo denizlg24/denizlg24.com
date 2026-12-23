@@ -7,7 +7,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { deployments } from "@repo/cloud-core/db/schema";
+import { deployments, rmResources } from "@repo/cloud-core/db/schema";
 import {
   createResourceReader,
   findReferencedResource,
@@ -21,7 +21,7 @@ import {
   type SettingValue,
   settingsSchema,
 } from "@repo/schemas/platform";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 import {
   createDeployHost,
@@ -553,6 +553,345 @@ describeDb("the environment a site's deployments get", () => {
         expect(await reader("preview")("prod-db", "password")).toBeNull();
         expect(await reader("production")("prod-db", "keyPrefix")).toBeNull();
       });
+    });
+  });
+
+  describe("a site without a default document", () => {
+    const missing: [string, string[]][] = [
+      ["no document", []],
+      ["only a production document", ["production"]],
+      ["only a preview document", ["preview"]],
+      ["a document for every slot but no default", ["production", "preview"]],
+    ];
+
+    /** `<status> <has the code>` of both deploy routes and the queue after. */
+    async function deploys(site: TestSite) {
+      await host.setHistory(site.targetId, []);
+      const platform = await host.call(`${host.siteId(site.name)}/deploy`, {
+        method: "POST",
+        body: {},
+      });
+      const forge = await host.forge(`/targets/${site.targetId}/deployments`, {
+        method: "POST",
+        body: { ref: "main" },
+      });
+      return {
+        platform: await platform.text(),
+        forge: await forge.text(),
+        ok: [platform.ok, forge.ok],
+        queued: (await host.deploymentsOf(site.targetId)).length,
+      };
+    }
+
+    for (const [index, [label, documents]] of missing.entries()) {
+      test(`${label}: neither deploys nor resolves on platform, and does both on legacy`, async () => {
+        const site = await fixture.site(`missing-${index}`);
+        await fixture.legacyVars(site, [
+          { key: "A", source: "literal", value: "legacy", scope: "all" },
+        ]);
+        for (const document of documents)
+          await fixture.settings(site, { A: plain(document) }, document);
+
+        expect(await fixture.env(site)).toEqual({ A: "legacy" });
+        expect((await deploys(site)).ok).toEqual([true, true]);
+
+        await fixture.forceSource(site, "platform");
+        const refused = await deploys(site);
+        expect(refused.ok).toEqual([false, false]);
+        expect(refused.platform).toContain("PLATFORM_SETTINGS_MISSING");
+        expect(refused.forge).toContain("PLATFORM_SETTINGS_MISSING");
+        expect(refused.queued).toBe(0);
+        for (const slot of [PRODUCTION, PREVIEW]) {
+          const response = await fixture.fetchEnv(site, slot);
+          expect(response.ok).toBe(false);
+          expect(await response.text()).toContain("PLATFORM_SETTINGS_MISSING");
+        }
+      });
+    }
+
+    test("an empty default document is enough", async () => {
+      const site = await fixture.site("empty-default");
+      await fixture.settings(site, {});
+      await fixture.forceSource(site, "platform");
+      expect(await fixture.env(site)).toEqual({});
+      expect((await deploys(site)).platform).not.toContain("error");
+      await fixture.settings(site, { A: plain("p") }, "production");
+      expect(await fixture.env(site)).toEqual({ A: "p" });
+    });
+
+    test("a default document deleted while on legacy counts as none", async () => {
+      const site = await fixture.site("deleted-default");
+      await fixture.settings(site, { A: plain("1") });
+      const deleted = await host.call(fixture.documentId(site), {
+        method: "DELETE",
+      });
+      expect(deleted.status).toBe(204);
+      await fixture.forceSource(site, "platform");
+      expect(await (await fixture.fetchEnv(site, PRODUCTION)).text()).toContain(
+        "PLATFORM_SETTINGS_MISSING",
+      );
+      expect((await deploys(site)).platform).toContain(
+        "PLATFORM_SETTINGS_MISSING",
+      );
+    });
+
+    test("a site with no registry row fails the same way on platform only", async () => {
+      const site = await fixture.site("unregistered");
+      await fixture.settings(site, { A: plain("1") });
+      const [row] = await host.db
+        .select({ id: rmResources.id })
+        .from(rmResources)
+        .where(eq(rmResources.backingId, site.targetId));
+      if (row === undefined) throw new Error("site not registered");
+      await host.db.delete(rmResources).where(eq(rmResources.parentId, row.id));
+      await host.db
+        .delete(rmResources)
+        .where(inArray(rmResources.id, [row.id]));
+
+      expect(await fixture.env(site)).toEqual({});
+      await fixture.forceSource(site, "platform");
+      expect(await (await fixture.fetchEnv(site, PRODUCTION)).text()).toContain(
+        "PLATFORM_SETTINGS_MISSING",
+      );
+      expect((await deploys(site)).forge).toContain(
+        "PLATFORM_SETTINGS_MISSING",
+      );
+    });
+  });
+
+  describe("a database of the site's own group", () => {
+    let count = 0;
+
+    /** A site with a staging and a qa environment, and an in-group database. */
+    async function scene() {
+      count += 1;
+      const site = await fixture.site(`own-${count}`);
+      const environment = async (name: string): Promise<TestSlot> => ({
+        kind: "environment",
+        environmentId: await host.addEnvironment(site.targetId, name, name),
+      });
+      const slots = {
+        production: PRODUCTION,
+        preview: PREVIEW,
+        staging: await environment("staging"),
+        qa: await environment("qa"),
+      };
+      const db = await fixture.database("postgres", `own-db-${count}`);
+      return { site, slots, db };
+    }
+    type SlotName = keyof Awaited<ReturnType<typeof scene>>["slots"];
+
+    /** Puts `KEY` in one document, over an otherwise plain default. */
+    async function store(
+      site: TestSite,
+      db: TestDatabase,
+      document: string,
+    ): Promise<void> {
+      await fixture.forceSource(site, "legacy");
+      if (document !== "default") await fixture.settings(site, {});
+      await fixture.settings(
+        site,
+        { KEY: resource(db.name, "password") },
+        document,
+      );
+      await fixture.forceSource(site, "platform");
+    }
+
+    async function expectRefused(site: TestSite, slot: TestSlot) {
+      const response = await fixture.fetchEnv(site, slot);
+      const text = await response.text();
+      expect(response.ok).toBe(false);
+      expect(text).toContain("PLATFORM_SETTING_UNRESOLVABLE");
+      expect(text).toContain("KEY");
+    }
+
+    const BRANCHES: Record<SlotName, string | null> = {
+      production: null,
+      preview: "feature",
+      staging: "staging",
+      qa: null,
+    };
+
+    async function deploy(site: TestSite, slot: SlotName): Promise<string> {
+      await host.setHistory(site.targetId, []);
+      const ref = BRANCHES[slot];
+      const response = await host.call(`${host.siteId(site.name)}/deploy`, {
+        method: "POST",
+        body: ref === null ? {} : { ref },
+      });
+      return response.ok ? "queued" : await errorOf(response);
+    }
+
+    describe("with no connection to the project", () => {
+      test("production resolves it from default and from its own document", async () => {
+        const { site, db } = await scene();
+        await store(site, db, "default");
+        expect(await fixture.env(site)).toEqual({ KEY: db.password });
+        expect(await deploy(site, "production")).toBe("queued");
+        const other = await scene();
+        await store(other.site, other.db, "production");
+        expect(await fixture.env(other.site)).toEqual({
+          KEY: other.db.password,
+        });
+        expect(await deploy(other.site, "production")).toBe("queued");
+      });
+
+      test("a reference in default is refused in a preview and in an environment", async () => {
+        const { site, db, slots } = await scene();
+        await store(site, db, "default");
+        for (const slot of ["preview", "staging"] as const) {
+          await expectRefused(site, slots[slot]);
+          expect(await deploy(site, slot)).toBe(
+            "400 PLATFORM_SETTING_UNRESOLVABLE",
+          );
+          expect(await host.deploymentsOf(site.targetId)).toEqual([]);
+        }
+      });
+
+      for (const slot of ["preview", "staging"] as const) {
+        test(`${slot} resolves it when its own document names it`, async () => {
+          const { site, db, slots } = await scene();
+          await store(site, db, slot);
+          expect(await fixture.env(site, slots[slot])).toEqual({
+            KEY: db.password,
+          });
+          expect(await deploy(site, slot)).toBe("queued");
+        });
+      }
+
+      test("its own document's reference wins over the same key in default", async () => {
+        const { site, db, slots } = await scene();
+        await store(site, db, "default");
+        await fixture.settings(
+          site,
+          { KEY: resource(db.name, "username") },
+          "preview",
+        );
+        expect(await fixture.env(site, slots.preview)).toEqual({
+          KEY: db.username,
+        });
+        expect(await deploy(site, "preview")).toBe("queued");
+        await expectRefused(site, slots.staging);
+      });
+
+      test("one key named by its own document does not admit another in default", async () => {
+        const { site, db, slots } = await scene();
+        await store(site, db, "default");
+        await fixture.settings(
+          site,
+          { MINE: resource(db.name, "host") },
+          "preview",
+        );
+        const response = await fixture.fetchEnv(site, slots.preview);
+        const text = await response.text();
+        expect(text).toContain("PLATFORM_SETTING_UNRESOLVABLE");
+        expect(text).toContain("KEY");
+        expect(text).not.toContain("MINE");
+      });
+
+      test("another environment's document is not its own", async () => {
+        const { site, db, slots } = await scene();
+        await store(site, db, "staging");
+        expect(await fixture.env(site, slots.staging)).toEqual({
+          KEY: db.password,
+        });
+        await fixture.forceSource(site, "legacy");
+        await fixture.settings(site, { KEY: resource(db.name, "password") });
+        await fixture.forceSource(site, "platform");
+        await expectRefused(site, slots.qa);
+        await expectRefused(site, slots.preview);
+      });
+
+      test("templates follow the same rule as references", async () => {
+        const { site, db, slots } = await scene();
+        const text = template(`u=\${@resource(${db.name}).username}`);
+        await fixture.settings(site, { KEY: text });
+        await fixture.forceSource(site, "platform");
+        await expectRefused(site, slots.preview);
+        await fixture.settings(site, { KEY: text }, "preview");
+        expect(await fixture.env(site, slots.preview)).toEqual({
+          KEY: `u=${db.username}`,
+        });
+      });
+
+      test("another project's connection changes nothing", async () => {
+        const { site, db, slots } = await scene();
+        await fixture.connect(db, await fixture.site(`bystander-${count}`));
+        await store(site, db, "default");
+        expect(await fixture.env(site)).toEqual({ KEY: db.password });
+        await expectRefused(site, slots.preview);
+      });
+    });
+
+    const covering: [SlotName, "both" | "production" | "preview" | "own"][] = [
+      ["production", "both"],
+      ["production", "production"],
+      ["preview", "both"],
+      ["preview", "preview"],
+      ["staging", "both"],
+      ["staging", "own"],
+    ];
+    const notCovering: [SlotName, "production" | "preview" | "qa"][] = [
+      ["production", "preview"],
+      ["production", "qa"],
+      ["preview", "production"],
+      ["preview", "qa"],
+      ["staging", "production"],
+      ["staging", "preview"],
+      ["staging", "qa"],
+    ];
+
+    async function connectFor(
+      { site, db, slots }: Awaited<ReturnType<typeof scene>>,
+      scope: "both" | "production" | "preview" | "own" | "qa",
+    ): Promise<void> {
+      if (scope === "own" || scope === "qa")
+        await fixture.connect(
+          db,
+          site,
+          "environment",
+          slots[scope === "own" ? "staging" : "qa"].environmentId ?? null,
+        );
+      else await fixture.connect(db, site, scope);
+    }
+
+    for (const [slot, scope] of covering) {
+      test(`a connection for ${scope} covers ${slot}: resolved from either document`, async () => {
+        for (const document of ["default", slot]) {
+          const made = await scene();
+          await connectFor(made, scope);
+          await store(made.site, made.db, document);
+          expect(await fixture.env(made.site, made.slots[slot])).toEqual({
+            KEY: made.db.password,
+          });
+          expect(await deploy(made.site, slot)).toBe("queued");
+        }
+      });
+    }
+
+    for (const [slot, scope] of notCovering) {
+      test(`a connection for ${scope} alone refuses ${slot}, even from its own document`, async () => {
+        for (const document of ["default", slot]) {
+          const made = await scene();
+          await connectFor(made, scope);
+          await store(made.site, made.db, document);
+          await expectRefused(made.site, made.slots[slot]);
+          expect(await deploy(made.site, slot)).toBe(
+            "400 PLATFORM_SETTING_UNRESOLVABLE",
+          );
+        }
+      });
+    }
+
+    test("a slot's own document does not reach an unconnected database of another group", async () => {
+      const { site, slots } = await scene();
+      const far = await fixture.database(
+        "postgres",
+        `far-own-${count}`,
+        OTHER_GROUP,
+      );
+      await store(site, far, "preview");
+      await expectRefused(site, slots.preview);
     });
   });
 

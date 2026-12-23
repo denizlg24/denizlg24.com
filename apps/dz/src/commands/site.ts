@@ -259,9 +259,10 @@ function comparisonTable(preview: SettingsSourcePreview) {
       const named = (state: string, keys: string[]) =>
         keys.map((key) => [entry.environment, state, key]);
       if (entry.status !== "compared") {
+        const state = entry.inUse === false ? "not-in-use" : entry.status;
         return entry.unresolved.length > 0
-          ? named(entry.status, entry.unresolved)
-          : [[entry.environment, entry.status, "-"]];
+          ? named(state, entry.unresolved)
+          : [[entry.environment, state, "-"]];
       }
       return [
         ...named("missing", entry.missing),

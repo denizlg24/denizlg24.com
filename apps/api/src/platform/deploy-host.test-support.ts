@@ -39,6 +39,7 @@ import {
   createProviderRegistry,
   createRootKeyRing,
   createWebProvider,
+  type RootKeyRing,
   type Scheduler,
 } from "@repo/cloud-core/platform";
 import type {
@@ -80,6 +81,9 @@ export const INSTALLATION = 11;
 
 const AGENT_TOKEN = "b".repeat(48);
 export const DATABASE_SECRET = "deploy-host-test-database-encryption-secret";
+export const ENV_ENCRYPTION_KEY =
+  "deploy-host-test-env-encryption-key-32-bytes";
+export const S3_CREDENTIAL_KEY = "deploy-host-test-s3-credential-key-32-bytes";
 export const DATABASE_HOSTS = {
   postgresInternal: "postgres:5432",
   postgresExternal: "pg.denizlg24.test:5433",
@@ -163,6 +167,8 @@ export function createDeployHost(options: {
   databaseUrl: string | undefined;
   group: string;
   github: FakeGithub;
+  /** Shared with a script the test runs; a throwaway ring otherwise. */
+  kms?: RootKeyRing;
 }) {
   const { github, group } = options;
   const db = createDb(options.databaseUrl ?? "postgresql://unset/unset_test", {
@@ -175,7 +181,8 @@ export function createDeployHost(options: {
     secret: AUTH_SECRET,
     trustedOrigins: [],
   });
-  const kms = createRootKeyRing(new Map([["root-1", randomBytes(32)]]));
+  const kms =
+    options.kms ?? createRootKeyRing(new Map([["root-1", randomBytes(32)]]));
   const engines = {
     postgres: new RecordingProvisioner("postgres"),
     mongodb: new RecordingProvisioner("mongodb"),
@@ -252,14 +259,14 @@ export function createDeployHost(options: {
       githubAppSlug: surfaces === null ? null : APP_SLUG,
       envoyEnv: null,
       agentToken: AGENT_TOKEN,
-      envEncryptionKey: "deploy-host-test-env-encryption-key-32-bytes",
+      envEncryptionKey: ENV_ENCRYPTION_KEY,
       kms,
       databaseEncryptionSecret: DATABASE_SECRET,
       databaseHosts: DATABASE_HOSTS,
       meilisearchUrl: "https://search.denizlg24.test",
       s3Endpoint: "https://api.denizlg24.test",
       s3Region: "eu-west-1",
-      s3CredentialEncryptionKey: "deploy-host-test-s3-credential-key-32-bytes",
+      s3CredentialEncryptionKey: S3_CREDENTIAL_KEY,
       storage: { ensureProjectRoot },
       provisioners,
       meili: search,

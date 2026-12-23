@@ -375,6 +375,41 @@ class SelectChecksTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(enabled([path]), expected)
 
+    def test_suffixed_workspace_terraform_runs_none(self):
+        for paths in (
+            ["apps/stockwatcher/infra-worker/main.tf"],
+            ["apps/web/infra-2/variables.tf"],
+            ["apps/picron/infra-eu-west-1/main.tf"],
+            ["apps/terraform-provider/infra-x/main.tf"],
+            ["apps/web/infra-worker/main.tf", "apps/web/infra-worker/outputs.tf", "apps/web/infra/main.tf"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(enabled(paths), set())
+
+    def test_suffixed_workspace_terraform_does_not_suppress_other_paths(self):
+        for paths in permutations(["apps/web/infra-worker/main.tf", "apps/web/app/page.tsx", "apps/picron/main.go"]):
+            with self.subTest(paths=paths):
+                self.assertEqual(enabled(list(paths)), {"build", "picron"})
+
+    def test_suffixed_workspace_manifest_counts_like_the_one_in_infra(self):
+        for app, expected in {"web": {"build"}, "picron": {"picron"}, "speech": {"speech"}}.items():
+            with self.subTest(app=app):
+                self.assertEqual(enabled([f"apps/{app}/infra/workspace.json"]), expected)
+                self.assertEqual(enabled([f"apps/{app}/infra-worker/workspace.json"]), expected)
+
+    def test_terraform_in_lookalike_directories_counts_as_its_directory(self):
+        for path in (
+            "apps/web/infrastructure/main.tf",
+            "apps/web/infra_x/main.tf",
+            "apps/web/infra-/main.tf",
+            "apps/web/infra-Worker/main.tf",
+            "apps/web/infra-worker/modules/site/main.tf",
+            "apps/web/server/infra-worker/main.tf",
+            "packages/ui/infra-x/main.tf",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), {"build"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-# Deploys apps that have an infra/ workspace. The API pins this file's path when
+# Deploys apps that have an infra/ or infra-<suffix>/ workspace. The API pins this file's path when
 # it exchanges a job's OIDC token, so the jobs cannot move to a reusable
 # workflow. See apps/dz/TERRAFORM.md.
 name: Terraform

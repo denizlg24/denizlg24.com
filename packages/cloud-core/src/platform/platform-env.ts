@@ -14,7 +14,7 @@ import {
   referencesForRow,
   resolveDeploymentEnv,
 } from "../deploy/env";
-import { ValidationError } from "../errors";
+import { ConflictError, NotFoundError, ValidationError } from "../errors";
 import {
   findReferencedResource,
   type ReferenceSlot,
@@ -38,10 +38,18 @@ export interface ResolvePlatformEnvOptions extends ResolveDeploymentEnvOptions {
 
 export class PlatformSettingError extends ValidationError {
   readonly keys: readonly string[];
+  /** A reader failed, so the setting is not known to be unresolvable. */
+  readonly fault: boolean;
 
-  constructor(message: string, code: string, keys: readonly string[]) {
+  constructor(
+    message: string,
+    code: string,
+    keys: readonly string[],
+    fault = false,
+  ) {
     super(message, code);
     this.keys = keys;
+    this.fault = fault;
   }
 }
 
@@ -103,6 +111,7 @@ async function resolveSettings(
   const resolved = new Map<string, string>();
   const unresolvable: string[] = [];
   const unreadable: string[] = [];
+  let fault = false;
   for (const [key, setting] of Object.entries(options.settings).sort(
     ([a], [b]) => a.localeCompare(b),
   )) {
@@ -114,8 +123,12 @@ async function resolveSettings(
           key,
           await options.readSecret(setting.vault, setting.secret),
         );
-      } catch {
+      } catch (error) {
         unreadable.push(key);
+        // The reader refuses a secret that is absent or unusable with these.
+        fault ||= !(
+          error instanceof NotFoundError || error instanceof ConflictError
+        );
       }
     } else {
       const own = options.ownKeys?.has(key) ?? false;
@@ -126,7 +139,7 @@ async function resolveSettings(
             ? await readResource(setting.resource, setting.property, own)
             : await resolveTemplate(setting.template, readResource, own);
       } catch {
-        value = null;
+        fault = true;
       }
       if (value === null) unresolvable.push(key);
       else resolved.set(key, value);
@@ -137,6 +150,7 @@ async function resolveSettings(
       `Resource references could not be resolved for: ${unresolvable.join(", ")}`,
       "PLATFORM_SETTING_UNRESOLVABLE",
       unresolvable,
+      fault,
     );
   }
   if (unreadable.length > 0) {
@@ -144,6 +158,7 @@ async function resolveSettings(
       `Vault secrets could not be read for: ${unreadable.join(", ")}`,
       "PLATFORM_SETTING_UNREADABLE",
       unreadable,
+      fault,
     );
   }
   return resolved;
