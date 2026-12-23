@@ -32,8 +32,8 @@ groups:
 
       - record: db:mongodb_connections_usage:percent
         expr: >-
-          100 * mongodb_ss_connections{conn_type="current"}
-          / (mongodb_ss_connections{conn_type="current"} + mongodb_ss_connections{conn_type="available"})
+          100 * sum by (instance) (mongodb_ss_connections{conn_type="current"})
+          / sum by (instance) (mongodb_ss_connections{conn_type=~"current|available"})
 
       # coretemp package on the i7-8700K; thermal_zone as the fallback.
       - record: node:cpu_temperature:celsius

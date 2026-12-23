@@ -29,3 +29,5 @@
 /etc/systemd/system/dz-db-upnp.timer|optional|database-ports
 /opt/ssh-website|optional|ssh-website
 /usr/local/sbin/ssh-website-net|optional|ssh-website
+/etc/forge/observability|optional|monitoring-secrets
+/opt/observability|optional|monitoring

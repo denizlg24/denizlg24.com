@@ -29,6 +29,7 @@ import { ForgeContainerNotFoundError } from "./docker";
 import type { HealthService } from "./health";
 import { readHardware } from "./host/hardware";
 import { readNetwork } from "./host/network";
+import { processMetrics } from "./metrics";
 import { type DeploymentQueue, QueueAtCapacityError } from "./queue";
 import type { ApplyEnvResult, RestartResult, TeardownResult } from "./run";
 import type { ForgeTelemetry } from "./telemetry";
@@ -91,6 +92,12 @@ export function createAgentApp(options: AgentRouteOptions): Hono {
 
   guarded.get("/deployments", (context) =>
     context.json({ deployments: options.queue.list() }),
+  );
+
+  guarded.get("/metrics", (context) =>
+    context.text(processMetrics(), 200, {
+      "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+    }),
   );
 
   guarded.post("/deployments", async (context) => {

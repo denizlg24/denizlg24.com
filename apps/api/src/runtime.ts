@@ -438,7 +438,7 @@ export async function createRuntimeApp() {
       redis,
     });
     cleanupActions.push(() => sampler.stop());
-    await sampler.start();
+    sampler.start();
     // Platform operations run in this process, so any still open belong to a
     // predecessor that died mid-write.
     await recoverInterruptedOperations(db).catch((error) => {

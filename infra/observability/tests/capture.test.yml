@@ -1,0 +1,216 @@
+# promtool unit tests for LocalCaptureStale in alerts.yml:
+#   docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /w/tests/capture.test.yml
+#
+# Time starts at 0, so a success timestamp is seconds since the start:
+# 3600 is 1h, which puts the pi limit at 1h + 26h = 27h and forge's at
+# 1h + 8h = 9h.
+#
+# A stale alert keeps its series' instance and job; one for a profile that
+# never reported has no series to take them from.
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 5m
+
+tests:
+  - name: pi backup alerts only once older than 26h
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="pi", instance="pi-cloud", job="node"}'
+        values: '3600x360'
+      # Always five minutes old or less.
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '0+300x360'
+    alert_rule_test:
+      # Past forge's 8h limit, which must not apply to pi.
+      - eval_time: 9h5m
+        alertname: LocalCaptureStale
+        exp_alerts: []
+      # Exactly 26h old.
+      - eval_time: 27h
+        alertname: LocalCaptureStale
+        exp_alerts: []
+      - eval_time: 27h5m
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+              instance: pi-cloud
+              job: node
+            exp_annotations:
+              summary: No recent pi backup
+
+  - name: forge backup alerts only once older than 8h
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '3600x150'
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="pi", instance="pi-cloud", job="node"}'
+        values: '0+300x150'
+    alert_rule_test:
+      # Exactly 8h old.
+      - eval_time: 9h
+        alertname: LocalCaptureStale
+        exp_alerts: []
+      - eval_time: 9h5m
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: forge
+              instance: forge
+              job: node
+            exp_annotations:
+              summary: No recent forge backup
+
+  - name: both profiles stale alert separately
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="pi", instance="pi-cloud", job="node"}'
+        values: '3600x360'
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '3600x360'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+              instance: pi-cloud
+              job: node
+            exp_annotations:
+              summary: No recent pi backup
+          - exp_labels:
+              severity: page
+              profile: forge
+              instance: forge
+              job: node
+            exp_annotations:
+              summary: No recent forge backup
+
+  - name: pi backup that never existed alerts while forge is fresh
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '0+300x24'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+            exp_annotations:
+              summary: No recent pi backup
+
+  - name: forge backup that never existed alerts while pi is fresh
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="pi", instance="pi-cloud", job="node"}'
+        values: '0+300x24'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: forge
+            exp_annotations:
+              summary: No recent forge backup
+
+  - name: neither backup ever existing alerts for both
+    interval: 5m
+    input_series:
+      - series: 'up{instance="forge", job="node"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+            exp_annotations:
+              summary: No recent pi backup
+          - exp_labels:
+              severity: page
+              profile: forge
+            exp_annotations:
+              summary: No recent forge backup
+
+  - name: pi missing and forge stale alerts once for each
+    interval: 5m
+    input_series:
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '3600x150'
+    alert_rule_test:
+      - eval_time: 10h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+            exp_annotations:
+              summary: No recent pi backup
+          - exp_labels:
+              severity: page
+              profile: forge
+              instance: forge
+              job: node
+            exp_annotations:
+              summary: No recent forge backup
+
+  - name: a new success clears each stale profile independently
+    interval: 5m
+    input_series:
+      # Succeeds at 1h, then not again until 28h (100800).
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="pi", instance="pi-cloud", job="node"}'
+        values: '3600x335 100800x60'
+      # Succeeds at 1h, 11h (39600) and 21h (75600), then stops.
+      - series: 'deniz_dr_capture_last_success_timestamp_seconds{profile="forge", instance="forge", job="node"}'
+        values: '3600x131 39600x119 75600x144'
+    alert_rule_test:
+      # forge is 9h30m old, pi 9h30m.
+      - eval_time: 10h30m
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: forge
+              instance: forge
+              job: node
+            exp_annotations:
+              summary: No recent forge backup
+      # forge succeeded an hour ago; pi is 11h old.
+      - eval_time: 12h
+        alertname: LocalCaptureStale
+        exp_alerts: []
+      # forge is 6h30m old, pi 26h30m.
+      - eval_time: 27h30m
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: pi
+              instance: pi-cloud
+              job: node
+            exp_annotations:
+              summary: No recent pi backup
+      # pi succeeded 30m ago; forge is 7h30m old.
+      - eval_time: 28h30m
+        alertname: LocalCaptureStale
+        exp_alerts: []
+      # pi is 2h old; forge is 9h old again.
+      - eval_time: 30h
+        alertname: LocalCaptureStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              profile: forge
+              instance: forge
+              job: node
+            exp_annotations:
+              summary: No recent forge backup
