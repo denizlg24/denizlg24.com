@@ -20,13 +20,15 @@ export const ROUTE_ERROR_SHARE = 0.05;
 export const ROUTE_ERROR_MIN_REQUESTS = 20;
 /**
  * Ports expected to listen on every interface: ssh, the ssh website
- * (the router forwards 22 to it) and tailscaled's WireGuard.
+ * (the router forwards 22 to it), Minecraft (mc.denizlg24.com) and
+ * tailscaled's WireGuard.
  */
 export const WILDCARD_EXPECTED_PORTS: ReadonlySet<number> = new Set([
   22,
   2222,
   41641,
   ...FORGE_PUBLIC_ENDPOINTS.map((endpoint) => endpoint.port),
+  10024,
 ]);
 
 /**
