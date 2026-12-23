@@ -53,6 +53,7 @@ export class NamespaceMetadataClient {
   private async raw(
     request: MetadataRequest,
     timeoutOverrideMs?: number,
+    timeoutCode: "UNAVAILABLE" | "CHECK_FAILED" = "UNAVAILABLE",
   ): Promise<MetadataResponse> {
     let response: Response;
     const timeoutMs =
@@ -75,7 +76,9 @@ export class NamespaceMetadataClient {
         `Metadata service is unreachable: ${
           error instanceof Error ? error.message : String(error)
         }`,
-        "UNAVAILABLE",
+        error instanceof Error && error.name === "TimeoutError"
+          ? timeoutCode
+          : "UNAVAILABLE",
       );
     }
 
@@ -150,12 +153,22 @@ export class NamespaceMetadataClient {
     return payload.ok && "writer" in payload ? payload.writer : null;
   }
 
-  async openForWrite(relativePath: string): Promise<boolean> {
+  async openForWrite(
+    relativePath: string,
+    timeoutMs = 2_000,
+  ): Promise<boolean> {
     const payload = await this.raw(
       { op: "open-for-write", relativePath },
-      2_000,
+      timeoutMs,
+      "CHECK_FAILED",
     );
-    return payload.ok && "openForWrite" in payload && payload.openForWrite;
+    if (!payload.ok || !("openForWrite" in payload)) {
+      throw new MetadataClientError(
+        "Metadata service did not say whether the path is in use",
+        "CHECK_FAILED",
+      );
+    }
+    return payload.openForWrite;
   }
 
   /**

@@ -45,8 +45,9 @@ export type MetadataRequest =
   | { op: "smb-principals" }
   // Who has signed in over SMB, and when. Best-effort and pathless.
   | { op: "smb-sessions" }
-  // Whether anyone has the file open for writing, so the API does not rename
-  // over or unlink bytes a client is still sending.
+  // Whether anyone has the file, or anything below the folder, open for
+  // writing, so the API does not rename over or unlink bytes a client is still
+  // sending.
   | { op: "open-for-write"; relativePath: string }
   // Branch mount proof for the projector. Names no path: the branch roots are
   // the host's own configuration, and the API is never told where they are.
@@ -115,6 +116,13 @@ export interface SmbSessionsPayload {
   open: { from: string; principal: string }[];
 }
 
+export type MetadataErrorCode =
+  | MetadataFailure
+  | "UNAVAILABLE"
+  | "BAD_REQUEST"
+  /** The host was reached and did not answer whether something is in use. */
+  | "CHECK_FAILED";
+
 export type MetadataResponse =
   | { ok: true; entry: MetadataEntryPayload }
   | {
@@ -138,14 +146,14 @@ export type MetadataResponse =
   | { ok: true; tierMove: TierMovePayload }
   | {
       ok: false;
-      code: MetadataFailure | "UNAVAILABLE" | "BAD_REQUEST";
+      code: MetadataErrorCode;
       message: string;
     };
 
 export class MetadataClientError extends Error {
   constructor(
     message: string,
-    readonly code: MetadataFailure | "UNAVAILABLE" | "BAD_REQUEST",
+    readonly code: MetadataErrorCode,
   ) {
     super(message);
     this.name = "MetadataClientError";

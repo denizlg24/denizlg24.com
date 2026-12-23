@@ -1,10 +1,19 @@
 import { existsSync } from "node:fs";
 
-import type { SmbHostAgent } from "@repo/cloud-core";
+import { redactSecret, type SmbHostAgent } from "@repo/cloud-core";
 
 const PRINCIPAL = /^dc-[a-z0-9-]+-[0-9a-f]{8}$/;
 const ACCOUNT_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** A Unix account name is at most 32 bytes. */
+const MAX_PRINCIPAL_LENGTH = 32;
+
+function assertPrincipal(principal: string): void {
+  if (principal.length > MAX_PRINCIPAL_LENGTH || !PRINCIPAL.test(principal)) {
+    throw new SmbAgentError("Refusing a principal that is not derived");
+  }
+}
 
 export class SmbAgentError extends Error {}
 
@@ -61,10 +70,11 @@ export function createSmbAgent(scriptPath: string): SmbProvisioningAgent {
       child.exited,
     ]);
     if (code !== 0) {
-      // The script never echoes the secret, but trim anyway rather than
-      // forwarding an unbounded blob into an API response.
+      // Nothing the script's tools print may carry the secret onwards, and the
+      // blob is bounded.
+      const detail = redactSecret(stderr, env.POSIX_SMB_SECRET ?? "");
       throw new SmbAgentError(
-        `SMB script failed (${code}): ${stderr.trim().slice(0, 300)}`,
+        `SMB script failed (${code}): ${detail.trim().slice(0, 300)}`,
       );
     }
     return stdout;
@@ -72,14 +82,16 @@ export function createSmbAgent(scriptPath: string): SmbProvisioningAgent {
 
   return {
     async provision(input) {
-      if (!PRINCIPAL.test(input.principal)) {
-        throw new SmbAgentError("Refusing a principal that is not derived");
-      }
+      assertPrincipal(input.principal);
       if (!ACCOUNT_ID.test(input.accountId)) {
         throw new SmbAgentError("Refusing a malformed account id");
       }
       if (input.secret.length < 24) {
         throw new SmbAgentError("Refusing a short SMB secret");
+      }
+      // smbpasswd reads the secret as a line.
+      if (/[\n\r\0]/.test(input.secret)) {
+        throw new SmbAgentError("Refusing a malformed SMB secret");
       }
       await run(
         [
@@ -94,9 +106,7 @@ export function createSmbAgent(scriptPath: string): SmbProvisioningAgent {
       );
     },
     async revoke(principal) {
-      if (!PRINCIPAL.test(principal)) {
-        throw new SmbAgentError("Refusing a principal that is not derived");
-      }
+      assertPrincipal(principal);
       await run(["--execute", "revoke", "--principal", principal]);
     },
     async principals() {
@@ -109,10 +119,13 @@ export function createSmbAgent(scriptPath: string): SmbProvisioningAgent {
       ) {
         throw new SmbAgentError("SMB script returned no principal list");
       }
-      return output.principals.filter(
-        (name): name is string =>
-          typeof name === "string" && PRINCIPAL.test(name),
+      const names = output.principals.filter(
+        (name): name is string => typeof name === "string",
       );
+      if (names.length !== output.principals.length) {
+        throw new SmbAgentError("SMB script returned a malformed principal");
+      }
+      return names.filter((name) => PRINCIPAL.test(name));
     },
   };
 }

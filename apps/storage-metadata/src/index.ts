@@ -7,6 +7,7 @@ import {
   isSupportedProtocolVersion,
   NamespaceMetadataService,
   openFileGuard,
+  openForWriteBelow,
   readBranchMarkers,
   resolveNamespacePath,
   type SmbHostAgent,
@@ -66,11 +67,11 @@ auditTail.start();
 const smb: SmbHostAgent = {
   ...createSmbAgent(smbScriptPath()),
   async openForWrite(relativePath) {
-    const { absolutePath, kind } = await resolveNamespacePath(
+    const { absolutePath } = await resolveNamespacePath(
       config.namespaceRoot,
       relativePath,
     );
-    return kind === "file" && openFileGuard.openForWrite(absolutePath);
+    return openForWriteBelow(openFileGuard, absolutePath);
   },
   sessions: () => readSmbSessions({ auditTail }),
   writerOf: (relativePath) => auditTail.writerOf(relativePath),
@@ -110,7 +111,9 @@ async function healthResponse(): Promise<Response> {
 }
 
 const server = Bun.serve({
-  async fetch(request) {
+  async fetch(request, server) {
+    // A folder check or a tier move can outlast the default idle timeout.
+    server.timeout(request, 0);
     if (new URL(request.url).pathname === "/healthz") {
       return healthResponse();
     }

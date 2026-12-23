@@ -114,6 +114,9 @@ const ARCHIVE_HEADROOM_FACTOR = 2;
 // PUT cannot leave the rest of the system with nowhere to work.
 const STAGING_RESERVE_BYTES = 1024 * 1024 * 1024;
 
+/** A folder check visits every file below it. */
+const FOLDER_CHECK_TIMEOUT_MS = 60_000;
+
 export class StorageServiceError extends Error {
   constructor(
     public readonly status:
@@ -1195,6 +1198,7 @@ export class StorageService {
           "Folder is not empty. Delete all contents first.",
         );
       }
+      await this.assertNotBeingWritten(folder.path, FOLDER_CHECK_TIMEOUT_MS);
       await deletePath(this.#namespace.resolveFolderPath(folder.path), true);
       await this.db.delete(folders).where(eq(folders.id, id));
       void removeStorageDocuments(this.meili, [id]).catch(console.error);
@@ -1231,6 +1235,8 @@ export class StorageService {
     for (const file of descendantFiles) {
       deny(principal, file.path, "storage:delete", file.ownerId, "modify");
     }
+
+    await this.assertNotBeingWritten(folder.path, FOLDER_CHECK_TIMEOUT_MS);
 
     const folderIds = [id, ...descendantFolders.map((child) => child.id)];
     // Commit the database first and treat it as the point of no return.
@@ -1534,7 +1540,7 @@ export class StorageService {
 
   async deleteFile(principal: StoragePrincipal, id: string): Promise<void> {
     const file = await this.getFile(principal, id, "storage:delete", "modify");
-    await this.assertNotBeingWritten(file);
+    await this.assertNotBeingWritten(file.path);
     await deletePath(this.#namespace.resolveFilePath(file));
     await this.db.delete(files).where(eq(files.id, id));
     void removeStorageDocuments(this.meili, [id]).catch(console.error);
@@ -2316,7 +2322,9 @@ export class StorageService {
       );
     }
     if (upload.bytesReceived === upload.sizeBytes) {
-      void this.finalizeUpload(id).catch(console.error);
+      void this.withUploadLock(id, () => this.finalizeUpload(id)).catch(
+        console.error,
+      );
     }
     return {
       offset: upload.bytesReceived,
@@ -3019,10 +3027,12 @@ export class StorageService {
     mimeType: string | null;
   }): Promise<StorageFile> {
     if (input.existing) {
-      await this.assertNotBeingWritten(input.existing).catch(async (error) => {
-        if (input.sourceIsDisposable) await deletePath(input.source);
-        throw error;
-      });
+      await this.assertNotBeingWritten(input.existing.path).catch(
+        async (error) => {
+          if (input.sourceIsDisposable) await deletePath(input.source);
+          throw error;
+        },
+      );
     }
     const tier = await this.#newFileTier(input.sizeBytes);
     const fileId = input.existing?.id ?? crypto.randomUUID();
@@ -3248,19 +3258,36 @@ export class StorageService {
    * orphaned inode and report success, so the API refuses instead. A rename is
    * safe and is not checked: the open file follows its new name.
    *
-   * A host that cannot answer has no SMB server to protect, or is about to
-   * fail the operation anyway, so it does not block.
+   * An unreachable host, or one that offers no drives, does not block; one that
+   * is there and fails to answer does.
    */
-  private async assertNotBeingWritten(file: StorageFile): Promise<void> {
+  private async assertNotBeingWritten(
+    path: string,
+    timeoutMs?: number,
+  ): Promise<void> {
     if (!this.#metadata) return;
-    const busy = await this.#metadata
-      .openForWrite(file.path)
-      .catch(() => false);
+    let busy: boolean;
+    try {
+      busy = await this.#metadata.openForWrite(path, timeoutMs);
+    } catch (error) {
+      if (
+        error instanceof MetadataClientError &&
+        (error.code === "UNAVAILABLE" || error.code === "NOT_FOUND")
+      ) {
+        return;
+      }
+      console.error("Could not check for open files", error);
+      throw new StorageServiceError(
+        503,
+        "STORAGE_METADATA_UNAVAILABLE",
+        "Could not check whether this is in use",
+      );
+    }
     if (busy) {
       throw new StorageServiceError(
         409,
         "FILE_IN_USE",
-        "This file is being written by a connected device",
+        "A connected device has this open for writing",
       );
     }
   }
@@ -3400,7 +3427,31 @@ export class StorageService {
     return upload;
   }
 
+  /** A refused upload is over: its staged bytes would otherwise linger. */
   private async finalizeUpload(id: string): Promise<void> {
+    try {
+      await this.#publishUpload(id);
+    } catch (error) {
+      if (
+        error instanceof StorageServiceError &&
+        error.code === "FILE_EXISTS"
+      ) {
+        await this.#discardUpload(id).catch(console.error);
+      }
+      throw error;
+    }
+  }
+
+  async #discardUpload(id: string): Promise<void> {
+    const [upload] = await this.db
+      .update(tusUploads)
+      .set({ status: "expired" })
+      .where(and(eq(tusUploads.id, id), eq(tusUploads.status, "in_progress")))
+      .returning({ tempDiskPath: tusUploads.tempDiskPath });
+    if (upload) await deletePath(upload.tempDiskPath);
+  }
+
+  async #publishUpload(id: string): Promise<void> {
     const upload = await this.db.query.tusUploads.findFirst({
       where: eq(tusUploads.id, id),
     });

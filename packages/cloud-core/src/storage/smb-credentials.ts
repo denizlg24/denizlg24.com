@@ -162,3 +162,7 @@ export function smbAuthThrottled(input: ThrottleInput): boolean {
     input.now.getTime() - input.lastFailedAuthAt.getTime() < THROTTLE_WINDOW_MS
   );
 }
+
+export function redactSecret(text: string, secret: string): string {
+  return secret ? text.replaceAll(secret, "[redacted]") : text;
+}

@@ -45,6 +45,7 @@ export {
   type HeldLease,
   type OpenFileGuard,
   openFileGuard,
+  openForWriteBelow,
 } from "./file-lease";
 export {
   computeChecksum,
@@ -281,6 +282,7 @@ export {
   generateSmbSecret,
   PROVISION_ORDER,
   REVOKE_ORDER,
+  redactSecret,
   type SmbAuthDecision,
   SmbCredentialError,
   type SmbCredentialRecord,

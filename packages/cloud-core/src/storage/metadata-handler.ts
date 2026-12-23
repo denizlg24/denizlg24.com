@@ -60,6 +60,7 @@ function isRequest(value: unknown): value is MetadataRequest {
       return typeof candidate.principal === "string";
     case "audit-writer":
     case "open-for-write":
+      return true;
     case "tier-locate":
       return (
         Array.isArray(candidate.relativePaths) &&
@@ -103,6 +104,7 @@ export interface SmbHostAgent {
   principals(): Promise<string[]>;
   sessions(): Promise<SmbSessionsPayload>;
   writerOf(relativePath: string): { at: number; principal: string } | null;
+  /** For a folder, whether anything anywhere below it is. */
   openForWrite(relativePath: string): Promise<boolean>;
 }
 
@@ -254,7 +256,9 @@ export async function handleMetadataRequest(
       return { code: error.code, message: error.message, ok: false };
     }
     return {
-      code: "UNAVAILABLE",
+      // The API treats UNAVAILABLE as "nothing to protect"; a check that
+      // failed on a reachable host must not read that way.
+      code: body.op === "open-for-write" ? "CHECK_FAILED" : "UNAVAILABLE",
       message: "Metadata operation failed",
       ok: false,
     };

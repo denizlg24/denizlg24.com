@@ -1,5 +1,5 @@
 import { type SmbPlatform, smbPlatformSchema } from "@repo/schemas/cloud";
-import { and, desc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { authUser } from "../db/auth-schema";
@@ -9,6 +9,7 @@ import {
   deriveSmbPrincipal,
   evaluateSmbAuth,
   generateSmbSecret,
+  redactSecret,
   SmbCredentialError,
 } from "./smb-credentials";
 
@@ -200,26 +201,48 @@ export async function issueSmbCredential(
     expiresAt?: Date | null;
   },
 ): Promise<IssuedSmbCredential> {
-  const live = await listSmbCredentials(db, input.userId);
-  if (live.length >= SMB_MAX_CREDENTIALS_PER_USER) {
+  if (/\p{Cc}/u.test(input.deviceName)) {
     throw new SmbCredentialError(
-      `At most ${SMB_MAX_CREDENTIALS_PER_USER} devices may be live at once`,
-      "DEVICE_LIMIT_REACHED",
+      "A device name cannot contain control characters",
+      "INVALID_DEVICE_NAME",
     );
   }
-
   const principal = deriveSmbPrincipal(input.deviceName);
   const secret = generateSmbSecret();
-  const [row] = await db
-    .insert(smbCredentials)
-    .values({
-      deviceName: input.deviceName,
-      expiresAt: input.expiresAt ?? null,
-      platform: input.platform ?? null,
-      principal,
-      userId: input.userId,
-    })
-    .returning();
+  // The lock on the owner makes concurrent creates count each other's rows.
+  const row = await db.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, input.userId))
+      .for("update");
+    const [live] = await tx
+      .select({ count: count() })
+      .from(smbCredentials)
+      .where(
+        and(
+          eq(smbCredentials.userId, input.userId),
+          isNull(smbCredentials.revokedAt),
+        ),
+      );
+    if ((live?.count ?? 0) >= SMB_MAX_CREDENTIALS_PER_USER) {
+      throw new SmbCredentialError(
+        `At most ${SMB_MAX_CREDENTIALS_PER_USER} devices may be live at once`,
+        "DEVICE_LIMIT_REACHED",
+      );
+    }
+    const [inserted] = await tx
+      .insert(smbCredentials)
+      .values({
+        deviceName: input.deviceName,
+        expiresAt: input.expiresAt ?? null,
+        platform: input.platform ?? null,
+        principal,
+        userId: input.userId,
+      })
+      .returning();
+    return inserted;
+  });
   if (!row) throw new Error("Failed to record the SMB credential");
 
   try {
@@ -231,7 +254,13 @@ export async function issueSmbCredential(
   } catch (error) {
     // The Samba account was never created, so the row describes nothing.
     await db.delete(smbCredentials).where(eq(smbCredentials.id, row.id));
-    throw error;
+    // No `cause`: the host's own error may quote the secret it was given.
+    throw new Error(
+      redactSecret(
+        error instanceof Error ? error.message : String(error),
+        secret,
+      ),
+    );
   }
 
   return { ...toSafe(row), secret };
@@ -334,7 +363,8 @@ export async function reconcileSmbAccess(
     })
     .from(smbCredentials)
     .innerJoin(users, eq(users.id, smbCredentials.userId))
-    .leftJoin(authUser, eq(authUser.id, smbCredentials.userId))
+    // Better Auth's ids are text, the cloud's are uuid.
+    .leftJoin(authUser, eq(authUser.id, sql`${smbCredentials.userId}::text`))
     .where(isNull(smbCredentials.revokedAt));
 
   const allowed = new Set<string>();
@@ -360,10 +390,21 @@ export async function reconcileSmbAccess(
   }
 
   const revoked: string[] = [];
+  const failures: unknown[] = [];
   for (const principal of enabled) {
     if (allowed.has(principal)) continue;
-    await host.revoke(principal);
-    revoked.push(principal);
+    try {
+      await host.revoke(principal);
+      revoked.push(principal);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `The host failed to revoke ${failures.length} SMB account(s)`,
+    );
   }
   return { revoked };
 }

@@ -361,6 +361,12 @@ export class BranchTieringAgent {
       if (refusal) return refuse(refusal[0], refusal[1], null);
     } catch (error) {
       await deletePath(temp).catch(() => {});
+      // A source rewritten before or during the copy fails its verification.
+      // That is a stale plan, not a failed move.
+      const current = await computeChecksum(source).catch(() => null);
+      if (current !== null && current !== expectedChecksum) {
+        return refuse("deferred", "source-changed-during-copy");
+      }
       throw error;
     }
 

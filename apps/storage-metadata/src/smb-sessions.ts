@@ -34,6 +34,23 @@ async function runSmbstatus(timeoutMs: number): Promise<string> {
   }
 }
 
+async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("smbstatus timed out")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function readSmbSessions(
   options: SmbSessionsOptions,
 ): Promise<SmbSessionsPayload> {
@@ -41,7 +58,7 @@ export async function readSmbSessions(
   const read = options.smbstatus ?? (() => runSmbstatus(timeoutMs));
   let open: OpenSmbSession[] = [];
   try {
-    open = parseSmbstatusBrief(await read());
+    open = parseSmbstatusBrief(await within(read(), timeoutMs));
   } catch {
     // Missing binary, killed on timeout, or unreadable output: all of them
     // mean "unknown", and the connections list below stands on its own.

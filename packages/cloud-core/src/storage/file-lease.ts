@@ -1,5 +1,6 @@
 import { dlopen, FFIType } from "bun:ffi";
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, lstat, open, readdir } from "node:fs/promises";
+import { join } from "node:path";
 
 /**
  * Linux file leases, used to ask the kernel whether anyone else has a file
@@ -97,3 +98,25 @@ const unguarded: OpenFileGuard = {
 
 export const openFileGuard: OpenFileGuard =
   process.platform === "linux" ? linuxGuard : unguarded;
+
+/** Whether the file, or any file below the folder, is open for writing. */
+export async function openForWriteBelow(
+  guard: OpenFileGuard,
+  path: string,
+): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    if (stats.isFile()) return await guard.openForWrite(path);
+    if (!stats.isDirectory()) return false;
+    for (const name of await readdir(path)) {
+      if (await openForWriteBelow(guard, join(path, name))) return true;
+    }
+    return false;
+  } catch (error) {
+    // Gone since it was listed, so nobody is writing to it under this name.
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}

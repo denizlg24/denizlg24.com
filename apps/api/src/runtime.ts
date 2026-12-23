@@ -844,6 +844,27 @@ export async function createRuntimeApp() {
           db,
           { principals: () => metadataClient.smbPrincipals(), revoke },
           sessions,
+          {
+            failing: async () => {
+              await notifications.dispatch({
+                type: "service_down",
+                severity: "error",
+                subjectKey: "smb-access-sweep",
+                title: "SMB revocation is failing",
+                message:
+                  "The access sweep keeps failing, so disabled accounts and revoked devices may still be able to sign in to the drives.",
+              });
+            },
+            recovered: async () => {
+              await notifications.dispatch({
+                type: "service_recovered",
+                severity: "info",
+                subjectKey: "smb-access-sweep",
+                title: "SMB revocation recovered",
+                message: "The access sweep is succeeding again.",
+              });
+            },
+          },
         ),
         sessions,
       };

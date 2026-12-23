@@ -64,6 +64,15 @@ export function smbServer(host: string | null): SmbServer {
   };
 }
 
+/** Consecutive failed sweeps before the owner is told. */
+const SWEEP_FAILURES_BEFORE_ALERT = 3;
+
+export interface SmbSweepAlerts {
+  /** Once per streak of failures. */
+  failing(): Promise<void>;
+  recovered(): Promise<void>;
+}
+
 /**
  * The periodic half of revocation: bans, deletions and expiries that did not
  * pass through a route, and revocations the host missed. Calls share one run
@@ -74,20 +83,26 @@ export function createSmbAccessSweep(
   db: Database,
   host: SmbHostAccounts,
   sessions: SmbSessionsReader,
+  alerts?: SmbSweepAlerts,
 ): () => Promise<void> {
   let running: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
-  let failing = false;
+  let failures = 0;
 
   const sweep = async (): Promise<void> => {
     try {
       await reconcileSmbAccess(db, host);
       // Listing is what persists last sign-in times.
       await listAllSmbCredentials(db, sessions);
-      failing = false;
+      const alerted = failures >= SWEEP_FAILURES_BEFORE_ALERT;
+      failures = 0;
+      if (alerted) await alerts?.recovered().catch(console.error);
     } catch (error) {
-      if (!failing) console.error("SMB access sweep failed", error);
-      failing = true;
+      failures += 1;
+      if (failures === 1) console.error("SMB access sweep failed", error);
+      if (failures === SWEEP_FAILURES_BEFORE_ALERT) {
+        await alerts?.failing().catch(console.error);
+      }
     }
   };
   const start = (): Promise<void> => {
@@ -163,15 +178,22 @@ export function smbRoutes(options: {
         400,
       );
     }
+    const expiresAt = parsed.data.expiresAt
+      ? new Date(parsed.data.expiresAt)
+      : null;
+    if (expiresAt && expiresAt.getTime() <= Date.now()) {
+      return context.json(
+        failure("INVALID_INPUT", "The expiry has already passed"),
+        400,
+      );
+    }
     const user = context.get("user");
     try {
       // Personal is the account's namespace root, which has to exist first.
       await storage.roots({ user });
       const issued = await issueSmbCredential(db, smb.provisioner, {
         deviceName: parsed.data.deviceName,
-        expiresAt: parsed.data.expiresAt
-          ? new Date(parsed.data.expiresAt)
-          : null,
+        expiresAt,
         platform: parsed.data.platform ?? null,
         userId: user.id,
       });
