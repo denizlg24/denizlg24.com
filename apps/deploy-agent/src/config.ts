@@ -275,7 +275,7 @@ export function agentConfigFromEnv(): AgentConfig {
   );
   const buildCgroupPath = absolutePathEnv(
     "BUILD_CGROUP_PATH",
-    "/sys/fs/cgroup/forge-build.slice",
+    "/sys/fs/cgroup/forge.slice/forge-build.slice",
   );
   const limits = readCgroupLimits(buildCgroupPath);
   const derivedCapacity = resolveBuildCapacity({

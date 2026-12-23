@@ -1,7 +1,8 @@
 [Unit]
 Description=Forge deploy agent
-After=network-online.target tailscaled.service docker.service forge-buildkit.service
-Wants=network-online.target
+# The slice is only readable while active, and the agent sizes itself from it once.
+After=network-online.target tailscaled.service docker.service forge-buildkit.service forge-build.slice
+Wants=network-online.target forge-build.slice
 Requires=docker.service forge-buildkit.service
 RequiresMountsFor=/mnt/storage/forge/logs /mnt/storage/forge/cache
 ConditionPathIsMountPoint=/mnt/storage
