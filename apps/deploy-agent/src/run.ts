@@ -48,9 +48,28 @@ export interface DeploymentRoute {
   port: number;
 }
 
+export interface RouteHandover {
+  /** The names that moved, redirect sources included. */
+  hostnames: string[];
+  /** Ends the hold on predecessors, except those whose container is gone. */
+  settle(retiredIds: readonly string[]): void | Promise<void>;
+  /** Moves the names the successor still holds back to the predecessors. */
+  revert(): Promise<void>;
+  /** The successor's route was withdrawn, which gave the names back. */
+  withdrawn?(): boolean;
+  /** Records, ahead of the stop, that a predecessor can take no names again. */
+  retire?(deploymentId: string): Promise<void>;
+  /** Undoes `retire` for a container that did not stop. */
+  reinstate?(deploymentId: string): Promise<void>;
+}
+
 export interface RouteManager {
   publish(route: DeploymentRoute): Promise<void>;
   withdraw(deploymentId: string): Promise<void>;
+  handover?(
+    successorId: string,
+    predecessorIds: readonly string[],
+  ): Promise<RouteHandover>;
 }
 
 /**
@@ -566,8 +585,19 @@ export interface ReapOptions {
   drainMs: number;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
-  /** Held for the stop and removal, not for the drain wait before them. */
+  /**
+   * Held for the route handover and for the stop and removal, not for the drain
+   * wait between them.
+   */
   lock?: HostLock;
+  /**
+   * Given, the slot's stable names move to the kept deployment before the
+   * drain, and a failure before anything is stopped removes that deployment
+   * and leaves the superseded one serving.
+   */
+  routes?: RouteManager;
+  /** For undoing after a failure, so it must outlive a cancelled run. */
+  restoreLock?: HostLock;
 }
 
 /**
@@ -621,35 +651,104 @@ export async function reapSuperseded(
   const sleep =
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  // The route already points at the new container; this is the window in which
-  // requests already accepted by the old one finish. Nothing about the host
-  // changes while it runs, so it does not hold the lock.
-  await sleep(options.drainMs);
+  const lock = options.lock ?? noHostLock;
+  const routes = options.routes;
+  const reaped: { deploymentId: string; containerId: string }[] = [];
+  const stoppedIds: string[] = [];
+  let handover: RouteHandover | undefined;
 
-  return (options.lock ?? noHostLock)(async () => {
-    const reaped: { deploymentId: string; containerId: string }[] = [];
-    for (const entry of stale) {
-      const stopped = await options.exec({
-        command: ["docker", "stop", "--time", "10", entry.containerId],
-        timeoutMs: 60_000,
-      });
-      if (stopped.exitCode !== 0) {
-        options.log.note(
-          `could not stop superseded container ${entry.containerId.slice(0, 12)}`,
-        );
-        continue;
-      }
-      await options.exec({
-        command: ["docker", "rm", entry.containerId],
-        timeoutMs: 60_000,
-      });
-      options.log.note(
-        `reaped superseded container ${entry.containerId.slice(0, 12)}`,
+  try {
+    if (routes?.handover) {
+      handover = await lock(async () =>
+        routes.handover?.(
+          options.keepDeploymentId,
+          stale.map((entry) => entry.deploymentId),
+        ),
       );
-      reaped.push(entry);
+      if (handover && handover.hostnames.length > 0) {
+        options.log.note(`moved ${handover.hostnames.join(", ")}`);
+      }
     }
-    return reaped;
-  });
+
+    // The routes already point at the new container; this is the window in
+    // which requests already accepted by the old one finish. Nothing about the
+    // host changes while it runs, so it does not hold the lock.
+    await sleep(options.drainMs);
+
+    await lock(async () => {
+      if (handover?.withdrawn?.()) {
+        throw new RunError("Deployment was withdrawn during the drain");
+      }
+      for (const entry of stale) {
+        await handover?.retire?.(entry.deploymentId);
+        const stopped = await options
+          .exec({
+            command: ["docker", "stop", "--time", "10", entry.containerId],
+            timeoutMs: 60_000,
+          })
+          .catch(async (error: unknown) => {
+            await handover?.reinstate?.(entry.deploymentId);
+            throw error;
+          });
+        if (stopped.exitCode !== 0) {
+          await handover?.reinstate?.(entry.deploymentId);
+          options.log.note(
+            `could not stop superseded container ${entry.containerId.slice(0, 12)}`,
+          );
+          continue;
+        }
+        stoppedIds.push(entry.deploymentId);
+        await options.exec({
+          command: ["docker", "rm", entry.containerId],
+          timeoutMs: 60_000,
+        });
+        options.log.note(
+          `reaped superseded container ${entry.containerId.slice(0, 12)}`,
+        );
+        reaped.push(entry);
+      }
+    });
+  } catch (error) {
+    if (!routes) throw error;
+    // Past the first stop the new container is the only one left to serve, so
+    // the run has to finish rather than take it down.
+    if (stoppedIds.length > 0) {
+      options.log.note(
+        `reap incomplete: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return reaped;
+    }
+    const note = (restoreError: unknown) =>
+      options.log.note(
+        `could not restore the previous routes: ${
+          restoreError instanceof Error
+            ? restoreError.message
+            : String(restoreError)
+        }`,
+      );
+    let locked = false;
+    // In this order: the new container is only removed once nothing routes to
+    // it, so a failed revert or withdraw leaves it running.
+    await (options.restoreLock ?? lock)(async () => {
+      locked = true;
+      await handover?.revert();
+      await routes.withdraw(options.keepDeploymentId);
+      await removeContainer(
+        options.exec,
+        containerNameFor(options.keepDeploymentId),
+      );
+    }).catch(async (restoreError: unknown) => {
+      note(restoreError);
+      // Without the lock the names still go back: the failed deployment loses
+      // its storage credentials, and the route queue already serialises the
+      // load. Its container stays.
+      if (!locked) await handover?.revert().catch(note);
+    });
+    throw error;
+  } finally {
+    await handover?.settle(stoppedIds);
+  }
+  return reaped;
 }
 
 export interface RestartOptions {

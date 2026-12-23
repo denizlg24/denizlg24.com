@@ -15,7 +15,7 @@ const app = new Hono().basePath("/api");
 // Track all API requests for error rate monitoring
 app.use("*", requestTracker);
 
-// Enhanced health check - tests DB, R2, GitHub
+// Enhanced health check - tests DB, storage, GitHub
 app.get("/health", async (c) => {
   const result = await performHealthCheck();
   return c.json(result, result.healthy ? 200 : 503);

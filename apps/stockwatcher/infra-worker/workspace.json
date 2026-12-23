@@ -1,0 +1,4 @@
+{
+  "workspace": "stockwatcher-worker",
+  "migrates": "Postgres tables, created by the app on first connection"
+}

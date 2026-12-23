@@ -95,8 +95,7 @@ operator side: `docs/internal/runbooks/status-incident-agent.md`.
   five minutes (bearer `STATUS_RECOVERY_DRIVE_TOKEN`, row per drive id in
   `status_recovery_drives`). `/backups` shows it under Disaster recovery; a
   report older than 15 minutes reads "Offline". Pushes to the drive are the
-  `offsite` DR job (`deniz-dr-offsite@<profile>`), read by the status agent
-  like the R2 jobs.
+  `offsite` DR job (`deniz-dr-offsite@<profile>`), read by the status agent.
 
 ## The admin console
 

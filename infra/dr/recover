@@ -11,8 +11,7 @@ config="${DR_RECOVERY_CONFIG:-${HOME}/.config/deniz-dr/config.env}"
 target_host=""
 profile=""
 snapshot="latest"
-source_kind=icloud
-source_explicit=false
+source_kind=drive
 drive_url=""
 preview_mode=""
 check_only=false
@@ -33,10 +32,10 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: recover [--config FILE] --profile pi|forge|all --snapshot latest|ID|PI_ID,FORGE_ID [target]
   --host root@IP
-  --source icloud|r2|drive
+  --source drive|icloud
   --check-only
   --coresident (pi only, explicit --host, requires --no-cutover: restore onto a host that already runs Forge)
-  --plan | --simulate | --rehearsal (R2 metadata only; no target or bulk storage)
+  --plan | --simulate | --rehearsal (drive metadata only; no target or bulk storage)
   --no-cutover
   --reuse-databases (resume only; all database semantic checks still run)
   --pi-physically-isolated (requires explicit physical-disconnection confirmation at cutover)
@@ -54,17 +53,12 @@ Forge's runtime and leaves Forge's units, mounts, firewall and Tailscale alone.
 Cutover is not part of it: the host takes over the Pi's role through the
 flatten procedure, so --no-cutover is required.
 
---source selects where snapshots are read from. "icloud" (the default) hydrates
-the mirrored repository out of iCloud Drive through the Mac bridge. "r2" reads
-the repository directly from object storage, which needs no hydration, no
-locally staged copy of the repository, and no working iCloud - only the restic
-password and the R2 credentials. Prefer it unless iCloud holds the only copy of
-the snapshot you need. "drive" reads the offsite recovery drive through the
-Recovery Drive app over the tailnet (DR_OFFSITE_URL, or --drive-url), with the
-drive's own restic passwords (DR_OFFSITE_RESTIC_PASSWORD_FILE_PI/_FORGE). At
-the bench, run the app on the machine the drive is plugged into. The target
-must be able to reach the app: the tag:recovery-drive ACL admits Forge and the
-owner's devices only.
+--source drive (default) reads the offsite recovery drive through the Recovery
+Drive app over the tailnet (DR_OFFSITE_URL, or --drive-url), with the drive's
+own restic passwords (DR_OFFSITE_RESTIC_PASSWORD_FILE_PI/_FORGE). At the
+bench, run the app on the machine the drive is plugged into. The target must be
+able to reach the app: the tag:recovery-drive ACL admits Forge and the owner's
+devices only. "icloud" reads the copy the Mac bridge keeps in iCloud Drive.
 USAGE
 }
 
@@ -74,7 +68,7 @@ while (($#)); do
     --host) target_host="${2:-}"; shift 2 ;;
     --profile) profile="${2:-}"; shift 2 ;;
     --snapshot) snapshot="${2:-}"; shift 2 ;;
-    --source) source_kind="${2:-}"; source_explicit=true; shift 2 ;;
+    --source) source_kind="${2:-}"; shift 2 ;;
     --drive-url) drive_url="${2:-}"; shift 2 ;;
     --plan) preview_mode=plan; shift ;;
     --simulate | --rehearsal) preview_mode=simulate; shift ;;
@@ -98,7 +92,7 @@ done
 [[ "$coresident" == false || "$profile" == pi ]] || dr_die "--coresident requires --profile pi"
 [[ "$coresident" == false || -z "$provider" ]] || dr_die "--coresident restores onto an existing host with --host; it cannot be combined with --provider"
 [[ "$coresident" == false || "$no_cutover" == true || -n "$preview_mode" ]] || dr_die "--coresident requires --no-cutover; the flatten procedure owns the Pi cutover"
-[[ "$source_kind" == icloud || "$source_kind" == r2 || "$source_kind" == drive ]] || { usage; exit 2; }
+[[ "$source_kind" == icloud || "$source_kind" == drive ]] || { usage; exit 2; }
 [[ -z "$drive_url" || "$source_kind" == drive ]] || dr_die "--drive-url needs --source drive"
 dr_require_private_file "$config"
 # shellcheck disable=SC1090
@@ -117,10 +111,13 @@ use_drive_source() {
     DR_RESTIC_PASSWORD_FILE_FORGE="$DR_OFFSITE_RESTIC_PASSWORD_FILE_FORGE"
     export DR_RESTIC_PASSWORD_FILE_FORGE
   fi
-  export DR_OFFSITE_URL DR_RECOVERY_SOURCE=drive
+  export DR_OFFSITE_URL
+  dr_require_commands curl
+  curl -fsS --max-time 15 -o /dev/null "${DR_OFFSITE_URL}/_drive/status" \
+    || dr_die "the recovery drive is not reachable at ${DR_OFFSITE_URL}: plug it in, check the Recovery Drive app and the tailnet, or pass --drive-url"
 }
 if [[ -n "$preview_mode" ]]; then
-  [[ "$source_explicit" == false || "$source_kind" == r2 || "$source_kind" == drive ]] || dr_die "metadata rehearsal requires --source r2 or drive"
+  [[ "$source_kind" == drive ]] || dr_die "metadata rehearsal requires --source drive"
   [[ -z "$target_host" && -z "$provider" && "$check_only" == false && "$no_cutover" == false && "$accept_stale_snapshot" == false && "$pi_physically_isolated" == false && "$accept_tooling_update" == false && "$reuse_databases" == false ]] \
     || dr_die "--plan/--simulate cannot be combined with execution, stale override or target options"
   set -a
@@ -128,7 +125,7 @@ if [[ -n "$preview_mode" ]]; then
   source "$config"
   set +a
   dr_require_commands python3 restic ssh-keygen
-  if [[ "$source_kind" == drive ]]; then use_drive_source; fi
+  use_drive_source
   coresident_args=()
   [[ "$coresident" == false ]] || coresident_args+=(--coresident)
   exec python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --mode "$preview_mode" ${coresident_args[@]+"${coresident_args[@]}"}
@@ -147,24 +144,14 @@ dr_require_commands python3 jq ssh scp ssh-keyscan ssh-keygen restic tar zstd cu
 # The Mac bridge and its native helper are dependencies of reading from iCloud,
 # not of recovery itself. Requiring them unconditionally meant a broken or
 # signed-out iCloud blocked a recovery that had no need to touch it - which is
-# precisely the situation object storage exists to survive.
+# precisely the situation the recovery drive exists to survive.
 if [[ "$source_kind" == icloud ]]; then
   [[ -x "$DR_SYNC_COMMAND" ]] || dr_die "dr-sync is not installed: ${DR_SYNC_COMMAND}"
   [[ -x "$DR_ICLOUD_HELPER" && ! -L "$DR_ICLOUD_HELPER" ]] \
     || dr_die "native iCloud helper is not installed: ${DR_ICLOUD_HELPER}; run infra/dr/macos/install"
   export DR_ICLOUD_HELPER
-elif [[ "$source_kind" == drive ]]; then
-  use_drive_source
 else
-  dr_require_commands r2-object
-  : "${R2_ENDPOINT:?R2_ENDPOINT is required for --source r2}"
-  : "${R2_BUCKET:?R2_BUCKET is required for --source r2}"
-  : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is required for --source r2}"
-  : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is required for --source r2}"
-  [[ "$R2_ENDPOINT" =~ ^https://[A-Za-z0-9.-]+$ ]] || dr_die "R2_ENDPOINT must be a bare https origin"
-  [[ "$R2_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || dr_die "R2_BUCKET is not a valid bucket name"
-  export R2_ENDPOINT R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-  export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
+  use_drive_source
 fi
 : "${DR_COMPLETION_SIGNING_KEY:?DR_COMPLETION_SIGNING_KEY is required}"
 : "${DR_ALLOWED_SIGNERS:?DR_ALLOWED_SIGNERS is required}"
@@ -263,8 +250,8 @@ hydrate_one() {
   result="$("$DR_SYNC_COMMAND" --config "$config" hydrate --host "$host" --snapshot "$selected_snapshot" --destination "$destination")"
   jq -e '.hydrated == true and .verified == true' <<< "$result" >/dev/null || dr_die "hydration did not verify: ${host}"
   # The repository location is carried on the item rather than reconstructed by
-  # each consumer, because it is a local directory here and a URI for object
-  # storage, and nothing downstream should care which.
+  # each consumer, because it is a local directory here and a URI for the
+  # drive, and nothing downstream should care which.
   selected="$(jq -c --argjson item "$(jq -c '. + {source:"icloud", repository:(.path + "/repository")}' <<< "$result")" \
     '. + [$item]' <<< "$selected")"
 }
@@ -272,7 +259,7 @@ hydrate_one() {
 # Forge-only uses the surviving Pi control plane. Combined and Pi recovery need
 # the Pi snapshot; combined additionally needs Forge host config and images.
 pi_snapshot="$snapshot"; forge_snapshot="$snapshot"
-if [[ "$source_kind" == r2 || "$source_kind" == drive ]]; then
+if [[ "$source_kind" == drive ]]; then
   selected="$(python3 "$script_dir/lib/recovery_plan.py" --profile "$profile" --snapshot "$snapshot" --stage "$work")"
 else
 if [[ "$profile" == all ]]; then
@@ -312,7 +299,7 @@ while IFS= read -r item; do
   restore_bytes="$(RESTIC_REPOSITORY="$item_repository" RESTIC_PASSWORD_FILE="$hydrated_password_file" \
     restic stats --mode restore-size --json "$restic_id" | jq -er '.total_size | select(type=="number" and .>=0)')" \
     || dr_die "restic could not calculate local restore size"
-  if [[ "$source_kind" != icloud && "$check_only" == false ]]; then
+  if [[ "$source_kind" == drive && "$check_only" == false ]]; then
     # Authenticate the small metadata locally; restore the payload on the
     # capacity-checked target instead of requiring a second full disk on Mac.
     install -d -m 0700 "$path/restored/meta"
@@ -724,29 +711,21 @@ copy_snapshot() {
   local host="$1" item local_root manifest_root
   item="$(jq -c --arg host "$host" '.[] | select(.host==$host)' <<< "$selected")"
   [[ -n "$item" ]] || dr_die "missing selected snapshot: ${host}"
-  if [[ "$source_kind" != icloud ]]; then
+  if [[ "$source_kind" == drive ]]; then
     local password_file credentials expected_manifest
     case "$host" in
       pi-cloud) password_file="$DR_RESTIC_PASSWORD_FILE_PI" ;;
       forge) password_file="$DR_RESTIC_PASSWORD_FILE_FORGE" ;;
       *) dr_die "invalid remote restore host" ;;
     esac
-    credentials="$work/r2-restore-${host}.json"
-    python3 - "$password_file" "$credentials" <<'R2_CREDENTIALS'
-import json, os, pathlib, sys
-credentials = {}
-if os.environ.get("DR_RECOVERY_SOURCE") != "drive":
-    credentials = {key: os.environ[key] for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")}
-    credentials["AWS_DEFAULT_REGION"] = os.environ.get("AWS_DEFAULT_REGION", "auto")
-credentials["RESTIC_PASSWORD"] = pathlib.Path(sys.argv[1]).read_text().strip()
-pathlib.Path(sys.argv[2]).write_text(json.dumps(credentials))
-R2_CREDENTIALS
+    credentials="$work/restic-restore-${host}.json"
+    jq -n --rawfile password "$password_file" '{RESTIC_PASSWORD: ($password | gsub("^\\s+|\\s+$"; ""))}' > "$credentials"
     chmod 0600 "$credentials"
-    scp "${ssh_opts[@]}" "$script_dir/remote/restore-r2.py" "$ssh_host:$remote_root/bin/"
+    scp "${ssh_opts[@]}" "$script_dir/remote/restore-payload.py" "$ssh_host:$remote_root/bin/"
     scp "${ssh_opts[@]}" "$credentials" "$ssh_host:$remote_root/"
     rm -f -- "$credentials"
     expected_manifest="$(jq -er .snapshotManifest.sha256 "$(jq -r .path <<< "$item")/ready/$(jq -r .snapshotId <<< "$item").json")"
-    ssh "${ssh_opts[@]}" "$ssh_host" "python3 '$remote_root/bin/restore-r2.py' --root '$remote_root' --host '$host' --snapshot '$(jq -er .resticSnapshotId <<< "$item")' --repository '$(jq -er .repository <<< "$item")' --credentials '$remote_root/r2-restore-${host}.json' --manifest-sha256 '$expected_manifest'"
+    ssh "${ssh_opts[@]}" "$ssh_host" "python3 '$remote_root/bin/restore-payload.py' --root '$remote_root' --host '$host' --snapshot '$(jq -er .resticSnapshotId <<< "$item")' --repository '$(jq -er .repository <<< "$item")' --credentials '$remote_root/restic-restore-${host}.json' --manifest-sha256 '$expected_manifest'"
     return
   fi
   local_root="$(jq -r .path <<< "$item")/restored"
@@ -833,36 +812,13 @@ if ! phase_done install-continuity; then
   fi
   continuity_command='set -e; getent group deniz-dr >/dev/null || groupadd --system deniz-dr; install -d -m 0750 -o root -g deniz-dr /var/lib/deniz-dr /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; install -d -m 0700 /var/lib/deniz-dr/staging /var/lib/deniz-dr/external-state /etc/deniz-dr; setfacl -m g:deniz-dr:rwx,d:g:deniz-dr:rwx,d:m:rwx /var/lib/deniz-dr/repositories /var/lib/deniz-dr/ready /var/lib/deniz-dr/locks; '"${continuity_unit_install}"'; systemctl daemon-reload'
   if [[ "$profile" == pi || "$profile" == all ]]; then
-    continuity_command+='; systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer 2>/dev/null || true'
+    continuity_command+='; systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer 2>/dev/null || true'
   fi
   if [[ "$profile" == forge || "$profile" == all ]]; then
-    continuity_command+='; id forge >/dev/null 2>&1; usermod -a -G deniz-dr forge; systemctl disable --now deniz-dr-backup@forge.timer deniz-dr-heartbeat@forge.timer deniz-dr-r2-sync@forge.timer deniz-dr-r2-retention@forge.timer deniz-dr-offsite@forge.timer 2>/dev/null || true'
+    continuity_command+='; id forge >/dev/null 2>&1; usermod -a -G deniz-dr forge; systemctl disable --now deniz-dr-backup@forge.timer deniz-dr-heartbeat@forge.timer deniz-dr-offsite@forge.timer 2>/dev/null || true'
   fi
   ssh "${ssh_opts[@]}" "$ssh_host" "$continuity_command"
-  # Future snapshots contain per-profile R2 settings; older snapshots use a
-  # private operator-config fallback. Metadata-only modes never reach this.
-  python3 - "$work" "$profile" <<'PYCODE'
-import os, pathlib, sys
-work, profile = pathlib.Path(sys.argv[1]), sys.argv[2]
-for selected in (('pi', 'forge') if profile == 'all' else (profile,)):
-    values = {key: os.environ.get(key, '') for key in
-              ('R2_ENDPOINT', 'R2_BUCKET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY')}
-    values['DR_R2_SYNC_HEARTBEAT_URL'] = os.environ.get('DR_R2_SYNC_HEARTBEAT_URL_' + selected.upper(), '')
-    if not all(values.values()):
-        continue  # The remote helper requires the restored archive instead.
-    if any(not value.isascii() or any(c.isspace() or c in "'\"\\`$;" for c in value)
-           for value in values.values()):
-        raise SystemExit('unsafe R2 continuity environment value')
-    target = work / ('r2-' + selected + '.env')
-    target.write_text(''.join(key + "='" + value + "'\n" for key, value in values.items()))
-    target.chmod(0o600)
-PYCODE
-  for continuity_env in "$work"/r2-*.env; do
-    [[ -f "$continuity_env" ]] || continue
-    scp "${ssh_opts[@]}" "$continuity_env" "$ssh_host:$remote_root/"
-    rm -f -- "$continuity_env"
-  done
-  ssh "${ssh_opts[@]}" "$ssh_host" "bash /opt/deniz-cloud/infra/dr/remote/install-offsite-continuity '$profile' '$remote_root' $([[ "$coresident" == true ]] && printf coresident); result=\$?; rm -f '$remote_root'/r2-*.env; exit \$result"
+  ssh "${ssh_opts[@]}" "$ssh_host" "bash /opt/deniz-cloud/infra/dr/remote/install-offsite-continuity '$profile' $([[ "$coresident" == true ]] && printf coresident)"
   finish_phase install-continuity
 fi
 

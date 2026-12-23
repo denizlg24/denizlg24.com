@@ -38,9 +38,19 @@
   effects only on the transition into `ready` (`recordDeploymentStatusWrite`),
   so the repeated `ready` writes are inert, and ignores reports that would
   revive a finished row.
+- **The slot's names move to the new container before the old one is
+  drained.** `reapSuperseded` calls `CaddyRouter.handover`, one load that moves
+  every hostname and redirect of the superseded entries except their own
+  generated names. Until the reap ends, `rehost` refuses those deployments: the
+  API still counts the old row live until `ready`, and its drift repair would
+  move the names back. An entry is marked `retired` (persisted) just before its
+  container is stopped and is refused from then on. A failure before anything is
+  stopped, or withdrawing the new deployment mid-drain, gives back the names it
+  still holds. The restore waits 30 s for the host lock; past that the names
+  are given back without it and the new container is left running. The API's later rehost is then a no-op.
 - **The host mutation lock is scoped, not held across a run.** The pipeline
-  takes it for `docker run`, for the route publish, and for the stop/remove of
-  superseded containers; health polling and the drain sleep run outside it.
+  takes it for `docker run`, for the route publish, for the route handover, and
+  for the stop/remove of superseded containers; health polling and the drain sleep run outside it.
   Consequence to know: while a new production container is health-waiting, or
   between reap and the `ready` report, `docker ps` and the control plane's live
   set differ, and a DR backup whose inventory comparison lands in that window

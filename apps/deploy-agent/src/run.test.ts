@@ -5,6 +5,8 @@ import { BuildLog } from "./build-log";
 import {
   deploymentRequest,
   type ExecResponder,
+  type FakeContainer,
+  fakeDocker,
   fakeExec,
   withTempDir,
 } from "./fixtures";
@@ -817,6 +819,369 @@ describe("reapSuperseded", () => {
         sleep: noSleep,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("reapSuperseded with a route handover", () => {
+  const TARGET = "target-1";
+
+  function container(
+    deploymentId: string,
+    overrides: Partial<FakeContainer> = {},
+  ): FakeContainer {
+    return {
+      id: `cid-${deploymentId}`,
+      deploymentId,
+      targetId: TARGET,
+      kind: "production",
+      port: 1000,
+      running: true,
+      ...overrides,
+    };
+  }
+
+  function world(
+    options: {
+      containers?: readonly FakeContainer[];
+      kind?: string;
+      before?: NonNullable<Parameters<typeof fakeDocker>[1]>["before"];
+      fail?: Partial<Record<"handover" | "revert" | "withdraw", string>>;
+      onDrain?: (controller: AbortController) => void;
+      onStop?: (controller: AbortController) => void;
+    } = {},
+  ) {
+    const events: string[] = [];
+    const settled: string[][] = [];
+    const lockHeld: Record<string, boolean> = {};
+    const controller = new AbortController();
+    let held = false;
+    const note = (event: string) => {
+      events.push(event);
+      lockHeld[event] = held;
+    };
+    const failing = (step: "handover" | "revert" | "withdraw") => {
+      const message = options.fail?.[step];
+      if (message !== undefined) throw new Error(message);
+    };
+    const docker = fakeDocker(
+      options.containers ?? [container("dep-old"), container("dep-new")],
+      {
+        before: options.before,
+        after: (verb, target) => {
+          note(`${verb}:${target?.deploymentId}`);
+          if (verb === "stop") options.onStop?.(controller);
+        },
+      },
+    );
+    const routes: RouteManager = {
+      publish: async () => {
+        note("publish");
+      },
+      withdraw: async (deploymentId) => {
+        note(`withdraw:${deploymentId}`);
+        failing("withdraw");
+      },
+      handover: async (successorId, predecessorIds) => {
+        note(`handover:${successorId}<-${[...predecessorIds].sort().join()}`);
+        failing("handover");
+        return {
+          hostnames: ["app.denizlg24.com"],
+          settle: (retiredIds) => {
+            settled.push([...retiredIds].sort());
+          },
+          revert: async () => {
+            note("revert");
+            failing("revert");
+          },
+        };
+      },
+    };
+    const log = new BuildLog(
+      { path: "unused" },
+      { write: () => {}, end: async () => {} },
+    );
+    const reap = () =>
+      reapSuperseded({
+        exec: docker.exec,
+        log,
+        targetId: TARGET,
+        kind: options.kind ?? "production",
+        keepDeploymentId: "dep-new",
+        drainMs: 10_000,
+        signal: controller.signal,
+        routes,
+        // Like the host mutation lock, it cannot be taken by a cancelled run.
+        lock: async (operation) => {
+          controller.signal.throwIfAborted();
+          held = true;
+          try {
+            return await operation();
+          } finally {
+            held = false;
+          }
+        },
+        restoreLock: async (operation) => {
+          held = true;
+          try {
+            return await operation();
+          } finally {
+            held = false;
+          }
+        },
+        sleep: async () => {
+          note("drain");
+          options.onDrain?.(controller);
+        },
+      });
+    return { reap, events, settled, lockHeld, docker, log };
+  }
+
+  it("hands the names over, drains, then stops and removes the old container", async () => {
+    const { reap, events, settled } = world();
+
+    expect(await reap()).toEqual([
+      { containerId: "cid-dep-old", deploymentId: "dep-old" },
+    ]);
+    expect(events).toEqual([
+      "handover:dep-new<-dep-old",
+      "drain",
+      "stop:dep-old",
+      "rm:dep-old",
+    ]);
+    expect(settled).toEqual([["dep-old"]]);
+  });
+
+  it("holds the lock for the handover and the stop but not for the drain", async () => {
+    const { reap, lockHeld } = world();
+    await reap();
+    expect(lockHeld).toEqual({
+      "handover:dep-new<-dep-old": true,
+      drain: false,
+      "stop:dep-old": true,
+      "rm:dep-old": true,
+    });
+  });
+
+  it("hands over from every running predecessor at once", async () => {
+    const { reap, events, settled, docker } = world({
+      containers: [
+        container("dep-older"),
+        container("dep-old"),
+        container("dep-new"),
+      ],
+    });
+    await reap();
+
+    expect(events.filter((event) => event.startsWith("handover"))).toEqual([
+      "handover:dep-new<-dep-old,dep-older",
+    ]);
+    expect(settled).toEqual([["dep-old", "dep-older"]]);
+    expect(docker.running()).toEqual(["dep-new"]);
+  });
+
+  it.each([
+    { name: "nothing else is running", containers: [container("dep-new")] },
+    {
+      name: "the other production container is stopped",
+      containers: [
+        container("dep-old", { running: false }),
+        container("dep-new"),
+      ],
+    },
+    {
+      name: "the other production container is another target's",
+      containers: [
+        container("dep-old", { targetId: "target-2" }),
+        container("dep-new"),
+      ],
+    },
+    {
+      name: "the target's other container is a preview",
+      containers: [
+        container("dep-old", { kind: "preview" }),
+        container("dep-new"),
+      ],
+    },
+  ])("does not hand over when $name", async ({ containers }) => {
+    const { reap, events } = world({ containers });
+    expect(await reap()).toEqual([]);
+    expect(events.filter((event) => event.startsWith("handover"))).toEqual([]);
+  });
+
+  it.each(["preview", "environment"])(
+    "does not hand over for a %s deployment",
+    async (kind) => {
+      const { reap, events, docker } = world({ kind });
+      expect(await reap()).toEqual([]);
+      expect(events).toEqual([]);
+      expect(docker.running()).toEqual(["dep-new", "dep-old"]);
+    },
+  );
+
+  it("removes the new deployment and leaves the old one when the handover fails", async () => {
+    const { reap, events, docker } = world({
+      fail: { handover: "caddy said no" },
+    });
+
+    await expect(reap()).rejects.toThrow("caddy said no");
+
+    expect(events).toEqual([
+      "handover:dep-new<-dep-old",
+      "withdraw:dep-new",
+      "rm:dep-new",
+    ]);
+    expect(docker.running()).toEqual(["dep-old"]);
+  });
+
+  it("restores the routes before removing the new container when the drain fails", async () => {
+    const { reap, events, docker } = world({
+      onDrain: () => {
+        throw new Error("drain exploded");
+      },
+    });
+
+    await expect(reap()).rejects.toThrow("drain exploded");
+
+    expect(events).toEqual([
+      "handover:dep-new<-dep-old",
+      "drain",
+      "revert",
+      "withdraw:dep-new",
+      "rm:dep-new",
+    ]);
+    expect(docker.running()).toEqual(["dep-old"]);
+  });
+
+  it("undoes everything when it is cancelled during the drain", async () => {
+    const { reap, events, docker, lockHeld } = world({
+      onDrain: (controller) => controller.abort(new Error("cancelled")),
+    });
+
+    await expect(reap()).rejects.toThrow();
+
+    expect(events).toEqual([
+      "handover:dep-new<-dep-old",
+      "drain",
+      "revert",
+      "withdraw:dep-new",
+      "rm:dep-new",
+    ]);
+    expect(lockHeld.revert).toBe(true);
+    expect(docker.running()).toEqual(["dep-old"]);
+  });
+
+  it.each(["revert", "withdraw"] as const)(
+    "keeps the new container and the original error when the %s fails",
+    async (step) => {
+      const { reap, docker } = world({
+        fail: { [step]: "undo exploded" },
+        onDrain: () => {
+          throw new Error("drain exploded");
+        },
+      });
+
+      await expect(reap()).rejects.toThrow("drain exploded");
+      expect(docker.running()).toEqual(["dep-new", "dep-old"]);
+    },
+  );
+
+  it("keeps the new container and the handover's error when the withdraw after it fails", async () => {
+    const { reap, docker } = world({
+      fail: { handover: "caddy said no", withdraw: "undo exploded" },
+    });
+
+    await expect(reap()).rejects.toThrow("caddy said no");
+    expect(docker.running()).toEqual(["dep-new", "dep-old"]);
+  });
+
+  it("logs a failure to remove a stopped container and carries on", async () => {
+    const { reap, events, settled, docker, log } = world({
+      before: (verb, target) => {
+        if (verb === "rm" && target?.deploymentId === "dep-old") {
+          throw new Error("rm exploded");
+        }
+        return undefined;
+      },
+    });
+
+    await reap();
+
+    expect(log.text).toContain("rm exploded");
+    expect(events).not.toContain("revert");
+    expect(docker.running()).toEqual(["dep-new"]);
+    // Stopped is as good as gone: its names must not go back to it.
+    expect(settled).toEqual([["dep-old"]]);
+  });
+
+  it("logs an error on a later container once one has been stopped", async () => {
+    let stops = 0;
+    const { reap, events, docker, log } = world({
+      containers: [
+        container("dep-old"),
+        container("dep-older"),
+        container("dep-new"),
+      ],
+      before: (verb) => {
+        if (verb !== "stop") return undefined;
+        stops += 1;
+        if (stops === 2) throw new Error("daemon vanished");
+        return undefined;
+      },
+    });
+
+    await reap();
+
+    expect(log.text).toContain("daemon vanished");
+    expect(events).not.toContain("revert");
+    expect(docker.running()).toContain("dep-new");
+  });
+
+  it("does not undo anything when it is cancelled after a stop", async () => {
+    const { reap, events, settled, docker } = world({
+      onStop: (controller) => controller.abort(new Error("cancelled")),
+    });
+
+    await reap();
+
+    expect(events).not.toContain("revert");
+    expect(events).not.toContain("withdraw:dep-new");
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(settled).toEqual([["dep-old"]]);
+  });
+
+  it.each([
+    { order: "first", containers: ["dep-stuck", "dep-old", "dep-new"] },
+    { order: "last", containers: ["dep-old", "dep-stuck", "dep-new"] },
+  ])(
+    "releases only the predecessor that would not stop when it is $order",
+    async ({ containers }) => {
+      const { reap, settled, docker, events } = world({
+        containers: containers.map((id) => container(id)),
+        before: (verb, target) =>
+          verb === "stop" && target?.deploymentId === "dep-stuck"
+            ? { exitCode: 1, stderr: "cannot stop" }
+            : undefined,
+      });
+
+      expect(await reap()).toEqual([
+        { containerId: "cid-dep-old", deploymentId: "dep-old" },
+      ]);
+      expect(settled).toEqual([["dep-old"]]);
+      expect(events).not.toContain("revert");
+      // Released, so it may be given names again: it has to still be there.
+      expect(docker.running()).toEqual(["dep-new", "dep-stuck"]);
+    },
+  );
+
+  it("does not fail when the only predecessor would not stop", async () => {
+    const { reap, settled, docker } = world({
+      before: (verb) =>
+        verb === "stop" ? { exitCode: 1, stderr: "cannot stop" } : undefined,
+    });
+
+    expect(await reap()).toEqual([]);
+    expect(settled).toEqual([[]]);
+    expect(docker.running()).toEqual(["dep-new", "dep-old"]);
   });
 });
 

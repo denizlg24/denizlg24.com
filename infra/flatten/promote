@@ -133,12 +133,12 @@ print_repoint() {
  Rollback stays a straight reversal of this list until the connector has moved and a public write has landed.
 
 === Step 6, DR ownership ===
-      $guest_sh_prefix systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-external-export.timer
+      $guest_sh_prefix systemctl disable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer
       sudo /opt/deniz-cloud/infra/dr/install-host --profile pi --ssh-user denizlg24 --execute
-      sudo systemctl enable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-r2-sync@pi.timer deniz-dr-r2-retention@pi.timer deniz-dr-external-export.timer
+      sudo systemctl enable --now deniz-dr-backup@pi.timer deniz-dr-heartbeat@pi.timer deniz-dr-offsite@pi.timer deniz-dr-external-export.timer
       # the active-site lease stays 'home'. One capture and the offsite copy, then read the signed result:
-      sudo systemctl start deniz-dr-backup@pi.service && sudo systemctl start deniz-dr-r2-sync@pi.service
-      systemctl show deniz-dr-backup@pi.service deniz-dr-r2-sync@pi.service -p Id -p Result -p ExecMainExitTimestamp
+      sudo systemctl start deniz-dr-backup@pi.service && sudo systemctl start deniz-dr-offsite@pi.service
+      systemctl show deniz-dr-backup@pi.service deniz-dr-offsite@pi.service -p Id -p Result -p ExecMainExitTimestamp
  DR reads /opt/deniz-cloud/infra/compose/.env.pi alone: fold the host's values into it first
  (forge-platform-install fold-env), or the capture inventories the guest's paths.
 

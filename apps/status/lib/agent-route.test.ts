@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import type { StoredBackupJob } from "./model";
 
 const backups = new Map<string, Record<string, unknown>>();
 const runs = new Map<string, Record<string, unknown>>();
@@ -57,7 +58,7 @@ const { POST } = await import("../app/api/agent/[profile]/route");
 const token = "test-token-".repeat(4);
 const startedAt = new Date(Date.now() - 120_000).toISOString();
 const completedAt = new Date(Date.now() - 60_000).toISOString();
-const report = (job: "backup" | "r2-sync") => ({
+const report = (job: StoredBackupJob) => ({
   job,
   runId: `${job}:${startedAt}`,
   status: "completed",
@@ -99,7 +100,7 @@ describe("agent sync route", () => {
       enabled: null,
     };
     const response = await POST(
-      request({ type: "sync", reports: [report("backup"), report("r2-sync")] }),
+      request({ type: "sync", reports: [report("backup"), report("offsite")] }),
       context,
     );
     expect(response.status).toBe(200);
@@ -107,6 +108,47 @@ describe("agent sync route", () => {
     expect(backups.size).toBe(2);
     expect(runs.size).toBe(2);
     expect(revalidateTag).toHaveBeenCalledTimes(1);
+  });
+
+  test("accepts a sync that still reports R2 but stores only the live jobs", async () => {
+    const response = await POST(
+      request({ type: "sync", reports: [report("backup"), report("r2-sync")] }),
+      context,
+    );
+    expect(response.status).toBe(200);
+    expect([...backups.keys()]).toEqual(["dr:pi:backup"]);
+    expect(runs.size).toBe(1);
+  });
+
+  test("accepts a single R2 report without storing it", async () => {
+    const response = await POST(
+      request({ type: "report", report: report("r2-sync") }),
+      context,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ accepted: true });
+    expect(backups.size).toBe(0);
+    expect(runs.size).toBe(0);
+  });
+
+  test("allows four reports in one sync", async () => {
+    const response = await POST(
+      request({
+        type: "sync",
+        reports: [
+          report("backup"),
+          report("offsite"),
+          report("r2-sync"),
+          report("r2-retention"),
+        ],
+      }),
+      context,
+    );
+    expect(response.status).toBe(200);
+    expect([...backups.keys()].sort()).toEqual([
+      "dr:pi:backup",
+      "dr:pi:offsite",
+    ]);
   });
 
   test("keeps legacy report and claim requests working", async () => {

@@ -6,6 +6,7 @@ import {
   rmResources,
   s3Credentials,
 } from "@repo/cloud-core/db/schema";
+import { lockSiteSettings, readSiteSettings } from "@repo/cloud-core/platform";
 import {
   type SettingsEnvironmentComparison,
   type SettingsSource,
@@ -530,6 +531,113 @@ describeDb("switching a site's settings source", () => {
       expect(previewSlot?.unresolved).toEqual(["DB"]);
       expect(production?.status).toBe("compared");
       expect(production?.extra).toEqual(["DB"]);
+    });
+
+    test("an in-group database read from default blocks every slot but production", async () => {
+      const site = await fixture.site("own-default");
+      await host.addEnvironment(site.targetId, "staging", "staging");
+      await fixture.database("postgres", "own-default-db");
+      await fixture.settings(site, { DB: resource("own-default-db", "host") });
+      const result = await preview(site);
+      expect(result.ready).toBe(false);
+      expect(
+        sorted(result.environments).map(
+          ({ environment, status, unresolved }) => ({
+            environment,
+            status,
+            unresolved,
+          }),
+        ),
+      ).toEqual([
+        {
+          environment: "preview",
+          status: "platform-failed",
+          unresolved: ["DB"],
+        },
+        { environment: "production", status: "compared", unresolved: [] },
+        {
+          environment: "staging",
+          status: "platform-failed",
+          unresolved: ["DB"],
+        },
+      ]);
+      expect(await errorOf(await put(site, "platform"))).toBe(
+        "409 SETTINGS_SOURCE_UNRESOLVABLE",
+      );
+      expect(await source(site)).toBe("legacy");
+    });
+
+    test("an in-group database each slot's own document names blocks none", async () => {
+      const site = await fixture.site("own-slots");
+      await host.addEnvironment(site.targetId, "staging", "staging");
+      await fixture.database("postgres", "own-slots-db");
+      const values = { DB: resource("own-slots-db", "host") };
+      for (const document of ["default", "preview", "staging"])
+        await fixture.settings(site, values, document);
+      const result = await preview(site);
+      for (const slot of result.environments)
+        expect(slot).toMatchObject({ status: "compared", extra: ["DB"] });
+      expect(result.environments).toHaveLength(3);
+    });
+  });
+
+  describe("a site without a default document", () => {
+    test("previews and switches, with only a production document", async () => {
+      const site = await fixture.site("no-default");
+      await fixture.legacyVars(site, [
+        { key: "A", source: "literal", value: LITERAL_VALUE, scope: "all" },
+      ]);
+      await fixture.settings(site, { A: plain(LITERAL_VALUE) }, "production");
+      const result = await preview(site);
+      expect(sorted(result.environments)).toEqual([
+        { ...empty("preview", "preview"), missing: ["A"] },
+        { ...empty("production", "production"), same: ["A"] },
+      ]);
+      const accept = [{ environment: "preview", key: "A" }];
+      expect((await switched(site, "platform", accept)).changed).toBe(true);
+      expect(await source(site)).toBe("platform");
+      expect((await switched(site, "legacy", accept)).changed).toBe(true);
+      expect(await fixture.env(site)).toEqual({ A: LITERAL_VALUE });
+    });
+
+    test("deleting default while a switch to platform commits keeps the document", async () => {
+      const site = await fixture.site("delete-race");
+      await fixture.settings(site, { A: plain("kept") });
+      const sent: Promise<Response>[] = [];
+      await host.db.transaction(async (tx) => {
+        await lockSiteSettings(tx, site.targetId);
+        await tx
+          .update(deployTargets)
+          .set({ settingsSource: "platform" })
+          .where(eq(deployTargets.id, site.targetId));
+        const [holder] = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid() AS pid`,
+        );
+        if (holder === undefined) throw new Error("no backend");
+        let settled = false;
+        sent.push(
+          host
+            .call(fixture.documentId(site), { method: "DELETE" })
+            .finally(() => {
+              settled = true;
+            }),
+        );
+        const deadline = Date.now() + 5_000;
+        while (!settled && Date.now() < deadline) {
+          const [blocked] = await host.db.execute<{ count: number }>(
+            sql`SELECT count(*)::int AS count FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid))`,
+          );
+          if ((blocked?.count ?? 0) > 0) break;
+          await Bun.sleep(10);
+        }
+      });
+      const [response] = await Promise.all(sent);
+      if (response === undefined) throw new Error("no request was sent");
+      expect(await errorOf(response)).toBe("409 SETTINGS_IN_USE");
+      expect(await readSiteSettings(host.db, site.targetId)).toEqual({
+        A: plain("kept"),
+      });
+      expect(await fixture.env(site)).toEqual({ A: "kept" });
     });
   });
 

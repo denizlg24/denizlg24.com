@@ -1,6 +1,6 @@
 import { cacheLife, cacheTag } from "next/cache";
 import { backupHealth, backupRunSummary } from "./backups";
-import { catalog, drJobs } from "./catalog";
+import { catalog, drJobs, isRetiredBackupJob } from "./catalog";
 import {
   emptyConfig,
   orderedGroups,
@@ -107,25 +107,27 @@ export async function publicData() {
       status = "maintenance";
     return { ...service, status };
   });
-  const backups = (result?.backups ?? []).map((backup) => ({
-    id: backup.id,
-    name: drJobs.find((job) => job.id === backup.id)?.name ?? backup.name,
-    provider: backup.provider,
-    status: backup.status,
-    health: backupHealth(backup, now),
-    enabled: backup.enabled,
-    reportedAt: backup.reportedAt,
-    startedAt: backup.startedAt,
-    completedAt: backup.completedAt,
-    lastSuccessAt: backup.lastSuccessAt,
-    nextRunAt: backup.nextRunAt,
-    durationMs:
-      backup.durationMs ??
-      (backup.status === "running" && backup.startedAt
-        ? Math.max(0, now - Date.parse(backup.startedAt))
-        : null),
-    runSummary: backupRunSummary(backup),
-  }));
+  const backups = (result?.backups ?? [])
+    .filter((backup) => !isRetiredBackupJob(backup.job))
+    .map((backup) => ({
+      id: backup.id,
+      name: drJobs.find((job) => job.id === backup.id)?.name ?? backup.name,
+      provider: backup.provider,
+      status: backup.status,
+      health: backupHealth(backup, now),
+      enabled: backup.enabled,
+      reportedAt: backup.reportedAt,
+      startedAt: backup.startedAt,
+      completedAt: backup.completedAt,
+      lastSuccessAt: backup.lastSuccessAt,
+      nextRunAt: backup.nextRunAt,
+      durationMs:
+        backup.durationMs ??
+        (backup.status === "running" && backup.startedAt
+          ? Math.max(0, now - Date.parse(backup.startedAt))
+          : null),
+      runSummary: backupRunSummary(backup),
+    }));
   for (const job of drJobs)
     if (!backups.some((backup) => backup.id === job.id))
       backups.push({

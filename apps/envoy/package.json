@@ -11,8 +11,7 @@
     "typecheck": "prisma generate && tsc --noEmit",
     "test": "bun test",
     "db:migrate": "bun --env-file=../../.env prisma migrate deploy",
-    "db:status": "bun --env-file=../../.env prisma migrate status",
-    "storage:migrate:r2": "bun --env-file=../../.env scripts/migrate-r2-to-s3.ts"
+    "db:status": "bun --env-file=../../.env prisma migrate status"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1183.0",

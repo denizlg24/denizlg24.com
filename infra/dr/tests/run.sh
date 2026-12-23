@@ -17,8 +17,6 @@ for script in \
   "$dr_root"/lib/kms-root-preflight \
   "$dr_root"/install-forge-registry \
   "$dr_root"/install-host \
-  "$dr_root"/r2-sync \
-  "$dr_root"/r2-retention \
   "$dr_root"/offsite-sync \
   "$dr_root"/drive-enrol \
   "$dr_root"/drive-maintenance \
@@ -36,7 +34,6 @@ for script in \
   "$dr_root"/pitr \
   "$dr_root"/rehearse-pitr \
   "$dr_root"/macos/dr-sync \
-  "$dr_root"/macos/dr-r2 \
   "$dr_root"/macos/dr-backups.in \
   "$dr_root"/macos/install \
   "$dr_root"/macos/uninstall \
@@ -55,32 +52,45 @@ for script in \
   bash -n "$script"
 done
 
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_r2.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_sync.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_dr_textfile.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_phases.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_drive_scripts.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_remote_r2.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_physical_fence.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_pg_globals.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_mongo_semantic.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_mongo_ttl_plan.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_cutover_contract.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_r2_bridge.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_backup_inventory.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_namespace_pack.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_storage_reconcile.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_deploy_fences.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_terminal_release_architecture.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_database_mounts.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_restore_runtime.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_recover_coresident_flags.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_coresident_preflight.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_recovery_plan_phases.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_kms_root_preflight.py'
-python3 -m unittest discover -s "$root/infra/status" -p 'test_*.py'
-python3 -m unittest discover -s "$root/infra/flatten/tests" -p 'test_*.py'
-python3 -m unittest discover -s "$root/infra/recovery/tests" -p 'test_*.py'
+# Each suite uses its own temporary directories, so they run side by side; a
+# failure in any of them fails the script after all have reported.
+suites=(
+  "$dr_root/tests|test_recovery_catalog.py"
+  "$dr_root/tests|test_offsite_sync.py"
+  "$dr_root/tests|test_dr_textfile.py"
+  "$dr_root/tests|test_offsite_phases.py"
+  "$dr_root/tests|test_drive_scripts.py"
+  "$dr_root/tests|test_remote_restore_payload.py"
+  "$dr_root/tests|test_physical_fence.py"
+  "$dr_root/tests|test_pg_globals.py"
+  "$dr_root/tests|test_mongo_semantic.py"
+  "$dr_root/tests|test_mongo_ttl_plan.py"
+  "$dr_root/tests|test_cutover_contract.py"
+  "$dr_root/tests|test_backup_inventory.py"
+  "$dr_root/tests|test_namespace_pack.py"
+  "$dr_root/tests|test_storage_reconcile.py"
+  "$dr_root/tests|test_deploy_fences.py"
+  "$dr_root/tests|test_terminal_release_architecture.py"
+  "$dr_root/tests|test_database_mounts.py"
+  "$dr_root/tests|test_restore_runtime.py"
+  "$dr_root/tests|test_recover_coresident_flags.py"
+  "$dr_root/tests|test_coresident_preflight.py"
+  "$dr_root/tests|test_recovery_plan_phases.py"
+  "$dr_root/tests|test_kms_root_preflight.py"
+  "$root/infra/status|test_*.py"
+  "$root/infra/flatten/tests|test_*.py"
+  "$root/infra/recovery/tests|test_*.py"
+)
+suite_logs="$(mktemp -d)"
+suite_status=0
+printf '%s\n' "${suites[@]}" | nl -w1 -s'|' | SUITE_LOGS="$suite_logs" xargs -P "${DR_TEST_JOBS:-4}" -I{} bash -c '
+  IFS="|" read -r index directory pattern <<< "$1"
+  python3 -m unittest discover -s "$directory" -p "$pattern" > "$SUITE_LOGS/$index" 2>&1 && result=ok || result=FAILED
+  printf "== %s %s\n%s\n" "$pattern" "$result" "$(cat "$SUITE_LOGS/$index")"
+  [[ "$result" == ok ]]
+' _ {} || suite_status=1
+rm -rf "$suite_logs"
+(( suite_status == 0 )) || { echo "A recovery test suite failed" >&2; exit 1; }
 bun "$dr_root/tests/validate-schemas.ts"
 node --check "$dr_root/lib/mongo-semantic.js"
 grep -Fq "redis.call('PEXPIRETIME', key)" "$dr_root/lib/redis-semantic.lua" \

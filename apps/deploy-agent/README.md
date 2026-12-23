@@ -226,8 +226,9 @@ On failure the new container's last 200 log lines go into the build log, the new
 container is removed, and **the container currently serving the hostname is left
 exactly as it was**. That branch is the entire point of the gate.
 
-On success the route is published, `ready` is reported, and only then is the
-superseded container drained for `CONTAINER_DRAIN_MS` and removed. Reaping is
+On success the route is published, the slot's stable names are handed to the new
+container in one load, the superseded container is drained for
+`CONTAINER_DRAIN_MS` and removed, and only then is `ready` reported. Reaping is
 scoped to `forge.target` + `forge.kind=production`: preview hostnames are unique
 per deployment, so reaping previews by target would kill another branch's live
 preview. Those are the GC pass's business.

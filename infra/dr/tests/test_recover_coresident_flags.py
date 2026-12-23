@@ -7,7 +7,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 RECOVER = ROOT / 'infra/dr/recover'
 HOST = 'root@203.0.113.10'
-BASE = ['--snapshot', 'latest', '--source', 'r2']
+SNAPSHOT = ['--snapshot', 'latest']
+BASE = [*SNAPSHOT, '--source', 'drive']
 NETWORK_TOOLS = ('ssh', 'scp', 'sftp', 'rsync', 'curl', 'wget', 'restic', 'rclone', 'aws',
                  'hcloud', 'doctl', 'tailscale', 'nc')
 
@@ -34,7 +35,7 @@ class RecoverCoresidentFlagTests(unittest.TestCase):
 
     def run_recover(self, *args):
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(('DR_', 'R2_', 'AWS_', 'HCLOUD_'))}
+               if not key.startswith(('DR_', 'AWS_', 'HCLOUD_'))}
         env.update(PATH=f'{self.bin}:{os.environ["PATH"]}', HOME=str(self.work / 'home'))
         result = subprocess.run([str(RECOVER), '--config', str(self.config), *args],
                                 capture_output=True, text=True, env=env, cwd=self.work,
@@ -92,6 +93,23 @@ class RecoverCoresidentFlagTests(unittest.TestCase):
 
     def test_coresident_simulation_does_not_require_no_cutover(self):
         self.assert_passes_validation('--profile', 'pi', *BASE, '--coresident', '--simulate')
+
+    # Where the snapshots are read from
+
+    def test_source_drive_passes_flag_validation(self):
+        self.assert_passes_validation('--profile', 'pi', *SNAPSHOT, '--source', 'drive', '--host', HOST)
+
+    def test_source_may_be_omitted(self):
+        self.assert_passes_validation('--profile', 'pi', *SNAPSHOT, '--host', HOST)
+
+    def test_source_icloud_passes_flag_validation(self):
+        self.assert_passes_validation('--profile', 'pi', *SNAPSHOT, '--source', 'icloud', '--host', HOST)
+
+    def test_source_r2_is_a_usage_error(self):
+        args = ('--profile', 'pi', *SNAPSHOT, '--source', 'r2', '--host', HOST)
+        self.assert_refused(*args)
+        code, output = self.run_recover(*args)
+        self.assertEqual(code, 2, output)
 
 
 if __name__ == '__main__':

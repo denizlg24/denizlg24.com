@@ -1,7 +1,7 @@
 import { revalidateTag } from "next/cache";
 import { z } from "zod";
 import { validBearer } from "@/lib/auth";
-import { drJobs } from "@/lib/catalog";
+import { drJobs, isRetiredBackupJob } from "@/lib/catalog";
 import { backupReportSchema } from "@/lib/contracts";
 import { collections } from "@/lib/db";
 import type { Backup } from "@/lib/model";
@@ -12,7 +12,7 @@ const envelope = z.discriminatedUnion("type", [
   z.object({ type: z.literal("claim") }),
   z.object({
     type: z.literal("sync"),
-    reports: z.array(backupReportSchema).max(3),
+    reports: z.array(backupReportSchema).max(4),
   }),
   z.object({
     type: z.literal("result"),
@@ -58,12 +58,14 @@ export async function POST(
   }
   const parsed = envelope.safeParse(body);
   if (!parsed.success) return new Response("Invalid report", { status: 400 });
-  const reports =
+  const received =
     parsed.data.type === "sync"
       ? parsed.data.reports
       : parsed.data.type === "report"
         ? [parsed.data.report]
         : [];
+  // Acknowledged but not stored, so an older agent's sync is not rejected.
+  const reports = received.filter((report) => !isRetiredBackupJob(report.job));
   const definitions = reports.map((report) =>
     drJobs.find(
       (job) => job.profile === profile.data && job.job === report.job,
@@ -160,8 +162,10 @@ export async function POST(
     return Response.json({ accepted: result.matchedCount === 1 });
   }
   if (parsed.data.type === "report") {
-    const accepted = await storeReport(reports[0]!, definitions[0]!);
-    if (accepted) revalidateTag("status-public", { expire: 0 });
+    const accepted = reports[0]
+      ? await storeReport(reports[0], definitions[0]!)
+      : true;
+    if (accepted && reports[0]) revalidateTag("status-public", { expire: 0 });
     return Response.json({ accepted });
   }
   if (parsed.data.type === "sync") {

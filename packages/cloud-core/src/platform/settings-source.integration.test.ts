@@ -19,6 +19,7 @@ import {
   resourceConnections,
   resources,
   rmActivity,
+  rmOperations,
   rmReferences,
   rmResourceGroups,
   rmResources,
@@ -28,15 +29,22 @@ import { BindingUnresolvableError } from "../deploy/env";
 import { CloudCoreError } from "../errors";
 import {
   assertSlotReferences,
+  createProviderRegistry,
   createRootKeyRing,
+  createWebProvider,
+  type PlatformProvider,
   PlatformSettingError,
   previewSettingsSource,
   putVault,
+  readSiteSettings,
+  readSlotDocuments,
+  requireSlotDocuments,
   type SettingsSlot,
   type SettingsSourceContext,
   setSecret,
   switchSettingsSource,
   type VaultContext,
+  writeResource,
   writeSiteSettings,
 } from "./index";
 
@@ -56,6 +64,8 @@ const SETTINGS: Record<string, SettingValue> = {
   MODE: { kind: "plain", value: "one" },
   TOKEN: { kind: "vault", vault: "race-kv", secret: "token" },
 };
+
+const SETTINGS_TYPE = "Deniz.Web/sites/settings";
 
 type Env = Record<string, string>;
 
@@ -139,7 +149,7 @@ describeDb("settings source switch", () => {
     if (!name.endsWith("_test"))
       throw new Error("PLATFORM_TEST_DATABASE_URL must end in _test");
     await db.execute(
-      sql`TRUNCATE TABLE ${deployEnvVars}, ${deployEnvironments}, ${deployTargets}, ${resourceConnections}, ${resources}, ${projects}, ${kvSecretVersions}, ${kvSecrets}, ${kvVaults}, ${rmActivity}, ${rmReferences}, ${rmResources}, ${rmResourceGroups}, ${users} CASCADE`,
+      sql`TRUNCATE TABLE ${deployEnvVars}, ${deployEnvironments}, ${deployTargets}, ${resourceConnections}, ${resources}, ${projects}, ${kvSecretVersions}, ${kvSecrets}, ${kvVaults}, ${rmActivity}, ${rmOperations}, ${rmReferences}, ${rmResources}, ${rmResourceGroups}, ${users} CASCADE`,
     );
     await db.insert(users).values({
       id: OWNER,
@@ -650,5 +660,132 @@ describeDb("settings source switch", () => {
     expect(message).not.toContain("GREETING");
     expect(message).not.toContain("fake-password-value-12");
     await assertSlotReferences(db, site, SETTINGS, slot);
+  });
+
+  describe("the default document", () => {
+    const production = { kind: "production" } as const;
+
+    test("a site with one has its slot documents, the slot's own keys named", async () => {
+      await writeSiteSettings(
+        db,
+        site,
+        { MODE: { kind: "plain", value: "live" } },
+        "cli",
+        "production",
+      );
+      const found = await requireSlotDocuments(db, site, production);
+      expect(found.settings).toEqual({
+        ...SETTINGS,
+        MODE: { kind: "plain", value: "live" },
+      });
+      expect([...found.ownKeys]).toEqual(["MODE"]);
+      expect(found.hasDefault).toBe(true);
+    });
+
+    test("an empty one is one", async () => {
+      const bare = await addSite("bare");
+      await writeSiteSettings(db, bare, {});
+      const found = await requireSlotDocuments(db, bare, production);
+      expect(found.settings).toEqual({});
+      expect(found.hasDefault).toBe(true);
+    });
+
+    test("only a slot's own document is 400 PLATFORM_SETTINGS_MISSING", async () => {
+      const bare = await addSite("bare");
+      await writeSiteSettings(
+        db,
+        bare,
+        { MODE: { kind: "plain", value: "live" } },
+        "cli",
+        "production",
+      );
+      expect(await codeOf(requireSlotDocuments(db, bare, production))).toBe(
+        "400 PLATFORM_SETTINGS_MISSING",
+      );
+      const read = await readSlotDocuments(db, bare, production);
+      expect(read.hasDefault).toBe(false);
+    });
+
+    test("a target the registry does not know is 400 PLATFORM_SETTINGS_MISSING", async () => {
+      await db.delete(rmResources).where(eq(rmResources.type, SETTINGS_TYPE));
+      await db.delete(rmResources).where(eq(rmResources.backingId, site));
+      expect(await codeOf(requireSlotDocuments(db, site, production))).toBe(
+        "400 PLATFORM_SETTINGS_MISSING",
+      );
+    });
+
+    const unused = async (): Promise<never> => {
+      throw new Error("not part of deleting settings");
+    };
+    const web = createWebProvider({
+      sites: {
+        create: unused,
+        remove: unused,
+        deploy: unused,
+        settingsSource: { preview: unused, switch: unused },
+      },
+      domainContext: {
+        db,
+        zoneName: "denizlg24.com",
+        dns: null,
+        customHostnames: null,
+      },
+      republishRoutes: unused,
+    });
+
+    /** Deletes `default`, running `between` after the plan, before the apply. */
+    async function deleteDefault(between: () => Promise<unknown>) {
+      const provider: PlatformProvider = {
+        namespace: web.namespace,
+        types: web.types,
+        validate: (request) => web.validate(request),
+        plan: (executor, request, desired) =>
+          web.plan(executor, request, desired),
+        apply: async (applying, step) => {
+          await between();
+          return await web.apply(applying, step);
+        },
+        readBack: (applying, step) => web.readBack(applying, step),
+      };
+      const id = parseResourceId(
+        `/resourceGroups/${GROUP}/providers/Deniz.Web/sites/web/settings/default`,
+      );
+      if (id === null) throw new Error("bad settings id");
+      return await writeResource(
+        { db, providers: createProviderRegistry([provider]) },
+        { verb: "delete", id, caller: "cli" },
+      );
+    }
+
+    const operations = async () =>
+      (await db.select().from(rmOperations)).map(({ status, error }) => ({
+        status,
+        code: error?.code ?? null,
+      }));
+
+    test("a delete planned on legacy and applied on platform fails and keeps the document", async () => {
+      const deleting = deleteDefault(() =>
+        db
+          .update(deployTargets)
+          .set({ settingsSource: "platform" })
+          .where(eq(deployTargets.id, site)),
+      );
+      expect(await codeOf(deleting)).toBe("409 SETTINGS_IN_USE");
+      expect(await operations()).toEqual([
+        { status: "Failed", code: "SETTINGS_IN_USE" },
+      ]);
+      expect(await readSiteSettings(db, site)).toEqual(SETTINGS);
+      expect((await readSlotDocuments(db, site, production)).hasDefault).toBe(
+        true,
+      );
+    });
+
+    test("a delete on a site that stays on legacy succeeds", async () => {
+      expect((await deleteDefault(async () => undefined)).kind).toBe("deleted");
+      expect(await operations()).toEqual([{ status: "Succeeded", code: null }]);
+      expect((await readSlotDocuments(db, site, production)).hasDefault).toBe(
+        false,
+      );
+    });
   });
 });
