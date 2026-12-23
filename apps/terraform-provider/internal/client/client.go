@@ -203,7 +203,7 @@ func (c *Client) send(ctx context.Context, method, target string, headers map[st
 		if readErr != nil {
 			return nil, fmt.Errorf("read response: %w", readErr)
 		}
-		resp := &response{status: httpResp.StatusCode, header: httpResp.Header, body: data}
+		resp := &response{status: httpResp.StatusCode, header: httpResp.Header, body: redact(data, token)}
 
 		retryable := resp.status == http.StatusTooManyRequests || resp.status == http.StatusServiceUnavailable
 		if retryable && attempt < attempts {
@@ -217,6 +217,15 @@ func (c *Client) send(ctx context.Context, method, target string, headers map[st
 		}
 		return resp, nil
 	}
+}
+
+// redact strips the request's bearer token from a response before anything
+// reads it, so API text that quotes it cannot reach a diagnostic.
+func redact(body []byte, token string) []byte {
+	if token == "" {
+		return body
+	}
+	return bytes.ReplaceAll(body, []byte(token), []byte("[redacted]"))
 }
 
 func retryDelay(h http.Header, attempt int) time.Duration {
