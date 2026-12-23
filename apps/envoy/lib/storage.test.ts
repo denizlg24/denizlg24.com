@@ -1,12 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { EnvoyStorageEnv } from "./env";
-import {
-  blobKey,
-  commitKey,
-  getLegacyR2Config,
-  getS3ClientOptions,
-  manifestKey,
-} from "./storage";
+import { blobKey, commitKey, getS3ClientOptions, manifestKey } from "./storage";
 
 const CONFIG = {
   ENVOY_S3_ENDPOINT: "https://api.denizlg24.com/v2/",
@@ -27,32 +21,6 @@ describe("Envoy S3 storage adapter", () => {
         secretAccessKey: "project-secret",
       },
     });
-  });
-
-  it("keeps legacy R2 fallback explicit and all-or-nothing", () => {
-    expect(getLegacyR2Config(CONFIG)).toBeNull();
-    expect(
-      getLegacyR2Config({
-        ...CONFIG,
-        R2_ACCOUNT_ID: "account",
-        R2_ACCESS_KEY_ID: "legacy-access",
-        R2_SECRET_ACCESS_KEY: "legacy-secret",
-        R2_BUCKET: "legacy-bucket",
-      }),
-    ).toEqual({
-      bucket: "legacy-bucket",
-      clientOptions: {
-        region: "auto",
-        endpoint: "https://account.r2.cloudflarestorage.com",
-        credentials: {
-          accessKeyId: "legacy-access",
-          secretAccessKey: "legacy-secret",
-        },
-      },
-    });
-    expect(() =>
-      getLegacyR2Config({ ...CONFIG, R2_ACCOUNT_ID: "partial" }),
-    ).toThrow("must be configured together");
   });
 
   it("keeps existing object-key layouts stable", () => {

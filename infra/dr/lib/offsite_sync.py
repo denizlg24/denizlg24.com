@@ -3,7 +3,7 @@
 
 The drive holds one repository per profile; every quarterly generation copies
 into it. A snapshot counts as offsite once the drive has the restic snapshot
-and its signed READY manifest, the same rule as the R2 mirror.
+and its signed READY manifest.
 """
 import argparse
 import base64
@@ -20,7 +20,7 @@ import sys
 import urllib.error
 import urllib.request
 
-from r2_catalog import HOSTS, UTC, private_file, run, timestamp
+from recovery_catalog import HOSTS, UTC, private_file, run, timestamp
 
 PROFILE_REPO = {"pi": "pi", "forge": "forge"}
 

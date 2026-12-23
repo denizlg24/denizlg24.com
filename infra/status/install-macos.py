@@ -45,7 +45,7 @@ def main():
     shutil.copyfile(Path(__file__).with_name("agent.py"), executable)
     executable.chmod(0o700)
     config.write_text(json.dumps({"profile": "mac", "url": "https://status.denizlg24.com", "token": token,
-        "stateDirectory": str(root), "drSyncPath": str(Path.home() / "Library/Application Support/deniz-dr/macos/dr-r2"),
+        "stateDirectory": str(root), "drSyncPath": str(Path.home() / "Library/Application Support/deniz-dr/macos/dr-sync"),
         "drConfigPath": str(args.dr_config),
         "drMenuStatePath": str(Path.home() / "Library/Application Support/deniz-dr/menubar-state.json"),
         "icloudCycleTimeoutSeconds": 172800}))

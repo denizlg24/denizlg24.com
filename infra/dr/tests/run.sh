@@ -17,8 +17,6 @@ for script in \
   "$dr_root"/lib/kms-root-preflight \
   "$dr_root"/install-forge-registry \
   "$dr_root"/install-host \
-  "$dr_root"/r2-sync \
-  "$dr_root"/r2-retention \
   "$dr_root"/offsite-sync \
   "$dr_root"/drive-enrol \
   "$dr_root"/drive-maintenance \
@@ -36,7 +34,6 @@ for script in \
   "$dr_root"/pitr \
   "$dr_root"/rehearse-pitr \
   "$dr_root"/macos/dr-sync \
-  "$dr_root"/macos/dr-r2 \
   "$dr_root"/macos/dr-backups.in \
   "$dr_root"/macos/install \
   "$dr_root"/macos/uninstall \
@@ -55,18 +52,17 @@ for script in \
   bash -n "$script"
 done
 
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_r2.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_recovery_catalog.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_sync.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_dr_textfile.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_offsite_phases.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_drive_scripts.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_remote_r2.py'
+python3 -m unittest discover -s "$dr_root/tests" -p 'test_remote_restore_payload.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_physical_fence.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_pg_globals.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_mongo_semantic.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_mongo_ttl_plan.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_cutover_contract.py'
-python3 -m unittest discover -s "$dr_root/tests" -p 'test_r2_bridge.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_backup_inventory.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_namespace_pack.py'
 python3 -m unittest discover -s "$dr_root/tests" -p 'test_storage_reconcile.py'

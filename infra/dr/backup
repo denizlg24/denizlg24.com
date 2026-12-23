@@ -244,15 +244,6 @@ archive_recovery_host_credentials() {
   printf 'DR_ACTIVE_SITE_VALUE=home\n' >> "$output_env"
   printf 'DR_GIT_REVISION=%s\n' "$git_revision" >> "$output_env"
   chmod 0600 "$output_env"
-  # Keep each profile's offsite credentials separate on a combined DR host.
-  local r2_config
-  for r2_config in /etc/deniz-dr/r2.env "/etc/deniz-dr/r2-${profile}.env"; do
-    if [[ -f "$r2_config" ]]; then
-      dr_require_private_file "$r2_config"
-      cat "$r2_config" >> "$credentials/r2-${profile}.env"
-      printf '\n' >> "$credentials/r2-${profile}.env"
-    fi
-  done
   if [[ "$profile" == pi ]]; then
     dr_require_private_file /etc/deniz-dr/external.env
     install -m 0600 /etc/deniz-dr/external.env "$credentials/external.env"

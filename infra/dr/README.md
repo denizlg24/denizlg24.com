@@ -27,12 +27,12 @@ a partial recovery never interrupts the surviving side.
 | Path | Contents |
 | --- | --- |
 | `backup` | Per-host capture, verification and signed publication |
-| `r2-sync`, `r2-retention` | Offsite copy to Cloudflare R2 and its guarded retention pass |
+| `offsite-sync`, `drive-enrol`, `drive-maintenance` | Offsite copy to the recovery drive, drive enrolment and pruning grants |
 | `recover`, `remote/` | Preflight, target bootstrap and per-profile restore |
 | `cutover`, `rollback` | Public traffic and backup-ownership transfer, and its reverse |
 | `rehearse` | The two live rehearsal exercises and their signed evidence |
 | `walg`, `pitr`, `rehearse-pitr` | Postgres WAL archive: base backups, retention, metrics; point-in-time restore; the Docker rehearsal that gates it |
-| [`macos/`](macos/README.md) | The optional R2/SSH → iCloud bridge and on-demand encrypted download command |
+| [`macos/`](macos/README.md) | The optional SSH → iCloud bridge |
 | `opentofu/` | Reviewed DNS, tailnet policy and monitoring contracts |
 | `schemas/` | JSON schemas for manifests, evidence and recovery reports |
 | `config/` | Capture allowlists and the recovery package baseline |
@@ -83,11 +83,6 @@ session timeout only for itself. It must remain open while the dump and
 semantic inventory import its snapshot; the backup service timeout and cleanup
 trap bound its lifetime. The host's ordinary connection timeouts stay in force.
 
-R2 retention applies its deletion percentage cap to each pass, taking only the
-oldest snapshots already eligible under the retention policy. Excess candidates
-remain protected until later passes. A backlog therefore converges without
-raising the deletion cap or permanently failing every subsequent copy heartbeat.
-
 ## Backup observations
 
 The admin backup view shows the current phase, elapsed or final duration,
@@ -95,7 +90,7 @@ snapshot bytes, newly stored bytes when the installed restic reports them,
 local repository bytes, expanded restore footprint, image bytes and deployment
 count. Offsite jobs show their recovery-point timestamp and copied, retained
 or removed snapshot counts. Repository bytes describe the local quarterly
-repository, not the size of a single snapshot or the R2 bill. Container images
+repository, not the size of a single snapshot. Container images
 remain separate registry artifacts and are not included in snapshot bytes.
 
 Jobs publish bounded `DR_STATUS` JSON records. The host status agent reads only
@@ -113,16 +108,17 @@ and live rehearsal evidence remain separate from a successful job report.
 
 ## Validation before obtaining a VPS
 
-With the private operator configuration installed, this verifies the R2
+With the private operator configuration installed and the drive reachable,
+this verifies the drive's
 signatures, matched inventories, package compatibility and target capacity
 without provisioning a server or restoring bulk data:
 
 ```sh
-infra/dr/recover --profile all --snapshot latest --source r2 --simulate
+infra/dr/recover --profile all --snapshot latest --source drive --simulate
 ```
 
 After adding an application, create a fresh snapshot on both source hosts and
-copy both to R2 before expecting combined recovery to include it. The selector
+copy both to the drive before expecting combined recovery to include it. The selector
 may otherwise choose an older compatible pair; always inspect its timestamps
 and `forgeDeploymentCount`. Individual `--profile forge` and `--profile pi`
 simulations help locate a mismatch.
@@ -132,7 +128,7 @@ download, restoration and checksums without a target. It needs the private
 break-glass credentials, unlike simulation:
 
 ```sh
-infra/dr/recover --profile forge --snapshot latest --source r2 --check-only --no-cutover
+infra/dr/recover --profile forge --snapshot latest --source drive --check-only --no-cutover
 ```
 
 Once a clean Ubuntu 24.04 x86_64 target is available, `recover --host root@IP
@@ -146,7 +142,7 @@ recovery-time objective, image pull availability, target networking or rollback.
 ### Restoring the Pi onto a host that already runs Forge
 
 ```sh
-infra/dr/recover --profile pi --snapshot latest --source r2 --coresident --no-cutover --host root@IP
+infra/dr/recover --profile pi --snapshot latest --source drive --coresident --no-cutover --host root@IP
 ```
 
 `--coresident` is for the flatten rehearsal and window (plan 039 §7.0): it
@@ -184,7 +180,7 @@ when absent). It does not reinstall or downgrade
 Forge's runtime, rewrite apt sources, join Tailscale, reset the firewall,
 mask cloudflared, or touch `/mnt/storage`, swap, `forge-apps` or the `forge`
 user. Firewall rules are only added, and only when `ufw` is active. Shared DR
-unit files and `r2-object` already on the host are kept. The restore itself
+unit files already on the host are kept. The restore itself
 accepts `/mnt/ssd` and `/mnt/hdd` on different filesystems here.
 
 Not covered: the picron and nutrition ports come from the snapshot and are not
@@ -192,49 +188,53 @@ known until it is restored, so a clash there surfaces at restore time.
 
 ## Offsite copies
 
-There are two tiers on deliberately independent providers.
-
-**Cloudflare R2 is the bulk offsite.** An hourly service copies any snapshot
-present in the local repository but absent from the bucket, then publishes that
-snapshot's signed completion manifest and signature. It is idempotent: lock
-contention skips the cycle and any other failure exits nonzero, fails the R2
-heartbeat and is retried on the next tick. Copy and retention are separate
-commands; retention independently verifies the R2 repository before applying
-its guarded policy.
-
-**iCloud is an optional independent copy.** The Mac bridge copies full
-encrypted repositories, including the namespace, and requires a signed-in Apple
-device and a confirmed File Provider upload. It is a second provider rather
-than the primary path.
+The offsite copy is a travelling recovery drive, served over the tailnet by the
+[Recovery Drive app](../../apps/recovery-drive/README.md) on whichever computer
+it is plugged into. An hourly service (`deniz-dr-offsite@`) copies every
+authenticated local snapshot the drive lacks, then publishes that snapshot's
+signed completion manifest and signature. It is idempotent: lock contention or
+an offline drive skips the cycle, and any other failure exits nonzero, fails
+the offsite heartbeat and is retried on the next tick. Hosts can only append;
+pruning needs a grant from `drive-maintenance`. Configuration is described in
+`offsite.example.env`, and `offsite-sync --local-drive MOUNT` seeds a drive
+attached to the host.
 
 The local repository sits on the machine it protects, so publishing to it is
-staging, not backup. A snapshot is offsite only once the copy has run **and**
-the restic snapshot object exists in the bucket — restic writes that object
-last, so its presence is what distinguishes a finished copy from a partial one.
+staging, not backup. A snapshot is offsite only once the drive holds both the
+restic snapshot and its signed manifest.
 
-Retention keeps the latest three snapshots, every snapshot within 14 days, 90
-daily points and 12 monthly points, grouped by host. It reads only R2's own
-inventory, protects recent and last-good copies, limits deletion to a quarter
-of the snapshots per pass, checks the repository before and after pruning, and
-retires obsolete signed manifests last. Failed or overdue retention prevents
-the next copy from clearing the shared alert, so a later upload cannot mask it.
-The [full policy and guards](../../docs/dr/README.md#retention) are documented
-alongside the reasoning.
+**iCloud is an optional independent copy.** The Mac bridge copies full
+encrypted repositories over SSH, including the namespace, and requires a
+signed-in Apple device and a confirmed File Provider upload.
 
 ## Recovery
 
-Recovery reads from either offsite source. R2 is read in place: no hydration,
-no locally staged copy of the repository and no dependency on iCloud being
-healthy or even signed in. Both sources verify the same signed manifest against
-the same allowed-signers file before trusting anything, and the R2 path
-additionally asserts that the restic snapshot object is present, since a signed
-manifest proves a backup completed while only that object proves the copy did.
-A combined recovery resolves its Pi and Forge pair by matching control-plane
-digests and stops outright if no compatible pair exists.
+Recovery reads the drive by default (`--source drive`, needing `DR_OFFSITE_URL`
+or `--drive-url` and the drive's restic passwords), or the iCloud copy
+(`--source icloud`). The drive is read in place: no hydration, no locally staged
+copy of the repository and no dependency on iCloud. It stops with a message if
+the app does not answer. Both sources verify the same signed manifest against
+the same allowed-signers file before trusting anything, and the drive path
+additionally requires the restic snapshot, since a signed manifest proves a
+backup completed while only that object proves the copy did. A combined recovery
+resolves its Pi and Forge pair by matching control-plane digests and stops
+outright if no compatible pair exists.
+
+With the drive plugged into the Mac running recovery, or left where it is:
+
+1. Plug in the drive and let the Recovery Drive app connect.
+2. Put `DR_OFFSITE_URL`, `DR_OFFSITE_RESTIC_PASSWORD_FILE_PI`/`_FORGE`,
+   `DR_ALLOWED_SIGNERS` and the break-glass settings in the operator config.
+3. `recover --profile all --snapshot latest --simulate`, then `--check-only`.
+4. `recover --profile all --snapshot latest --host root@IP --no-cutover`, then
+   rerun without `--no-cutover` to move traffic.
+5. Install `/etc/deniz-dr/offsite.env`, `offsite-<profile>.env` and the drive
+   password files on the recovered host, then
+   `systemctl enable --now deniz-dr-offsite@<profile>.timer`.
 
 Three modes sit at different costs:
 
-- **Plan and simulate** read only R2 metadata and print a recovery plan with no
+- **Plan and simulate** read only drive metadata and print a recovery plan with no
   server, no repository hydration, no payload restore and no break-glass
   secrets. They authenticate the same signed catalog as a real recovery and
   report compatibility blockers and required target capacity. They are not live
@@ -247,8 +247,8 @@ Three modes sit at different costs:
   evidence and uncompressed configuration archives; compressed backup bytes are
   reported separately and never stand in for restored bytes.
 - **Full recovery** bootstraps and verifies a real target, optionally stopping
-  before any public change. With `--source r2`, only signed metadata is staged
-  on the Mac. The target reads the encrypted payload directly from R2, checks
+  before any public change. With `--source drive`, only signed metadata is staged
+  on the Mac. The target reads the encrypted payload directly from the drive, checks
   its manifest against the signed READY hash and verifies every artifact before
   activation. Temporary restore credentials are removed on success or failure.
 
