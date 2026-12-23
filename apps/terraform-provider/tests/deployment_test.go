@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -306,6 +307,38 @@ func TestDeploymentRefreshErrorsAreDiagnostics(t *testing.T) {
 			o := d.read(state)
 			if !o.failed || !strings.Contains(o.text, "refused the read") {
 				t.Errorf("want an error with the API's message, got failed=%t:\n%s", o.failed, o.text)
+			}
+		})
+	}
+}
+
+// A GitHub Actions plan token may not read deployments.
+func TestDeploymentRefreshForbiddenToAGithubTokenKeepsTheState(t *testing.T) {
+	refresh := func(t *testing.T, code string) (*driver, tftypes.Value, outcome) {
+		f, d := deploySetup(t)
+		state := d.mustSucceed(d.create(deployOf(commitA)))
+		f.edit(func() {
+			f.onGet = func(int, *feedItem) *canned {
+				return apiError(http.StatusForbidden, code, "refused the read")
+			}
+		})
+		f.reset()
+		o := d.read(state)
+		if len(f.Polls(1)) == 0 {
+			t.Error("the refresh did not read the deployment")
+		}
+		return d, state, o
+	}
+	t.Run("GITHUB_TOKEN_FORBIDDEN", func(t *testing.T) {
+		d, state, o := refresh(t, "GITHUB_TOKEN_FORBIDDEN")
+		if got := d.mustSucceed(o); !got.Equal(state) {
+			t.Errorf("state changed\n got %s\nwant %s", got, state)
+		}
+	})
+	for _, code := range []string{"FORBIDDEN", "TOKEN_FORBIDDEN", "GITHUB_TOKEN_FORBIDDEN_SCOPE", "github_token_forbidden", ""} {
+		t.Run("other code "+strconv.Quote(code), func(t *testing.T) {
+			if _, _, o := refresh(t, code); !o.failed {
+				t.Error("refresh succeeded, want an error")
 			}
 		})
 	}
