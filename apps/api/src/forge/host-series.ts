@@ -122,7 +122,7 @@ export function hostMetricSamples(
   }
 
   for (const filesystem of host.filesystems) {
-    // The mount point, not the device: `/mnt/storage` is what a person reads,
+    // The mount point, not the device: `/mnt/build` is what a person reads,
     // and a disk replaced behind the same mount keeps its history.
     const key = `fs.${mountSegment(filesystem.mount)}`;
     push(`${key}.usage_percent`, filesystem.usagePercent);

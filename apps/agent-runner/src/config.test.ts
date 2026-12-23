@@ -26,7 +26,13 @@ describe("configFromEnv", () => {
     expect(config.oauth.issuer).toBe("https://api.denizlg24.com/api/auth");
     expect(config.containerRuntime).toBe("runsc");
     expect(config.maxConcurrent).toBe(2);
-    expect(config.root).toBe("/mnt/storage/agent-runs");
+    expect(config.root).toBe("/mnt/build/agent-runs");
+  });
+
+  test("an explicit root wins over the default", () => {
+    expect(
+      configFromEnv({ ...base, AGENT_RUNNER_ROOT: "/srv/agent-runs" }).root,
+    ).toBe("/srv/agent-runs");
   });
 
   test("refuses an image pinned by tag", () => {

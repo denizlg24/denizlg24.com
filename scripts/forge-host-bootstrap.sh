@@ -139,16 +139,16 @@ echo "==> directories"
 mkdir -p /srv/forge/{builds,logs,cache,caddy} /etc/forge
 chown -R forge:forge /srv/forge
 chmod 0750 /srv/forge
-if ! mountpoint -q /mnt/storage; then
-  echo "/mnt/storage must be a mounted filesystem; refusing to create build paths on the SSD underneath it" >&2
+if ! mountpoint -q /mnt/build; then
+  echo "/mnt/build must be a mounted filesystem; refusing to create build paths on the system disk underneath it" >&2
   exit 1
 fi
-install -d -o root -g root -m 0755 /mnt/storage/forge
+install -d -o root -g root -m 0755 /mnt/build/forge
 install -d -o forge -g forge -m 0750 \
-  /mnt/storage/forge/builds \
-  /mnt/storage/forge/logs \
-  /mnt/storage/forge/cache
-install -d -o root -g root -m 0700 /mnt/storage/forge/buildkit
+  /mnt/build/forge/builds \
+  /mnt/build/forge/logs \
+  /mnt/build/forge/cache
+install -d -o root -g root -m 0700 /mnt/build/buildkit
 # /run is already a tmpfs; systemd's RuntimeDirectory=forge creates and wipes
 # /run/forge on each start, which is what keeps a resolved env set off disk.
 

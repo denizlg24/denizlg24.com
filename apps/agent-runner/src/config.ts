@@ -30,7 +30,7 @@ const envSchema = z.object({
   AGENT_RUNNER_ROOT: z
     .string()
     .startsWith("/")
-    .default("/mnt/storage/agent-runs"),
+    .default("/mnt/build/agent-runs"),
   AGENT_RUNNER_MAX_CONCURRENT: z.coerce.number().int().min(1).max(8).default(2),
   AGENT_RUNNER_RUNTIME_IMAGE: z
     .string()
