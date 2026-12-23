@@ -18,12 +18,32 @@ export const LEASE_WARN_SECONDS = 300;
 /** A route's 5xx share worth a look, once it has served enough to mean it. */
 export const ROUTE_ERROR_SHARE = 0.05;
 export const ROUTE_ERROR_MIN_REQUESTS = 20;
-/** Ports expected to listen on every interface: ssh and tailscaled's WireGuard. */
+/**
+ * Ports expected to listen on every interface: ssh, the ssh website
+ * (the router forwards 22 to it) and tailscaled's WireGuard.
+ */
 export const WILDCARD_EXPECTED_PORTS: ReadonlySet<number> = new Set([
   22,
+  2222,
   41641,
   ...FORGE_PUBLIC_ENDPOINTS.map((endpoint) => endpoint.port),
 ]);
+
+/**
+ * Linux's `ip_local_port_range`. An unconnected UDP socket up here is a client
+ * waiting for its answers (cloudflared holds one per QUIC connection), and `ss`
+ * lists it exactly like a server.
+ */
+const EPHEMERAL_PORT_MIN = 32_768;
+const EPHEMERAL_PORT_MAX = 60_999;
+
+function isOutboundSocket(listener: ForgeListener): boolean {
+  return (
+    listener.protocol === "udp" &&
+    listener.port >= EPHEMERAL_PORT_MIN &&
+    listener.port <= EPHEMERAL_PORT_MAX
+  );
+}
 
 export type FindingTone = "critical" | "warning" | "info";
 export type FindingArea =
@@ -431,7 +451,8 @@ export function networkFindings(
   for (const listener of snapshot.listeners) {
     if (
       (listener.exposure === "wildcard" || listener.exposure === "public") &&
-      !WILDCARD_EXPECTED_PORTS.has(listener.port)
+      !WILDCARD_EXPECTED_PORTS.has(listener.port) &&
+      !isOutboundSocket(listener)
     ) {
       wildcard.set(`${listener.protocol}:${listener.port}`, listener);
     }

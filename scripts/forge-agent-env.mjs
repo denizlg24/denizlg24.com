@@ -100,7 +100,7 @@ DOCKER_NETWORK=${env.DOCKER_NETWORK || "forge-apps"}
 
 # Caddy's admin API is unauthenticated code execution; loopback is enforced.
 CADDY_ADMIN_URL=http://127.0.0.1:2019
-CADDY_LISTEN=${env.CADDY_LISTEN || ":8080"}
+CADDY_LISTEN=${env.CADDY_LISTEN || "127.0.0.1:8080"}
 CADDY_STATE_PATH=/srv/forge/caddy/config.json
 
 BUILD_MEMORY_LIMIT_MB=${env.BUILD_MEMORY_LIMIT_MB || "6144"}

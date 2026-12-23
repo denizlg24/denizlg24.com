@@ -54,6 +54,7 @@ import {
 import { useQuery } from "@/lib/query";
 import {
   DISRUPTIVE_TASK_TYPES,
+  isListedTask,
   latestRunByTask,
   TASK_TYPE_META,
 } from "@/lib/tasks";
@@ -109,7 +110,10 @@ export function ForgeShell({ children }: { children: ReactNode }) {
   const checks = useQuery(checksQuery, ALL, { intervalMs: 30_000 });
   const tasks = useQuery(tasksQuery, ALL, { intervalMs: SLOW_MS });
   const latestRuns = latestRunByTask(tasks.data?.latestRuns ?? []);
-  const failedTasks = (tasks.data?.tasks ?? []).filter(
+  const listedTasks = (tasks.data?.tasks ?? []).filter((task) =>
+    isListedTask(task, latestRuns.get(task.id)),
+  );
+  const failedTasks = listedTasks.filter(
     (task) => task.enabled && latestRuns.get(task.id)?.status === "failed",
   ).length;
   const alerts = useQuery(alertsQuery, ALL, { intervalMs: 30_000 });
@@ -287,7 +291,7 @@ export function ForgeShell({ children }: { children: ReactNode }) {
       ],
       href: `/containers/${encodeURIComponent(container.id)}`,
     })),
-    ...(tasks.data?.tasks ?? []).flatMap((task) => {
+    ...listedTasks.flatMap((task) => {
       const run = latestRuns.get(task.id);
       const keywords = [task.name, task.type, TASK_TYPE_META[task.type].label];
       return [

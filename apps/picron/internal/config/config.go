@@ -3,6 +3,8 @@ package config
 import "os"
 
 type Config struct {
+	// Host is the address to listen on; empty means every interface.
+	Host      string
 	Port      string
 	DBPath    string
 	JWTSecret string
@@ -14,6 +16,7 @@ type Config struct {
 
 func Load() *Config {
 	return &Config{
+		Host:           env("HOST", ""),
 		Port:           env("PORT", "8080"),
 		DBPath:         env("DB_PATH", "./data/picron.db"),
 		JWTSecret:      env("JWT_SECRET", "change-me-in-production"),

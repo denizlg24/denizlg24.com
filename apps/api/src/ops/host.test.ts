@@ -24,6 +24,7 @@ import {
   parseVmstat,
   readCpuTemperature,
   resolveDisks,
+  withKernelNames,
 } from "./host";
 
 async function fixture(name: string): Promise<string> {
@@ -448,5 +449,245 @@ describe("disk identity", () => {
     expect(
       resolveDisks([{ device: "/dev/nvme0n1p1", kind: "ssd" }], links),
     ).toEqual([{ device: "/dev/nvme0n1p1", kind: "ssd" }]);
+  });
+});
+
+describe("withKernelNames", () => {
+  const hot = { totalBytes: 10 };
+  const plain = { totalBytes: 20 };
+
+  it("moves a mapped device's row to its kernel name", () => {
+    expect(
+      withKernelNames(
+        new Map([["/dev/mapper/fast-hot", hot]]),
+        new Map([["/dev/mapper/fast-hot", "/dev/dm-1"]]),
+      ),
+    ).toEqual(new Map([["/dev/dm-1", hot]]));
+  });
+
+  it("keeps the name of a device that has no mapping", () => {
+    expect(
+      withKernelNames(
+        new Map([
+          ["/dev/sda1", plain],
+          ["/dev/mapper/fast-hot", hot],
+        ]),
+        new Map([["/dev/mapper/fast-hot", "/dev/dm-1"]]),
+      ),
+    ).toEqual(
+      new Map([
+        ["/dev/sda1", plain],
+        ["/dev/dm-1", hot],
+      ]),
+    );
+  });
+
+  it("carries values over untouched, whatever their type", () => {
+    const mapping = new Map([["/dev/mapper/a", "/dev/dm-0"]]);
+    expect(
+      withKernelNames(new Map([["/dev/mapper/a", hot]]), mapping).get(
+        "/dev/dm-0",
+      ),
+    ).toBe(hot);
+    expect(withKernelNames(new Map([["/dev/mapper/a", 7]]), mapping)).toEqual(
+      new Map([["/dev/dm-0", 7]]),
+    );
+  });
+
+  it("adds no row for a mapping without a device", () => {
+    const mapping = new Map([["/dev/mapper/fast-hot", "/dev/dm-1"]]);
+    expect(withKernelNames(new Map(), mapping).size).toBe(0);
+    expect(withKernelNames(new Map([["/dev/sda1", plain]]), mapping)).toEqual(
+      new Map([["/dev/sda1", plain]]),
+    );
+  });
+
+  it("returns every row unchanged when there are no mappings", () => {
+    const rows = new Map([
+      ["/dev/sda1", plain],
+      ["/dev/mapper/fast-hot", hot],
+    ]);
+    expect(withKernelNames(rows, new Map())).toEqual(rows);
+  });
+
+  it("does not mutate its inputs", () => {
+    const rows = new Map([["/dev/mapper/fast-hot", hot]]);
+    const mapping = new Map([["/dev/mapper/fast-hot", "/dev/dm-1"]]);
+    withKernelNames(rows, mapping);
+    expect(rows).toEqual(new Map([["/dev/mapper/fast-hot", hot]]));
+    expect(mapping).toEqual(new Map([["/dev/mapper/fast-hot", "/dev/dm-1"]]));
+  });
+});
+
+describe("disks on LVM or LUKS", () => {
+  const HOT_UUID = "0b7d3c52-6a1e-4c8f-9d20-5e3f1a7b9c44";
+  const DF_HEADER =
+    "Filesystem 1024-blocks Used Available Capacity Mounted on\n";
+  const DF_HOT = "/dev/mapper/fast-hot 1000 400 600 40% /data/hot\n";
+  const DF_SDA1 = "/dev/sda1 2000 500 1500 25% /data/cold\n";
+  const HOT_DISK = { uuid: HOT_UUID, kind: "ssd" } satisfies DiskDevice;
+  const SDA1_DISK = { device: "/dev/sda1", kind: "hdd" } satisfies DiskDevice;
+
+  // Between the samples each device reads 2000 sectors in 100 operations,
+  // writes 4000 sectors in 50 operations, and is busy for 2.5 s.
+  const DISKSTATS = [
+    [
+      " 253 0 dm-0 9 0 9 0 9 0 9 0 0 9 0",
+      " 253 1 dm-1 1000 0 2000 0 500 0 1000 0 0 5000 0",
+      "   8 1 sda1 1000 0 2000 0 500 0 1000 0 0 5000 0",
+    ].join("\n"),
+    [
+      " 253 0 dm-0 9 0 9 0 9 0 9 0 0 9 0",
+      " 253 1 dm-1 1100 0 4000 0 550 0 5000 0 0 7500 0",
+      "   8 1 sda1 1100 0 4000 0 550 0 5000 0 0 7500 0",
+    ].join("\n"),
+  ];
+  // Over the 10 s between samples, at 512 bytes a sector.
+  const ACTIVITY = {
+    readBytesPerSecond: 102_400,
+    writeBytesPerSecond: 204_800,
+    readOpsPerSecond: 10,
+    writeOpsPerSecond: 5,
+    utilizationPercent: 25,
+  };
+
+  function collectorFor(
+    disks: readonly DiskDevice[],
+    options: {
+      df: string;
+      readMapperNames?: () => Promise<ReadonlyMap<string, string>>;
+    },
+  ): HostCollector {
+    const times = [1_000, 11_000];
+    const diskstats = [...DISKSTATS];
+    return new HostCollector(disks, {
+      now: () => times.shift() ?? 11_000,
+      readProc: async (path) => {
+        switch (path) {
+          case "stat":
+            return "cpu 60 0 0 40 0 0 0 0\ncpu0 60 0 0 40 0 0 0 0\n";
+          case "meminfo":
+            return "MemTotal: 1000 kB\nMemAvailable: 250 kB\n";
+          case "loadavg":
+            return "0.1 0.2 0.3 1/10 1";
+          case "net/dev":
+            return "Inter-| Receive | Transmit\n face |bytes |bytes\neth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n";
+          case "diskstats":
+            return diskstats.shift() ?? "";
+          default:
+            throw new Error(`Missing mocked ${path}`);
+        }
+      },
+      readDf: async () => options.df,
+      readTemperature: async () => null,
+      readDiskUuidLinks: async () => [{ uuid: HOT_UUID, target: "../../dm-1" }],
+      readMapperNames:
+        options.readMapperNames ??
+        (async () =>
+          new Map([
+            ["/dev/mapper/fast-swap", "/dev/dm-0"],
+            ["/dev/mapper/fast-hot", "/dev/dm-1"],
+          ])),
+    });
+  }
+
+  it("reports a mapped disk online with the sizes df lists under its mapper name", async () => {
+    const { disks } = await collectorFor([HOT_DISK], {
+      df: DF_HEADER + DF_HOT,
+    }).collect();
+    expect(disks).toEqual([
+      {
+        device: "/dev/dm-1",
+        uuid: HOT_UUID,
+        kind: "ssd",
+        totalBytes: 1_024_000,
+        usedBytes: 409_600,
+        availableBytes: 614_400,
+        usagePercent: 40,
+        online: true,
+      },
+    ]);
+  });
+
+  it("reports a mapped disk's I/O activity from the second sample", async () => {
+    const collector = collectorFor([HOT_DISK], { df: DF_HEADER + DF_HOT });
+    await collector.collect();
+    const { disks } = await collector.collect();
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({ online: true, ...ACTIVITY });
+  });
+
+  it("reports mapped and plain disks side by side", async () => {
+    const collector = collectorFor([HOT_DISK, SDA1_DISK], {
+      df: DF_HEADER + DF_SDA1 + DF_HOT,
+    });
+    await collector.collect();
+    const { disks } = await collector.collect();
+    expect(disks).toHaveLength(2);
+    expect(disks.find((disk) => disk.uuid === HOT_UUID)).toMatchObject({
+      totalBytes: 1_024_000,
+      online: true,
+      ...ACTIVITY,
+    });
+    expect(disks.find((disk) => disk.device === "/dev/sda1")).toMatchObject({
+      totalBytes: 2_048_000,
+      online: true,
+      ...ACTIVITY,
+    });
+  });
+
+  it("keeps plain disks working when the mapper names cannot be read", async () => {
+    const collector = collectorFor([SDA1_DISK], {
+      df: DF_HEADER + DF_SDA1,
+      readMapperNames: async () => {
+        throw new Error("ENOENT: /dev/mapper");
+      },
+    });
+    const first = await collector.collect();
+    expect(first.disks).toEqual([
+      {
+        device: "/dev/sda1",
+        kind: "hdd",
+        totalBytes: 2_048_000,
+        usedBytes: 512_000,
+        availableBytes: 1_536_000,
+        usagePercent: 25,
+        online: true,
+      },
+    ]);
+    const second = await collector.collect();
+    expect(second.disks[0]).toMatchObject({ online: true, ...ACTIVITY });
+  });
+
+  it("keeps a disk configured by its mapper path online under that path", async () => {
+    const { disks } = await collectorFor(
+      [{ device: "/dev/mapper/fast-hot", kind: "ssd" }],
+      { df: DF_HEADER + DF_HOT },
+    ).collect();
+    expect(disks).toEqual([
+      {
+        device: "/dev/mapper/fast-hot",
+        kind: "ssd",
+        totalBytes: 1_024_000,
+        usedBytes: 409_600,
+        availableBytes: 614_400,
+        usagePercent: 40,
+        online: true,
+      },
+    ]);
+  });
+
+  it("reports a mapped disk that df does not list as offline", async () => {
+    const { disks } = await collectorFor([HOT_DISK], {
+      df: DF_HEADER + DF_SDA1,
+    }).collect();
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({
+      uuid: HOT_UUID,
+      online: false,
+      totalBytes: 0,
+      usedBytes: 0,
+      availableBytes: 0,
+    });
   });
 });

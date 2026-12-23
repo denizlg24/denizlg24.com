@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -56,7 +57,7 @@ func main() {
 	srv := server.New(db, sched, authenticator, cfg, registry)
 
 	httpSrv := &http.Server{
-		Addr:         ":" + cfg.Port,
+		Addr:         net.JoinHostPort(cfg.Host, cfg.Port),
 		Handler:      srv,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
@@ -64,7 +65,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("picron listening on :%s", cfg.Port)
+		log.Printf("picron listening on %s", httpSrv.Addr)
 		if err := httpSrv.ListenAndServe(); err != http.ErrServerClosed {
 			log.Fatalf("server: %v", err)
 		}
