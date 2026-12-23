@@ -56,26 +56,44 @@ const read = (path: string) => readFile(onDisk(path), "utf8");
 const openOnADrive = (path: string) =>
   harness.host.openForWriting.add(path.replace(/^\//, ""));
 
+async function folderIn(parent: Folder, name: string): Promise<Folder> {
+  await harness.service.createFolder(await harness.principalOf(ana), {
+    name,
+    parentId: parent.id,
+  });
+  const [folder] = await harness.db
+    .select()
+    .from(folders)
+    .where(eq(folders.path, `${parent.path}/${name}`));
+  if (!folder) throw new Error("the folder was not created");
+  return folder;
+}
+
 /** A folder of its own in the shared root, so no test sees another's files. */
 async function freshFolder(): Promise<Folder> {
   counter += 1;
-  const principal = await harness.principalOf(ana);
-  await harness.service.roots(principal);
+  await harness.service.roots(await harness.principalOf(ana));
   const [shared] = await harness.db
     .select()
     .from(folders)
     .where(eq(folders.path, "/shared"));
   if (!shared) throw new Error("no shared root");
-  await harness.service.createFolder(principal, {
-    name: `area_${counter}`,
-    parentId: shared.id,
-  });
-  const [folder] = await harness.db
+  return folderIn(shared, `area_${counter}`);
+}
+
+const deleteFolder = (folder: Folder, recursive: boolean) =>
+  harness.call(
+    "DELETE",
+    `/api/storage/folders/${folder.id}${recursive ? "?recursive=true" : ""}`,
+    ana,
+  );
+
+async function folderRow(id: string): Promise<Folder | undefined> {
+  const [row] = await harness.db
     .select()
     .from(folders)
-    .where(eq(folders.path, `/shared/area_${counter}`));
-  if (!folder) throw new Error("the folder was not created");
-  return folder;
+    .where(eq(folders.id, id));
+  return row;
 }
 
 async function put(folder: Folder, name: string, contents: string) {
@@ -190,6 +208,56 @@ describeDb("a file a drive client has open for writing", () => {
     expect(await fileRow(closed.id)).toEqual(closed);
   });
 
+  it("stops the deletion of a folder further up", async () => {
+    const outer = await freshFolder();
+    const inner = await folderIn(await folderIn(outer, "b"), "c");
+    const { file } = await put(inner, "open.txt", "open");
+    openOnADrive(file.path);
+    const response = await deleteFolder(outer, true);
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("FILE_IN_USE");
+    expect(await read(file.path)).toBe("open");
+    expect(await fileRow(file.id)).toEqual(file);
+  });
+
+  it("does not hold up a sibling folder whose name is the start of its own", async () => {
+    const outer = await freshFolder();
+    const doomed = await folderIn(outer, "b");
+    const sibling = await folderIn(outer, "bc");
+    const { file: inside } = await put(doomed, "closed.txt", "closed");
+    const { file: open } = await put(sibling, "open.txt", "open");
+    openOnADrive(open.path);
+    expect((await deleteFolder(doomed, true)).status).toBe(200);
+    expect(existsSync(onDisk(doomed.path))).toBe(false);
+    expect(await fileRow(inside.id)).toBeUndefined();
+    expect(await read(open.path)).toBe("open");
+    expect(await fileRow(open.id)).toEqual(open);
+  });
+
+  it("is looked for once, for the whole tree being deleted", async () => {
+    const folder = await freshFolder();
+    const inner = await folderIn(folder, "inner");
+    await put(folder, "one.txt", "1");
+    await put(inner, "two.txt", "2");
+    harness.host.openForWriteQuestions.length = 0;
+    expect((await deleteFolder(folder, true)).status).toBe(200);
+    expect(harness.host.openForWriteQuestions).toEqual([
+      folder.path.replace(/^\//, ""),
+    ]);
+  });
+
+  // The index can lag behind a drive, so a folder it has nothing in may still
+  // be one somebody is writing into.
+  it("stops a plain delete of a folder the index still thinks is empty", async () => {
+    const folder = await freshFolder();
+    openOnADrive(`${folder.path}/arriving.mov`);
+    const response = await deleteFolder(folder, false);
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("FILE_IN_USE");
+    expect(existsSync(onDisk(folder.path))).toBe(true);
+    expect(await folderRow(folder.id)).toEqual(folder);
+  });
+
   it("can be renamed", async () => {
     const folder = await freshFolder();
     const { file } = await put(folder, "notes.txt", "draft");
@@ -219,25 +287,121 @@ describeDb("a file a drive client has open for writing", () => {
   });
 });
 
-describeDb("a host that cannot say what is open", () => {
-  it("does not block a delete", async () => {
-    const folder = await freshFolder();
-    const { file } = await put(folder, "notes.txt", "draft");
-    openOnADrive(file.path);
-    harness.host.openFilesUnanswerable = true;
-    expect(
-      (await harness.call("DELETE", `/api/storage/files/${file.id}`, ana))
-        .status,
-    ).toBe(200);
-    expect(existsSync(onDisk(file.path))).toBe(false);
-  });
+describeDb("a host that is not there to say what is open", () => {
+  for (const code of ["UNAVAILABLE", "NOT_FOUND"] as const) {
+    it(`does not block a delete (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      openOnADrive(file.path);
+      harness.host.openForWriteFailure = code;
+      expect(
+        (await harness.call("DELETE", `/api/storage/files/${file.id}`, ana))
+          .status,
+      ).toBe(200);
+      expect(existsSync(onDisk(file.path))).toBe(false);
+    });
 
-  it("does not block an overwrite", async () => {
+    it(`does not block an overwrite (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = code;
+      await put(folder, "notes.txt", "replacement");
+      expect(await read(file.path)).toBe("replacement");
+    });
+
+    it(`does not block deleting a folder (${code})`, async () => {
+      const folder = await freshFolder();
+      await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = code;
+      expect((await deleteFolder(folder, true)).status).toBe(200);
+      expect(existsSync(onDisk(folder.path))).toBe(false);
+    });
+  }
+});
+
+describeDb("a host that was reached but could not check", () => {
+  const UNKNOWN = { status: 503, code: "STORAGE_METADATA_UNAVAILABLE" };
+
+  for (const code of ["CHECK_FAILED", "BAD_REQUEST"] as const) {
+    it(`refuses a delete and keeps the file (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = code;
+      const response = await harness.call(
+        "DELETE",
+        `/api/storage/files/${file.id}`,
+        ana,
+      );
+      expect(response.status).toBe(503);
+      expect(await errorCode(response)).toBe("STORAGE_METADATA_UNAVAILABLE");
+      expect(await read(file.path)).toBe("draft");
+      expect(await fileRow(file.id)).toEqual(file);
+    });
+
+    it(`refuses an overwrite and leaves nothing staged (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = code;
+      expect(await refusal(put(folder, "notes.txt", "replacement"))).toEqual(
+        UNKNOWN,
+      );
+      expect(await read(file.path)).toBe("draft");
+      expect(await fileRow(file.id)).toEqual(file);
+      expect(await filesBelow(onDisk(folder.path))).toEqual(["notes.txt"]);
+      expect(await filesBelow(harness.uploadsPath)).toEqual([]);
+    });
+
+    it(`refuses a copy over a file (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file: source } = await put(folder, "source.txt", "source");
+      const { file: target } = await put(folder, "target.txt", "target");
+      harness.host.openForWriteFailure = code;
+      expect(
+        await refusal(
+          harness.service.copyFile(
+            await harness.principalOf(ana),
+            source,
+            folder,
+            "target.txt",
+          ),
+        ),
+      ).toEqual(UNKNOWN);
+      expect(await read(target.path)).toBe("target");
+      expect(await fileRow(target.id)).toEqual(target);
+      expect(await filesBelow(onDisk(folder.path))).toEqual([
+        "source.txt",
+        "target.txt",
+      ]);
+    });
+
+    it(`refuses to delete a folder, which stays whole (${code})`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = code;
+      const response = await deleteFolder(folder, true);
+      expect(response.status).toBe(503);
+      expect(await errorCode(response)).toBe("STORAGE_METADATA_UNAVAILABLE");
+      expect(await read(file.path)).toBe("draft");
+      expect(await fileRow(file.id)).toEqual(file);
+      expect(await folderRow(folder.id)).toEqual(folder);
+    });
+
+    it(`refuses a plain delete of an empty folder (${code})`, async () => {
+      const folder = await freshFolder();
+      harness.host.openForWriteFailure = code;
+      const response = await deleteFolder(folder, false);
+      expect(response.status).toBe(503);
+      expect(await errorCode(response)).toBe("STORAGE_METADATA_UNAVAILABLE");
+      expect(existsSync(onDisk(folder.path))).toBe(true);
+      expect(await folderRow(folder.id)).toEqual(folder);
+    });
+  }
+
+  it("does not get in the way of a file that is new", async () => {
     const folder = await freshFolder();
-    const { file } = await put(folder, "notes.txt", "draft");
-    harness.host.openFilesUnanswerable = true;
-    await put(folder, "notes.txt", "replacement");
-    expect(await read(file.path)).toBe("replacement");
+    harness.host.openForWriteFailure = "CHECK_FAILED";
+    const { file } = await put(folder, "fresh.txt", "first");
+    expect(await read(file.path)).toBe("first");
   });
 });
 

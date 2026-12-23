@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   type FileHandle,
+  mkdir,
   mkdtemp,
   open,
   rm,
@@ -9,7 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { openFileGuard } from "./file-lease";
+import {
+  type OpenFileGuard,
+  openFileGuard,
+  openForWriteBelow,
+} from "./file-lease";
 
 /** Leases are a Linux facility; CI runs this there. */
 const describeLinux = process.platform === "linux" ? describe : describe.skip;
@@ -90,5 +95,47 @@ describe.skipIf(process.platform === "linux")("off Linux", () => {
     const lease = await openFileGuard.claim(path);
     expect(lease?.intact()).toBe(true);
     await lease?.release();
+  });
+});
+
+describe("whether anything in a folder is open for writing", () => {
+  async function tree(...paths: string[]): Promise<void> {
+    for (const relative of paths) {
+      await mkdir(join(directory, relative, ".."), { recursive: true });
+      await writeFile(join(directory, relative), "bytes");
+    }
+  }
+
+  const guardWith = (...open: string[]): OpenFileGuard => ({
+    claim: async () => null,
+    openForWrite: async (path) =>
+      open.some((relative) => join(directory, relative) === path),
+  });
+
+  const below = (guard: OpenFileGuard, relative: string) =>
+    openForWriteBelow(guard, join(directory, relative));
+
+  it("is yes for a file directly inside or any number of levels down", async () => {
+    await tree("a/one.txt", "a/b/c/two.txt");
+    expect(await below(guardWith("a/one.txt"), "a")).toBe(true);
+    expect(await below(guardWith("a/b/c/two.txt"), "a")).toBe(true);
+  });
+
+  it("is no when every file is closed, or there is none", async () => {
+    await tree("a/one.txt", "a/b/two.txt");
+    await mkdir(join(directory, "empty"));
+    expect(await below(guardWith(), "a")).toBe(false);
+    expect(await below(guardWith("a/one.txt"), "empty")).toBe(false);
+  });
+
+  it("does not count a sibling whose name starts the same", async () => {
+    await tree("a/b/closed.txt", "a/bc/open.txt");
+    expect(await below(guardWith("a/bc/open.txt"), "a/b")).toBe(false);
+  });
+
+  it("answers for a single file too", async () => {
+    await tree("a/one.txt", "a/two.txt");
+    expect(await below(guardWith("a/one.txt"), "a/one.txt")).toBe(true);
+    expect(await below(guardWith("a/one.txt"), "a/two.txt")).toBe(false);
   });
 });

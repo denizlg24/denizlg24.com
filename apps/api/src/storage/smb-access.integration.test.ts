@@ -12,6 +12,7 @@ import { smbCredentials } from "@repo/cloud-core/db/schema";
 import { reconcileSmbAccess } from "@repo/cloud-core/storage";
 import { eq } from "drizzle-orm";
 
+import { createSmbAccessSweep } from "./smb";
 import {
   createSmbHarness,
   type SmbHarness,
@@ -179,6 +180,121 @@ describeDb("the access sweep", () => {
     expect(await reconcileSmbAccess(harness.db, harness.host)).toEqual({
       revoked: [],
     });
+  });
+});
+
+describeDb("alerts about the access sweep", () => {
+  let reachable = true;
+
+  /** Runs sweeps that fail or succeed in turn, noting each alert's run. */
+  async function alertsAfter(
+    runs: ("fails" | "succeeds")[],
+    fail: () => void = () => {
+      reachable = false;
+    },
+  ): Promise<string[]> {
+    const alerts: string[] = [];
+    let run = 0;
+    reachable = true;
+    const sweep = createSmbAccessSweep(
+      harness.db,
+      {
+        principals: async () => {
+          if (!reachable) throw new Error("the host is gone");
+          return harness.host.principals();
+        },
+        revoke: (principal) => harness.host.revoke(principal),
+      },
+      async () => harness.host.sessions,
+      {
+        failing: async () => {
+          alerts.push(`failing after run ${run}`);
+        },
+        recovered: async () => {
+          alerts.push(`recovered after run ${run}`);
+        },
+      },
+    );
+    for (const outcome of runs) {
+      run += 1;
+      reachable = true;
+      harness.host.beforeRevoke = async () => {};
+      if (outcome === "fails") fail();
+      // Whether a failed run also rejects is not what these tests are about.
+      await sweep().catch(() => undefined);
+    }
+    return alerts;
+  }
+
+  it("stay quiet while it works", async () => {
+    expect(await alertsAfter(["succeeds", "succeeds", "succeeds"])).toEqual([]);
+  });
+
+  it("stay quiet for two failed runs in a row, and for their recovery", async () => {
+    expect(
+      await alertsAfter(["fails", "fails", "succeeds", "succeeds"]),
+    ).toEqual([]);
+  });
+
+  it("fire on the third failed run in a row and not again", async () => {
+    expect(
+      await alertsAfter(["fails", "fails", "fails", "fails", "fails", "fails"]),
+    ).toEqual(["failing after run 3"]);
+  });
+
+  it("count consecutive failures only", async () => {
+    expect(
+      await alertsAfter(["fails", "fails", "succeeds", "fails", "fails"]),
+    ).toEqual([]);
+  });
+
+  it("report the recovery once, on the first run that works", async () => {
+    expect(
+      await alertsAfter([
+        "fails",
+        "fails",
+        "fails",
+        "fails",
+        "succeeds",
+        "succeeds",
+      ]),
+    ).toEqual(["failing after run 3", "recovered after run 5"]);
+  });
+
+  it("fire again for a second outage", async () => {
+    expect(
+      await alertsAfter([
+        "fails",
+        "fails",
+        "fails",
+        "succeeds",
+        "fails",
+        "fails",
+        "fails",
+        "succeeds",
+      ]),
+    ).toEqual([
+      "failing after run 3",
+      "recovered after run 4",
+      "failing after run 7",
+      "recovered after run 8",
+    ]);
+  });
+
+  // A banned person's device that Samba goes on accepting is the failure the
+  // sweep exists to prevent, so a run that leaves one behind has failed.
+  it("count a run that could not revoke a device as failed", async () => {
+    const account = await freshAccount();
+    await harness.issue(account, "Laptop");
+    await setAuthUser(account, { banned: true });
+    expect(
+      await alertsAfter(["fails", "fails", "fails", "succeeds"], () => {
+        harness.host.beforeRevoke = async () => {
+          throw new Error("smbstatus failed");
+        };
+      }),
+    ).toEqual(["failing after run 3", "recovered after run 4"]);
+    expect(harness.host.accounts.size).toBe(0);
   });
 });
 

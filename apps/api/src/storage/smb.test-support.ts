@@ -48,6 +48,7 @@ import {
   apiErrorResponseSchema,
   type IssuedSmbCredentialResponse,
   issuedSmbCredentialResponseSchema,
+  oauthClientCredentialsSchema,
   type SmbCredential,
   smbCredentialListResponseSchema,
 } from "@repo/schemas/cloud";
@@ -61,6 +62,7 @@ import { createSmbAccessSweep, type SmbOptions } from "./smb";
 export const API = "https://api.denizlg24.com";
 export const STORAGE_ORIGIN = "https://storage.denizlg24.com";
 export const SMB_HOST = "drives.example.ts.net";
+const ISSUER = `${API}/api/auth`;
 const AUTH_SECRET = "smb-routes-better-auth-secret-of-at-least-32-characters";
 const METADATA_TOKEN = "smb-tests-metadata-token";
 const WITNESS_VALUE = "smb-tests-witness";
@@ -83,7 +85,11 @@ export class FakeSmbHost implements SmbProvisioner, SmbHostAccounts {
   sessions: SmbSessionsPayload | null = { connections: [], open: [] };
   /** Namespace-relative paths a drive client has open for writing. */
   readonly openForWriting = new Set<string>();
-  openFilesUnanswerable = false;
+  /** Every path the API asked about, in order. */
+  readonly openForWriteQuestions: string[] = [];
+  /** Set to make the host fail the question instead of answering it. */
+  openForWriteFailure: Extract<MetadataResponse, { ok: false }>["code"] | null =
+    null;
   /** Run before the host acts; throwing makes the host fail. */
   beforeProvision: (principal: string) => Promise<void> = async () => {};
   beforeRevoke: (principal: string) => Promise<void> = async () => {};
@@ -111,13 +117,21 @@ export class FakeSmbHost implements SmbProvisioner, SmbHostAccounts {
     return [...this.accounts.keys()];
   }
 
+  /** The path itself, or for a folder anything below it. */
+  isOpenForWrite(path: string): boolean {
+    return [...this.openForWriting].some(
+      (open) => open === path || open.startsWith(`${path}/`),
+    );
+  }
+
   reset(): void {
     this.accounts.clear();
     this.provisionCalls.length = 0;
     this.revokeCalls.length = 0;
     this.sessions = { connections: [], open: [] };
     this.openForWriting.clear();
-    this.openFilesUnanswerable = false;
+    this.openForWriteQuestions.length = 0;
+    this.openForWriteFailure = null;
     this.beforeProvision = async () => {};
     this.beforeRevoke = async () => {};
   }
@@ -246,14 +260,11 @@ function startMetadataHost(
       // Answered here so these tests are about what the API does with the
       // answer; the wire itself is covered by cloud-core's metadata-smb tests.
       if (body.op === "open-for-write") {
-        const answer: MetadataResponse = host.openFilesUnanswerable
-          ? { code: "UNAVAILABLE", message: "No answer", ok: false }
-          : {
-              ok: true,
-              openForWrite: host.openForWriting.has(
-                body.relativePath?.replace(/^\/+/, "") ?? "",
-              ),
-            };
+        const path = (body.relativePath ?? "").replace(/^\/+|\/+$/g, "");
+        host.openForWriteQuestions.push(path);
+        const answer: MetadataResponse = host.openForWriteFailure
+          ? { code: host.openForWriteFailure, message: "No answer", ok: false }
+          : { ok: true, openForWrite: host.isOpenForWrite(path) };
         return Response.json(answer, { status: answer.ok ? 200 : 409 });
       }
       const response = await handleMetadataRequest(
@@ -342,6 +353,17 @@ export async function createSmbHarness(databaseUrl: string) {
     db,
     secret: AUTH_SECRET,
     trustedOrigins: [STORAGE_ORIGIN],
+    oauth: {
+      authAppUrl: "https://auth.denizlg24.com",
+      resources: {
+        api: API,
+        web: "https://denizlg24.com",
+        mcp: "https://mcp.denizlg24.com/mcp",
+        status: "https://status.denizlg24.com",
+        macros: "https://macros.denizlg24.com",
+        speech: "https://speech.denizlg24.com",
+      },
+    },
   });
   const activity: ActivityEntryInput[] = [];
   const recorder = new ActivityRecorder({
@@ -357,6 +379,7 @@ export async function createSmbHarness(databaseUrl: string) {
     createCloudApiApp({
       auth,
       db,
+      oauth: { issuer: ISSUER, audience: API },
       isProduction: true,
       rateLimitStore: new MemoryRateLimitStore(),
       trustedOrigins: [STORAGE_ORIGIN],
@@ -458,6 +481,42 @@ export async function createSmbHarness(databaseUrl: string) {
       }),
     );
 
+  /** A token for the API held by a service client `superuser` created. */
+  const machineToken = async (superuser: TestAccount): Promise<string> => {
+    const created = await call("POST", "/api/oauth/clients", superuser, {
+      kind: "service",
+      name: "smb-tests",
+      resources: [API],
+    });
+    if (created.status !== 201) {
+      throw new Error(
+        `creating the service client answered ${created.status}: ${await created.text()}`,
+      );
+    }
+    const client = z
+      .object({ data: oauthClientCredentialsSchema })
+      .parse(await created.json()).data;
+    const issued = await app.request(`${API}/api/auth/oauth2/token`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${btoa(`${client.clientId}:${client.clientSecret}`)}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        resource: API,
+        scope: "superuser",
+      }),
+    });
+    if (issued.status !== 200) {
+      throw new Error(
+        `the token request answered ${issued.status}: ${await issued.text()}`,
+      );
+    }
+    return z.object({ access_token: z.string() }).parse(await issued.json())
+      .access_token;
+  };
+
   const issue = async (
     account: TestAccount,
     deviceName: string,
@@ -525,6 +584,7 @@ export async function createSmbHarness(databaseUrl: string) {
     uploadsPath: config.tempUploadPath,
     createAccount,
     call,
+    machineToken,
     issue,
     devices,
     credentialRow,

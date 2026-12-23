@@ -158,6 +158,85 @@ describeDb("who may use the SMB routes", () => {
   });
 });
 
+describeDb("a service client acting for the superuser", () => {
+  const withToken = (
+    method: string,
+    path: string,
+    token: string,
+    body?: unknown,
+  ) =>
+    Promise.resolve(
+      harness.app.request(`${API}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+    );
+
+  it("is accepted elsewhere as that superuser", async () => {
+    const response = await withToken(
+      "GET",
+      "/api/me",
+      await harness.machineToken(owner),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: { username: owner.username },
+    });
+  });
+
+  for (const query of ["", "?owner=all"]) {
+    it(`cannot issue a device (query "${query}")`, async () => {
+      const token = await harness.machineToken(owner);
+      const response = await withToken(
+        "POST",
+        `${CREDENTIALS}${query}`,
+        token,
+        {
+          deviceName: "Laptop",
+        },
+      );
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe("FORBIDDEN");
+      expect(await harness.db.select().from(smbCredentials)).toEqual([]);
+      expect(harness.host.provisionCalls).toEqual([]);
+    });
+
+    it(`cannot revoke a device (query "${query}")`, async () => {
+      const token = await harness.machineToken(owner);
+      const own = await harness.issue(owner, "Desktop");
+      const other = await harness.issue(ana, "Laptop");
+      const before = await harness.db.select().from(smbCredentials);
+      await harness.flushActivity();
+      harness.activity.length = 0;
+
+      for (const id of [own.id, other.id, crypto.randomUUID()]) {
+        const response = await withToken(
+          "DELETE",
+          `${CREDENTIALS}/${id}${query}`,
+          token,
+        );
+        expect(response.status).toBe(403);
+        expect(await errorCode(response)).toBe("FORBIDDEN");
+      }
+      expect(await harness.db.select().from(smbCredentials)).toEqual(before);
+      expect(harness.host.revokeCalls).toEqual([]);
+      expect([...harness.host.accounts.keys()].sort()).toEqual(
+        [own.principal, other.principal].sort(),
+      );
+      await harness.flushActivity();
+      expect(
+        harness.activity.filter(
+          (entry) => entry.action === "storage.smb_device_revoked",
+        ),
+      ).toEqual([]);
+    });
+  }
+});
+
 describeDb("GET /api/storage/smb", () => {
   it("describes the server to a signed-in user", async () => {
     const response = await harness.call("GET", "/api/storage/smb", ana);
