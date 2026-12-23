@@ -101,7 +101,10 @@ import_accounts() {
   for principal in "${live[@]}"; do
     smbpasswd -c "$config" -d "$principal" >/dev/null
   done
-  printf '{"imported":%d,"export":true,"awaitingConfirmation":%d}\n' "$count" "${#live[@]}"
+  # From the file, which also holds what an earlier run left waiting.
+  local waiting=0
+  [[ ! -f "$restore_pending" ]] || waiting=$(grep -cE "$principal_pattern" "$restore_pending" || true)
+  printf '{"imported":%d,"export":true,"awaitingConfirmation":%d}\n' "$count" "$waiting"
 }
 
 list_pending() {

@@ -1,4 +1,4 @@
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ChecksumState,
@@ -79,6 +79,31 @@ function requireUuid(
 /** What Samba stores a client's named streams as. */
 const STREAM_XATTR_PREFIX = "user.DosStream.";
 
+const STREAM_STASH_LIMIT_BYTES = 1024 ** 3;
+/** What one block of a stash entry costs on disk. */
+const STASH_BLOCK_BYTES = 4096;
+
+function noteBytes(note: unknown): number {
+  return typeof note === "object" &&
+    note !== null &&
+    "bytes" in note &&
+    typeof note.bytes === "number"
+    ? note.bytes
+    : STASH_BLOCK_BYTES;
+}
+
+async function stashSize(directory: string): Promise<number> {
+  let total = 0;
+  for (const name of await readdir(directory)) {
+    if (!name.endsWith(".json")) continue;
+    // A note that cannot be read still stands for a block on disk.
+    total += await readFile(join(directory, name), "utf8")
+      .then((text) => noteBytes(JSON.parse(text)))
+      .catch(() => STASH_BLOCK_BYTES);
+  }
+  return total;
+}
+
 /**
  * The privileged half of the namespace: the only component that reads or
  * writes protected metadata.
@@ -89,11 +114,15 @@ const STREAM_XATTR_PREFIX = "user.DosStream.";
  * forge one.
  */
 export class NamespaceMetadataService {
+  /** Charged size of the stash, read from disk on first use. */
+  #stashedBytes: number | null = null;
+
   constructor(
     private readonly root: string,
     private readonly xattr: XattrBackend,
     /** Where client streams that crowd out identity are moved to. */
     private readonly streamStash?: string,
+    private readonly streamStashLimit = STREAM_STASH_LIMIT_BYTES,
   ) {}
 
   /**
@@ -132,10 +161,36 @@ export class NamespaceMetadataService {
     }
     if (!largest) return false;
     await mkdir(this.streamStash, { mode: 0o700, recursive: true });
+    // The stream's block and its note's.
+    const bytes =
+      (Math.ceil(largest.length / STASH_BLOCK_BYTES) + 1) * STASH_BLOCK_BYTES;
+    const held = this.#stashedBytes ?? (await stashSize(this.streamStash));
+    this.#stashedBytes = held;
+    if (held + bytes > this.streamStashLimit) {
+      console.warn(
+        JSON.stringify({
+          event: "client-stream-stash-full",
+          path,
+          stream: largest.key,
+        }),
+      );
+      return false;
+    }
     const stashed = join(this.streamStash, crypto.randomUUID());
     await writeFile(stashed, "", { flag: "wx", mode: 0o600 });
     await this.xattr.copy(path, stashed, largest.key);
+    await writeFile(
+      `${stashed}.json`,
+      JSON.stringify({
+        bytes,
+        path,
+        stream: largest.key,
+        stashedAt: new Date().toISOString(),
+      }),
+      { flag: "wx", mode: 0o600 },
+    );
     await this.xattr.remove(path, largest.key);
+    this.#stashedBytes = held + bytes;
     console.warn(
       JSON.stringify({
         event: "client-stream-stashed",

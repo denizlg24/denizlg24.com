@@ -37,6 +37,7 @@ merged=/srv/deniz-cloud/storage
 witness=$merged/.denizcloud-mount-witness
 table=deniz_cloud_smb
 smb_unit=deniz-cloud-storage-smb.service
+storage_target=deniz-cloud-storage.target
 restore_pending=/var/lib/deniz-cloud/smb-host/restore-pending
 # A growing file is written to the hot volume, which S3 data and uploads share,
 # and nothing on the write path caps it. The guard stops the drives instead.
@@ -136,10 +137,17 @@ prepare() {
   (umask 022; rendered_interfaces "$addresses" > "$interfaces_file.tmp")
   mv "$interfaces_file.tmp" "$interfaces_file"
   testparm -s "$config" >/dev/null 2>&1 || { echo "Samba configuration is invalid" >&2; return 1; }
+  # Running again, so a later stop is not the guard's to undo.
+  rm -f -- "$low_space"
 }
 
 guard() {
+  # Only undoes the guard's own stop, marked by this file.
   if [[ -f "$low_space" ]]; then
+    # Starting SMB pulls the namespace up with it, which a disabled unit or a
+    # stopped storage target says the owner does not want.
+    systemctl is-enabled --quiet "$smb_unit" || return 0
+    systemctl is-active --quiet "$storage_target" || return 0
     # Some headroom, so a volume hovering at the floor does not flap the drives.
     has_free_gib "$((min_free_gib + 2))" || return 0
     rm -f -- "$low_space"

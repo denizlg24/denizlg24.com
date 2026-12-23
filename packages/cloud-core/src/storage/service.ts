@@ -501,6 +501,8 @@ export interface StorageServiceExtras {
    * can be warmed before anyone opens the folder. Best-effort by contract.
    */
   onFileWritten?: (fileId: string) => void;
+  /** False where network drives are not offered. Omitted: they are. */
+  drivesEnabled?: boolean;
 }
 
 export class StorageService {
@@ -510,6 +512,7 @@ export class StorageService {
   readonly #metadata: NamespaceMetadataClient | null;
   readonly #thumbnails: ThumbnailService | null;
   readonly #onFileWritten: ((fileId: string) => void) | null;
+  readonly #drivesEnabled: boolean;
 
   constructor(
     private readonly db: Database,
@@ -520,6 +523,7 @@ export class StorageService {
   ) {
     this.#thumbnails = extras.thumbnails ?? null;
     this.#onFileWritten = extras.onFileWritten ?? null;
+    this.#drivesEnabled = extras.drivesEnabled ?? true;
     this.#namespace = createStorageNamespace(config);
     this.#metadata =
       config.namespace.mode === "broker-mounted" && config.namespace.metadata
@@ -3259,7 +3263,8 @@ export class StorageService {
    * safe and is not checked: the open file follows its new name.
    *
    * An unreachable host, or one that offers no drives, does not block; one that
-   * is there and fails to answer does.
+   * is there and fails to answer does, unless drives are off and it does not
+   * know the question.
    */
   private async assertNotBeingWritten(
     path: string,
@@ -3272,7 +3277,11 @@ export class StorageService {
     } catch (error) {
       if (
         error instanceof MetadataClientError &&
-        (error.code === "UNAVAILABLE" || error.code === "NOT_FOUND")
+        (error.code === "UNAVAILABLE" ||
+          error.code === "NOT_FOUND" ||
+          // A host service older than the check: with no drives there is
+          // nothing for it to have held open.
+          (error.code === "BAD_REQUEST" && !this.#drivesEnabled))
       ) {
         return;
       }

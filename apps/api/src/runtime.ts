@@ -313,6 +313,7 @@ export async function createRuntimeApp() {
       promotions,
       {
         onFileWritten: (fileId) => thumbnailWarmer?.enqueue(fileId),
+        drivesEnabled: Boolean(process.env.SMB_SERVER_HOST?.trim()),
         thumbnails: thumbnails ?? undefined,
       },
     );

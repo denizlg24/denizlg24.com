@@ -240,7 +240,8 @@ uninstall_smb() {
   fi
   /usr/local/lib/deniz-cloud/posix-smb-host.sh --execute firewall-stop
   if [[ -f "$ufw_marker" ]]; then
-    ufw delete allow in on tailscale0 to any port 445 proto tcp >/dev/null
+    ! command -v ufw >/dev/null 2>&1 \
+      || ufw delete allow in on tailscale0 to any port 445 proto tcp >/dev/null
     rm -f -- "$ufw_marker"
   fi
   local destination
