@@ -42,6 +42,12 @@ export {
 } from "./config";
 export { contentDisposition } from "./content-disposition";
 export {
+  type HeldLease,
+  type OpenFileGuard,
+  openFileGuard,
+  openForWriteBelow,
+} from "./file-lease";
+export {
   computeChecksum,
   copyAndVerify,
   deletePath,
@@ -67,6 +73,7 @@ export {
 export {
   handleMetadataRequest,
   isSupportedProtocolVersion,
+  type SmbHostAgent,
   TIER_LOCATE_MAX_PATHS,
   tokenMatches,
 } from "./metadata-handler";
@@ -77,6 +84,7 @@ export {
   type MetadataListingPayload,
   type MetadataRequest,
   type MetadataResponse,
+  type SmbSessionsPayload,
   type TierMoveOutcome,
   type TierMovePayload,
   type TierPlacementPayload,
@@ -238,6 +246,49 @@ export {
   unlockCookieMaxAgeSeconds,
   verifyShareCookie,
 } from "./shares";
+export {
+  type OpenSmbSession,
+  type ParsedAuditEvent,
+  type ParsedConnectEvent,
+  parseSmbAuditLine,
+  parseSmbConnectLine,
+  parseSmbstatusBrief,
+  type RecentConnection,
+  RecentConnectionIndex,
+  type RecentWriter,
+  RecentWriterIndex,
+} from "./smb-audit";
+export {
+  type IssuedSmbCredential,
+  issueSmbCredential,
+  listAllSmbCredentials,
+  listSmbCredentials,
+  type OwnedSmbCredential,
+  type RevokedSmbCredential,
+  reconcileSmbAccess,
+  revokeAnySmbCredential,
+  revokeSmbCredential,
+  type SafeSmbCredential,
+  SMB_MAX_CREDENTIALS_PER_USER,
+  type SmbHostAccounts,
+  type SmbProvisioner,
+  type SmbSessionsReader,
+  smbPrincipalOwner,
+} from "./smb-credential-service";
+export {
+  type AccountState,
+  deriveSmbPrincipal,
+  evaluateSmbAuth,
+  generateSmbSecret,
+  PROVISION_ORDER,
+  REVOKE_ORDER,
+  redactSecret,
+  type SmbAuthDecision,
+  SmbCredentialError,
+  type SmbCredentialRecord,
+  smbAuthThrottled,
+  type ThrottleInput,
+} from "./smb-credentials";
 export {
   isThumbnailWidth,
   posterSeekSeconds,

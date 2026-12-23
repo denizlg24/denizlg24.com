@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, rename } from "node:fs/promises";
+import { link, open, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -113,6 +113,9 @@ const ARCHIVE_HEADROOM_FACTOR = 2;
 // Headroom the staging volume keeps back from any one write, so a single large
 // PUT cannot leave the rest of the system with nowhere to work.
 const STAGING_RESERVE_BYTES = 1024 * 1024 * 1024;
+
+/** A folder check visits every file below it. */
+const FOLDER_CHECK_TIMEOUT_MS = 60_000;
 
 export class StorageServiceError extends Error {
   constructor(
@@ -498,6 +501,8 @@ export interface StorageServiceExtras {
    * can be warmed before anyone opens the folder. Best-effort by contract.
    */
   onFileWritten?: (fileId: string) => void;
+  /** False where network drives are not offered. Omitted: they are. */
+  drivesEnabled?: boolean;
 }
 
 export class StorageService {
@@ -507,6 +512,7 @@ export class StorageService {
   readonly #metadata: NamespaceMetadataClient | null;
   readonly #thumbnails: ThumbnailService | null;
   readonly #onFileWritten: ((fileId: string) => void) | null;
+  readonly #drivesEnabled: boolean;
 
   constructor(
     private readonly db: Database,
@@ -517,6 +523,7 @@ export class StorageService {
   ) {
     this.#thumbnails = extras.thumbnails ?? null;
     this.#onFileWritten = extras.onFileWritten ?? null;
+    this.#drivesEnabled = extras.drivesEnabled ?? true;
     this.#namespace = createStorageNamespace(config);
     this.#metadata =
       config.namespace.mode === "broker-mounted" && config.namespace.metadata
@@ -1195,6 +1202,7 @@ export class StorageService {
           "Folder is not empty. Delete all contents first.",
         );
       }
+      await this.assertNotBeingWritten(folder.path, FOLDER_CHECK_TIMEOUT_MS);
       await deletePath(this.#namespace.resolveFolderPath(folder.path), true);
       await this.db.delete(folders).where(eq(folders.id, id));
       void removeStorageDocuments(this.meili, [id]).catch(console.error);
@@ -1231,6 +1239,8 @@ export class StorageService {
     for (const file of descendantFiles) {
       deny(principal, file.path, "storage:delete", file.ownerId, "modify");
     }
+
+    await this.assertNotBeingWritten(folder.path, FOLDER_CHECK_TIMEOUT_MS);
 
     const folderIds = [id, ...descendantFolders.map((child) => child.id)];
     // Commit the database first and treat it as the point of no return.
@@ -1534,6 +1544,7 @@ export class StorageService {
 
   async deleteFile(principal: StoragePrincipal, id: string): Promise<void> {
     const file = await this.getFile(principal, id, "storage:delete", "modify");
+    await this.assertNotBeingWritten(file.path);
     await deletePath(this.#namespace.resolveFilePath(file));
     await this.db.delete(files).where(eq(files.id, id));
     void removeStorageDocuments(this.meili, [id]).catch(console.error);
@@ -2315,7 +2326,9 @@ export class StorageService {
       );
     }
     if (upload.bytesReceived === upload.sizeBytes) {
-      void this.finalizeUpload(id).catch(console.error);
+      void this.withUploadLock(id, () => this.finalizeUpload(id)).catch(
+        console.error,
+      );
     }
     return {
       offset: upload.bytesReceived,
@@ -3017,6 +3030,14 @@ export class StorageService {
     checksum: string;
     mimeType: string | null;
   }): Promise<StorageFile> {
+    if (input.existing) {
+      await this.assertNotBeingWritten(input.existing.path).catch(
+        async (error) => {
+          if (input.sourceIsDisposable) await deletePath(input.source);
+          throw error;
+        },
+      );
+    }
     const tier = await this.#newFileTier(input.sizeBytes);
     const fileId = input.existing?.id ?? crypto.randomUUID();
     const finalDiskPath = this.#namespace.resolveNewFilePath(
@@ -3235,6 +3256,51 @@ export class StorageService {
    * Every failure is fatal to the request. An unreachable metadata service
    * means identity is unknown, and unknown identity must not stream bytes.
    */
+  /**
+   * A drive client still sending a file holds it open for writing. Renaming
+   * over it or unlinking it would let the rest of that upload land in an
+   * orphaned inode and report success, so the API refuses instead. A rename is
+   * safe and is not checked: the open file follows its new name.
+   *
+   * An unreachable host, or one that offers no drives, does not block; one that
+   * is there and fails to answer does, unless drives are off and it does not
+   * know the question.
+   */
+  private async assertNotBeingWritten(
+    path: string,
+    timeoutMs?: number,
+  ): Promise<void> {
+    if (!this.#metadata) return;
+    let busy: boolean;
+    try {
+      busy = await this.#metadata.openForWrite(path, timeoutMs);
+    } catch (error) {
+      if (
+        error instanceof MetadataClientError &&
+        (error.code === "UNAVAILABLE" ||
+          error.code === "NOT_FOUND" ||
+          // A host service older than the check: with no drives there is
+          // nothing for it to have held open.
+          (error.code === "BAD_REQUEST" && !this.#drivesEnabled))
+      ) {
+        return;
+      }
+      console.error("Could not check for open files", error);
+      throw new StorageServiceError(
+        503,
+        "STORAGE_METADATA_UNAVAILABLE",
+        "Could not check whether this is in use",
+      );
+    }
+    if (busy) {
+      throw new StorageServiceError(
+        409,
+        "FILE_IN_USE",
+        "A connected device has this open for writing",
+      );
+    }
+  }
+
   private async assertNamespaceIdentity(file: StorageFile): Promise<void> {
     if (!this.#metadata) {
       if (this.#namespace.mode === "broker-mounted") {
@@ -3370,7 +3436,31 @@ export class StorageService {
     return upload;
   }
 
+  /** A refused upload is over: its staged bytes would otherwise linger. */
   private async finalizeUpload(id: string): Promise<void> {
+    try {
+      await this.#publishUpload(id);
+    } catch (error) {
+      if (
+        error instanceof StorageServiceError &&
+        error.code === "FILE_EXISTS"
+      ) {
+        await this.#discardUpload(id).catch(console.error);
+      }
+      throw error;
+    }
+  }
+
+  async #discardUpload(id: string): Promise<void> {
+    const [upload] = await this.db
+      .update(tusUploads)
+      .set({ status: "expired" })
+      .where(and(eq(tusUploads.id, id), eq(tusUploads.status, "in_progress")))
+      .returning({ tempDiskPath: tusUploads.tempDiskPath });
+    if (upload) await deletePath(upload.tempDiskPath);
+  }
+
+  async #publishUpload(id: string): Promise<void> {
     const upload = await this.db.query.tusUploads.findFirst({
       where: eq(tusUploads.id, id),
     });
@@ -3395,7 +3485,30 @@ export class StorageService {
         "A file already exists at the target path",
       );
     }
-    await copyAndVerify(upload.tempDiskPath, finalDiskPath, checksum);
+    // Copied beside the target and then linked into place: a client on the
+    // drive never sees a half-copied file, and `link` refuses to replace one
+    // that appeared meanwhile.
+    const stagedPath = `${finalDiskPath}.dav-staging-${crypto.randomUUID()}`;
+    try {
+      await ensureDir(dirname(stagedPath));
+      await copyAndVerify(upload.tempDiskPath, stagedPath, checksum);
+      await link(stagedPath, finalDiskPath);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "EEXIST"
+      ) {
+        throw new StorageServiceError(
+          409,
+          "FILE_EXISTS",
+          "A file already exists at the target path",
+        );
+      }
+      throw error;
+    } finally {
+      await deletePath(stagedPath).catch(console.error);
+    }
     const folder = await this.db.query.folders.findFirst({
       where: eq(folders.path, parentPath(upload.targetPath)),
     });

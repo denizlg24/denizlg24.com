@@ -27,6 +27,7 @@ import {
   S3ReadCache,
   StorageService,
   SyncWorker,
+  smbPrincipalOwner,
   storageConfigFromEnv,
   syncRedisProjectAclUsers,
   ThumbnailService,
@@ -121,6 +122,11 @@ import { resourceManagerRoutes } from "./platform/routes";
 import { createAgentExecRunner } from "./platform/scheduler-exec";
 import { SchedulerHealthPoller } from "./platform/scheduler-health";
 import { projectRoutes } from "./projects/routes";
+import {
+  createSmbAccessSweep,
+  type SmbOptions,
+  smbServerHost,
+} from "./storage/smb";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
 import { TerminalWebSocketProxy } from "./terminal/proxy";
@@ -307,6 +313,7 @@ export async function createRuntimeApp() {
       promotions,
       {
         onFileWritten: (fileId) => thumbnailWarmer?.enqueue(fileId),
+        drivesEnabled: Boolean(process.env.SMB_SERVER_HOST?.trim()),
         thumbnails: thumbnails ?? undefined,
       },
     );
@@ -823,6 +830,54 @@ export async function createRuntimeApp() {
           console.error("[auth] security notification failed", error),
         );
     };
+    let smb: SmbOptions | undefined;
+    if (metadataClient) {
+      const sessions = () => metadataClient.smbSessions().catch(() => null);
+      const revoke = (principal: string) => metadataClient.revokeSmb(principal);
+      const host = smbServerHost(process.env);
+      smb = {
+        host,
+        provisioner: {
+          provision: (input) => metadataClient.provisionSmb(input),
+          revoke,
+        },
+        reconcile: createSmbAccessSweep(
+          db,
+          { principals: () => metadataClient.smbPrincipals(), revoke },
+          sessions,
+          {
+            failing: async () => {
+              await notifications.dispatch({
+                type: "service_down",
+                severity: "error",
+                subjectKey: "smb-access-sweep",
+                title: "SMB revocation is failing",
+                message:
+                  "The access sweep keeps failing, so disabled accounts and revoked devices may still be able to sign in to the drives.",
+              });
+            },
+            recovered: async () => {
+              await notifications.dispatch({
+                type: "service_recovered",
+                severity: "info",
+                subjectKey: "smb-access-sweep",
+                title: "SMB revocation recovered",
+                message: "The access sweep is succeeding again.",
+              });
+            },
+          },
+        ),
+        sessions,
+      };
+      if (host) {
+        const sweep = smb.reconcile;
+        void sweep();
+        const smbTimer = setInterval(() => void sweep(), 30_000);
+        smbTimer.unref();
+        cleanupActions.push(() => clearInterval(smbTimer));
+      }
+    }
+
     const scheduler = new OpsScheduler({
       db,
       notifications,
@@ -879,6 +934,7 @@ export async function createRuntimeApp() {
       const namespaceSource = createNamespaceSource(
         metadataClient,
         storageConfig.namespace.rootPath,
+        (principal) => smbPrincipalOwner(db, principal),
       );
       const sync = new NamespaceSyncSupervisor({
         client: metadataClient,
@@ -1048,6 +1104,7 @@ export async function createRuntimeApp() {
       storage: {
         service: storageService,
         s3: s3Config,
+        smb,
       },
       platform: {
         projects: projectRoutes({

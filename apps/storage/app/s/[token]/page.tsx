@@ -33,6 +33,7 @@ import {
   ArchiveTooLargeError,
   downloadSharedArchive,
 } from "@/lib/download";
+import { isSystemFile } from "@/lib/system-files";
 
 const PAGE_SIZE = 100;
 
@@ -331,7 +332,10 @@ function SharedFolderView({
   }, [locked, client, token]);
 
   const first = contents.data?.pages[0]?.data;
-  const files = contents.data?.pages.flatMap((page) => page.data.files) ?? [];
+  const files =
+    contents.data?.pages
+      .flatMap((page) => page.data.files)
+      .filter((file) => !isSystemFile(file.filename)) ?? [];
   const subfolders = first?.subfolders ?? [];
 
   return (

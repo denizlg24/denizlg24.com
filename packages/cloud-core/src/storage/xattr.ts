@@ -15,19 +15,57 @@ export interface XattrBackend {
   list(path: string): Promise<Record<string, string>>;
   set(path: string, key: string, value: string): Promise<void>;
   remove(path: string, key: string): Promise<void>;
+  /** Carries a possibly binary value across; an absent key is skipped. */
+  copy?(source: string, destination: string, key: string): Promise<void>;
 }
 
 export class XattrError extends Error {
   constructor(
     message: string,
-    readonly code: "UNSUPPORTED" | "DENIED" | "IO",
+    readonly code: "UNSUPPORTED" | "DENIED" | "NO_SPACE" | "IO",
   ) {
     super(message);
     this.name = "XattrError";
   }
 }
 
-function classify(stderr: string): "UNSUPPORTED" | "DENIED" | "IO" {
+/**
+ * attr(1) escapes what it prints and interprets what it is given, unevenly:
+ *
+ * - a `-d` dump writes `=`, line breaks and backslashes in names as octal;
+ * - `setfattr` decodes those sequences in `-n` and `-x`, `getfattr -n` does not;
+ * - `-v` reads a `0x`, `0s` or quoted prefix and backslashes as encodings.
+ *
+ * So values only ever cross encoded, and names are escaped for `setfattr`.
+ */
+function unescapeName(name: string): string {
+  return name.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+const escapeName = (name: string): string => name.replaceAll("\\", "\\134");
+
+/** `0s` with nothing after it sets no attribute at all, hence `0x` for empty. */
+const encodeValue = (value: Buffer): string =>
+  value.length === 0 ? "0x" : `0s${value.toString("base64")}`;
+
+/** Splits a `-e hex` dump into real names and the bytes of their values. */
+function parseDump(dump: string): [string, Buffer][] {
+  return dump.split("\n").flatMap((line): [string, Buffer][] => {
+    const separator = line.indexOf("=");
+    if (line.startsWith("#") || separator === -1) return [];
+    return [
+      [
+        unescapeName(line.slice(0, separator)),
+        Buffer.from(line.slice(separator + 3), "hex"),
+      ],
+    ];
+  });
+}
+
+function classify(stderr: string): XattrError["code"] {
+  if (/No space left on device/i.test(stderr)) return "NO_SPACE";
   if (/Operation not supported/i.test(stderr)) return "UNSUPPORTED";
   if (/Permission denied|Operation not permitted/i.test(stderr)) {
     return "DENIED";
@@ -72,6 +110,8 @@ export class AttrCommandXattrBackend implements XattrBackend {
       "getfattr",
       "-d",
       "-m-",
+      "-e",
+      "hex",
       "--absolute-names",
       "--",
       path,
@@ -82,26 +122,22 @@ export class AttrCommandXattrBackend implements XattrBackend {
         classify(stderr),
       );
     }
-    const values: Record<string, string> = {};
-    for (const line of stdout.split("\n")) {
-      if (!line || line.startsWith("#")) continue;
-      const separator = line.indexOf("=");
-      if (separator === -1) continue;
-      const key = line.slice(0, separator);
-      const raw = line.slice(separator + 1);
-      values[key] =
-        raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-    }
-    return values;
+    return Object.fromEntries(
+      parseDump(stdout).map(([key, value]) => [key, value.toString()]),
+    );
   }
 
   async set(path: string, key: string, value: string): Promise<void> {
+    await this.write(path, key, Buffer.from(value));
+  }
+
+  private async write(path: string, key: string, value: Buffer): Promise<void> {
     const { code, stderr } = await run([
       "setfattr",
       "-n",
-      key,
+      escapeName(key),
       "-v",
-      value,
+      encodeValue(value),
       "--",
       path,
     ]);
@@ -113,8 +149,37 @@ export class AttrCommandXattrBackend implements XattrBackend {
     }
   }
 
+  async copy(source: string, destination: string, key: string): Promise<void> {
+    // Not --only-values: it ignores -e and prints the raw bytes.
+    const { code, stderr, stdout } = await run([
+      "getfattr",
+      "--absolute-names",
+      "-e",
+      "hex",
+      "-n",
+      key,
+      "--",
+      source,
+    ]);
+    if (code !== 0) {
+      if (/No such attribute|No data available/i.test(stderr)) return;
+      throw new XattrError(
+        `getfattr ${key} on ${source} failed: ${stderr.trim()}`,
+        classify(stderr),
+      );
+    }
+    const [entry] = parseDump(stdout);
+    if (entry) await this.write(destination, key, entry[1]);
+  }
+
   async remove(path: string, key: string): Promise<void> {
-    const { code, stderr } = await run(["setfattr", "-x", key, "--", path]);
+    const { code, stderr } = await run([
+      "setfattr",
+      "-x",
+      escapeName(key),
+      "--",
+      path,
+    ]);
     if (code === 0) return;
     if (/No such attribute|No data available/i.test(stderr)) return;
     throw new XattrError(
@@ -150,5 +215,10 @@ export class InMemoryXattrBackend implements XattrBackend {
 
   async remove(path: string, key: string): Promise<void> {
     this.entries.get(path)?.delete(key);
+  }
+
+  async copy(source: string, destination: string, key: string): Promise<void> {
+    const value = this.entries.get(source)?.get(key);
+    if (value !== undefined) this.bucket(destination).set(key, value);
   }
 }

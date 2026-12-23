@@ -266,6 +266,48 @@ export const recoveryCodes = pgTable(
   (table) => [index("recovery_codes_user_id_idx").on(table.userId)],
 );
 
+/**
+ * One row per device that may mount the human shares. Samba holds the
+ * credential material (NTLM needs it in its own passdb); this is the safe
+ * metadata and the principal tying a device to one account.
+ *
+ * `revokedAt` is set before Samba is told, so a crash between the two leaves a
+ * credential that reads as revoked and is finished by the reconcile sweep.
+ * Deleting a user cascades the row away; the same sweep revokes a principal
+ * with no row.
+ */
+export const smbCredentials = pgTable(
+  "smb_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The non-login Unix/Samba principal, and the username typed on a device. */
+    principal: varchar("principal", { length: 64 }).notNull().unique(),
+    deviceName: varchar("device_name", { length: 255 }).notNull(),
+    /** mac | windows | ios | linux | other, as the client reported it. */
+    platform: varchar("platform", { length: 16 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastAuthenticatedAt: timestamp("last_authenticated_at", {
+      withTimezone: true,
+    }),
+    lastAuthenticatedFrom: varchar("last_authenticated_from", { length: 64 }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedReason: varchar("revoked_reason", { length: 255 }),
+  },
+  (table) => [
+    index("smb_credentials_user_id_idx").on(table.userId),
+    index("smb_credentials_revoked_at_idx").on(table.revokedAt),
+  ],
+);
+
+export type SmbCredential = InferSelectModel<typeof smbCredentials>;
+export type NewSmbCredential = InferInsertModel<typeof smbCredentials>;
+
 export const folders = pgTable(
   "folders",
   {

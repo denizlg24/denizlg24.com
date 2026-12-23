@@ -6,12 +6,15 @@ import {
   type CompleteSignupResult,
   type CreateFolderInput,
   type CreateShareLinkInput,
+  type CreateSmbCredentialInput,
   completeSignupResultSchema,
   type DeletedFolder,
   type DownloadArchiveInput,
   deletedFolderSchema,
   type FolderContents,
   folderContentsSchema,
+  type IssuedSmbCredentialResponse,
+  issuedSmbCredentialSchema,
   type Pagination,
   paginationSchema,
   type RecentFile,
@@ -25,6 +28,8 @@ import {
   type SharedContents,
   type SharedMeta,
   type ShareLinkToken,
+  type SmbCredential,
+  type SmbServer,
   type StorageFileDetail,
   type StorageFolder,
   type StorageFolderDetail,
@@ -36,6 +41,8 @@ import {
   sharedContentsSchema,
   sharedMetaSchema,
   shareLinkTokenSchema,
+  smbCredentialSchema,
+  smbServerSchema,
   storageFileDetailSchema,
   storageFolderDetailSchema,
   storagePersonSchema,
@@ -374,6 +381,33 @@ export const api = {
       requestData(archiveJobSchema, `${sharePath(token)}/archive/${jobId}`, {
         signal,
       }),
+  },
+
+  /** The network drives, and the devices allowed to open them. */
+  smb: {
+    server: (): Promise<SmbServer> =>
+      requestData(smbServerSchema, "/api/storage/smb"),
+    /** `owner: "all"` is superuser-only and lists every account's devices. */
+    devices: (owner?: "all"): Promise<SmbCredential[]> =>
+      requestData(
+        z.array(smbCredentialSchema),
+        "/api/storage/smb-credentials",
+        { query: { owner } },
+      ),
+    addDevice: (
+      input: CreateSmbCredentialInput,
+    ): Promise<IssuedSmbCredentialResponse> =>
+      requestData(issuedSmbCredentialSchema, "/api/storage/smb-credentials", {
+        method: "POST",
+        body: input,
+      }),
+    /** `owner: "all"` is superuser-only and reaches any account's device. */
+    removeDevice: (id: string, owner?: "all"): Promise<{ id: string }> =>
+      requestData(
+        z.object({ id: z.uuid() }),
+        `/api/storage/smb-credentials/${encodeURIComponent(id)}`,
+        { method: "DELETE", query: { owner } },
+      ),
   },
 
   search: (query: {

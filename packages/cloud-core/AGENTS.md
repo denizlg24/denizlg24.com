@@ -169,6 +169,76 @@ documents, so a removed key is gone.
   preview slot is skipped (`inUse: false`) only if the current source cannot
   resolve it: manual deploys and `@forge deploy` still build previews.
 
+## SMB drives
+
+Human shares only (`Personal`, `Shared`); the API always reads the tree
+directly. Server config is `infra/samba/posix-storage-smb.conf`, installed by
+`infra/scripts/install-posix-smb-host.sh`; `infra/samba/harness/` runs it in
+Docker against a mergerfs namespace (`run.sh up new`, `coherence.py`,
+`variants.sh`).
+
+- **No leases, oplocks or durable handles.** An API rename or unlink raises
+  nothing Samba can act on, not even a kernel lease break, so a client holding
+  a lease serves the replaced file from its cache (over 45 s measured). They
+  save macOS no round trips over an open and a re-open together. The same holds
+  for directory leases on Samba 4.25.
+- **Freshness comes from change notification.** inotify sees the API's writes
+  through mergerfs, so a watched folder updates at once. A Mac program that
+  re-lists without watching can lag 30 s, whatever the server does. A file held
+  open on a Mac keeps showing the old version there until it is closed.
+  macOS tells versions apart by size and mtime, so a replacement must never
+  carry over both.
+- **`fruit:convert_adouble` stays off, `readdir_attr:aapl_finder_info` on.**
+  Conversion probes for a `._` sidecar at every entry and made listings about
+  ten times slower; without Finder info macOS shows every label as unset.
+  Sidecars from before native streams keep their tags to themselves until a Mac
+  lists their folder once with conversion on (`smbclient` does not trigger it).
+- **Benchmark listings with `getattrlistbulk` or Foundation, not `ls -l` or
+  `stat` in a loop.** Finder's API gets 2,000 files in about 25 requests; a
+  per-file `stat` costs a round trip each. A cold open is three (create, read,
+  close), four when the app calls `fstat`, and no server option changes that.
+- **The API never rewrites bytes in place** (it publishes new inodes), and
+  refuses to replace or delete a file a client holds open for writing
+  (`FILE_IN_USE`).
+- **The tiering mover swaps under an `F_SETLEASE` write lease**
+  (`storage/file-lease.ts`), so a file open anywhere is deferred.
+- **`streams_xattr` is on**: macOS copies of tagged files need named streams,
+  and without them small-file creation was three times slower. Client streams
+  live in `user.DosStream.*`, apart from the protected `security.*` keys; the
+  mover copies them.
+- **`socket options` must keep `TCP_NODELAY`**; dropping it cost a third of
+  write throughput. UIs hide `._*` and `.DS_Store`.
+- **Device secrets are reveal-once** and live only in Samba's passdb. DR
+  carries them as an export under `/var/lib/deniz-cloud/smb-host/accounts`,
+  imported by the installer.
+- **Personal is a root-owned symlink per device**
+  (`/srv/deniz-cloud/smb-personal/<principal>`), reached through `%U` in the
+  share path. A per-user `include` is unsafe: smbd reloads the whole connection
+  at each logon, so a second user repoints the first one's share.
+- **A restore does not re-enable devices.** Imported accounts are disabled and
+  SMB refuses to start until `posix-smb-accounts.sh --execute pending` has been
+  read, unwanted ones revoked, and `confirm` run.
+- **Disable SMB before anything else when rolling back** the metadata service or
+  the API (`systemctl disable --now deniz-cloud-storage-smb-guard.timer
+  deniz-cloud-storage-smb`; a unit that is only stopped comes back with the next
+  storage target start). Revocation runs through both, and an older one leaves
+  revoked devices working. The installer refuses a metadata service without
+  `smb-principals`, and `install` re-enables both units.
+- **The hot volume has no quota**; ext4 project quota can only be enabled
+  unmounted. The guard stops smbd below `DENIZ_SMB_MIN_FREE_GIB` (10) free on
+  `/mnt/ssd` and starts it again 2 GiB above.
+- **Identity beats client streams.** ext4 gives a file about one block of
+  xattrs; when a protected attribute does not fit, the largest
+  `user.DosStream.*` is moved to `/var/lib/deniz-cloud/smb-host/streams` (one
+  file per stream, its original path and stream name appended to `streams.jsonl`
+  beside the directory,
+  `client-stream-stashed` in the journal; refused with
+  `client-stream-stash-full` past 1 GiB, and nothing there is ever deleted). A single stream
+  over about 4 KB is still refused with "disk full" (`ea_inode` would fix it
+  and needs a remount).
+- **`rpcd_lsad` is hidden from smbd** by the unit: it serves SAMR, which let any
+  device list every other and change its own password.
+
 ## Forge environments and branch rules
 
 A deploy target has three kinds of slot, and `deployments.kind` names which:

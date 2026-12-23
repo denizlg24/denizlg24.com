@@ -6,11 +6,18 @@ import {
   handleMetadataRequest,
   isSupportedProtocolVersion,
   NamespaceMetadataService,
+  openFileGuard,
+  openForWriteBelow,
   readBranchMarkers,
+  resolveNamespacePath,
+  type SmbHostAgent,
   tokenMatches,
 } from "@repo/cloud-core";
 
+import { SmbAuditTail } from "./audit-tail";
 import { configFromEnv } from "./config";
+import { createSmbAgent, smbScriptPath } from "./smb-agent";
+import { readSmbSessions } from "./smb-sessions";
 import { watchStream } from "./watch-stream";
 import { WatchBroadcaster } from "./watcher";
 
@@ -43,7 +50,12 @@ if (!(await namespaceIsMounted())) {
 }
 
 const xattr = new AttrCommandXattrBackend();
-const service = new NamespaceMetadataService(config.namespaceRoot, xattr);
+// Beside the SMB account export, so the DR config capture carries it.
+const service = new NamespaceMetadataService(
+  config.namespaceRoot,
+  xattr,
+  "/var/lib/deniz-cloud/smb-host/streams",
+);
 
 // The only process on the box that may open a branch path. Absent until the
 // host declares its branch roles, which is what keeps a not-yet-migrated
@@ -51,6 +63,24 @@ const service = new NamespaceMetadataService(config.namespaceRoot, xattr);
 const tiering = config.branchRoots
   ? new BranchTieringAgent(config.branchRoots, xattr)
   : undefined;
+
+// Started before the server so a write that arrives with the first request is
+// already attributable. Best-effort by construction: see SmbAuditTail.
+const auditTail = new SmbAuditTail({ namespaceRoot: config.namespaceRoot });
+auditTail.start();
+
+const smb: SmbHostAgent = {
+  ...createSmbAgent(smbScriptPath()),
+  async openForWrite(relativePath) {
+    const { absolutePath } = await resolveNamespacePath(
+      config.namespaceRoot,
+      relativePath,
+    );
+    return openForWriteBelow(openFileGuard, absolutePath);
+  },
+  sessions: () => readSmbSessions({ auditTail }),
+  writerOf: (relativePath) => auditTail.writerOf(relativePath),
+};
 
 // The health sentinel's probe target: `<name>-health.sock` beside the main one.
 const healthSocketPath = config.socketPath.replace(/\.sock$/, "-health.sock");
@@ -86,7 +116,9 @@ async function healthResponse(): Promise<Response> {
 }
 
 const server = Bun.serve({
-  async fetch(request) {
+  async fetch(request, server) {
+    // A folder check or a tier move can outlast the default idle timeout.
+    server.timeout(request, 0);
     if (new URL(request.url).pathname === "/healthz") {
       return healthResponse();
     }
@@ -127,6 +159,7 @@ const server = Bun.serve({
       body,
       () => readBranchMarkers(config.branchPaths),
       tiering,
+      smb,
     );
     return Response.json(response, { status: response.ok ? 200 : 409 });
   },
@@ -170,6 +203,7 @@ console.info(
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    auditTail.stop();
     watcher.stop();
     server.stop();
     healthServer.stop();

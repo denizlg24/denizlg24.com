@@ -430,3 +430,11 @@ infra/dr/pitr restore --target-time '2026-12-18 10:30:00+00' --prepare-only --da
 `POSTGRES_USER`). `postgres-wal-archive` in `inventory.yaml` classifies the
 repository as derived: losing it ends PITR until the next base backup, it
 does not lose data.
+
+## SMB drives
+
+The backup exports the SMB device accounts (names, password hashes, share
+paths) to `/var/lib/deniz-cloud/smb-host/accounts`, inside the `config`
+artifact. After a restore, run
+`infra/scripts/install-posix-smb-host.sh --execute install`; it imports them, so
+devices keep their passwords. Snapshots without the export restore as before.

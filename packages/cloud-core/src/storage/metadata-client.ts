@@ -8,6 +8,7 @@ import {
   type MetadataListingPayload,
   type MetadataRequest,
   type MetadataResponse,
+  type SmbSessionsPayload,
   type TierMovePayload,
   type TierPlacementPayload,
 } from "./metadata-protocol";
@@ -52,6 +53,7 @@ export class NamespaceMetadataClient {
   private async raw(
     request: MetadataRequest,
     timeoutOverrideMs?: number,
+    timeoutCode: "UNAVAILABLE" | "CHECK_FAILED" = "UNAVAILABLE",
   ): Promise<MetadataResponse> {
     let response: Response;
     const timeoutMs =
@@ -74,7 +76,9 @@ export class NamespaceMetadataClient {
         `Metadata service is unreachable: ${
           error instanceof Error ? error.message : String(error)
         }`,
-        "UNAVAILABLE",
+        error instanceof Error && error.name === "TimeoutError"
+          ? timeoutCode
+          : "UNAVAILABLE",
       );
     }
 
@@ -102,6 +106,69 @@ export class NamespaceMetadataClient {
       );
     }
     return payload.entry;
+  }
+
+  async provisionSmb(input: {
+    accountId: string;
+    principal: string;
+    secret: string;
+  }): Promise<void> {
+    await this.raw({ ...input, op: "smb-provision" });
+  }
+
+  async revokeSmb(principal: string): Promise<void> {
+    await this.raw({ op: "smb-revoke", principal });
+  }
+
+  async smbPrincipals(): Promise<string[]> {
+    const payload = await this.raw({ op: "smb-principals" });
+    if (!payload.ok || !("principals" in payload)) {
+      throw new MetadataClientError(
+        "Metadata service returned no SMB principals",
+        "UNAVAILABLE",
+      );
+    }
+    return payload.principals;
+  }
+
+  /**
+   * Who has signed in over SMB. Read by a person waiting on a device list, so
+   * a slow host makes the list a little stale rather than making it hang.
+   */
+  async smbSessions(timeoutMs = 2_000): Promise<SmbSessionsPayload> {
+    const payload = await this.raw({ op: "smb-sessions" }, timeoutMs);
+    if (!payload.ok || !("smbSessions" in payload)) {
+      throw new MetadataClientError(
+        "Metadata service returned no SMB sessions",
+        "UNAVAILABLE",
+      );
+    }
+    return payload.smbSessions;
+  }
+
+  async auditWriter(
+    relativePath: string,
+  ): Promise<{ at: number; principal: string } | null> {
+    const payload = await this.raw({ op: "audit-writer", relativePath });
+    return payload.ok && "writer" in payload ? payload.writer : null;
+  }
+
+  async openForWrite(
+    relativePath: string,
+    timeoutMs = 2_000,
+  ): Promise<boolean> {
+    const payload = await this.raw(
+      { op: "open-for-write", relativePath },
+      timeoutMs,
+      "CHECK_FAILED",
+    );
+    if (!payload.ok || !("openForWrite" in payload)) {
+      throw new MetadataClientError(
+        "Metadata service did not say whether the path is in use",
+        "CHECK_FAILED",
+      );
+    }
+    return payload.openForWrite;
   }
 
   /**

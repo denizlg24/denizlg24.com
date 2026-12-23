@@ -4,12 +4,14 @@ import {
   link,
   lstat,
   open,
+  rename,
   unlink,
   utimes,
 } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 
 import type { StorageTier } from "../db/schema";
+import { type OpenFileGuard, openFileGuard } from "./file-lease";
 import {
   computeChecksum,
   copyAndVerify,
@@ -41,11 +43,19 @@ export interface BranchRoots {
  * without its `id` is a new file to the projector, and the old row becomes a
  * reap candidate for bytes that are still there.
  */
-const CARRIED_XATTRS = Object.values(PROTECTED_XATTR_KEYS);
+const CARRIED_XATTRS: readonly string[] = Object.values(PROTECTED_XATTR_KEYS);
+/** What Samba stores on a file for macOS and Windows clients. */
+/** What Samba keeps on a file for its clients, which a copy has to take along. */
+const CLIENT_XATTRS = ["user.DOSATTRIB", "user.org.netatalk.Metadata"];
+const STREAM_XATTR_PREFIX = "user.DosStream.";
 
 /** Vetoed at every protocol boundary, so a client can never address one. */
 function hiddenTempName(name: string): string {
   return `.${name}.tiering.${process.pid}.${Date.now()}.partial`;
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 function otherTier(tier: StorageTier): StorageTier {
@@ -75,7 +85,18 @@ export class BranchTieringAgent {
   constructor(
     private readonly roots: BranchRoots,
     private readonly xattr: XattrBackend,
+    private readonly guard: OpenFileGuard = openFileGuard,
   ) {}
+
+  /** Whether anyone, on either branch, has the file open for writing. */
+  async openForWrite(relativePath: string): Promise<boolean> {
+    for (const tier of ["ssd", "hdd"] as const) {
+      const path = await this.branchPath(tier, relativePath);
+      if (!(await pathExists(path))) continue;
+      if (await this.guard.openForWrite(path)) return true;
+    }
+    return false;
+  }
 
   /**
    * Builds a branch path, refusing to traverse a symlink at any depth.
@@ -198,6 +219,12 @@ export class BranchTieringAgent {
     const stats = await lstat(source);
     await chown(destination, stats.uid, stats.gid);
     await chmod(destination, stats.mode & 0o7777);
+    const streams = Object.keys(await this.xattr.list(source)).filter((key) =>
+      key.startsWith(STREAM_XATTR_PREFIX),
+    );
+    for (const key of [...CLIENT_XATTRS, ...streams]) {
+      await this.xattr.copy?.(source, destination, key);
+    }
     for (const key of CARRIED_XATTRS) {
       const value = await this.xattr.get(source, key);
       if (value !== null) await this.xattr.set(destination, key, value);
@@ -306,6 +333,12 @@ export class BranchTieringAgent {
       return refuse("vanished", "identity-changed", null);
     }
 
+    // Checked again at publish; this only avoids copying a file that is
+    // plainly in use.
+    const early = await this.guard.claim(source);
+    if (!early) return refuse("deferred", "open-elsewhere");
+    await early.release();
+
     const temp = join(
       dirname(destination),
       hiddenTempName(basename(relativePath)),
@@ -318,41 +351,25 @@ export class BranchTieringAgent {
       // Re-check identity on the source immediately before publishing: a write
       // that landed during the copy would make the verified bytes stale.
       const stillSame = await this.xattr.get(source, PROTECTED_XATTR_KEYS.id);
+      const hashedAt = await lstat(source);
       const sourceChecksum = await computeChecksum(source);
       if (stillSame !== expectedId || sourceChecksum !== expectedChecksum) {
         await deletePath(temp);
         return refuse("deferred", "source-changed-during-copy");
       }
-      // `link`, not `rename`. The destination-absent check above happened
-      // before the copy, and for a large file that gap is minutes; `rename(2)`
-      // replaces an existing destination atomically and silently, so anything
-      // that created this path meanwhile would be published over and lost.
-      // `link(2)` fails with EEXIST instead, which is the atomic version of
-      // the check and routes into the same quarantine.
-      try {
-        await link(temp, destination);
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          "code" in error &&
-          error.code === "EEXIST"
-        ) {
-          await deletePath(temp);
-          return refuse("quarantined", "duplicate-across-branches");
-        }
-        throw error;
-      }
-      await unlink(temp).catch(() => {});
-      await this.fsyncDirectory(dirname(destination));
+      const refusal = await this.#publish(source, temp, destination, hashedAt);
+      if (refusal) return refuse(refusal[0], refusal[1], null);
     } catch (error) {
       await deletePath(temp).catch(() => {});
+      // A source rewritten before or during the copy fails its verification.
+      // That is a stale plan, not a failed move.
+      const current = await computeChecksum(source).catch(() => null);
+      if (current !== null && current !== expectedChecksum) {
+        return refuse("deferred", "source-changed-during-copy");
+      }
       throw error;
     }
 
-    await unlink(source).catch(() => {
-      // The destination is durable and published; a source that refuses to go
-      // is a duplicate to reconcile, not a lost move.
-    });
     await this.fsyncDirectory(dirname(source)).catch(() => {});
     return {
       from: fromTier,
@@ -361,5 +378,88 @@ export class BranchTieringAgent {
       relativePath,
       to: toTier,
     };
+  }
+
+  /**
+   * Swaps the verified copy in for the source while holding a write lease on
+   * the source, so nothing can have it open across the swap. A handle open on
+   * the old inode would otherwise keep accepting writes after the unlink, and
+   * they would be lost.
+   *
+   * The source is renamed aside rather than unlinked first: that is what
+   * stops new opens reaching it, and it can still be put back if one was
+   * already waiting on the lease.
+   */
+  async #publish(
+    source: string,
+    temp: string,
+    destination: string,
+    hashedAt: Awaited<ReturnType<typeof lstat>>,
+  ): Promise<[TierMovePayload["outcome"], string] | null> {
+    const lease = await this.guard.claim(source);
+    if (!lease) {
+      await deletePath(temp);
+      return ["deferred", "open-elsewhere"];
+    }
+    try {
+      const current = await lstat(source);
+      if (
+        current.size !== hashedAt.size ||
+        current.mtimeMs !== hashedAt.mtimeMs ||
+        current.ctimeMs !== hashedAt.ctimeMs
+      ) {
+        await deletePath(temp);
+        return ["deferred", "source-changed-during-copy"];
+      }
+      // `link`, not `rename`. The destination-absent check happened before the
+      // copy, and for a large file that gap is minutes; `rename(2)` replaces
+      // an existing destination atomically and silently, so anything that
+      // created this path meanwhile would be published over and lost.
+      // `link(2)` fails with EEXIST instead, which is the atomic version of
+      // the check and routes into the same quarantine.
+      try {
+        await link(temp, destination);
+      } catch (error) {
+        if (!hasCode(error, "EEXIST")) throw error;
+        await deletePath(temp);
+        return ["quarantined", "duplicate-across-branches"];
+      }
+      await unlink(temp).catch(() => {});
+      await this.fsyncDirectory(dirname(destination));
+
+      const aside = join(dirname(source), hiddenTempName(basename(source)));
+      try {
+        await rename(source, aside);
+      } catch (error) {
+        if (hasCode(error, "ENOENT")) {
+          // Deleted or renamed by the API meanwhile; publishing would
+          // resurrect it.
+          await deletePath(destination);
+          return ["vanished", "removed-during-copy"];
+        }
+        // The destination is durable and published; a source that refuses to
+        // go is a duplicate to reconcile, not a lost move.
+        return null;
+      }
+      const moved = await lstat(aside);
+      if (moved.ino !== current.ino || !lease.intact()) {
+        const replaced = moved.ino !== current.ino;
+        // `link` again, so a file created at the source path since is kept.
+        try {
+          await link(aside, source);
+          await unlink(aside);
+        } catch (error) {
+          if (!hasCode(error, "EEXIST")) throw error;
+        }
+        await deletePath(destination);
+        return replaced
+          ? ["vanished", "replaced-during-copy"]
+          : ["deferred", "open-elsewhere"];
+      }
+      await unlink(aside).catch(() => {});
+      return null;
+    } finally {
+      await lease.release();
+    }
   }
 }

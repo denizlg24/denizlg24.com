@@ -11,6 +11,7 @@ import { EmptyFolderIllustration } from "@/components/illustrations";
 import { Lightbox } from "@/components/lightbox";
 import { api, errorMessage } from "@/lib/api";
 import { keys } from "@/lib/folder-cache";
+import { isSystemFile } from "@/lib/system-files";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -49,7 +50,10 @@ export default function RecentPage() {
     refetchInterval: 30_000,
   });
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const files = recent.data ?? [];
+  const files = useMemo(
+    () => (recent.data ?? []).filter((file) => !isSystemFile(file.filename)),
+    [recent.data],
+  );
   const groups = useMemo(() => {
     const now = new Date();
     const map = new Map<string, RecentFile[]>();

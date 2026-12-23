@@ -21,6 +21,7 @@ import {
 } from "@/components/scope-toggle";
 import { api, errorMessage } from "@/lib/api";
 import { fileIcon } from "@/lib/file-kind";
+import { isSystemFile } from "@/lib/system-files";
 
 const MIN_QUERY = 2;
 const DEBOUNCE_MS = 220;
@@ -61,7 +62,7 @@ export function SearchPalette({
         .search({ q: trimmed, scope, limit: 8 })
         .then((result) => {
           if (generation !== requestId.current) return;
-          setHits(result.data.hits);
+          setHits(result.data.hits.filter((hit) => !isSystemFile(hit.name)));
           setTotal(result.pagination.total);
           setError(null);
         })

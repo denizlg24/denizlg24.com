@@ -27,6 +27,9 @@ const RESERVED_PATTERNS = [
   /\.migration\.partial$/,
   /\.reverse\.partial$/,
   /^\.witness\.partial\./,
+  // In-flight copies of the tiering mover and of an API upload.
+  /^\..+\.tiering\..+\.partial$/,
+  /\.dav-staging-[0-9a-f-]{36}$/,
 ];
 
 export function isReservedSegment(segment: string): boolean {

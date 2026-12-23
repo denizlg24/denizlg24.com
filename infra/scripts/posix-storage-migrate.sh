@@ -545,7 +545,7 @@ copy_directory_attributes() {
   # Non-protected xattrs, if the source carries any. The protected namespace is
   # written separately from the manifest, never copied from the legacy tree.
   local dump
-  dump="$(getfattr -d -m- --absolute-names -- "$source" 2>/dev/null | sed -e "/^#/d" -e "/^\$/d")"
+  dump="$(getfattr -d -m- -e hex --absolute-names -- "$source" 2>/dev/null | sed -e "/^#/d" -e "/^\$/d")"
   if [[ -n "$dump" ]]; then
     { printf '# file: %s\n' "$destination"; printf '%s\n' "$dump"; } \
       | setfattr --restore=- 2>/dev/null || true
@@ -571,11 +571,11 @@ verify_preserved_metadata() {
     return 1
   }
 
-  getfattr -d -m- -- "$source" > "$work/xattr.source.raw" 2>/dev/null || {
+  getfattr -d -m- -e hex -- "$source" > "$work/xattr.source.raw" 2>/dev/null || {
     echo "getfattr failed on source: ${source}" >&2
     return 1
   }
-  getfattr -d -m- -- "$destination" > "$work/xattr.destination.raw" 2>/dev/null || {
+  getfattr -d -m- -e hex -- "$destination" > "$work/xattr.destination.raw" 2>/dev/null || {
     echo "getfattr failed on destination: ${destination}" >&2
     return 1
   }

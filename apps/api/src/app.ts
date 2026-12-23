@@ -130,6 +130,7 @@ import {
 } from "./platform/scheduler-routes";
 import type { projectRoutes } from "./projects/routes";
 import { storageRoutes, storageSearchRoutes } from "./storage/routes";
+import { type SmbOptions, smbRoutes } from "./storage/smb";
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_REQUESTS = 10;
@@ -229,6 +230,11 @@ export interface CloudApiOptions {
   storage?: {
     service: StorageService;
     s3: S3ApiConfig;
+    /**
+     * Human SMB shares. Absent when the host has no SMB boundary, in which
+     * case nothing can be issued.
+     */
+    smb?: SmbOptions;
   };
   platform?: {
     projects: ReturnType<typeof projectRoutes>;
@@ -761,6 +767,15 @@ export function createCloudApiApp(options: CloudApiOptions) {
       }),
     );
   }
+
+  // Banning or removing an account has to close its drives now, not at the
+  // next sweep. Registered ahead of every admin route so it wraps them all.
+  app.use("/api/auth/admin/*", async (context, next) => {
+    await next();
+    if (context.req.method === "POST" && context.res.status < 300) {
+      await options.storage?.smb?.reconcile();
+    }
+  });
 
   app.use("/api/auth/*", async (context, next) => {
     const session = await options.auth.api.getSession({
@@ -1576,6 +1591,36 @@ export function createCloudApiApp(options: CloudApiOptions) {
       requireRole("superuser"),
       async (context) =>
         context.json({ data: await listLegacyS3Credentials(options.db) }),
+    );
+    app.route(
+      "/api/storage",
+      smbRoutes({
+        db: options.db,
+        smb: options.storage.smb,
+        storage: options.storage.service,
+        audit: (context, revoked) => {
+          const actor = context.get("user");
+          options.activity?.recorder.record({
+            category: "auth",
+            action: "storage.smb_device_revoked",
+            severity: "info",
+            actorType: "user",
+            actorId: actor.id,
+            actorLabel: actor.username,
+            method: context.req.method,
+            path: context.req.path,
+            ip: clientIp(context, options.isProduction),
+            userAgent: context.req.header("User-Agent") ?? null,
+            targetType: "user",
+            targetId: revoked.userId,
+            message: `Network drive revoked: ${revoked.deviceName}`,
+            metadata: {
+              credentialId: revoked.id,
+              principal: revoked.principal,
+            },
+          });
+        },
+      }),
     );
     app.route(
       "/api/storage",
