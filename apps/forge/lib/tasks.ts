@@ -150,6 +150,17 @@ export function isActive(run: SafeTaskRun | undefined): boolean {
 }
 
 /** The latest run per task id. */
+/**
+ * A task without a schedule runs once and stays behind as a disabled row. It is
+ * listed while it runs or still waits for its time; its run stays in Activity.
+ */
+export function isListedTask(
+  task: SafeScheduledTask,
+  latestRun: SafeTaskRun | undefined,
+): boolean {
+  return task.cronExpression !== null || task.enabled || isActive(latestRun);
+}
+
 export function latestRunByTask(
   runs: readonly SafeTaskRun[],
 ): Map<string, SafeTaskRun> {

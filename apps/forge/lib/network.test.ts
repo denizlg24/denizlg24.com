@@ -1149,6 +1149,55 @@ describe("networkFindings", () => {
     expect(findings).toEqual([]);
   });
 
+  function listenerFindings(...extra: ForgeListener[]): NetworkFinding[] {
+    return networkFindings(
+      overview({
+        snapshot: healthySnapshot({
+          listeners: [...healthySnapshot().listeners, ...extra],
+        }),
+      }),
+    );
+  }
+
+  it("ignores wildcard udp sockets on outgoing ports 32768 through 60999", () => {
+    for (const port of [32768, 45000, 60999]) {
+      expect(listenerFindings(listener(port, { protocol: "udp" }))).toEqual([]);
+      expect(
+        listenerFindings(listener(port, { protocol: "udp", address: "::" })),
+      ).toEqual([]);
+    }
+  });
+
+  it("warns about wildcard udp sockets just outside the outgoing ports", () => {
+    for (const port of [32767, 61000]) {
+      expect(
+        brief(listenerFindings(listener(port, { protocol: "udp" }))),
+      ).toEqual([{ tone: "warning", area: "listeners" }]);
+    }
+  });
+
+  it("warns about wildcard tcp listeners on ports 32768 through 60999", () => {
+    for (const port of [32768, 45000, 60999]) {
+      expect(brief(listenerFindings(listener(port)))).toEqual([
+        { tone: "warning", area: "listeners" },
+      ]);
+    }
+  });
+
+  it("ignores the public ssh website on port 2222", () => {
+    expect(
+      listenerFindings(listener(2222), listener(2222, { address: "::" })),
+    ).toEqual([]);
+  });
+
+  it("warns about any other wildcard tcp port", () => {
+    for (const port of [2221, 2223, 3012]) {
+      expect(brief(listenerFindings(listener(port)))).toEqual([
+        { tone: "warning", area: "listeners" },
+      ]);
+    }
+  });
+
   it("ignores listeners bound to loopback, bridge, tailnet or LAN", () => {
     const base = healthySnapshot();
     const findings = networkFindings(

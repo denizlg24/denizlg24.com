@@ -37,6 +37,7 @@ import { useQuery } from "@/lib/query";
 import { formatIn, scheduleText } from "@/lib/schedule";
 import {
   isActive,
+  isListedTask,
   latestRunByTask,
   ORDERED_TASK_TYPES,
   RUN_OUTCOME_LABELS,
@@ -130,8 +131,10 @@ function Tasks() {
     );
   }
 
-  const { tasks } = list.data;
   const latest = latestRunByTask(list.data.latestRuns);
+  const tasks = list.data.tasks.filter((task) =>
+    isListedTask(task, latest.get(task.id)),
+  );
   const anyActive = tasks.some((task) => isActive(latest.get(task.id)));
   if (anyActive !== polling) setPolling(anyActive);
 

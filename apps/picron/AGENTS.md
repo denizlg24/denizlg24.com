@@ -9,7 +9,7 @@ standalone `denizlg24/picron` repo on 2026-12-10 (archived; history in
 
 - **Today:** pi-cloud as `picron.service` (`picron.service` here is that unit
   verbatim). User `picron`, binary `/usr/local/bin/picron`, env
-  `/etc/picron/picron.env` (`PORT` 3012, `DB_PATH`, `JWT_SECRET`,
+  `/etc/picron/picron.env` (`HOST` 127.0.0.1, `PORT` 3012, `DB_PATH`, `JWT_SECRET`,
   `ADMIN_USER`, `ADMIN_PASS`), data `/var/lib/picron`. It is reached publicly
   at `picron.denizlg24.com` through the DR tunnel. Its SQLite and binary are
   in the `pi` DR profile (`infra/dr/config/pi.allowlist`).

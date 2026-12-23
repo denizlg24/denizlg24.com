@@ -144,6 +144,9 @@ services:
   mongot:
     image: ${MONGOT_IMAGE:-mongodb/mongodb-community-search:1.70.1}
     networks: [app]
+    ports:
+      # Health only, for forge-health on the host.
+      - "127.0.0.1:${MONGOT_HEALTH_PORT:-8082}:8080"
     depends_on:
       mongodb:
         condition: service_healthy

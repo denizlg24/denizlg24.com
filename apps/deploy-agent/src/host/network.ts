@@ -198,16 +198,31 @@ const SS_PROCESS = /\("([^"]+)",pid=(\d+)/;
 
 function splitHostPort(
   local: string,
-): { address: string; port: number } | null {
+): { address: string; zone: string | null; port: number } | null {
   const index = local.lastIndexOf(":");
   if (index <= 0) return null;
   const port = Number(local.slice(index + 1));
   if (!Number.isInteger(port)) return null;
-  let address = local.slice(0, index);
+  // The zone sits outside the brackets: `[fe80::1]%eno1:546`.
+  const [bare = "", zone = null] = local.slice(0, index).split("%");
+  let address = bare;
   if (address.startsWith("[") && address.endsWith("]")) {
     address = address.slice(1, -1);
   }
-  return { address, port };
+  return { address, zone, port };
+}
+
+/** A wildcard bound to one interface is reachable through that one alone. */
+function scopedExposure(
+  address: string,
+  zone: string | null,
+): ForgeListenerExposure {
+  const exposure = listenerExposure(address);
+  if (exposure !== "wildcard" || zone === null) return exposure;
+  if (zone === "lo") return "loopback";
+  if (zone.startsWith("tailscale")) return "tailnet";
+  if (/^(virbr|br-|docker|veth)/.test(zone)) return "bridge";
+  return "lan";
 }
 
 export function parseListeners(raw: string | null): ForgeListener[] {
@@ -222,15 +237,15 @@ export function parseListeners(raw: string | null): ForgeListener[] {
     const endpoint = splitHostPort(local);
     if (!endpoint) continue;
     const process = rest ? SS_PROCESS.exec(rest) : null;
-    const address = endpoint.address.replace(/%.*$/, "");
-    const key = `${protocol}|${address}|${endpoint.port}`;
+    const { address, zone } = endpoint;
+    const key = `${protocol}|${address}|${zone ?? ""}|${endpoint.port}`;
     if (seen.has(key)) continue;
     seen.add(key);
     listeners.push({
       protocol,
       address,
       port: endpoint.port,
-      exposure: listenerExposure(endpoint.address),
+      exposure: scopedExposure(address, zone),
       process: process?.[1] ?? null,
       pid: process?.[2] ? Number(process[2]) : null,
     });

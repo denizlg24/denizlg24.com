@@ -20,6 +20,7 @@ import {
   durationInput,
   fieldNumberInput,
   isActive,
+  isListedTask,
   isTaskType,
   latestRunByTask,
   parseDuration,
@@ -245,6 +246,55 @@ describe("isActive", () => {
     expect(isActive(run({ status: "completed" }))).toBe(false);
     expect(isActive(run({ status: "failed" }))).toBe(false);
     expect(isActive(undefined)).toBe(false);
+  });
+});
+
+describe("isListedTask", () => {
+  const RUNS: Array<SafeTaskRun | undefined> = [
+    undefined,
+    run({ status: "pending", startedAt: null, completedAt: null }),
+    run({ status: "running", completedAt: null }),
+    run({ status: "completed" }),
+    run({ status: "failed", error: "boom" }),
+  ];
+
+  function oneOff(enabled: boolean): SafeScheduledTask {
+    return task({
+      cronExpression: null,
+      scheduledAt: "2025-12-12T03:00:00.000Z",
+      nextRunAt: enabled ? "2025-12-12T03:00:00.000Z" : null,
+      enabled,
+    });
+  }
+
+  it("always lists a task with a cron expression", () => {
+    for (const enabled of [true, false]) {
+      for (const latest of RUNS) {
+        expect(isListedTask(task({ enabled }), latest)).toBe(true);
+      }
+    }
+  });
+
+  it("lists a one-off task while it is enabled, whatever its last run", () => {
+    for (const latest of RUNS) {
+      expect(isListedTask(oneOff(true), latest)).toBe(true);
+    }
+  });
+
+  it("lists a disabled one-off task while its run is pending or running", () => {
+    expect(isListedTask(oneOff(false), run({ status: "pending" }))).toBe(true);
+    expect(isListedTask(oneOff(false), run({ status: "running" }))).toBe(true);
+  });
+
+  it("drops a disabled one-off task once its run finished", () => {
+    expect(isListedTask(oneOff(false), run({ status: "completed" }))).toBe(
+      false,
+    );
+    expect(isListedTask(oneOff(false), run({ status: "failed" }))).toBe(false);
+  });
+
+  it("drops a disabled one-off task that has no run", () => {
+    expect(isListedTask(oneOff(false), undefined)).toBe(false);
   });
 });
 

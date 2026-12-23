@@ -410,6 +410,157 @@ describe("parseListeners", () => {
   });
 });
 
+describe("parseListeners on interface-bound sockets", () => {
+  function parseOne(local: string): ForgeListener {
+    const listeners = parseListeners(
+      `udp   UNCONN 0      0      ${local}         0.0.0.0:*    users:(("proc",pid=42,fd=5))`,
+    );
+    const [only] = listeners;
+    if (!only || listeners.length !== 1) {
+      throw new Error(`expected one listener, got ${listeners.length}`);
+    }
+    return only;
+  }
+
+  it("strips the zone and brackets from the address", () => {
+    const parsed = [
+      "0.0.0.0%virbr0:67",
+      "192.168.1.65%eno1:68",
+      "[fe80::1]%eno1:546",
+      "[fd7a:115c:a1e0::1]%tailscale0:54362",
+      "[::]%eno1:546",
+    ].map((local) => {
+      const { address, port } = parseOne(local);
+      return { address, port };
+    });
+    expect(parsed).toEqual([
+      { address: "0.0.0.0", port: 67 },
+      { address: "192.168.1.65", port: 68 },
+      { address: "fe80::1", port: 546 },
+      { address: "fd7a:115c:a1e0::1", port: 54362 },
+      { address: "::", port: 546 },
+    ]);
+  });
+
+  it("keeps protocol, process and pid of an interface-bound socket", () => {
+    expect(
+      parseListeners(
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=3))',
+      ),
+    ).toEqual([
+      {
+        protocol: "udp",
+        address: "0.0.0.0",
+        port: 67,
+        exposure: "bridge",
+        process: "dnsmasq",
+        pid: 1880,
+      },
+    ]);
+  });
+
+  const SCOPED_WILDCARDS: Array<[string, ForgeListener["exposure"]]> = [
+    ["lo", "loopback"],
+    ["tailscale0", "tailnet"],
+    ["tailscale1", "tailnet"],
+    ["virbr0", "bridge"],
+    ["virbr12", "bridge"],
+    ["br-3f2a9c1d7e40", "bridge"],
+    ["docker0", "bridge"],
+    ["veth3a91c2e", "bridge"],
+    ["eno1", "lan"],
+    ["enp4s0", "lan"],
+    ["wlan0", "lan"],
+  ];
+
+  it.each(SCOPED_WILDCARDS)(
+    "classifies a wildcard bound to %s as %s",
+    (iface, exposure) => {
+      expect(parseOne(`0.0.0.0%${iface}:67`).exposure).toBe(exposure);
+      expect(parseOne(`[::]%${iface}:67`).exposure).toBe(exposure);
+      expect(parseOne(`*%${iface}:67`).exposure).toBe(exposure);
+    },
+  );
+
+  it("does not take an interface merely starting with lo for loopback", () => {
+    expect(parseOne("0.0.0.0%lowpan0:67").exposure).toBe("lan");
+  });
+
+  it("classifies a non-wildcard address by the address, not its interface", () => {
+    expect(parseOne("192.168.1.65%eno1:68").exposure).toBe("lan");
+    expect(parseOne("[fe80::1]%eno1:546").exposure).toBe("lan");
+    expect(parseOne("[fd7a:115c:a1e0::1]%tailscale0:54362").exposure).toBe(
+      "tailnet",
+    );
+    expect(parseOne("[fe80::1]%tailscale0:546").exposure).toBe("lan");
+    expect(parseOne("[fe80::1]%virbr0:546").exposure).toBe("lan");
+    expect(parseOne("[fd7a:115c:a1e0::1]%eno1:54362").exposure).toBe("tailnet");
+    expect(parseOne("127.0.0.53%lo:53").exposure).toBe("loopback");
+  });
+
+  it("still classifies an unscoped wildcard as wildcard", () => {
+    expect(parseOne("0.0.0.0:67").exposure).toBe("wildcard");
+    expect(parseOne("[::]:67").exposure).toBe("wildcard");
+    expect(parseOne("*:67").exposure).toBe("wildcard");
+  });
+
+  it("keeps the same wildcard address and port on two interfaces apart", () => {
+    const listeners = parseListeners(
+      [
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=3))',
+        'udp   UNCONN 0      0      0.0.0.0%eno1:67           0.0.0.0:*    users:(("dhcpd",pid=1900,fd=3))',
+      ].join("\n"),
+    );
+    expect(listeners).toHaveLength(2);
+    expect(
+      listeners
+        .map(({ address, port, exposure, pid }) => ({
+          address,
+          port,
+          exposure,
+          pid,
+        }))
+        .sort((a, b) => (a.pid ?? 0) - (b.pid ?? 0)),
+    ).toEqual([
+      { address: "0.0.0.0", port: 67, exposure: "bridge", pid: 1880 },
+      { address: "0.0.0.0", port: 67, exposure: "lan", pid: 1900 },
+    ]);
+  });
+
+  it("keeps two interfaces of the same exposure apart", () => {
+    const listeners = parseListeners(
+      [
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=3))',
+        'udp   UNCONN 0      0      0.0.0.0%virbr1:67         0.0.0.0:*    users:(("dnsmasq",pid=1881,fd=3))',
+      ].join("\n"),
+    );
+    expect(listeners).toHaveLength(2);
+  });
+
+  it("keeps an unscoped wildcard apart from a scoped one on the same port", () => {
+    const listeners = parseListeners(
+      [
+        'udp   UNCONN 0      0      0.0.0.0:67                0.0.0.0:*    users:(("dhcpd",pid=1900,fd=3))',
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=3))',
+      ].join("\n"),
+    );
+    expect(listeners.map((entry) => entry.exposure).sort()).toEqual([
+      "bridge",
+      "wildcard",
+    ]);
+  });
+
+  it("collapses exact duplicates on one interface", () => {
+    const listeners = parseListeners(
+      [
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=3))',
+        'udp   UNCONN 0      0      0.0.0.0%virbr0:67         0.0.0.0:*    users:(("dnsmasq",pid=1880,fd=4))',
+      ].join("\n"),
+    );
+    expect(listeners).toHaveLength(1);
+  });
+});
+
 describe("parseLinks", () => {
   const links = parseLinks(fixture("ip-link.json"), fixture("ip-addr.json"));
 

@@ -58,6 +58,20 @@ export function parseDiskUuidLinks(
 }
 
 /**
+ * `df` rows keyed by kernel name. A volume on LVM or LUKS is listed as
+ * `/dev/mapper/<name>` while its by-uuid link and diskstats say `dm-N`, so
+ * without this every such disk reads as offline.
+ */
+export function withKernelNames<T>(
+  rows: ReadonlyMap<string, T>,
+  mapperNames: ReadonlyMap<string, string>,
+): Map<string, T> {
+  return new Map(
+    [...rows].map(([device, row]) => [mapperNames.get(device) ?? device, row]),
+  );
+}
+
+/**
  * A configured disk paired with the kernel name it currently holds.
  *
  * A UUID with no link is a disk that is genuinely absent — unplugged, or its
@@ -638,6 +652,29 @@ async function readDiskUuidLinks(): Promise<
   return [];
 }
 
+/** `/dev/mapper/<name>` to `/dev/dm-N`, from sysfs. */
+async function readMapperNames(): Promise<Map<string, string>> {
+  for (const root of ["/host/sys/class/block", "/sys/class/block"]) {
+    try {
+      const names = (await readdir(root)).filter((name) =>
+        /^dm-\d+$/.test(name),
+      );
+      const entries = await Promise.all(
+        names.map(async (name): Promise<[string, string] | null> => {
+          const mapped = await readFile(`${root}/${name}/dm/name`, "utf8")
+            .then((value) => value.trim())
+            .catch(() => "");
+          return mapped ? [`/dev/mapper/${mapped}`, `/dev/${name}`] : null;
+        }),
+      );
+      return new Map(entries.filter((entry) => entry !== null));
+    } catch {
+      // Try the container-local fallback, then give up.
+    }
+  }
+  return new Map();
+}
+
 /**
  * The container's own `/proc/self`, never the `/host/proc` mount: `self`
  * resolves against the reading process's PID namespace, so under the host mount
@@ -663,6 +700,7 @@ export interface HostCollectorDependencies {
   countProcessFds(): Promise<number | null>;
   readProcessLimits(): Promise<string>;
   readDiskUuidLinks(): Promise<Array<{ uuid: string; target: string }>>;
+  readMapperNames(): Promise<ReadonlyMap<string, string>>;
 }
 
 const defaultHostCollectorDependencies: HostCollectorDependencies = {
@@ -673,6 +711,7 @@ const defaultHostCollectorDependencies: HostCollectorDependencies = {
   countProcessFds,
   readProcessLimits,
   readDiskUuidLinks,
+  readMapperNames,
 };
 
 function fallbackCpuCounters(): CpuCounters {
@@ -767,6 +806,7 @@ export class HostCollector {
       socketResult,
       sockstatResult,
       uuidLinksResult,
+      mapperNamesResult,
     ] = await Promise.all([
       this.dependencies
         .readProc("stat")
@@ -840,7 +880,11 @@ export class HostCollector {
         .readDiskUuidLinks()
         .then(parseDiskUuidLinks)
         .catch(() => new Map<string, string>()),
+      this.dependencies
+        .readMapperNames()
+        .catch((): ReadonlyMap<string, string> => new Map()),
     ]);
+    const filesystems = withKernelNames(dfResult, mapperNamesResult);
     // Resolved every sample, not once at startup: a disk that is replugged or
     // renamed while the process lives has to be followed, and that is the whole
     // point of configuring it by UUID.
@@ -963,7 +1007,7 @@ export class HostCollector {
       disks: disks.map((disk) =>
         diskInfo(
           disk,
-          dfResult.get(disk.device),
+          filesystems.get(mapperNamesResult.get(disk.device) ?? disk.device),
           diskActivity.get(disk.device),
         ),
       ),
