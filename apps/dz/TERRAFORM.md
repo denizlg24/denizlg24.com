@@ -111,6 +111,23 @@ Without dz: `tofu init -reconfigure -backend-config=backend.hcl` with
 `headers = { Authorization = "Bearer <token>" }`, and the provider's
 `DENIZ_CLIENT_ID`/`DENIZ_CLIENT_SECRET` (+ `DENIZ_AUDIENCE` for a local API).
 
+## Where a site's environment comes from
+
+A site resolves either from its legacy rows and Envoy (`legacy`, every site
+that predates the platform) or from its settings (`platform`). Terraform writes
+settings but does not switch the source; `dz site settings-source` does:
+
+```
+dz site settings-source show <site> -g <group>
+dz site settings-source preview <site> [platform|legacy] -g <group>
+dz site settings-source set <site> platform|legacy [--accept env:KEY ...] -g <group>
+```
+
+`deniz_site_settings` is the `default` document, read by every deployment.
+Values for one slot go in a document named `production`, `preview` or after a
+custom environment (`dz site settings set --slot`), which Terraform does not
+manage.
+
 ## Sensitive settings values
 
 Reference entries (`@vault(..)`, `@resource(..).prop`, `${..}` templates) stay

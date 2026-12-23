@@ -15,5 +15,6 @@ export * from "./requests";
 export * from "./resource-id";
 export * from "./resource-types";
 export * from "./scheduler";
+export * from "./settings-source";
 export * from "./vault";
 export * from "./writes";

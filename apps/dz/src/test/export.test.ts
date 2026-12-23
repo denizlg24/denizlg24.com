@@ -54,7 +54,7 @@ type Of<T extends Resource["type"]> = Extract<Resource, { type: T }>;
 const GROUP = "shop";
 const P = `/resourceGroups/${GROUP}/providers`;
 const SITE_ID = `${P}/Deniz.Web/sites/web-app`;
-const SETTINGS_ID = `${SITE_ID}/settings/production`;
+const SETTINGS_ID = `${SITE_ID}/settings/default`;
 const DOMAIN_IDS = [
   `${SITE_ID}/domains/shop.example.com`,
   `${SITE_ID}/domains/shop-example.com`,
@@ -170,7 +170,7 @@ function seed(api: FakeApi): void {
     physicalName: "forge-web-app",
   });
   api.addResource(
-    settingsFixture(GROUP, "web-app", "production", {
+    settingsFixture(GROUP, "web-app", "default", {
       DATABASE_URL: {
         kind: "resource",
         resource: "app-db",
@@ -358,7 +358,7 @@ const VALUE_FREE: TfFile[] = [
   "variables.tf",
 ];
 
-const SETTINGS_LABEL = "web_app_production";
+const SETTINGS_LABEL = "web_app_default";
 const SETTINGS_VAR = `${SETTINGS_LABEL}_values`;
 
 /** The fixture's plain settings values, decoded. */
@@ -673,7 +673,7 @@ describe("main.tf blocks", () => {
   test("a child resource's label is <parent name>_<own name>, both underscored", async () => {
     const main = await exportedHcl("main.tf");
     const label = (type: string) => only(resourceBlocks(main, type)).labels[1];
-    expect(label("deniz_site_settings")).toBe("web_app_production");
+    expect(label("deniz_site_settings")).toBe("web_app_default");
     expect(label("deniz_key_vault_secret")).toBe("shop_kv_api_key");
   });
 
@@ -994,15 +994,17 @@ function variableBlocks(body: HclBody): HclBlock[] {
   return body.blocks.filter((block) => block.type === "variable");
 }
 
-/** Replaces the fixture's settings with `values` and adds `extra` settings. */
-function reseedSettings(
+/** Replaces the main settings document of the fixture's site. */
+function reseedSettings(values: Record<string, SettingValue>): void {
+  api.addResource(settingsFixture(GROUP, "web-app", "default", values));
+}
+
+function addSiteWithSettings(
+  name: string,
   values: Record<string, SettingValue>,
-  extra: Record<string, Record<string, SettingValue>> = {},
 ): void {
-  api.addResource(settingsFixture(GROUP, "web-app", "production", values));
-  for (const [slot, slotValues] of Object.entries(extra)) {
-    api.addResource(settingsFixture(GROUP, "web-app", slot, slotValues));
-  }
+  api.addResource(siteFixture(GROUP, name));
+  api.addResource(settingsFixture(GROUP, name, "default", values));
 }
 
 const REFERENCE_SETTINGS: Record<string, SettingValue> = {
@@ -1130,24 +1132,17 @@ describe("variables.tf and settings.auto.tfvars", () => {
   });
 
   test("each settings resource gets its own variable only when it has plain values", async () => {
-    reseedSettings(
-      {
-        ...REFERENCE_SETTINGS,
-        GREETING: { kind: "plain", value: "hello" },
-      },
-      {
-        staging: {
-          GREETING: { kind: "plain", value: "hi from staging" },
-          nextPublicApi: {
-            kind: "plain",
-            value: "https://staging.example.com",
-          },
-        },
-        preview: {
-          API_KEY: { kind: "vault", vault: "shop-kv", secret: "api-key" },
-        },
-      },
-    );
+    reseedSettings({
+      ...REFERENCE_SETTINGS,
+      GREETING: { kind: "plain", value: "hello" },
+    });
+    addSiteWithSettings("docs", {
+      GREETING: { kind: "plain", value: "hi from docs" },
+      nextPublicApi: { kind: "plain", value: "https://docs.example.com" },
+    });
+    addSiteWithSettings("worker", {
+      API_KEY: { kind: "vault", vault: "shop-kv", secret: "api-key" },
+    });
     const files = await exportTf();
     const main = parseHcl(fileOf(files, "main.tf"));
     const variables = parseHcl(fileOf(files, "variables.tf"));
@@ -1157,7 +1152,7 @@ describe("variables.tf and settings.auto.tfvars", () => {
       variableBlocks(variables)
         .map((block) => block.labels[0])
         .sort(),
-    ).toEqual(["web_app_production_values", "web_app_staging_values"]);
+    ).toEqual(["docs_default_values", "web_app_default_values"]);
     for (const variable of variableBlocks(variables)) {
       expect(plain(attribute(variable, "sensitive"))).toBe(true);
     }
@@ -1169,32 +1164,112 @@ describe("variables.tf and settings.auto.tfvars", () => {
         ]),
       ),
     ).toEqual({
-      web_app_production_values: { GREETING: "hello" },
-      web_app_staging_values: {
-        GREETING: "hi from staging",
-        nextPublicApi: "https://staging.example.com",
+      web_app_default_values: { GREETING: "hello" },
+      docs_default_values: {
+        GREETING: "hi from docs",
+        nextPublicApi: "https://docs.example.com",
       },
     });
 
-    const production = callOf(
-      attribute(settingsBlock(main, "web_app_production"), "values"),
+    const webApp = callOf(
+      attribute(settingsBlock(main, "web_app_default"), "values"),
       "merge",
     );
-    expect(plain(production[0] ?? { kind: "null" })).toBe(
-      "ref:var.web_app_production_values",
+    expect(plain(webApp[0] ?? { kind: "null" })).toBe(
+      "ref:var.web_app_default_values",
     );
-    expect(decodedObject(production[1] ?? { kind: "null" })).toEqual(
+    expect(decodedObject(webApp[1] ?? { kind: "null" })).toEqual(
       REFERENCE_VALUES,
     );
     expect(
-      refOf(attribute(settingsBlock(main, "web_app_staging"), "values")),
-    ).toBe("var.web_app_staging_values");
+      refOf(attribute(settingsBlock(main, "docs_default"), "values")),
+    ).toBe("var.docs_default_values");
     expect(
-      decodedObject(
-        attribute(settingsBlock(main, "web_app_preview"), "values"),
-      ),
+      decodedObject(attribute(settingsBlock(main, "worker_default"), "values")),
     ).toEqual({ API_KEY: "@vault(shop-kv/api-key)" });
   });
+});
+
+describe("settings documents Terraform does not manage", () => {
+  const SLOT_DOCUMENTS = ["production", "preview", "staging"];
+  const SLOT_MARKER = "slot-only-value";
+
+  beforeEach(() => {
+    for (const slot of SLOT_DOCUMENTS) {
+      api.addResource(
+        settingsFixture(GROUP, "web-app", slot, {
+          [`ONLY_${slot.toUpperCase()}`]: {
+            kind: "plain",
+            value: `${SLOT_MARKER}-${slot}`,
+          },
+        }),
+      );
+    }
+  });
+
+  test("only the default document gets a block, a variable and an import", async () => {
+    const files = await exportTf();
+    const main = parseHcl(fileOf(files, "main.tf"));
+    expect(
+      resourceBlocks(main, "deniz_site_settings").map(
+        (block) => block.labels[1],
+      ),
+    ).toEqual([SETTINGS_LABEL]);
+    expect(
+      variableBlocks(parseHcl(fileOf(files, "variables.tf"))).map(
+        (block) => block.labels[0],
+      ),
+    ).toEqual([SETTINGS_VAR]);
+    const imported = parseHcl(fileOf(files, "imports.tf"))
+      .blocks.map((block) => stringOf(attribute(block, "id")))
+      .filter((id) => id.includes("/settings/"));
+    expect(imported).toEqual([SETTINGS_ID]);
+  });
+
+  test("no exported file carries a slot document's keys or values", async () => {
+    const files = await exportTf();
+    for (const [file, text] of files) {
+      expect({ file, leaks: /slot-only-value|ONLY_/.test(text) }).toEqual({
+        file,
+        leaks: false,
+      });
+    }
+  });
+
+  test("they are counted under Not exported in main.tf's opening comment", async () => {
+    const comment = leadingComment(fileOf(await exportTf(), "main.tf"));
+    const start = comment.indexOf("Not exported");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const line = comment
+      .slice(start)
+      .split("\n")
+      .find((entry) => entry.includes("Deniz.Web/sites/settings"));
+    expect(line ?? "").toMatch(/\b3\b/);
+  });
+
+  test("the JSON manifest lists only the default document", async () => {
+    const result = await sandbox.run(api, [
+      "group",
+      "export",
+      "-g",
+      GROUP,
+      "--format",
+      "json",
+    ]);
+    expect(result.exitCode).toBe(0);
+    const manifest = manifestSchema.parse(JSON.parse(result.stdout));
+    expect(
+      manifest.resources
+        .map((entry) => entry.id)
+        .filter((id) => id.includes("/settings/")),
+    ).toEqual([SETTINGS_ID]);
+    expect(result.stdout).not.toContain(SLOT_MARKER);
+  });
+});
+
+test("with only a default document, no settings are reported as not exported", async () => {
+  const comment = leadingComment(fileOf(await exportTf(), "main.tf"));
+  expect(comment).not.toContain("Deniz.Web/sites/settings");
 });
 
 describe("imports.tf", () => {

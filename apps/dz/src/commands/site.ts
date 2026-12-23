@@ -7,8 +7,14 @@ import {
   domainSchema,
   formatSettingValue,
   parseSettingValue,
+  type SettingsSource,
+  type SettingsSourceAccepted,
+  type SettingsSourcePreview,
   type SettingValue,
   settingsSchema,
+  settingsSourcePreviewSchema,
+  settingsSourceResultSchema,
+  settingsSourceStateSchema,
   siteCreateProperties,
   siteSchema,
 } from "@repo/schemas/platform";
@@ -178,7 +184,106 @@ const SLOT_OPTION: OptionSpecs = {
   },
 };
 
+function parseSource(raw: string | undefined): SettingsSource {
+  if (raw === "legacy" || raw === "platform") return raw;
+  throw new UsageError("The source is legacy or platform");
+}
+
+function parseAccepted(raw: string): SettingsSourceAccepted {
+  const index = raw.indexOf(":");
+  const environment = raw.slice(0, index);
+  const key = raw.slice(index + 1);
+  if (index < 1 || key === "") {
+    throw new UsageError(`--accept expects environment:KEY, got "${raw}"`);
+  }
+  return { environment, key };
+}
+
+function comparisonTable(preview: SettingsSourcePreview) {
+  return {
+    columns: ["ENVIRONMENT", "STATE", "KEY"],
+    rows: preview.environments.flatMap((entry) => {
+      const named = (state: string, keys: string[]) =>
+        keys.map((key) => [entry.environment, state, key]);
+      if (entry.status !== "compared") {
+        return entry.unresolved.length > 0
+          ? named(entry.status, entry.unresolved)
+          : [[entry.environment, entry.status, "-"]];
+      }
+      return [
+        ...named("missing", entry.missing),
+        ...named("extra", entry.extra),
+        ...named("different", entry.different),
+        ...named("same", entry.same),
+      ];
+    }),
+  };
+}
+
 export const siteCommands: Command[] = [
+  {
+    path: ["site", "settings-source", "show"],
+    summary: "Show what a site's environment is resolved from",
+    usage: "<site> -g group",
+    async run(ctx) {
+      const { data } = await ctx.api.json(
+        settingsSourceStateSchema,
+        "GET",
+        `${sitePath(ctx).id}/settingsSource`,
+      );
+      ctx.print({
+        data,
+        table: { columns: ["SOURCE"], rows: [[data.source]] },
+      });
+      return undefined;
+    },
+  },
+  {
+    path: ["site", "settings-source", "preview"],
+    summary: "Compare the two sources by key name, without switching",
+    usage: "<site> [platform|legacy] -g group",
+    async run(ctx) {
+      const source = parseSource(ctx.args[1] ?? "platform");
+      const { data } = await ctx.api.json(
+        settingsSourcePreviewSchema,
+        "POST",
+        `${sitePath(ctx).id}/settingsSource/preview`,
+        { body: { source } },
+      );
+      ctx.print({ data, table: comparisonTable(data) });
+      return undefined;
+    },
+  },
+  {
+    path: ["site", "settings-source", "set"],
+    summary: "Switch what a site's next deployment resolves from",
+    usage: "<site> platform|legacy [--accept environment:KEY ...] -g group",
+    options: {
+      accept: {
+        type: "string",
+        multiple: true,
+        description: "a difference to accept, as environment:KEY",
+      },
+    },
+    async run(ctx) {
+      const source = parseSource(ctx.positional(1, "source"));
+      const accept = ctx.list("accept").map(parseAccepted);
+      const { data } = await ctx.api.json(
+        settingsSourceResultSchema,
+        "PUT",
+        `${sitePath(ctx).id}/settingsSource`,
+        { body: { source, accept } },
+      );
+      ctx.print({
+        data,
+        table: {
+          columns: ["SOURCE", "CHANGED"],
+          rows: [[data.source, String(data.changed)]],
+        },
+      });
+      return undefined;
+    },
+  },
   {
     path: ["site", "list"],
     summary: "List sites",

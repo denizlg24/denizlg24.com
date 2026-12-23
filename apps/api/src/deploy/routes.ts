@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type AuthVariables,
   assertEnvironmentInProject,
@@ -117,11 +118,19 @@ import {
   verifyGithubSignature,
 } from "@repo/cloud-core/deploy";
 import {
+  assertSlotReferences,
+  createResourceReader,
+  isProvidedEnvRow,
   KmsError,
+  lockSiteSettings,
+  previewSettingsSource,
   type RootKeyRing,
   readSecretValue,
-  readSiteSettings,
+  readSlotSettings,
+  referenceSiteOf,
   resolvePlatformDeploymentEnv,
+  type SettingsSourceContext,
+  switchSettingsSource,
 } from "@repo/cloud-core/platform";
 import {
   type AgentApplyEnvResult,
@@ -172,6 +181,10 @@ import {
 import type {
   DeploySiteRequest,
   DeploySiteResponse,
+  ParsedResourceId,
+  PlatformCaller,
+  SettingsSource,
+  SettingsSourceRequest,
 } from "@repo/schemas/platform";
 import {
   and,
@@ -723,43 +736,48 @@ export function deployRoutes(options: DeployRouteOptions) {
         "KMS_UNAVAILABLE",
       );
     }
+    const { deployment } = input;
+    const site = await referenceSiteOf(db, targetId);
     return resolvePlatformDeploymentEnv({
       ...input,
-      settings: await readSiteSettings(db, targetId),
+      settings: await readSlotSettings(db, targetId, deployment),
       readSecret: (vault, secret) =>
         readSecretValue({ db, kms }, vault, secret),
+      readResource: site
+        ? createResourceReader(db, {
+            ...site,
+            deploymentKind: deployment.kind,
+            environmentId: deployment.environmentId ?? null,
+            encryptionSecret: options.databaseEncryptionSecret,
+            hosts: options.databaseHosts,
+          })
+        : async () => null,
     });
   }
 
-  /**
-   * The one environment resolution path used by builds, signed DR inventory,
-   * and recovery preflight. A semantic checksum made anywhere else could drift
-   * from the values the agent later fetches.
-   */
-  async function resolvedEnvironment(
-    row: DeploymentRow,
+  async function resolutionInputFor(
+    row: Pick<
+      DeploymentRow,
+      "id" | "gitSha" | "gitRef" | "hostname" | "kind" | "environmentId"
+    >,
     target: DeployTargetRow,
     project: Pick<typeof projects.$inferSelect, "id" | "slug" | "name">,
-    resolutionOptions: { issueS3CredentialIfMissing?: boolean } = {},
-  ) {
+    resolutionOptions: {
+      issueS3CredentialIfMissing?: boolean;
+      unissuedS3Credential?: string;
+    },
+  ): Promise<ResolveDeploymentEnvOptions> {
     const rows = await db
       .select()
       .from(deployEnvVars)
       .where(eq(deployEnvVars.targetId, target.id));
-    const envoy = await resolveEnvoyEnv(
-      options.envoyEnv,
-      envoyLinkFor(target, (candidate) =>
-        decryptDeployEnvValue(candidate, options.envEncryptionKey),
-      ),
-    );
     const environment = row.environmentId
       ? await findEnvironment(db, {
           targetId: target.id,
           environmentId: row.environmentId,
         })
       : null;
-    const resolutionInput: ResolveDeploymentEnvOptions = {
-      envoy,
+    return {
       rows,
       deployment: {
         id: row.id,
@@ -786,20 +804,97 @@ export function deployRoutes(options: DeployRouteOptions) {
         s3CredentialEncryptionKey: options.s3CredentialEncryptionKey,
         issueS3CredentialIfMissing:
           resolutionOptions.issueS3CredentialIfMissing,
+        unissuedS3Credential: resolutionOptions.unissuedS3Credential,
       }),
       decrypt: (candidate) =>
         decryptDeployEnvValue(candidate, options.envEncryptionKey),
     };
+  }
+
+  async function resolveLegacyEnv(
+    input: ResolveDeploymentEnvOptions,
+    target: DeployTargetRow,
+  ) {
+    const envoy = await resolveEnvoyEnv(
+      options.envoyEnv,
+      envoyLinkFor(target, (candidate) =>
+        decryptDeployEnvValue(candidate, options.envEncryptionKey),
+      ),
+    );
+    return resolveDeploymentEnv({ ...input, envoy });
+  }
+
+  /**
+   * The one environment resolution path used by builds, signed DR inventory,
+   * and recovery preflight. A semantic checksum made anywhere else could drift
+   * from the values the agent later fetches.
+   */
+  async function resolvedEnvironment(
+    row: DeploymentRow,
+    target: DeployTargetRow,
+    project: Pick<typeof projects.$inferSelect, "id" | "slug" | "name">,
+    resolutionOptions: { issueS3CredentialIfMissing?: boolean } = {},
+  ) {
+    const input = await resolutionInputFor(
+      row,
+      target,
+      project,
+      resolutionOptions,
+    );
     const resolved =
       target.settingsSource === "platform"
-        ? await resolvePlatformEnv(resolutionInput, target.id)
-        : await resolveDeploymentEnv(resolutionInput);
+        ? await resolvePlatformEnv(input, target.id)
+        : await resolveLegacyEnv(input, target);
     return {
       ...resolved,
       environmentHmacSha256: deploymentEnvironmentHmacSha256(
         resolved.env,
         options.envEncryptionKey,
       ),
+    };
+  }
+
+  async function settingsSourceContext(
+    id: ParsedResourceId,
+    target: DeployTargetRow,
+  ): Promise<SettingsSourceContext> {
+    const project = await db.query.projects.findFirst({
+      where: eq(projects.id, target.projectId),
+    });
+    if (!project) {
+      throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
+    }
+    return {
+      db,
+      id,
+      target,
+      slotResolvers(slot) {
+        const deploymentId = randomUUID();
+        const placeholder = randomUUID();
+        const input = () =>
+          resolutionInputFor(
+            {
+              id: deploymentId,
+              gitSha: "0".repeat(40),
+              gitRef: target.productionBranch,
+              hostname: `settings-source-${deploymentId.slice(0, 8)}.invalid`,
+              kind: slot.kind,
+              environmentId: slot.environmentId,
+            },
+            target,
+            project,
+            {
+              issueS3CredentialIfMissing: false,
+              unissuedS3Credential: placeholder,
+            },
+          );
+        return {
+          legacy: async () =>
+            (await resolveLegacyEnv(await input(), target)).env,
+          platform: async () =>
+            (await resolvePlatformEnv(await input(), target.id)).env,
+        };
+      },
     };
   }
 
@@ -1799,7 +1894,10 @@ export function deployRoutes(options: DeployRouteOptions) {
             environmentId: input.environmentId ?? null,
           }),
         );
-        if (!previous?.encryptedValue) {
+        if (
+          previous?.encryptedValue === undefined ||
+          previous.encryptedValue === null
+        ) {
           throw new ValidationError(
             `${input.key} has no stored value to keep`,
             "ENV_VALUE_REQUIRED",
@@ -1823,6 +1921,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       assertBindingsResolvable(values as DeployEnvVarRow[], availability);
 
       const written = await db.transaction(async (tx) => {
+        await lockSiteSettings(tx, target.id);
         await tx
           .delete(deployEnvVars)
           .where(eq(deployEnvVars.targetId, target.id));
@@ -2979,12 +3078,27 @@ export function deployRoutes(options: DeployRouteOptions) {
     );
     // The pre-flight check. Failing here costs a request; failing at build
     // time costs three minutes and a container.
-    assertBindingsResolvable(
-      rows.filter((row) =>
-        envVarAppliesTo(row, { kind: input.kind, environmentId }),
-      ),
-      availability,
+    const applicable = rows.filter((row) =>
+      envVarAppliesTo(row, { kind: input.kind, environmentId }),
     );
+    if (input.target.settingsSource === "platform") {
+      const settings = await readSlotSettings(db, input.target.id, {
+        kind: input.kind,
+        environmentName: environment?.name,
+      });
+      assertBindingsResolvable(
+        applicable.filter(
+          (row) => isProvidedEnvRow(row) && !Object.hasOwn(settings, row.key),
+        ),
+        availability,
+      );
+      await assertSlotReferences(db, input.target.id, settings, {
+        deploymentKind: input.kind,
+        environmentId,
+      });
+    } else {
+      assertBindingsResolvable(applicable, availability);
+    }
 
     const memory = environmentMemory(input.target, environment);
 
@@ -5456,6 +5570,39 @@ export function deployRoutes(options: DeployRouteOptions) {
           createdBy: ownerId,
         });
         return { deploymentId: created.id, reused: false };
+      },
+      settingsSource: {
+        preview: async (
+          id: ParsedResourceId,
+          target: DeployTargetRow,
+          source: SettingsSource,
+        ) =>
+          previewSettingsSource(
+            await settingsSourceContext(id, target),
+            source,
+          ),
+        switch: async (
+          id: ParsedResourceId,
+          target: DeployTargetRow,
+          request: SettingsSourceRequest,
+          caller: PlatformCaller,
+        ) => {
+          const result = await switchSettingsSource(
+            await settingsSourceContext(id, target),
+            { ...request, caller },
+          );
+          if (result.changed) {
+            console.info(
+              JSON.stringify({
+                event: "settings-source-switched",
+                targetId: target.id,
+                source: result.source,
+                accepted: request.accept,
+              }),
+            );
+          }
+          return result;
+        },
       },
     },
     republishSiteRoutes: async (targetId: string): Promise<void> => {

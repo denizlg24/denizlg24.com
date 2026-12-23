@@ -9,8 +9,10 @@ import {
 } from "../deploy/env";
 import {
   compareEnvironments,
+  isProvidedEnvRow,
   PlatformSettingError,
   type ResolvePlatformEnvOptions,
+  type ResourceReader,
   resolvePlatformDeploymentEnv,
   type SecretReader,
   sha256Hex,
@@ -179,26 +181,111 @@ describe("compareEnvironments", () => {
   });
 });
 
+const REFERENCE_VALUES: Record<string, string> = {
+  "app-db/connectionString":
+    "postgresql://app_user:reference-password-88@pg.denizlg24.test:5433/app_db",
+  "app-db/host": "pg.denizlg24.test",
+  "app-db/port": "5433",
+  "app-db/password": "reference-password-88",
+  "cache/keyPrefix": "proj_cache",
+};
+
+/** Knows the resources above and nothing else, as a slot out of reach would. */
+const readResource: ResourceReader = async (resource, property) =>
+  REFERENCE_VALUES[`${resource}/${property}`] ?? null;
+
+/** Resolvers whose platform-provided namespaces are answered too. */
+function providedResolvers(): DeployBindingResolvers {
+  return resolvers({
+    "search.meilisearch": async () => ({
+      url: "https://search.denizlg24.test",
+      host: "search.denizlg24.test",
+      port: "443",
+      key: "meili-key-99",
+    }),
+    s3: async () => ({
+      endpoint: "https://api.denizlg24.test",
+      region: "eu-west-1",
+      bucket: "app-bucket",
+      accessKeyId: "AKIAFAKE",
+      secretAccessKey: "s3-secret-66",
+    }),
+  });
+}
+
+const binding = (
+  key: string,
+  reference: string,
+  overrides: Partial<DeployEnvVarRow> = {},
+) =>
+  row({
+    key,
+    source: "binding",
+    encryptedValue: null,
+    reference,
+    ...overrides,
+  });
+const template = (key: string, text: string) =>
+  row({ key, source: "template", encryptedValue: null, template: text });
+
+describe("isProvidedEnvRow", () => {
+  test.each([
+    "deployment.url",
+    "deployment.environment",
+    "project.slug",
+    "s3.secretAccessKey",
+    "search.meilisearch.key",
+  ])("a binding to %s is provided", (reference) => {
+    expect(isProvidedEnvRow(binding("KEY", reference))).toBe(true);
+  });
+
+  test.each([
+    "database.postgres.url",
+    "database.mongodb.url",
+    "database.redis.password",
+  ])("a binding to %s is not provided", (reference) => {
+    expect(isProvidedEnvRow(binding("KEY", reference))).toBe(false);
+  });
+
+  test("a literal is not provided", () => {
+    expect(isProvidedEnvRow(row({ key: "STRIPE_KEY" }))).toBe(false);
+  });
+
+  test("a template of provided values only is provided", () => {
+    expect(
+      isProvidedEnvRow(
+        template("KEY", "${s3.endpoint}/${s3.bucket}/${project.slug}"),
+      ),
+    ).toBe(true);
+  });
+
+  test("a template mixing in one database value is not provided", () => {
+    expect(
+      isProvidedEnvRow(
+        template("KEY", "${deployment.url}?db=${database.postgres.host}"),
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("resolvePlatformDeploymentEnv", () => {
-  test("with no settings it renders exactly what the legacy resolver renders", async () => {
+  test("with no settings, legacy literals and database bindings are absent", async () => {
     const legacy = await resolveDeploymentEnv(options({}));
     const platform = await resolvePlatformDeploymentEnv(options({}));
-    expect(platform.env).toEqual(legacy.env);
-    expect([...platform.keys].sort()).toEqual([...legacy.keys].sort());
     expect(legacy.env).toEqual({
       STRIPE_KEY: "sk_live_legacy_value",
       APP_URL: "https://app.example.com",
       DATABASE_URL: PG_URL,
     });
+    expect(platform.env).toEqual({});
+    expect(platform.keys).toEqual([]);
   });
 
-  test("a plain setting overrides the legacy literal of the same key", async () => {
+  test("a plain setting is used as is and brings no legacy value with it", async () => {
     const resolved = await resolvePlatformDeploymentEnv(
       options({ APP_URL: { kind: "plain", value: "https://new.example.com" } }),
     );
-    expect(resolved.env.APP_URL).toBe("https://new.example.com");
-    expect(resolved.env.STRIPE_KEY).toBe("sk_live_legacy_value");
-    expect(resolved.env.DATABASE_URL).toBe(PG_URL);
+    expect(resolved.env).toEqual({ APP_URL: "https://new.example.com" });
   });
 
   test("a setting overrides a legacy binding row of the same key", async () => {
@@ -210,18 +297,18 @@ describe("resolvePlatformDeploymentEnv", () => {
     expect(resolved.env.DATABASE_URL).toBe("postgresql://other/db");
   });
 
-  test("a setting with a new key is added to the environment", async () => {
+  test("the resolved keys are the settings' keys", async () => {
     const resolved = await resolvePlatformDeploymentEnv(
-      options({ FEATURE_FLAG: { kind: "plain", value: "on" } }),
+      options({
+        FEATURE_FLAG: { kind: "plain", value: "on" },
+        EMPTY: { kind: "plain", value: "" },
+      }),
     );
-    expect(resolved.env.FEATURE_FLAG).toBe("on");
-    expect(resolved.keys).toContain("FEATURE_FLAG");
-    expect(Object.keys(resolved.env).sort()).toEqual(
-      ["APP_URL", "DATABASE_URL", "FEATURE_FLAG", "STRIPE_KEY"].sort(),
-    );
+    expect(resolved.env).toEqual({ FEATURE_FLAG: "on", EMPTY: "" });
+    expect([...resolved.keys].sort()).toEqual(["EMPTY", "FEATURE_FLAG"]);
   });
 
-  test("a literal the settings replace is never decrypted", async () => {
+  test("no legacy literal is ever decrypted", async () => {
     const decrypted: string[] = [];
     const resolved = await resolvePlatformDeploymentEnv(
       options(
@@ -229,15 +316,23 @@ describe("resolvePlatformDeploymentEnv", () => {
         {
           decrypt: (candidate) => {
             decrypted.push(candidate.key);
-            if (candidate.key === "STRIPE_KEY")
-              throw new Error("must not decrypt a replaced literal");
             return decrypt(candidate);
           },
         },
       ),
     );
     expect(resolved.env.STRIPE_KEY).toBe("from-settings");
-    expect(decrypted).not.toContain("STRIPE_KEY");
+    expect(decrypted).toEqual([]);
+  });
+
+  test("Envoy values are absent", async () => {
+    const envoy = { ENVOY_KEY: "envoy-value" };
+    const legacy = await resolveDeploymentEnv(options({}, { envoy }));
+    const platform = await resolvePlatformDeploymentEnv(
+      options({ MODE: { kind: "plain", value: "platform" } }, { envoy }),
+    );
+    expect(legacy.env.ENVOY_KEY).toBe("envoy-value");
+    expect(platform.env).toEqual({ MODE: "platform" });
   });
 
   test("a @vault setting resolves to what the reader returns for that vault and secret", async () => {
@@ -259,59 +354,278 @@ describe("resolvePlatformDeploymentEnv", () => {
     expect(reads).toEqual(["app-kv/stripe-key"]);
   });
 
-  test("a @resource setting is refused with PLATFORM_SETTING_UNSUPPORTED naming the key", async () => {
-    const error = await settingErrorOf(
-      resolvePlatformDeploymentEnv(
-        options({
+  describe("provided legacy rows", () => {
+    const provided = [
+      binding("PUBLIC_URL", "deployment.url"),
+      binding("PROJECT", "project.slug"),
+      binding("S3_SECRET", "s3.secretAccessKey"),
+      binding("SEARCH_KEY", "search.meilisearch.key"),
+      template("BUCKET_URL", "${s3.endpoint}/${s3.bucket}?p=${project.slug}"),
+    ];
+
+    test("bindings and templates of provided values join the settings", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          { MODE: { kind: "plain", value: "platform" } },
+          { rows: [...ROWS, ...provided], resolvers: providedResolvers() },
+        ),
+      );
+      expect(resolved.env).toEqual({
+        MODE: "platform",
+        PUBLIC_URL: "https://app.denizlg24.com",
+        PROJECT: "app",
+        S3_SECRET: "s3-secret-66",
+        SEARCH_KEY: "meili-key-99",
+        BUCKET_URL: "https://api.denizlg24.test/app-bucket?p=app",
+      });
+      expect([...resolved.keys].sort()).toEqual(
+        Object.keys(resolved.env).sort(),
+      );
+    });
+
+    test("a setting of the same key wins over a provided row", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          { PUBLIC_URL: { kind: "plain", value: "https://pinned.example" } },
+          { rows: [binding("PUBLIC_URL", "deployment.url")] },
+        ),
+      );
+      expect(resolved.env).toEqual({ PUBLIC_URL: "https://pinned.example" });
+    });
+
+    test("an s3 row a setting replaces does not ask for a credential", async () => {
+      // `resolvers()` throws from its s3 namespace.
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          { S3_SECRET: { kind: "plain", value: "pinned" } },
+          { rows: [binding("S3_SECRET", "s3.secretAccessKey")] },
+        ),
+      );
+      expect(resolved.env).toEqual({ S3_SECRET: "pinned" });
+    });
+
+    test("a template that also reads a database is absent", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          {},
+          {
+            rows: [
+              template(
+                "MIXED",
+                "${deployment.url}?db=${database.postgres.host}",
+              ),
+            ],
+          },
+        ),
+      );
+      expect(resolved.env).toEqual({});
+    });
+
+    test("a row applies only to the slot it is scoped to", async () => {
+      const environmentId = "00000000-0000-0000-0000-0000000000e1";
+      const other = "00000000-0000-0000-0000-0000000000e2";
+      const rows = [
+        binding("EVERYWHERE", "project.slug"),
+        binding("PROD_ONLY", "project.slug", { scope: "production" }),
+        binding("PREVIEW_ONLY", "project.slug", { scope: "preview" }),
+        binding("STAGING_ONLY", "project.slug", {
+          scope: "environment",
+          environmentId,
+        }),
+        binding("QA_ONLY", "project.slug", {
+          scope: "environment",
+          environmentId: other,
+        }),
+      ];
+      const keysFor = async (
+        slot: Pick<
+          ResolvePlatformEnvOptions["deployment"],
+          "kind" | "environmentId" | "environmentName"
+        >,
+      ) => {
+        const resolved = await resolvePlatformDeploymentEnv(
+          options({}, { rows, deployment: { ...deployment, ...slot } }),
+        );
+        return Object.keys(resolved.env).sort();
+      };
+      expect(await keysFor({ kind: "production" })).toEqual([
+        "EVERYWHERE",
+        "PROD_ONLY",
+      ]);
+      expect(await keysFor({ kind: "preview" })).toEqual([
+        "EVERYWHERE",
+        "PREVIEW_ONLY",
+      ]);
+      expect(
+        await keysFor({
+          kind: "environment",
+          environmentId,
+          environmentName: "staging",
+        }),
+      ).toEqual(["EVERYWHERE", "STAGING_ONLY"]);
+    });
+  });
+
+  describe("resource references", () => {
+    test("a @resource setting resolves to the property the reader returns", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          {
+            DATABASE_URL: {
+              kind: "resource",
+              resource: "app-db",
+              property: "connectionString",
+            },
+            REDIS_PREFIX: {
+              kind: "resource",
+              resource: "cache",
+              property: "keyPrefix",
+            },
+          },
+          { readResource },
+        ),
+      );
+      expect(resolved.env).toEqual({
+        DATABASE_URL:
+          "postgresql://app_user:reference-password-88@pg.denizlg24.test:5433/app_db",
+        REDIS_PREFIX: "proj_cache",
+      });
+    });
+
+    test("references inside text are replaced and the rest is kept", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          {
+            DB_ADDRESS: {
+              kind: "template",
+              template:
+                "tcp://${@resource(app-db).host}:${@resource(app-db).port}/?h=${@resource(app-db).host}",
+            },
+          },
+          { readResource },
+        ),
+      );
+      expect(resolved.env.DB_ADDRESS).toBe(
+        "tcp://pg.denizlg24.test:5433/?h=pg.denizlg24.test",
+      );
+    });
+
+    test("a resolved value that looks like a reference is not expanded again", async () => {
+      const resolved = await resolvePlatformDeploymentEnv(
+        options(
+          {
+            ODD: {
+              kind: "template",
+              template: "${@resource(app-db).password}|$&|$1",
+            },
+          },
+          {
+            readResource: async () => "$&${@resource(app-db).host}$1",
+          },
+        ),
+      );
+      expect(resolved.env.ODD).toBe("$&${@resource(app-db).host}$1|$&|$1");
+    });
+
+    const UNRESOLVABLE: Record<string, SettingValue> = {
+      GONE_URL: {
+        kind: "resource",
+        resource: "gone-db",
+        property: "connectionString",
+      },
+      GONE_ADDRESS: {
+        kind: "template",
+        template: "${@resource(app-db).password}@${@resource(gone-db).host}",
+      },
+    };
+
+    test("references the slot cannot reach fail with every key named and no value", async () => {
+      const error = await settingErrorOf(
+        resolvePlatformDeploymentEnv(
+          options(
+            {
+              ...UNRESOLVABLE,
+              FINE: { kind: "plain", value: "plain-value-55" },
+              FINE_URL: {
+                kind: "resource",
+                resource: "app-db",
+                property: "connectionString",
+              },
+            },
+            { readResource },
+          ),
+        ),
+      );
+      expect(error.code).toBe("PLATFORM_SETTING_UNRESOLVABLE");
+      expect([...error.keys].sort()).toEqual(["GONE_ADDRESS", "GONE_URL"]);
+      expect(error.message).toContain("GONE_URL");
+      expect(error.message).toContain("GONE_ADDRESS");
+      for (const value of [
+        "reference-password-88",
+        "plain-value-55",
+        "pg.denizlg24.test",
+      ]) {
+        expect(error.message).not.toContain(value);
+      }
+    });
+
+    test("without a resource reader every reference is unresolvable", async () => {
+      const error = await settingErrorOf(
+        resolvePlatformDeploymentEnv(
+          options({
+            DATABASE_URL: {
+              kind: "resource",
+              resource: "app-db",
+              property: "connectionString",
+            },
+          }),
+        ),
+      );
+      expect(error.code).toBe("PLATFORM_SETTING_UNRESOLVABLE");
+      expect([...error.keys]).toEqual(["DATABASE_URL"]);
+    });
+  });
+});
+
+describe("shadowResolveDeploymentEnv", () => {
+  test("with no settings every legacy key is missing", async () => {
+    const result = await shadowResolveDeploymentEnv(options({}));
+    if (result.status !== "compared") throw new Error(result.status);
+    expect(result.diff.identical).toBe(false);
+    expect([...result.diff.missing].sort()).toEqual([
+      "APP_URL",
+      "DATABASE_URL",
+      "STRIPE_KEY",
+    ]);
+    expect(result.diff.extra).toEqual([]);
+    expect(result.diff.different).toEqual([]);
+  });
+
+  test("settings that render every legacy value compare identical", async () => {
+    const result = await shadowResolveDeploymentEnv(
+      options(
+        {
+          STRIPE_KEY: { kind: "vault", vault: "app-kv", secret: "stripe-key" },
+          APP_URL: { kind: "plain", value: "https://app.example.com" },
           DATABASE_URL: {
             kind: "resource",
             resource: "app-db",
             property: "connectionString",
           },
-        }),
-      ),
-    );
-    expect(error.code).toBe("PLATFORM_SETTING_UNSUPPORTED");
-    expect(error.keys).toContain("DATABASE_URL");
-  });
-
-  test("a template setting is refused with PLATFORM_SETTING_UNSUPPORTED naming the key", async () => {
-    const error = await settingErrorOf(
-      resolvePlatformDeploymentEnv(
-        options({
-          DB_HOSTPORT: {
-            kind: "template",
-            template: "${@resource(app-db).host}:${@resource(app-db).port}",
-          },
-        }),
-      ),
-    );
-    expect(error.code).toBe("PLATFORM_SETTING_UNSUPPORTED");
-    expect(error.keys).toContain("DB_HOSTPORT");
-  });
-});
-
-describe("shadowResolveDeploymentEnv", () => {
-  test("no settings compares identical over every key", async () => {
-    const result = await shadowResolveDeploymentEnv(options({}));
-    expect(result).toEqual({
-      status: "compared",
-      diff: { identical: true, missing: [], extra: [], different: [] },
-      keyCount: 3,
-    });
-  });
-
-  test("a vault setting holding the legacy value compares identical", async () => {
-    const result = await shadowResolveDeploymentEnv(
-      options(
-        {
-          STRIPE_KEY: { kind: "vault", vault: "app-kv", secret: "stripe-key" },
         },
-        { readSecret: async () => "sk_live_legacy_value" },
+        {
+          readSecret: async () => "sk_live_legacy_value",
+          readResource: async () => PG_URL,
+        },
       ),
     );
-    expect(result.status).toBe("compared");
-    if (result.status === "compared") expect(result.diff.identical).toBe(true);
+    if (result.status !== "compared") throw new Error(result.status);
+    expect(result.diff).toEqual({
+      identical: true,
+      missing: [],
+      extra: [],
+      different: [],
+    });
   });
 
   test("reports a changed value and an added key by name only", async () => {
@@ -329,7 +643,10 @@ describe("shadowResolveDeploymentEnv", () => {
     expect(result.diff.identical).toBe(false);
     expect(result.diff.different).toEqual(["STRIPE_KEY"]);
     expect(result.diff.extra).toEqual(["EXTRA_FLAG"]);
-    expect(result.diff.missing).toEqual([]);
+    expect([...result.diff.missing].sort()).toEqual([
+      "APP_URL",
+      "DATABASE_URL",
+    ]);
     const text = JSON.stringify(result);
     for (const value of [
       "sk_live_rotated_value",
@@ -352,7 +669,7 @@ describe("shadowResolveDeploymentEnv", () => {
     expect(result.status).toBe("legacy-failed");
   });
 
-  test("an unsupported setting is a platform-failed result naming the key", async () => {
+  test("an unresolvable setting is a platform-failed result naming the key", async () => {
     const result = await shadowResolveDeploymentEnv(
       options({
         DATABASE_URL: {
