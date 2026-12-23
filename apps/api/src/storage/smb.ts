@@ -167,7 +167,17 @@ export function smbRoutes(options: {
     });
   });
 
+  // A service token acts as the owner; it must not mint or cut a credential
+  // that outlives it.
+  const byMachine = (context: Context<{ Variables: AuthVariables }>) =>
+    context.get("sessionId")?.startsWith("oauth:") === true;
+  const machineRefusal = failure(
+    "FORBIDDEN",
+    "Network drive devices are managed from a signed-in browser",
+  );
+
   routes.post("/smb-credentials", requireSession(), async (context) => {
+    if (byMachine(context)) return context.json(machineRefusal, 403);
     if (!smb?.host) return context.json(unavailable, 503);
     const parsed = createSmbCredentialInputSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -215,6 +225,7 @@ export function smbRoutes(options: {
   });
 
   routes.delete("/smb-credentials/:id", requireSession(), async (context) => {
+    if (byMachine(context)) return context.json(machineRefusal, 403);
     const user = context.get("user");
     const anyOwner = context.req.query("owner") === "all";
     if (anyOwner && user.role !== "superuser") {
