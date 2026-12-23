@@ -484,6 +484,23 @@
         "typescript": "5.9.3",
       },
     },
+    "apps/llm-gateway": {
+      "name": "llm-gateway",
+      "version": "0.1.0",
+      "dependencies": {
+        "@repo/llm-core": "workspace:*",
+        "drizzle-orm": "^0.45.4",
+        "hono": "^4.13.23",
+        "pg": "^8.23.1",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.4.5",
+        "@types/pg": "^8.20.0",
+        "typescript": "^5.9.3",
+      },
+    },
     "apps/location-mobile": {
       "name": "location-mobile",
       "version": "1.0.0",
@@ -1417,6 +1434,21 @@
       "peerDependencies": {
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
+      },
+    },
+    "packages/llm-core": {
+      "name": "@repo/llm-core",
+      "version": "0.0.0",
+      "dependencies": {
+        "drizzle-orm": "^0.45.4",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.4.5",
+        "@types/node": "^26",
+        "drizzle-kit": "^0.31.11",
+        "typescript": "^5.9.3",
       },
     },
     "packages/macros-core": {
@@ -2692,6 +2724,8 @@
     "@repo/expo-ios-targets": ["@repo/expo-ios-targets@workspace:packages/expo-ios-targets"],
 
     "@repo/latex-editor": ["@repo/latex-editor@workspace:packages/latex-editor"],
+
+    "@repo/llm-core": ["@repo/llm-core@workspace:packages/llm-core"],
 
     "@repo/macros-core": ["@repo/macros-core@workspace:packages/macros-core"],
 
@@ -4222,6 +4256,8 @@
     "linkifyjs": ["linkifyjs@4.3.3", "", {}, "sha512-P8aEP5U/D1/IlTY2OeYsErdwh9bGuLE30NcXtKEjgdHcahveQoQwM2yZNsioQHsWFz0P7KKudisbrzCgR0sDHg=="],
 
     "lint-staged": ["lint-staged@17.7.0", "", { "dependencies": { "picomatch": "^4.0.7", "string-argv": "^0.4.0", "tinyexec": "^1.4.0" }, "optionalDependencies": { "yaml": "^2.9.1" }, "bin": { "lint-staged": "bin/lint-staged.js" } }, "sha512-Sd6NxkMgy7tSRicpCTSUWxnE6gIdAdaZvHGqo/AVlhkosx5YbN+TGAY5Vz8qMn/4KKTceXRQidrkYd6paMybRw=="],
+
+    "llm-gateway": ["llm-gateway@workspace:apps/llm-gateway"],
 
     "locate-path": ["locate-path@5.0.0", "", { "dependencies": { "p-locate": "^4.1.0" } }, "sha512-t7hw9pI+WvuwNJXwk5zVHpyhIqzg2qTlklJOf0mVxGSbe3Fp2VieZcduNYjaLDoy6p9uGpQEGWG87WpMKlNq8g=="],
 

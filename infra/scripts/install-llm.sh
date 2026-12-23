@@ -33,7 +33,7 @@ install -d -m 0700 "${keys%/*}"
 if [[ ! -s "$keys" ]]; then
   (
     umask 077
-    for name in owner prometheus; do
+    for name in gateway prometheus; do
       printf '# %s\nllm-%s\n' "$name" "$(openssl rand -hex 24)"
     done > "$keys"
   )
@@ -71,5 +71,4 @@ if ! compose "$app" up -d --force-recreate --wait --wait-timeout 300; then
   exit 1
 fi
 
-tailscale serve --bg --https=443 http://127.0.0.1:8090 >/dev/null
 echo "the model is up"
