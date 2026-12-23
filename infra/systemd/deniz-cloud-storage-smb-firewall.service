@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep SMB off every interface but the tailnet
+Before=deniz-cloud-storage-smb.service
+# A restart of nftables flushes every table, this one included.
+PartOf=nftables.service
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/deniz-cloud/posix-smb-host.sh --execute firewall-start
+# Deliberately no ExecStop: the rules outlive smbd. Uninstall removes them.
+
+[Install]
+WantedBy=multi-user.target

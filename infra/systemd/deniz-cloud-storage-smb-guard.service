@@ -1,0 +1,6 @@
+[Unit]
+Description=Re-assert the SMB firewall and bound addresses
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/deniz-cloud/posix-smb-host.sh --execute guard

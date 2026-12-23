@@ -21,6 +21,13 @@ if [[ "$mode" == --execute ]]; then
   (( EUID == 0 )) || { echo "Execute mode requires root" >&2; exit 1; }
 fi
 
+# The drives that replaced this boundary reuse its unit name, config path,
+# principals and packages, so removing "Samba" would remove them.
+if [[ -e /var/lib/deniz-cloud/smb-host/installed.sha256 ]]; then
+  echo "SMB drives are installed; use install-posix-smb-host.sh uninstall" >&2
+  exit 1
+fi
+
 units=(
   deniz-cloud-storage-smb.service
   deniz-cloud-storage-api-broker.service

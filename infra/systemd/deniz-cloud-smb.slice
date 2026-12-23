@@ -1,0 +1,13 @@
+[Unit]
+Description=SMB file serving
+Before=slices.target
+
+[Slice]
+# Below forge-apps.slice (200) and platform.slice (1000): a large copy yields to
+# sites and databases and uses the whole machine only when they are idle. The
+# branch IO itself happens in mergerfs, outside this slice.
+CPUWeight=50
+CPUQuota=400%
+IOWeight=50
+MemoryHigh=3G
+MemoryMax=4G

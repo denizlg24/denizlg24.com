@@ -1,0 +1,31 @@
+[Unit]
+Description=Deniz Cloud SMB drives (tailnet only)
+# Stops with the namespace, so a withdrawn boundary never leaves smbd writing
+# into the empty directory underneath. Nothing requires this unit: stopping or
+# restarting it leaves the namespace mounted and the API serving.
+BindsTo=deniz-cloud-storage-namespace.service
+Requires=deniz-cloud-storage-smb-firewall.service
+After=deniz-cloud-storage-namespace.service deniz-cloud-storage-smb-firewall.service tailscaled.service network-online.target
+Wants=network-online.target
+PartOf=deniz-cloud-storage.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+Slice=deniz-cloud-smb.slice
+RuntimeDirectory=deniz-cloud-smb
+RuntimeDirectoryMode=0755
+# Waits for tailscaled to give the interface its address, then binds to it.
+ExecStartPre=/usr/local/lib/deniz-cloud/posix-smb-host.sh --execute prepare
+ExecStart=/usr/sbin/smbd --foreground --no-process-group -s /etc/samba/deniz-cloud-storage.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+TimeoutStartSec=180
+TimeoutStopSec=30
+OOMScoreAdjust=300
+LimitNOFILE=16384
+
+[Install]
+WantedBy=deniz-cloud-storage.target
