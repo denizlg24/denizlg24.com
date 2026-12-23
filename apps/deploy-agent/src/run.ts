@@ -52,9 +52,15 @@ export interface RouteHandover {
   /** The names that moved, redirect sources included. */
   hostnames: string[];
   /** Ends the hold on predecessors, except those whose container is gone. */
-  settle(retiredIds: readonly string[]): void;
-  /** Puts the routes back as they were before the handover. */
+  settle(retiredIds: readonly string[]): void | Promise<void>;
+  /** Moves the names the successor still holds back to the predecessors. */
   revert(): Promise<void>;
+  /** The successor's route was withdrawn, which gave the names back. */
+  withdrawn?(): boolean;
+  /** Records, ahead of the stop, that a predecessor can take no names again. */
+  retire?(deploymentId: string): Promise<void>;
+  /** Undoes `retire` for a container that did not stop. */
+  reinstate?(deploymentId: string): Promise<void>;
 }
 
 export interface RouteManager {
@@ -670,12 +676,22 @@ export async function reapSuperseded(
     await sleep(options.drainMs);
 
     await lock(async () => {
+      if (handover?.withdrawn?.()) {
+        throw new RunError("Deployment was withdrawn during the drain");
+      }
       for (const entry of stale) {
-        const stopped = await options.exec({
-          command: ["docker", "stop", "--time", "10", entry.containerId],
-          timeoutMs: 60_000,
-        });
+        await handover?.retire?.(entry.deploymentId);
+        const stopped = await options
+          .exec({
+            command: ["docker", "stop", "--time", "10", entry.containerId],
+            timeoutMs: 60_000,
+          })
+          .catch(async (error: unknown) => {
+            await handover?.reinstate?.(entry.deploymentId);
+            throw error;
+          });
         if (stopped.exitCode !== 0) {
+          await handover?.reinstate?.(entry.deploymentId);
           options.log.note(
             `could not stop superseded container ${entry.containerId.slice(0, 12)}`,
           );
@@ -703,7 +719,8 @@ export async function reapSuperseded(
       return reaped;
     }
     // In this order: the new container is only removed once nothing routes to
-    // it, so a failed revert or withdraw leaves it running.
+    // it, so a failed revert or withdraw, or a restore lock that cannot be had,
+    // leaves it running and serving.
     await (options.restoreLock ?? lock)(async () => {
       await handover?.revert();
       await routes.withdraw(options.keepDeploymentId);
@@ -722,7 +739,7 @@ export async function reapSuperseded(
     });
     throw error;
   } finally {
-    handover?.settle(stoppedIds);
+    await handover?.settle(stoppedIds);
   }
   return reaped;
 }

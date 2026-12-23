@@ -69,6 +69,8 @@ export interface PipelineOptions {
   network: string;
   buildMemoryLimit: string;
   drainMs: number;
+  /** How long undoing a failed handover waits for the host mutation lock. */
+  restoreLockWaitMs?: number;
   healthPollMs?: number;
   secrets?: SecretsProvider;
   moduleGraph?: ModuleGraphReporter;
@@ -86,6 +88,8 @@ export interface PipelineOptions {
     signal: AbortSignal,
   ) => Promise<() => Promise<void>>;
 }
+
+const RESTORE_LOCK_WAIT_MS = 30_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -219,7 +223,13 @@ export function createDeploymentRunner(
         sleep: options.sleep,
         lock,
         routes: options.routes,
-        restoreLock: lockUnder(new AbortController().signal),
+        // The deadline starts when the restore does, not before the drain.
+        restoreLock: (operation) =>
+          lockUnder(
+            AbortSignal.timeout(
+              options.restoreLockWaitMs ?? RESTORE_LOCK_WAIT_MS,
+            ),
+          )(operation),
       });
       for (const entry of reaped)
         options.ports.releaseOwner(entry.deploymentId);
