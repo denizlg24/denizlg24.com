@@ -165,7 +165,9 @@ documents, so a removed key is gone.
   (`binding-import.ts`). Sites already on `platform` are not written.
 - **Switching** compares both sources per slot by key name and refuses
   unaccepted differences (`settings-source.ts`). It deletes nothing. Writers of
-  anything it compares take `lockSiteSettings`.
+  anything it compares take `lockSiteSettings`. With `preview_deploys` off the
+  preview slot is skipped (`inUse: false`) only if the current source cannot
+  resolve it: manual deploys and `@forge deploy` still build previews.
 
 ## Forge environments and branch rules
 
