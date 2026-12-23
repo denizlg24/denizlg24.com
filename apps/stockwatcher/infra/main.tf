@@ -28,6 +28,10 @@ resource "deniz_site" "app" {
   auto_deploy           = true
   preview_deploys       = false
   production_trigger    = "pipeline"
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "deniz_site_deployment" "app" {

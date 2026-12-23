@@ -269,6 +269,10 @@ resource "deniz_site" "app" {
   name               = "macros-admin"
   production_trigger = "pipeline"
   # the rest as `dz group export -g macros --format tf` writes it
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "deniz_site_deployment" "app" {
@@ -281,6 +285,10 @@ resource "deniz_site_deployment" "app" {
   }
 }
 ```
+
+`prevent_destroy` stays on: `project_slug` replaces the site when it changes, and
+it is the project's slug, which often differs from the site's name
+(`forge` is `forge-server`).
 
 `create_before_destroy` is required: without it a failed deployment leaves no
 commit recorded in state, and an older run could then deploy over production.

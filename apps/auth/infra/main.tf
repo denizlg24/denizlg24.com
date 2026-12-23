@@ -10,7 +10,7 @@ import {
 resource "deniz_site" "app" {
   group        = "platform"
   name         = "auth"
-  project_slug = "auth"
+  project_slug = "denizlg24-auth"
   repository = {
     owner             = "denizlg24"
     name              = "denizlg24.com"
@@ -26,6 +26,10 @@ resource "deniz_site" "app" {
   auto_deploy           = true
   preview_deploys       = false
   production_trigger    = "pipeline"
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "deniz_site_deployment" "app" {
