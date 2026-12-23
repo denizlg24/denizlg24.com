@@ -624,7 +624,7 @@ func defaultProperties(typ, group string, names []string) map[string]any {
 			"rootDirectory": nil, "framework": nil, "builder": "auto", "runtime": nil,
 			"runtimeVersion": nil, "healthPath": "/", "healthTimeoutMs": 90000, "memoryReservationMb": 256,
 			"memoryLimitMb": nil, "cpuLimit": 10, "autoDeploy": true, "previewDeploys": true,
-			"pausedAt": nil,
+			"productionTrigger": "push", "pausedAt": nil,
 		}
 	case "Deniz.Web/sites/settings":
 		return map[string]any{"values": map[string]any{}}

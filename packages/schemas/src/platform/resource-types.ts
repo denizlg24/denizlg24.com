@@ -9,6 +9,7 @@ import {
   deployDomainStatusSchema,
   deploymentKindSchema,
   deploymentStatusSchema,
+  deployProductionTriggerSchema,
   deployRuntimeSchema,
   MAX_HEALTH_TIMEOUT_MS,
   MIN_HEALTH_TIMEOUT_MS,
@@ -73,6 +74,7 @@ export const siteProperties = z.object({
   cpuLimit: z.number(),
   autoDeploy: z.boolean(),
   previewDeploys: z.boolean(),
+  productionTrigger: deployProductionTriggerSchema.default("push"),
   pausedAt: platformDateTimeSchema.nullable(),
 });
 
@@ -103,6 +105,7 @@ export const siteCreateProperties = siteProperties.extend({
   cpuLimit: z.number().default(DEFAULT_CPU_LIMIT),
   autoDeploy: z.boolean().default(true),
   previewDeploys: z.boolean().default(true),
+  productionTrigger: deployProductionTriggerSchema.default("push"),
   pausedAt: z.null().default(null),
 });
 

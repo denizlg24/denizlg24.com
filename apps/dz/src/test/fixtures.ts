@@ -136,6 +136,7 @@ export function siteFixture(
       cpuLimit: 10,
       autoDeploy: true,
       previewDeploys: true,
+      productionTrigger: "push",
       pausedAt: null,
       ...overrides,
     },

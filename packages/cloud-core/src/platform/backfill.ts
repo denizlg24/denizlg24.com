@@ -3,6 +3,7 @@ import type {
   DeployDomainMode,
   DeployDomainOrigin,
   DeployDomainStatus,
+  DeployProductionTrigger,
   DeployRuntime,
   ResourceConnectionScope,
   ResourceKind,
@@ -54,6 +55,7 @@ export interface LegacyTarget {
   memoryLimitMb: number | null;
   cpuLimit: string;
   autoDeploy: boolean;
+  productionTrigger?: DeployProductionTrigger;
   previewDeploys: boolean;
   pausedAt: Date | null;
 }
@@ -184,6 +186,7 @@ export function legacySiteProperties(
     cpuLimit: Number(target.cpuLimit),
     autoDeploy: target.autoDeploy,
     previewDeploys: target.previewDeploys,
+    productionTrigger: target.productionTrigger ?? "push",
     pausedAt: target.pausedAt?.toISOString() ?? null,
   };
 }

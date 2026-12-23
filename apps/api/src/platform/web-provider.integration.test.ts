@@ -777,6 +777,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         cpuLimit: 10,
         autoDeploy: true,
         previewDeploys: true,
+        productionTrigger: "push",
         pausedAt: null,
       });
       expect(target.builder).toBe("auto");

@@ -66,6 +66,16 @@ export const DEPLOYMENT_PHASES = [
 export const deploymentPhaseSchema = z.enum(DEPLOYMENT_PHASES);
 export type DeploymentPhase = z.infer<typeof deploymentPhaseSchema>;
 
+/**
+ * What puts a commit of the production branch into production: `push` deploys
+ * on every push to it, `pipeline` leaves that to an explicit request.
+ */
+export const DEPLOY_PRODUCTION_TRIGGERS = ["push", "pipeline"] as const;
+export const deployProductionTriggerSchema = z.enum(DEPLOY_PRODUCTION_TRIGGERS);
+export type DeployProductionTrigger = z.infer<
+  typeof deployProductionTriggerSchema
+>;
+
 export const DEPLOY_TRIGGERS = ["git", "manual", "rollback", "api"] as const;
 export const deployTriggerSchema = z.enum(DEPLOY_TRIGGERS);
 export type DeployTrigger = z.infer<typeof deployTriggerSchema>;
@@ -1179,6 +1189,7 @@ export const createDeployTargetInputSchema = z.object({
   cpuLimit: z.number().min(0.1).max(32).default(DEFAULT_CPU_LIMIT),
   autoDeploy: z.boolean().default(true),
   previewDeploys: z.boolean().default(true),
+  productionTrigger: deployProductionTriggerSchema.optional(),
   /**
    * The stable `<hostname>.denizlg24.com` label. Defaults at the route, not
    * here, because the slug is not on the request: the project slug for a
