@@ -21,6 +21,7 @@ import {
   tfStateVersions,
   users,
 } from "@repo/cloud-core/db/schema";
+import type { DeployProductionTrigger } from "@repo/schemas/cloud";
 import {
   acceptedWriteSchema,
   deploymentFeedItemSchema,
@@ -61,6 +62,7 @@ const describeDb = DATABASE_URL ? describe : describe.skip;
 const FORBIDDEN = "403 GITHUB_TOKEN_FORBIDDEN";
 const REFERENCE = "403 SETTING_REFERENCE_NOT_ALLOWED";
 const REPOSITORY_CHANGE = "403 REPOSITORY_CHANGE_NOT_ALLOWED";
+const SITE_PROPERTY = "403 SITE_PROPERTY_NOT_ALLOWED";
 const WITHHELD = "Withheld from CI tokens";
 const CANARY = "canary-5f1c9e";
 
@@ -788,13 +790,6 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
         expect((await target("macros")).previewDeploys).toBe(false);
       });
 
-      test(`${method} of productionTrigger is refused`, async () => {
-        const response = await conditional(applier.as, method, S, {
-          properties: { productionTrigger: "push" },
-        });
-        expect([400, 403]).toContain(response.status);
-      });
-
       test(`${method} with a stale etag is refused and changes nothing`, async () => {
         const before = (await target("macros")).healthPath;
         const stale = await etagOf(S);
@@ -808,6 +803,105 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
         expect((await target("macros")).healthPath).toBe(before);
       });
     }
+
+    describe("of productionTrigger", () => {
+      async function current() {
+        const response = await h.call(S);
+        expect(response.status).toBe(200);
+        return siteSchema.parse(await response.json()).properties;
+      }
+
+      /** What the API reports and what the deploy target holds. */
+      async function triggers() {
+        return [
+          (await current()).productionTrigger,
+          (await target("macros")).productionTrigger,
+        ];
+      }
+
+      /** Previews are on so that no write below also changes that guarded property. */
+      async function start(productionTrigger: DeployProductionTrigger) {
+        await h.ownerWrite(S, {
+          properties: { productionTrigger, previewDeploys: true },
+        });
+        expect(await triggers()).toEqual([
+          productionTrigger,
+          productionTrigger,
+        ]);
+      }
+
+      afterAll(async () => {
+        await h.ownerWrite(S, {
+          properties: { cpuLimit: 1, productionTrigger: "push" },
+        });
+      });
+
+      for (const method of ["PUT", "PATCH"]) {
+        for (const [from, to] of [
+          ["push", "pipeline"],
+          ["pipeline", "push"],
+        ] as const) {
+          test(`${method} repeating ${from} is allowed and keeps it`, async () => {
+            await start(from);
+            const healthPath = `/${from}-${method.toLowerCase()}`;
+            const response = await conditional(applier.as, method, S, {
+              properties: {
+                ...(await current()),
+                healthPath,
+                productionTrigger: from,
+              },
+            });
+            expect(await outcome(response)).toBe("200");
+            expect((await target("macros")).healthPath).toBe(healthPath);
+            expect(await triggers()).toEqual([from, from]);
+          });
+
+          test(`${method} changing ${from} to ${to} is refused and changes nothing`, async () => {
+            await start(from);
+            const before = await current();
+            const response = await conditional(applier.as, method, S, {
+              properties: {
+                ...before,
+                healthPath: "/refused",
+                productionTrigger: to,
+              },
+            });
+            expect(await outcome(response)).toBe(SITE_PROPERTY);
+            expect(await triggers()).toEqual([from, from]);
+            expect(await current()).toEqual(before);
+          });
+
+          test(`the owner's ${method} may change ${from} to ${to}`, async () => {
+            await start(from);
+            const response = await conditional(owner, method, S, {
+              properties: { ...(await current()), productionTrigger: to },
+            });
+            expect(await outcome(response)).toBe("200");
+            expect(await triggers()).toEqual([to, to]);
+          });
+        }
+      }
+
+      for (const [method, from] of [
+        ["PUT", "push"],
+        ["PUT", "pipeline"],
+        ["PATCH", "push"],
+        ["PATCH", "pipeline"],
+      ] as const) {
+        test(`${method} omitting it on a ${from} site is allowed and keeps ${from}`, async () => {
+          await start(from);
+          const { productionTrigger: _, ...properties } = await current();
+          const response = await conditional(applier.as, method, S, {
+            properties,
+          });
+          expect([await outcome(response), ...(await triggers())]).toEqual([
+            "200",
+            from,
+            from,
+          ]);
+        });
+      }
+    });
   });
 
   describe("deploys", () => {
