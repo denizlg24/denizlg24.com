@@ -20,6 +20,15 @@ type staticToken string
 
 func (s staticToken) token(context.Context) (string, error) { return string(s), nil }
 
+type tokenError struct {
+	status int
+	detail string
+}
+
+func (e *tokenError) Error() string {
+	return fmt.Sprintf("token request failed (HTTP %d): %s", e.status, e.detail)
+}
+
 // clientCredentials caches the access token until shortly before it expires.
 type clientCredentials struct {
 	endpoint     string
@@ -67,7 +76,7 @@ func (c *clientCredentials) token(ctx context.Context) (string, error) {
 		if len(detail) > 200 {
 			detail = detail[:200]
 		}
-		return "", fmt.Errorf("token request failed (HTTP %d): %s", resp.StatusCode, detail)
+		return "", &tokenError{status: resp.StatusCode, detail: detail}
 	}
 	var parsed struct {
 		AccessToken string `json:"access_token"`

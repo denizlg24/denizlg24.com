@@ -50,7 +50,9 @@ Settings `values` entries are the reference string forms: plain text,
 
 ## What is not exported
 
-- Types with no provider resource yet: slots, deployments, keys, identities,
+- `deniz_site_deployment` (provider README): it names a commit, which the
+  platform's state does not dictate, so it is added by hand.
+- Types with no provider resource yet: slots, keys, identities,
   DNS records, endpoints, Meili sources. `main.tf` opens with a comment counting
   them.
 - Secrets with `managedBy` set (generated credentials).

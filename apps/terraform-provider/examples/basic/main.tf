@@ -17,6 +17,11 @@ variable "api_key" {
   ephemeral = true
 }
 
+variable "commit_sha" {
+  type        = string
+  description = "Commit of the production branch to deploy."
+}
+
 resource "deniz_resource_group" "example" {
   name = "example"
   tags = { product = "example" }
@@ -68,6 +73,15 @@ resource "deniz_site_domain" "web" {
   group    = deniz_resource_group.example.name
   site     = deniz_site.web.name
   hostname = "example.denizlg24.com"
+}
+
+resource "deniz_site_deployment" "web" {
+  group      = deniz_resource_group.example.name
+  site       = deniz_site.web.name
+  commit_sha = var.commit_sha
+  triggers   = { settings = deniz_site_settings.web.etag }
+
+  depends_on = [deniz_site_domain.web]
 }
 
 resource "deniz_lock" "db" {
