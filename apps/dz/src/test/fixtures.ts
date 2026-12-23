@@ -1,4 +1,5 @@
 import type {
+  DeploymentFeedItem,
   Operation,
   OperationStatus,
   PlatformErrorDetail,
@@ -263,6 +264,33 @@ export function changeFixture(
     execution: "sync",
     confirmationRequired: false,
     blockedBy: null,
+    ...overrides,
+  };
+}
+
+export function deploymentFixture(
+  id: string,
+  overrides: Partial<DeploymentFeedItem> = {},
+): DeploymentFeedItem {
+  return {
+    id,
+    siteId: "/resourceGroups/prod/providers/Deniz.Web/sites/web",
+    site: "web",
+    group: "prod",
+    kind: "production",
+    status: "queued",
+    phase: null,
+    terminal: false,
+    failure: null,
+    gitRef: "main",
+    gitSha: "0123456789abcdef0123456789abcdef01234567",
+    gitMessage: "Ship it",
+    hostname: "web.example.com",
+    createdAt: "2026-12-01T10:00:00.000Z",
+    startedAt: null,
+    readyAt: null,
+    buildDurationMs: null,
+    screenshot: false,
     ...overrides,
   };
 }

@@ -207,8 +207,9 @@ async function followDeployment(
       if (state !== seen) console.error(`${deploymentId}: ${state}`);
       seen = state;
       if (data.terminal) return data;
-      const hinted = Number(response.headers.get("retry-after"));
-      if (hinted > 0) seconds = Math.min(hinted, 10);
+      const header = response.headers.get("retry-after");
+      const hinted = header ? Number(header) : Number.NaN;
+      if (hinted >= 0) seconds = Math.min(hinted, 10);
     } catch (error) {
       if (!isTransient(error)) throw error;
     }

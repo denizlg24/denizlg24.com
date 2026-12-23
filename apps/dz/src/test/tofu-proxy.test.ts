@@ -408,6 +408,14 @@ describe("proxy: redirects", () => {
       expect(new URL(relative.location ?? "", proxy.url).href).toBe(
         `${proxy.url}${GROUP}`,
       );
+      const schemeless = await redirected(
+        proxy,
+        `//${new URL(api.url).host}${GROUP}?a=1`,
+      );
+      expect(schemeless.status).toBe(302);
+      expect(new URL(schemeless.location ?? "", proxy.url).href).toBe(
+        `${proxy.url}${GROUP}?a=1`,
+      );
       // The proxy hands redirects back; following them is tofu's business.
       expect(api.platform("GET", "/resourceGroups/shop")).toEqual([]);
     });
@@ -450,6 +458,216 @@ describe("proxy: redirects", () => {
     } finally {
       elsewhere.stop(true);
     }
+  });
+});
+
+describe("proxy: Operation-Location", () => {
+  const OPERATION = `${PREFIX}/operations/op-1`;
+  const BODY = '{"operation":{"id":"op-1"},"resource":null}';
+
+  async function accepted(
+    proxy: Proxy,
+    headers: Record<string, string>,
+    status = 202,
+  ) {
+    api.on(
+      "PUT",
+      `${PREFIX}/started`,
+      () =>
+        new Response(BODY, {
+          status,
+          headers: {
+            "Content-Type": "application/json",
+            "Retry-After": "3",
+            ...headers,
+          },
+        }),
+    );
+    const response = await proxy.send({
+      method: "PUT",
+      target: `${PREFIX}/started`,
+      body: "{}",
+    });
+    return {
+      status: response.status,
+      operation: response.headers.get("operation-location"),
+      location: response.headers.get("location"),
+      retryAfter: response.headers.get("retry-after"),
+      text: response.text,
+    };
+  }
+
+  test("an absolute URL inside the platform API is rewritten to the proxy", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      for (const path of [
+        OPERATION,
+        `${OPERATION}?a=1&b=x%2Fy&b=2&empty=`,
+        `${PREFIX}/things/a%20b/x%3Ay?q=caf%C3%A9`,
+      ]) {
+        const answer = await accepted(proxy, {
+          "Operation-Location": `${api.url}${path}`,
+        });
+        expect(answer).toEqual({
+          status: 202,
+          operation: `${proxy.url}${path}`,
+          location: null,
+          retryAfter: "3",
+          text: BODY,
+        });
+      }
+    });
+  });
+
+  test("it is rewritten whatever the status", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      for (const status of [200, 201, 202, 409, 500]) {
+        const answer = await accepted(
+          proxy,
+          { "Operation-Location": `${api.url}${OPERATION}` },
+          status,
+        );
+        expect({ status: answer.status, operation: answer.operation }).toEqual({
+          status,
+          operation: `${proxy.url}${OPERATION}`,
+        });
+      }
+    });
+  });
+
+  test("a //host URL inside the platform API leads to the proxy", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      const answer = await accepted(proxy, {
+        "Operation-Location": `//${new URL(api.url).host}${OPERATION}?a=1`,
+      });
+      expect(answer.status).toBe(202);
+      expect(answer.operation).not.toBeNull();
+      expect(new URL(answer.operation ?? "", proxy.url).href).toBe(
+        `${proxy.url}${OPERATION}?a=1`,
+      );
+    });
+  });
+
+  test("a relative value is unchanged", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      for (const value of [
+        `${OPERATION}?a=1`,
+        "operations/op-1",
+        "../operations/op-1?x=%2F",
+        "?poll=1",
+        "/api/deploy/targets",
+      ]) {
+        const answer = await accepted(proxy, { "Operation-Location": value });
+        expect(answer).toEqual({
+          status: 202,
+          operation: value,
+          location: null,
+          retryAfter: "3",
+          text: BODY,
+        });
+      }
+    });
+  });
+
+  test("an absolute value anywhere else is removed, status and body unchanged", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      const { host, port } = new URL(api.url);
+      for (const value of [
+        `https://example.com${OPERATION}`,
+        `//example.com${OPERATION}`,
+        `https://${host}${OPERATION}`,
+        `http://127.0.0.1:${Number(port) === 9 ? 10 : 9}${OPERATION}`,
+        `http://${host}@example.com${OPERATION}`,
+        `http://127.0.0.1.example.com:${port}${OPERATION}`,
+        `${api.url}/api/deploy/targets`,
+        `${api.url}/`,
+        `${api.url}/platform/v10/operations/op-1`,
+        `${api.url}${PREFIX}/../../api/deploy/targets`,
+        `${api.url}${PREFIX}/%2e%2e/%2e%2e/api/deploy/targets`,
+        `//${host}/api/deploy/targets`,
+        `ftp://${host}${OPERATION}`,
+      ]) {
+        const answer = await accepted(proxy, { "Operation-Location": value });
+        expect({ value, ...answer }).toEqual({
+          value,
+          status: 202,
+          operation: null,
+          location: null,
+          retryAfter: "3",
+          text: BODY,
+        });
+      }
+    });
+  });
+
+  test("an absolute value that is no valid URL is removed like any other", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      const answer = await accepted(proxy, {
+        "Operation-Location": `http://example.com:port${OPERATION}`,
+      });
+      expect(answer).toEqual({
+        status: 202,
+        operation: null,
+        location: null,
+        retryAfter: "3",
+        text: BODY,
+      });
+    });
+  });
+
+  test("Location and Operation-Location are each judged on their own", async () => {
+    await tofu.withProxy(api, async (proxy) => {
+      const created = await accepted(
+        proxy,
+        {
+          Location: `${api.url}${GROUP}`,
+          "Operation-Location": `https://example.com${OPERATION}`,
+        },
+        201,
+      );
+      expect(created).toEqual({
+        status: 201,
+        operation: null,
+        location: `${proxy.url}${GROUP}`,
+        retryAfter: "3",
+        text: BODY,
+      });
+
+      const refused = await accepted(
+        proxy,
+        {
+          Location: `https://example.com${GROUP}`,
+          "Operation-Location": `${api.url}${OPERATION}`,
+        },
+        201,
+      );
+      expect(refused.status).toBe(502);
+      expect(refused.text).toContain("REDIRECT_REFUSED");
+      expect(refused.location).toBeNull();
+    });
+  });
+
+  test("an asynchronous write can be polled through the proxy to its end", async () => {
+    api.asyncWrites = true;
+    await tofu.withProxy(api, async (proxy) => {
+      const started = await proxy.send({
+        method: "PUT",
+        target: `${GROUP}/providers/Deniz.Data/postgresDatabases/app-db`,
+        headers: { "Content-Type": "application/json" },
+        body: '{"properties":{}}',
+      });
+      expect(started.status).toBe(202);
+      const poll = new URL(started.headers.get("operation-location") ?? "");
+      expect(poll.origin).toBe(proxy.url);
+      const statuses: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const answer = await proxy.send({
+          target: `${poll.pathname}${poll.search}`,
+        });
+        expect(answer.status).toBe(200);
+        statuses.push(JSON.parse(answer.text).status);
+      }
+      expect(statuses).toEqual(["Running", "Succeeded"]);
+    });
   });
 });
 
