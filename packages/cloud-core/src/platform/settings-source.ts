@@ -81,7 +81,8 @@ async function slotsOf(
 
 type Rendered =
   | { env: Record<string, string> }
-  | { unresolved: readonly string[] };
+  /** `known` is a value that cannot resolve, not a fault reaching it. */
+  | { unresolved: readonly string[]; known: boolean };
 
 async function render(
   resolve: () => Promise<Record<string, string>>,
@@ -89,13 +90,10 @@ async function render(
   try {
     return { env: await resolve() };
   } catch (error) {
-    return {
-      unresolved:
-        error instanceof PlatformSettingError ||
-        error instanceof BindingUnresolvableError
-          ? error.keys
-          : [],
-    };
+    return error instanceof PlatformSettingError ||
+      error instanceof BindingUnresolvableError
+      ? { unresolved: error.keys, known: true }
+      : { unresolved: [], known: false };
   }
 }
 
@@ -127,7 +125,20 @@ async function compareSlot(
   const resolvers = context.slotResolvers(slot);
   const legacy = await render(resolvers.legacy);
   const platform = await render(resolvers.platform);
-  const base = { environment: slot.label, kind: slot.kind, provided };
+  // A manual deploy or a pull request command builds a preview even with preview
+  // deploys off, so the slot only stops counting when that cannot work today.
+  const current = target.settingsSource === "platform" ? platform : legacy;
+  const unused =
+    slot.kind === "preview" &&
+    !target.previewDeploys &&
+    "unresolved" in current &&
+    current.known;
+  const base = {
+    environment: slot.label,
+    kind: slot.kind,
+    provided,
+    ...(unused ? { inUse: false as const } : {}),
+  };
   const none = { missing: [], extra: [], different: [], same: [] };
   if ("unresolved" in legacy) {
     return {
@@ -188,10 +199,12 @@ function blockedSlots(
   environments: readonly SettingsEnvironmentComparison[],
   target: SettingsSource,
 ): SettingsEnvironmentComparison[] {
-  return environments.filter((entry) =>
-    target === "platform"
-      ? entry.status !== "compared"
-      : entry.status === "legacy-failed",
+  return environments.filter(
+    (entry) =>
+      entry.inUse !== false &&
+      (target === "platform"
+        ? entry.status !== "compared"
+        : entry.status === "legacy-failed"),
   );
 }
 
@@ -228,6 +241,7 @@ async function inputsDigest(
     .select({
       projectId: deployTargets.projectId,
       settingsSource: deployTargets.settingsSource,
+      previewDeploys: deployTargets.previewDeploys,
       envoyProjectId: deployTargets.envoyProjectId,
       envoyPassphrase: deployTargets.envoyPassphrase,
     })

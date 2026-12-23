@@ -56,6 +56,11 @@ export const settingsEnvironmentComparisonSchema = z.object({
   unresolved: z.array(z.string()),
   /** Keys the platform source takes from legacy binding rows. */
   provided: z.array(z.string()),
+  /**
+   * Sent only for the preview slot of a site with preview deploys off that the
+   * current source cannot resolve either. Such a slot does not hold up a switch.
+   */
+  inUse: z.literal(false).optional(),
 });
 export type SettingsEnvironmentComparison = z.infer<
   typeof settingsEnvironmentComparisonSchema
