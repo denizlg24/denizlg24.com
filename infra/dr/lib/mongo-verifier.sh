@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 
-# The verifier shares a 4 GiB Pi with production. MongoDB's host-sized cache
-# plus parallel index builds can kill the restore before READY publication.
+# The verifier shares its host with production, so it is capped, and mongod's
+# cache and index builds are kept small to fit. mongod and mongorestore together
+# pass 1 GiB of anonymous memory on the current data, and the kernel kills one of
+# them before it swaps, so the cap is memory only.
 # The full production index inventory also exceeds Docker's default 1024
 # descriptors: WiredTiger panics with EMFILE unless the limit is explicit.
 # Use this same budget in production and in the database round-trip test.
 dr_start_mongo_verifier() {
   local name="$1" image="$2" data="$3"
   docker run -d --name "$name" --network none --user 0:0 \
-    --memory 1024m --memory-swap 2048m --cpus 1 --ulimit nofile=65536:65536 \
+    --memory 3072m --memory-swap 3072m --cpus 1 --ulimit nofile=65536:65536 \
     --mount "type=bind,source=${data},target=/data/db" --tmpfs /tmp \
     "$image" mongod --bind_ip_all --quiet --wiredTigerCacheSizeGB 0.25 \
     --setParameter ttlMonitorEnabled=false \
