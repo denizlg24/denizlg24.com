@@ -105,19 +105,21 @@ export function createDeploymentRunner(
     // across the run: the lock is shared with every other deployment and with
     // the root-run DR backup, and health polling and the drain are idle waiting
     // that used to keep both queued behind them.
-    const lock: HostLock = async (operation) => {
-      const release = await options.acquireHostMutationLock?.(
-        owner,
-        context.signal,
-      );
-      try {
-        return await operation();
-      } finally {
-        await release?.().catch((error: unknown) =>
-          log.note(`host mutation lock release failed: ${errorMessage(error)}`),
-        );
-      }
-    };
+    const lockUnder =
+      (signal: AbortSignal): HostLock =>
+      async (operation) => {
+        const release = await options.acquireHostMutationLock?.(owner, signal);
+        try {
+          return await operation();
+        } finally {
+          await release?.().catch((error: unknown) =>
+            log.note(
+              `host mutation lock release failed: ${errorMessage(error)}`,
+            ),
+          );
+        }
+      };
+    const lock = lockUnder(context.signal);
 
     try {
       // The image tag is reserved on the row before anything builds, and this
@@ -216,6 +218,8 @@ export function createDeploymentRunner(
         drainMs: options.drainMs,
         sleep: options.sleep,
         lock,
+        routes: options.routes,
+        restoreLock: lockUnder(new AbortController().signal),
       });
       for (const entry of reaped)
         options.ports.releaseOwner(entry.deploymentId);

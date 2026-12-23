@@ -5,7 +5,7 @@ import {
   type DeploymentKind,
   FORGE_PREVIEW_SHARE_QUERY,
 } from "@repo/schemas/cloud";
-import type { DeploymentRoute, RouteManager } from "./run";
+import type { DeploymentRoute, RouteHandover, RouteManager } from "./run";
 
 export const DEFAULT_ADMIN_URL = "http://127.0.0.1:2019";
 export const DEFAULT_ADMIN_LISTEN = "127.0.0.1:2019";
@@ -32,6 +32,12 @@ export interface CaddyRouteEntry {
   /** Missing only in route state written before preview auth existed. */
   kind?: DeploymentKind;
   hostnames: string[];
+  /**
+   * The deployment's own generated name, which never follows the slot to a
+   * successor. Missing on state written by older agents, where it is the first
+   * of `hostnames`.
+   */
+  ownHostname?: string;
   upstream: string;
   /**
    * Names that answer with a 308 to `canonical` instead of serving. Optional
@@ -434,6 +440,37 @@ export function accessLogPath(root: string, deploymentId: string): string {
   return `${root}/${deploymentId}.log`;
 }
 
+/** State written before `redirects` existed holds one canonical group instead. */
+function redirectsOf(
+  entry: CaddyRouteEntry,
+): { hostname: string; to: string }[] {
+  if (entry.redirects) return entry.redirects;
+  const canonical = entry.canonical;
+  return canonical
+    ? (entry.redirectHostnames ?? []).map((hostname) => ({
+        hostname,
+        to: canonical,
+      }))
+    : [];
+}
+
+/** Also fills the single-destination fields an older agent reads back. */
+function withRedirects(
+  entry: CaddyRouteEntry,
+  redirects: { hostname: string; to: string }[],
+): CaddyRouteEntry {
+  const destinations = new Set(redirects.map((redirect) => redirect.to));
+  const canonical = destinations.size === 1 ? [...destinations][0] : null;
+  return {
+    ...entry,
+    redirects,
+    redirectHostnames: canonical
+      ? redirects.map((redirect) => redirect.hostname)
+      : [],
+    canonical,
+  };
+}
+
 export interface BuildCaddyConfigOptions {
   listen?: string;
   adminListen?: string;
@@ -479,18 +516,8 @@ export function buildCaddyConfig(
           proxyHandler(entry.upstream),
         ],
       };
-      // Read legacy state as one canonical group, but every newly published
-      // route carries independent source/destination pairs.
-      const configured =
-        entry.redirects ??
-        (entry.canonical
-          ? (entry.redirectHostnames ?? []).map((hostname) => ({
-              hostname,
-              to: entry.canonical as string,
-            }))
-          : []);
       const byDestination = new Map<string, string[]>();
-      for (const redirect of configured) {
+      for (const redirect of redirectsOf(entry)) {
         if (entry.hostnames.includes(redirect.hostname)) continue;
         const aliases = byDestination.get(redirect.to) ?? [];
         aliases.push(redirect.hostname);
@@ -643,6 +670,8 @@ export class CaddyRouter implements RouteManager {
   readonly #logger: CaddyLogger;
   readonly #fetch: typeof fetch;
   readonly #entries = new Map<string, CaddyRouteEntry>();
+  /** Superseded deployments whose container is being, or has been, removed. */
+  readonly #handedOver = new Set<string>();
   #chain: Promise<unknown> = Promise.resolve();
 
   constructor(options: CaddyRouterOptions) {
@@ -719,32 +748,122 @@ export class CaddyRouter implements RouteManager {
   }
 
   async publish(route: DeploymentRoute): Promise<void> {
+    this.#handedOver.delete(route.deploymentId);
     await this.publishEntry({
       deploymentId: route.deploymentId,
       projectSlug: route.projectSlug,
       kind: route.kind,
       hostnames: [route.hostname],
+      ownHostname: route.hostname,
       upstream: `127.0.0.1:${route.port}`,
     });
   }
 
   async publishEntry(entry: CaddyRouteEntry): Promise<void> {
-    await this.#serialise(async () => {
-      const previous = new Map(this.#entries);
-      this.#entries.set(entry.deploymentId, entry);
-      this.#claimHostnames(entry);
-      try {
-        await this.#apply();
-      } catch (error) {
-        // The in-memory table is what the next /load is built from. Leaving a
-        // route in it that Caddy rejected would smuggle the bad config into
-        // every subsequent deploy's reload.
-        this.#entries.clear();
-        for (const [deploymentId, previousEntry] of previous) {
-          this.#entries.set(deploymentId, previousEntry);
-        }
-        throw error;
+    await this.#serialise(() => this.#publishEntry(entry));
+  }
+
+  /** Callers must already be inside `#serialise`. */
+  async #publishEntry(entry: CaddyRouteEntry): Promise<void> {
+    const previous = new Map(this.#entries);
+    this.#entries.set(entry.deploymentId, entry);
+    this.#claimHostnames(entry);
+    try {
+      await this.#apply();
+    } catch (error) {
+      // The in-memory table is what the next /load is built from. Leaving a
+      // route in it that Caddy rejected would smuggle the bad config into
+      // every subsequent deploy's reload.
+      this.#entries.clear();
+      for (const [deploymentId, previousEntry] of previous) {
+        this.#entries.set(deploymentId, previousEntry);
       }
+      throw error;
+    }
+  }
+
+  /**
+   * Moves every name the predecessors serve or redirect, other than their own
+   * generated ones, onto the successor in one load. Until `settle` releases
+   * them, `rehost` refuses the predecessors: the control plane still believes
+   * they are live and would otherwise move the names straight back.
+   */
+  async handover(
+    successorId: string,
+    predecessorIds: readonly string[],
+  ): Promise<RouteHandover> {
+    return this.#serialise(async () => {
+      const successor = this.#entries.get(successorId);
+      if (!successor) {
+        throw new CaddyError(`no route to hand over to for ${successorId}`);
+      }
+      const ownHostname = successor.ownHostname ?? successor.hostnames[0];
+      const predecessors = predecessorIds.flatMap((deploymentId) => {
+        const entry = this.#entries.get(deploymentId);
+        return entry && deploymentId !== successorId ? [entry] : [];
+      });
+      const hostnames: string[] = [];
+      const redirects: { hostname: string; to: string }[] = [];
+      for (const entry of predecessors) {
+        const own = entry.ownHostname ?? entry.hostnames[0];
+        hostnames.push(
+          ...entry.hostnames.filter((hostname) => hostname !== own),
+        );
+        for (const redirect of redirectsOf(entry)) {
+          if (redirect.hostname === own) continue;
+          redirects.push({
+            hostname: redirect.hostname,
+            to:
+              redirect.to === own ? (ownHostname ?? redirect.to) : redirect.to,
+          });
+        }
+      }
+
+      if (hostnames.length > 0 || redirects.length > 0) {
+        await this.#publishEntry(
+          withRedirects(
+            {
+              ...successor,
+              hostnames: [...new Set([...successor.hostnames, ...hostnames])],
+            },
+            [...redirectsOf(successor), ...redirects],
+          ),
+        );
+      }
+      for (const deploymentId of predecessorIds) {
+        this.#handedOver.add(deploymentId);
+      }
+
+      const settle = (retiredIds: readonly string[]) => {
+        for (const deploymentId of predecessorIds) {
+          if (!retiredIds.includes(deploymentId)) {
+            this.#handedOver.delete(deploymentId);
+          }
+        }
+      };
+      return {
+        hostnames: [
+          ...hostnames,
+          ...redirects.map((redirect) => redirect.hostname),
+        ],
+        settle,
+        revert: () =>
+          this.#serialise(async () => {
+            const current = new Map(this.#entries);
+            for (const entry of [successor, ...predecessors]) {
+              this.#entries.set(entry.deploymentId, entry);
+            }
+            try {
+              await this.#apply();
+            } catch (error) {
+              for (const [deploymentId, entry] of current) {
+                this.#entries.set(deploymentId, entry);
+              }
+              throw error;
+            }
+            settle([]);
+          }),
+      };
     });
   }
 
@@ -800,25 +919,20 @@ export class CaddyRouter implements RouteManager {
     hostnames: string[],
     options: { redirects?: { hostname: string; to: string }[] } = {},
   ): Promise<boolean> {
-    const existing = this.#entries.get(deploymentId);
-    if (!existing) return false;
-    const redirects = (options.redirects ?? []).map((entry) => ({ ...entry }));
-    const destinations = new Set(redirects.map((entry) => entry.to));
-    const legacyCanonical =
-      destinations.size === 1 ? [...destinations][0] : null;
-    await this.publishEntry({
-      ...existing,
-      hostnames: [...hostnames],
+    return this.#serialise(async () => {
+      const existing = this.#entries.get(deploymentId);
+      if (!existing || this.#handedOver.has(deploymentId)) return false;
       // Always replaced, never merged. Every caller sends the complete set, so
       // merging would leave a name redirecting after the domain that created
       // it was deleted.
-      redirects,
-      redirectHostnames: legacyCanonical
-        ? redirects.map((entry) => entry.hostname)
-        : [],
-      canonical: legacyCanonical,
+      await this.#publishEntry(
+        withRedirects(
+          { ...existing, hostnames: [...hostnames] },
+          (options.redirects ?? []).map((entry) => ({ ...entry })),
+        ),
+      );
+      return true;
     });
-    return true;
   }
 
   async withdraw(deploymentId: string): Promise<void> {
