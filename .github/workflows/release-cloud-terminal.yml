@@ -260,6 +260,11 @@ jobs:
                 echo "storage boundary was active before the release and did not come back" >&2
                 exit 1
               }
+              # The boundary came back as a new mergerfs mount. A running container
+              # still holds the old one and answers "Socket not connected".
+              for container in $(docker ps -q --filter label=com.docker.compose.service=api); do
+                docker restart "$container" >/dev/null
+              done
             else
               systemctl start deniz-cloud-storage-watchdog.service
             fi
