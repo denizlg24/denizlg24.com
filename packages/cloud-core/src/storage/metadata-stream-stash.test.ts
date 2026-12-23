@@ -396,6 +396,28 @@ describe("the record of moved streams", () => {
     expect(refused.logged).toContain("client-stream-stash-full");
   });
 
+  it("holds when several files need room at once", async () => {
+    const context = await fixture({ limitBytes: 2 * BLOCK });
+    const targets = [];
+    for (let index = 1; index <= 6; index += 1) {
+      targets.push(await crowd(context, index));
+    }
+    const outcomes = await Promise.allSettled(
+      targets.map(({ id, relative }) =>
+        context.service.assign(relative, {
+          ...METADATA,
+          checksum: CHECKSUM,
+          id,
+        }),
+      ),
+    );
+    expect(
+      outcomes.filter((outcome) => outcome.status === "fulfilled"),
+    ).toHaveLength(2);
+    expect(await readdir(context.stashDir)).toHaveLength(2);
+    expect(await recordsOf(context.stashDir)).toHaveLength(2);
+  });
+
   it("stops at 1 GiB when no limit is given", async () => {
     const context = await fixture();
     await assignCrowded(context, 1);

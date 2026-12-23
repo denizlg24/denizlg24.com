@@ -95,7 +95,8 @@ import_accounts() {
   done < "$store/passdb.smbpasswd"
   if (( ${#live[@]} > 0 )); then
     # Written first: a run that dies half way must still keep SMB stopped.
-    printf '%s\n' "${live[@]}" >> "$restore_pending"
+    printf '%s\n' "${live[@]}" | sort -u - <(cat "$restore_pending" 2>/dev/null) > "$restore_pending.next"
+    mv -- "$restore_pending.next" "$restore_pending"
   fi
   (( count == 0 )) || pdbedit -s "$config" -i "smbpasswd:$batch" >/dev/null
   for principal in "${live[@]}"; do

@@ -138,6 +138,8 @@ async function stashSize(directory: string): Promise<number> {
 export class NamespaceMetadataService {
   /** Charged size of the stash, read from disk on first use. */
   #stashedBytes: number | null = null;
+  /** Stashing runs one at a time, or parallel writes would share the last room. */
+  #stashing: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly root: string,
@@ -172,7 +174,13 @@ export class NamespaceMetadataService {
     }
   }
 
-  private async stashLargestStream(path: string): Promise<boolean> {
+  private stashLargestStream(path: string): Promise<boolean> {
+    const result = this.#stashing.then(() => this.moveLargestStream(path));
+    this.#stashing = result.catch(() => undefined);
+    return result;
+  }
+
+  private async moveLargestStream(path: string): Promise<boolean> {
     if (!this.streamStash || !this.xattr.copy) return false;
     let largest: { key: string; length: number } | null = null;
     for (const [key, value] of Object.entries(await this.xattr.list(path))) {
