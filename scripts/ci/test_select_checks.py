@@ -1,13 +1,34 @@
 import unittest
+from itertools import permutations
 
 from scripts.ci.select_checks import select
+
+ALL_CHECKS = {
+    "build",
+    "full_js",
+    "macros_db",
+    "macros_vision",
+    "email_classifier",
+    "sandbox_runtime",
+    "envoy_cli",
+    "ssh_server",
+    "picron",
+    "workflow_lint",
+    "docker_prune",
+    "speech",
+    "terraform_provider",
+}
+
+
+def enabled(paths: list[str]) -> set[str]:
+    return {name for name, value in select(paths).items() if value}
 
 
 class SelectChecksTest(unittest.TestCase):
     def test_python_only(self):
         self.assertEqual(
             select(["apps/macros-vision/service.py"]),
-            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "picron": False, "workflow_lint": False, "docker_prune": False, "speech": False},
+            {"build": False, "full_js": False, "macros_db": False, "macros_vision": True, "email_classifier": False, "sandbox_runtime": False, "envoy_cli": False, "ssh_server": False, "picron": False, "workflow_lint": False, "docker_prune": False, "speech": False, "terraform_provider": False},
         )
 
     def test_database_and_javascript(self):
@@ -132,6 +153,143 @@ class SelectChecksTest(unittest.TestCase):
         checks = select([".github/workflows/ci.yml"])
         self.assertTrue(checks["speech"])
         self.assertTrue(checks["build"])
+
+    def test_every_check_is_always_reported(self):
+        for paths in (
+            [],
+            ["docs/guide.md"],
+            ["apps/web/app/page.tsx"],
+            ["apps/terraform-provider/main.go"],
+            [".github/workflows/ci.yml"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(set(select(paths)), ALL_CHECKS)
+
+    def test_no_changes_run_nothing(self):
+        self.assertEqual(select([]), dict.fromkeys(ALL_CHECKS, False))
+
+    def test_terraform_provider_files_run_only_its_check(self):
+        for path in (
+            "apps/terraform-provider/main.go",
+            "apps/terraform-provider/internal/client/client.go",
+            "apps/terraform-provider/go.mod",
+            "apps/terraform-provider/go.sum",
+            "apps/terraform-provider/Makefile",
+            "apps/terraform-provider/.goreleaser.yml",
+            "apps/terraform-provider/tests/group_test.go",
+            "apps/terraform-provider/examples/basic/main.tf",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), {"terraform_provider"})
+
+    def test_terraform_contract_sources_run_the_provider_and_the_build(self):
+        for path in (
+            "packages/schemas/src/platform/common.ts",
+            "packages/schemas/src/platform/nested/resource.ts",
+            "apps/dz/src/terraform/hcl.ts",
+            "apps/dz/src/commands/tofu.ts",
+            "apps/api/src/platform/console-routes.ts",
+            "apps/api/src/platform/console-routes.integration.test.ts",
+            "apps/api/scripts/platform-terraform-e2e.ts",
+        ):
+            with self.subTest(path=path):
+                checks = select([path])
+                self.assertIs(checks["terraform_provider"], True)
+                self.assertIs(checks["build"], True)
+                self.assertIs(checks["full_js"], False)
+
+    def test_tofu_setup_action_runs_the_provider_and_workflow_lint(self):
+        for path in (
+            ".github/actions/setup-dz-tofu/action.yml",
+            ".github/actions/setup-dz-tofu/install-tofu.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), {"terraform_provider", "workflow_lint"})
+
+    def test_ci_workflow_change_runs_terraform_provider(self):
+        self.assertEqual(enabled([".github/workflows/ci.yml"]), ALL_CHECKS)
+
+    def test_unrelated_paths_do_not_run_terraform_provider(self):
+        for path in (
+            "apps/dz/src/cli.ts",
+            "apps/dz/src/test/tofu.test.ts",
+            "apps/dz/package.json",
+            "apps/api/src/app.ts",
+            "apps/api/package.json",
+            "packages/schemas/src/cloud/oauth.ts",
+            "packages/schemas/package.json",
+            "packages/cloud-core/src/index.ts",
+            "packages/cloud-core/src/platform/index.ts",
+            "apps/web/app/page.tsx",
+            "apps/picron/go.mod",
+            "apps/ssh-server/main.go",
+            ".github/actions/setup-bun/action.yml",
+            ".github/workflows/release-cloud.yml",
+            "bun.lock",
+            "package.json",
+            "scripts/ci/select_checks.py",
+        ):
+            with self.subTest(path=path):
+                self.assertIs(select([path])["terraform_provider"], False)
+
+    def test_paths_that_only_resemble_terraform_sources_do_not_run_it(self):
+        for path in (
+            "apps/terraform-provider-docs/main.go",
+            "packages/schemas/src/platform.ts",
+            "packages/schemas/src/platform-legacy/common.ts",
+            "apps/dz/src/terraform.ts",
+            "apps/dz/src/commands/tofu.test.ts",
+            "apps/dz/src/commands/tofu.tsx",
+            "apps/dz/src/commands/tofu/plan.ts",
+            "apps/api/src/platform.ts",
+            "apps/api/scripts/platform-terraform-e2e.test.ts",
+            "apps/api/scripts/platform-e2e.ts",
+            ".github/actions/setup-dz-tofu-legacy/action.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIs(select([path])["terraform_provider"], False)
+
+    def test_terraform_markdown_runs_none(self):
+        for path in (
+            "apps/terraform-provider/README.md",
+            "apps/terraform-provider/examples/basic/README.md",
+            "packages/schemas/src/platform/README.md",
+            "apps/dz/src/terraform/README.md",
+            "apps/api/src/platform/AGENTS.md",
+            ".github/actions/setup-dz-tofu/README.md",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), set())
+
+    def test_markdown_beside_provider_code_does_not_suppress_the_check(self):
+        for paths in permutations(["apps/terraform-provider/README.md", "apps/terraform-provider/main.go"]):
+            with self.subTest(paths=paths):
+                self.assertEqual(enabled(list(paths)), {"terraform_provider"})
+
+    def test_provider_and_other_native_apps_run_the_union(self):
+        paths = [
+            "apps/terraform-provider/main.go",
+            "apps/ssh-server/main.go",
+            ".github/actions/setup-dz-tofu/action.yml",
+            "docs/guide.md",
+        ]
+        for order in permutations(paths):
+            with self.subTest(order=order):
+                self.assertEqual(enabled(list(order)), {"terraform_provider", "ssh_server", "workflow_lint"})
+
+    def test_mixed_change_runs_the_union_of_each_path_in_any_order(self):
+        paths = [
+            "apps/terraform-provider/internal/provider/group.go",
+            "packages/schemas/src/platform/common.ts",
+            "apps/macros/db/schema/definitions.ts",
+            "apps/speech/uv.lock",
+            "package.json",
+        ]
+        union = set().union(*(enabled([path]) for path in paths))
+        self.assertLessEqual({"terraform_provider", "build", "macros_db", "speech", "full_js"}, union)
+        for order in permutations(paths):
+            with self.subTest(order=order):
+                self.assertEqual(enabled(list(order)), union)
 
 
 if __name__ == "__main__":
