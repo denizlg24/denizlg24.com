@@ -136,7 +136,8 @@ host for every change on `main`: it validates, installs under
 previous release. Set up once, by hand:
 
 1. `/etc/forge/observability/compose.env` (0600): `OPS_ALERT_EMAIL_TO/FROM`,
-   `GRAFANA_OAUTH_CLIENT_ID/SECRET`, `POSTGRES_EXPORTER_DSN`,
+   `GRAFANA_OAUTH_CLIENT_ID/SECRET`, `GRAFANA_OWNER_SUBJECT` (the owner's user
+   id, the only account Grafana lets in), `POSTGRES_EXPORTER_DSN`,
    `MONGODB_EXPORTER_URI`, `REDIS_EXPORTER_ADDR/USER/PASSWORD`. Each engine has
    a read-only `metrics_exporter` account.
 2. One file per secret in `/etc/forge/observability/{prometheus,alertmanager}/`,
