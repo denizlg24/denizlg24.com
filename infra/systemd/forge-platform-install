@@ -148,6 +148,7 @@ do_activate() {
   fi
 
   put 0644 "$script_dir/build-oom.conf" "$unit_dir/forge-buildkit.service.d/10-platform.conf"
+  put 0644 "$script_dir/docker-data-mounts.conf" "$unit_dir/docker.service.d/10-data-mounts.conf"
   act systemctl daemon-reload
   act systemctl enable deniz-platform.service forge-apps-gate.service deniz-platform.target
   if [[ "$dry_run" == true ]]; then
