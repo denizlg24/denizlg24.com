@@ -1190,6 +1190,35 @@ describe("networkFindings", () => {
     ).toEqual([]);
   });
 
+  it("ignores the public minecraft server on port 10024", () => {
+    for (const address of ["0.0.0.0", "::"]) {
+      expect(
+        listenerFindings(listener(10024, { address, process: "java" })),
+      ).toEqual([]);
+    }
+    expect(
+      listenerFindings(
+        listener(10024, { process: "java" }),
+        listener(10024, { address: "::", process: "java" }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("warns when the minecraft process listens on a neighbouring port", () => {
+    for (const port of [10023, 10025]) {
+      for (const address of ["0.0.0.0", "::"]) {
+        expect(
+          brief(
+            listenerFindings(
+              listener(10024, { address, process: "java" }),
+              listener(port, { address, process: "java" }),
+            ),
+          ),
+        ).toEqual([{ tone: "warning", area: "listeners" }]);
+      }
+    }
+  });
+
   it("warns about any other wildcard tcp port", () => {
     for (const port of [2221, 2223, 3012]) {
       expect(brief(listenerFindings(listener(port)))).toEqual([
