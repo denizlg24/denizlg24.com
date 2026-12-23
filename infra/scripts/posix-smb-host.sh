@@ -1,8 +1,9 @@
 #!/bin/bash
 
 # Runtime preconditions of the SMB service: the tailnet addresses smbd binds,
-# the firewall that keeps 445 off every other interface, and the check that the
-# namespace is the real mount. Nothing here touches the namespace.
+# the firewall that keeps 445 off every other interface, the check that the
+# namespace is the real mount, and the free-space floor of the hot volume.
+# Nothing here touches the namespace.
 set -euo pipefail
 umask 077
 
@@ -36,9 +37,16 @@ merged=/srv/deniz-cloud/storage
 witness=$merged/.denizcloud-mount-witness
 table=deniz_cloud_smb
 smb_unit=deniz-cloud-storage-smb.service
+restore_pending=/var/lib/deniz-cloud/smb-host/restore-pending
+# A growing file is written to the hot volume, which S3 data and uploads share,
+# and nothing on the write path caps it. The guard stops the drives instead.
+hot_volume=${DENIZ_SMB_HOT_VOLUME:-/mnt/ssd}
+min_free_gib=${DENIZ_SMB_MIN_FREE_GIB:-10}
+low_space=$run_dir.low-space
 
 [[ "$interface" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || { echo "Invalid interface name" >&2; exit 2; }
 [[ "$address_wait" =~ ^[0-9]+$ ]] || { echo "Invalid address wait" >&2; exit 2; }
+[[ "$min_free_gib" =~ ^[0-9]+$ ]] || { echo "Invalid free-space floor" >&2; exit 2; }
 
 # Accept order matters: everything that is not loopback or a tailnet source on
 # the tailnet interface is dropped. A drop is final across tables, so this holds
@@ -102,8 +110,25 @@ assert_namespace() {
   [[ -f "$witness" ]] || { echo "Namespace witness is missing" >&2; return 1; }
 }
 
+# Unreadable counts as short of space.
+has_free_gib() {
+  local free
+  free=$(df --output=avail -B1 "$hot_volume" 2>/dev/null | awk 'NR==2 {print $1}')
+  [[ "$free" =~ ^[0-9]+$ ]] && (( free >= $1 * 1073741824 ))
+}
+
+assert_confirmed() {
+  [[ ! -f "$restore_pending" ]] || {
+    echo "Restored devices await confirmation: posix-smb-accounts.sh --execute pending|confirm" >&2
+    return 1
+  }
+}
+
 prepare() {
   local addresses
+  assert_confirmed
+  has_free_gib "$min_free_gib" \
+    || { echo "Less than ${min_free_gib} GiB free on $hot_volume" >&2; return 1; }
   assert_namespace
   firewall_start
   addresses=$(wait_for_address)
@@ -114,7 +139,21 @@ prepare() {
 }
 
 guard() {
+  if [[ -f "$low_space" ]]; then
+    # Some headroom, so a volume hovering at the floor does not flap the drives.
+    has_free_gib "$((min_free_gib + 2))" || return 0
+    rm -f -- "$low_space"
+    echo "Free space is back; starting $smb_unit" >&2
+    systemctl start --no-block "$smb_unit"
+    return 0
+  fi
   systemctl is-active --quiet "$smb_unit" || return 0
+  if ! has_free_gib "$min_free_gib"; then
+    echo "Less than ${min_free_gib} GiB free on $hot_volume; stopping $smb_unit" >&2
+    : > "$low_space"
+    systemctl stop "$smb_unit"
+    return 0
+  fi
   # Re-applied every time: another service may have flushed the ruleset.
   if ! firewall_start; then
     echo "Cannot enforce the SMB firewall; stopping $smb_unit" >&2

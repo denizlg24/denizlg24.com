@@ -7,7 +7,8 @@ umask 077
 readonly storage_gid=1000
 readonly smb_group=deniz-cloud-smb
 readonly namespace_root=/srv/deniz-cloud/storage
-readonly personal_fragments=/etc/samba/deniz-cloud-personal
+readonly personal_links=/srv/deniz-cloud/smb-personal
+readonly restore_pending=/var/lib/deniz-cloud/smb-host/restore-pending
 readonly samba_config=/etc/samba/deniz-cloud-storage.conf
 readonly principal_pattern='^dc-[a-z0-9-]+-[0-9a-f]{8}$'
 readonly uuid_pattern='^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -32,7 +33,8 @@ revoke disables the Samba account and closes its open connections. It never
 deletes the principal: a deleted account frees its name for reuse, and a reused
 name is a different device wearing an old identity.
 
-list prints every principal that can currently authenticate.
+list prints every principal that can currently authenticate or still has a
+session.
 USAGE
 }
 
@@ -104,19 +106,30 @@ smb_tool() {
   "$tool" "$config_flag" "$samba_config" "$@"
 }
 
-# One smbd process serves one client connection, so ending the process is what
-# ends the session. `smbstatus` also lists the tree connects, which catches a
-# connection whose session entry is not yet written.
-session_pids() {
-  smb_tool_status --json \
-    | jq -r --arg u "$1" '
-        (.sessions // {}) as $sessions
-        | [ $sessions[] | select(.username == $u) | .server_id.pid ]
-        | unique | .[]'
-}
-
 smb_tool_status() {
   smbstatus -s "$samba_config" "$@" 2>/dev/null
+}
+
+# `username pid` for every session. Fails when smbstatus does: an unreadable
+# session table is not an empty one.
+session_table() {
+  local status
+  status=$(smb_tool_status --json) || { echo "smbstatus failed" >&2; return 1; }
+  jq -r '(.sessions // {})[] | "\(.username) \(.server_id.pid)"' <<< "$status"
+}
+
+# One smbd process serves one client connection, so ending the process is what
+# ends the session.
+session_pids() {
+  local table
+  table=$(session_table) || return 1
+  awk -v user="$1" '$1 == user { print $2 }' <<< "$table" | sort -u
+}
+
+# A restored device waiting for confirmation must not be enabled by it later.
+forget_pending() {
+  [[ -f "$restore_pending" ]] || return 0
+  sed -i "/^$1\$/d" "$restore_pending"
 }
 
 provision() {
@@ -133,6 +146,8 @@ provision() {
     return 1
   }
   getent group "$smb_group" >/dev/null || groupadd --system "$smb_group"
+  # A device could otherwise change its own password to a short one over RPC.
+  smb_tool pdbedit -P "min password length" -C 24 >/dev/null
 
   if ! getent passwd "$principal" >/dev/null; then
     useradd --system --no-create-home --home-dir "$account_home" \
@@ -153,17 +168,12 @@ provision() {
     smb_tool smbpasswd -d "$principal" >/dev/null
   fi
 
-  # The share path comes from this fragment, not from %H: Samba expands %H to
-  # the forced user's home.
-  install -d -m 0755 -o root -g root "$personal_fragments"
-  (
-    umask 022
-    printf 'path = %s/%s\n' "$namespace_root" "$account_id" \
-      > "${personal_fragments}/.${principal}.tmp"
-    mv "${personal_fragments}/.${principal}.tmp" \
-      "${personal_fragments}/${principal}.conf"
-  )
-  chmod 0644 "${personal_fragments}/${principal}.conf"
+  # The share is this link, not %H: Samba expands that to the forced user's
+  # home. Renamed into place so a connecting client never sees it missing.
+  install -d -m 0755 -o root -g root "$personal_links"
+  ln -sfn "$account_home" "${personal_links}/.${principal}.tmp"
+  mv -T "${personal_links}/.${principal}.tmp" "${personal_links}/${principal}"
+  forget_pending "$principal"
 
   smb_tool smbpasswd -e "$principal" >/dev/null
 
@@ -173,7 +183,8 @@ provision() {
 }
 
 revoke() {
-  rm -f "${personal_fragments}/${principal}.conf"
+  rm -f "${personal_links}/${principal}"
+  forget_pending "$principal"
   if ! getent passwd "$principal" >/dev/null; then
     jq -n --arg principal "$principal" \
       '{revoked:true,principal:$principal,sessionsClosed:0,
@@ -187,13 +198,15 @@ revoke() {
   fi
   usermod --lock "$principal" || true
 
-  local closed=0 pid attempt remaining=0
-  for pid in $(session_pids "$principal"); do
+  local closed=0 pid pids attempt remaining=0
+  pids=$(session_pids "$principal") || return 1
+  for pid in $pids; do
     kill -TERM "$pid" 2>/dev/null && closed=$((closed + 1)) || true
   done
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     remaining=0
-    for pid in $(session_pids "$principal"); do
+    pids=$(session_pids "$principal") || return 1
+    for pid in $pids; do
       if kill -0 "$pid" 2>/dev/null; then
         remaining=$((remaining + 1))
         ((attempt < 5)) || kill -KILL "$pid" 2>/dev/null || true
@@ -211,10 +224,16 @@ revoke() {
   ((remaining == 0))
 }
 
-# Enabled Samba accounts with a device principal name.
+# Device principals that can authenticate, and those that cannot any more but
+# still have a session, so a revocation that did not finish is retried.
 list() {
-  smb_tool pdbedit -L -w \
-    | awk -F: '$1 ~ /^dc-[a-z0-9-]+-[0-9a-f]{8}$/ && $5 !~ /D/ {print $1}' \
+  local accounts sessions
+  accounts=$(smb_tool pdbedit -L -w) || return 1
+  sessions=$(session_table) || return 1
+  {
+    awk -F: '$5 !~ /D/ {print $1}' <<< "$accounts"
+    awk '{print $1}' <<< "$sessions"
+  } | { grep -E "$principal_pattern" || true; } | sort -u \
     | jq -R . | jq -sc '{principals:.}'
 }
 
@@ -224,7 +243,8 @@ case "$action" in
   list) list ;;
   status)
     enabled=false
-    if list | jq -e --arg p "$principal" '.principals | index($p) != null' >/dev/null; then
+    listing=$(list)
+    if <<< "$listing" jq -e --arg p "$principal" '.principals | index($p) != null' >/dev/null; then
       enabled=true
     fi
     jq -n --arg principal "$principal" --argjson enabled "$enabled" \

@@ -209,6 +209,27 @@ Docker against a mergerfs namespace (`run.sh up new`, `coherence.py`,
 - **Device secrets are reveal-once** and live only in Samba's passdb. DR
   carries them as an export under `/var/lib/deniz-cloud/smb-host/accounts`,
   imported by the installer.
+- **Personal is a root-owned symlink per device**
+  (`/srv/deniz-cloud/smb-personal/<principal>`), reached through `%U` in the
+  share path. A per-user `include` is unsafe: smbd reloads the whole connection
+  at each logon, so a second user repoints the first one's share.
+- **A restore does not re-enable devices.** Imported accounts are disabled and
+  SMB refuses to start until `posix-smb-accounts.sh --execute pending` has been
+  read, unwanted ones revoked, and `confirm` run.
+- **Stop SMB before anything else when rolling back** the metadata service or
+  the API: revocation runs through both, and an older one leaves revoked devices
+  working. The installer refuses a metadata service without `smb-principals`.
+- **The hot volume has no quota**; ext4 project quota can only be enabled
+  unmounted. The guard stops smbd below `DENIZ_SMB_MIN_FREE_GIB` (10) free on
+  `/mnt/ssd` and starts it again 2 GiB above.
+- **Identity beats client streams.** ext4 gives a file about one block of
+  xattrs; when a protected attribute does not fit, the largest
+  `user.DosStream.*` is moved to `/var/lib/deniz-cloud/smb-host/streams` (one
+  file per stream, `client-stream-stashed` in the journal). A single stream
+  over about 4 KB is still refused with "disk full" (`ea_inode` would fix it
+  and needs a remount).
+- **`rpcd_lsad` is hidden from smbd** by the unit: it serves SAMR, which let any
+  device list every other and change its own password.
 
 ## Forge environments and branch rules
 

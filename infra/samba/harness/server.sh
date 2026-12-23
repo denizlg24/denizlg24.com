@@ -63,5 +63,9 @@ POSIX_SMB_SECRET=$HARNESS_SECRET /repo/infra/scripts/posix-smb-credential.sh --e
   --principal dc-alice-00000001 --account-id "$ALICE_ID" >/dev/null
 POSIX_SMB_SECRET=$HARNESS_SECRET /repo/infra/scripts/posix-smb-credential.sh --execute provision \
   --principal dc-bob-00000002 --account-id "$BOB_ID" >/dev/null
+if [[ "$CONFIG" == old ]]; then
+  printf 'path = %s/%s\n' "$merged" "$ALICE_ID" > /etc/samba/deniz-cloud-personal/dc-alice-00000001.conf
+  printf 'path = %s/%s\n' "$merged" "$BOB_ID" > /etc/samba/deniz-cloud-personal/dc-bob-00000002.conf
+fi
 echo ready > /run/harness-ready
 exec smbd --foreground --no-process-group -s /etc/samba/deniz-cloud-storage.conf

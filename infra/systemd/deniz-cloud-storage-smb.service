@@ -17,7 +17,8 @@ Slice=deniz-cloud-smb.slice
 RuntimeDirectory=deniz-cloud-smb
 RuntimeDirectoryMode=0755
 # Waits for tailscaled to give the interface its address, then binds to it.
-ExecStartPre=/usr/local/lib/deniz-cloud/posix-smb-host.sh --execute prepare
+# `+`: outside the sandbox below, since it reads /mnt and loads nftables.
+ExecStartPre=+/usr/local/lib/deniz-cloud/posix-smb-host.sh --execute prepare
 ExecStart=/usr/sbin/smbd --foreground --no-process-group -s /etc/samba/deniz-cloud-storage.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
@@ -26,6 +27,19 @@ TimeoutStartSec=180
 TimeoutStopSec=30
 OOMScoreAdjust=300
 LimitNOFILE=16384
+TasksMax=256
+# smbd needs the merged namespace and nothing behind it: mergerfs does the
+# branch IO in its own process.
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/mnt -/backups -/var/lib/docker -/var/lib/containerd -/var/lib/postgresql
+InaccessiblePaths=-/etc/deniz-cloud -/etc/deniz-kms -/etc/deniz-forge -/etc/deniz-dr -/etc/deniz-dr-tunnel-token
+InaccessiblePaths=-/etc/deniz-platform -/etc/deniz-flatten -/etc/deniz-status
+InaccessiblePaths=-/var/lib/deniz-cloud -/var/lib/deniz-dr -/var/lib/deniz-platform -/var/lib/deniz-flatten -/var/lib/deniz-status
+# The RPC service that answers SAMR, which would list every device to any
+# device (and is how a password is changed). Shares are listed by another.
+InaccessiblePaths=-/usr/libexec/samba/rpcd_lsad
 
 [Install]
 WantedBy=deniz-cloud-storage.target

@@ -28,7 +28,10 @@ state=/var/lib/deniz-cloud/smb-host
 manifest=$state/installed.sha256
 ufw_marker=$state/ufw-rule
 config=/etc/samba/deniz-cloud-storage.conf
-route_root=/etc/samba/deniz-cloud-personal
+link_root=/srv/deniz-cloud/smb-personal
+restore_pending=$state/restore-pending
+metadata_socket=/run/deniz-cloud/storage-metadata.sock
+metadata_env=/etc/deniz-cloud/storage-metadata.env
 merged=/srv/deniz-cloud/storage
 namespace_unit=deniz-cloud-storage-namespace.service
 smb_unit=deniz-cloud-storage-smb.service
@@ -36,7 +39,7 @@ guard_timer=deniz-cloud-storage-smb-guard.timer
 firewall_unit=deniz-cloud-storage-smb-firewall.service
 # Never allowed to run: they listen on every interface.
 stock_units=(smbd.service nmbd.service samba-ad-dc.service)
-packages=(samba samba-common-bin samba-vfs-modules jq nftables)
+packages=(samba samba-common-bin samba-vfs-modules curl jq nftables)
 units=(
   deniz-cloud-smb.slice
   "$firewall_unit"
@@ -114,6 +117,16 @@ restore() {
   trap - EXIT
   if (( status != 0 )) && [[ -n "$backup" ]]; then
     echo "Install failed; restoring the previous files" >&2
+    # Drives first: nothing is served while the files underneath change.
+    systemctl stop "$guard_timer" "$smb_unit" >/dev/null 2>&1 || true
+    if [[ ! -f "$manifest" ]]; then
+      systemctl disable "$guard_timer" "$smb_unit" "$firewall_unit" >/dev/null 2>&1 || true
+      systemctl stop "$firewall_unit" >/dev/null 2>&1 || true
+      if [[ -f "$ufw_marker" ]]; then
+        ufw delete allow in on tailscale0 to any port 445 proto tcp >/dev/null || true
+        rm -f -- "$ufw_marker"
+      fi
+    fi
     for index in "${!destinations[@]}"; do
       destination=${destinations[$index]}
       if [[ -f "$backup/$index" ]]; then
@@ -125,10 +138,28 @@ restore() {
     systemctl daemon-reload || true
     if [[ -f "$manifest" ]]; then
       systemctl restart "$smb_unit" || true
+      systemctl start "$guard_timer" || true
     fi
   fi
   [[ -z "$backup" ]] || rm -rf -- "$backup"
   exit "$status"
+}
+
+# Revocation goes through the metadata service. One that predates SMB would
+# leave every revoked device working.
+assert_metadata_speaks_smb() {
+  local token answer
+  token=$(sed -n 's/^STORAGE_METADATA_TOKEN=//p' "$metadata_env" | tr -d "\"'")
+  [[ -n "$token" ]] || { echo "No metadata token in $metadata_env" >&2; return 1; }
+  # Through a config on stdin, which keeps the token out of the process list.
+  answer=$(printf 'header = "x-metadata-token: %s"\n' "$token" \
+    | curl --silent --max-time 15 --config - --unix-socket "$metadata_socket" \
+        --header 'x-metadata-version: 1' --header 'content-type: application/json' \
+        --data '{"op":"smb-principals"}' http://metadata/v1) || answer=""
+  jq -e '.ok == true and (.principals | type == "array")' <<< "$answer" >/dev/null 2>&1 || {
+    echo "The metadata service does not answer smb-principals; deploy it before SMB" >&2
+    return 1
+  }
 }
 
 open_ufw() {
@@ -153,7 +184,7 @@ install_smb() {
   # An alias for gid 1000, whose own name differs between hosts.
   getent group deniz-cloud-storage >/dev/null || groupadd -o -g 1000 deniz-cloud-storage
   getent group deniz-cloud-smb >/dev/null || groupadd --system deniz-cloud-smb
-  install -d -m 0755 /usr/local/lib/deniz-cloud /etc/samba "$route_root"
+  install -d -m 0755 /usr/local/lib/deniz-cloud /etc/samba "$link_root"
   install -d -m 0700 "$state"
 
   local index destination
@@ -173,12 +204,17 @@ install_smb() {
   systemctl daemon-reload
   # tmpfiles creates /run/samba at boot; a first install has not had one.
   systemd-tmpfiles --create samba.conf >/dev/null 2>&1 || true
+  assert_metadata_speaks_smb
   systemctl enable "$firewall_unit" "$smb_unit" "$guard_timer" >/dev/null
   open_ufw
   # Puts back the devices a restore brought over; a no-op otherwise.
   /usr/local/lib/deniz-cloud/posix-smb-accounts.sh --execute import
 
-  if systemctl is-active --quiet "$namespace_unit"; then
+  if [[ -f "$restore_pending" ]]; then
+    systemctl restart "$firewall_unit"
+    systemctl stop "$smb_unit"
+    echo "Restored devices await confirmation; review them with posix-smb-accounts.sh --execute pending, then confirm and start $smb_unit" >&2
+  elif systemctl is-active --quiet "$namespace_unit"; then
     systemctl restart "$firewall_unit"
     systemctl restart "$smb_unit"
     systemctl start "$guard_timer"
@@ -211,7 +247,7 @@ uninstall_smb() {
   for destination in "${destinations[@]}"; do rm -f -- "$destination"; done
   rm -f -- "$manifest"
   systemctl daemon-reload
-  # Principals, route fragments and packages stay, so reinstalling restores
+  # Principals, share links and packages stay, so reinstalling restores
   # every device. The stock units stay masked for the same reason as above.
   printf '{"uninstalled":true,"principalsDeleted":false,"packagesRemoved":false}\n'
 }

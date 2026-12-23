@@ -1,10 +1,10 @@
 [Unit]
-Description=Re-assert the SMB firewall and bound addresses every half minute
+Description=Re-assert the SMB firewall and bound addresses every few seconds
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=30s
-AccuracySec=5s
+OnUnitActiveSec=5s
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

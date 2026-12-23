@@ -3,6 +3,10 @@
 # Carries the SMB principals across a restore. `export` writes them under the
 # host state directory, which the DR config capture already includes; `import`
 # recreates them. The export holds password hashes and is root-only.
+#
+# An import cannot know what was revoked after the export was taken, so the
+# accounts come back disabled and SMB stays stopped until the owner reads the
+# list (`pending`), revokes what should not return, and runs `confirm`.
 set -euo pipefail
 umask 077
 
@@ -14,17 +18,18 @@ for argument in "$@"; do
     --dry-run|--execute)
       [[ "$mode_seen" == false ]] || { echo "Mode may be specified only once" >&2; exit 2; }
       mode=$argument; mode_seen=true ;;
-    export|import)
+    export|import|pending|confirm)
       [[ -z "$action" ]] || { echo "Action may be specified only once" >&2; exit 2; }
       action=$argument ;;
-    *) echo "Usage: $0 [--dry-run|--execute] export|import" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--dry-run|--execute] export|import|pending|confirm" >&2; exit 2 ;;
   esac
 done
-[[ -n "$action" ]] || { echo "Usage: $0 [--dry-run|--execute] export|import" >&2; exit 2; }
+[[ -n "$action" ]] || { echo "Usage: $0 [--dry-run|--execute] export|import|pending|confirm" >&2; exit 2; }
 
 store=${DENIZ_SMB_ACCOUNTS_DIR:-/var/lib/deniz-cloud/smb-host/accounts}
 config=/etc/samba/deniz-cloud-storage.conf
-route_root=/etc/samba/deniz-cloud-personal
+link_root=/srv/deniz-cloud/smb-personal
+restore_pending=/var/lib/deniz-cloud/smb-host/restore-pending
 namespace_root=/srv/deniz-cloud/storage
 smb_group=deniz-cloud-smb
 storage_gid=1000
@@ -37,7 +42,10 @@ fi
 (( EUID == 0 )) || { echo "Execute mode requires root" >&2; exit 1; }
 
 export_accounts() {
-  local next=$store.new principal rest count=0 fragment
+  local next=$store.new principal rest count=0 link
+  # The accounts are disabled until confirmed; exporting them now would lose
+  # which ones were live.
+  [[ ! -f "$restore_pending" ]] || { printf '{"exported":0,"pendingRestore":true}\n'; return 0; }
   install -d -m 0700 "$(dirname "$store")"
   rm -rf -- "$next"
   install -d -m 0700 "$next" "$next/routes"
@@ -47,8 +55,8 @@ export_accounts() {
   while IFS=: read -r principal rest; do
     [[ "$principal" =~ $principal_pattern ]] || continue
     printf '%s:%s\n' "$principal" "$rest" >> "$next/passdb.smbpasswd"
-    fragment=$route_root/$principal.conf
-    [[ ! -f "$fragment" ]] || cp -- "$fragment" "$next/routes/$principal.conf"
+    link=$link_root/$principal
+    [[ ! -L "$link" ]] || basename "$(readlink "$link")" > "$next/routes/$principal"
     count=$((count + 1))
   done <<< "$listing"
   rm -rf -- "$store"
@@ -59,18 +67,18 @@ export_accounts() {
 import_accounts() {
   [[ -f "$store/passdb.smbpasswd" ]] || { printf '{"imported":0,"export":false}\n'; return 0; }
   getent group "$smb_group" >/dev/null || groupadd --system "$smb_group"
-  install -d -m 0755 "$route_root"
-  local principal rest count=0 pending account fragment
-  pending=$(mktemp)
+  install -d -m 0755 "$link_root"
+  local principal lm nt flags rest count=0 batch account live=()
+  batch=$(mktemp)
   # shellcheck disable=SC2064
-  trap "rm -f -- '$pending'" EXIT
-  while IFS=: read -r principal rest; do
+  trap "rm -f -- '$batch'" EXIT
+  while IFS=: read -r principal _ lm nt flags rest; do
     [[ "$principal" =~ $principal_pattern ]] || continue
     # An account this host already knows is newer than the export.
     ! pdbedit -s "$config" -L -u "$principal" >/dev/null 2>&1 || continue
-    fragment=$store/routes/$principal.conf
     account=""
-    [[ ! -f "$fragment" ]] || account=$(sed -n "s|^path = ${namespace_root}/\([0-9a-f-]\{36\}\)$|\1|p" "$fragment")
+    [[ ! -f "$store/routes/$principal" ]] || account=$(cat "$store/routes/$principal")
+    [[ "$account" =~ ^[0-9a-f-]{36}$ ]] || account=""
     if ! getent passwd "$principal" >/dev/null; then
       useradd --system --no-create-home \
         --home-dir "${namespace_root}/${account:-unprovisioned}" \
@@ -78,14 +86,50 @@ import_accounts() {
       usermod --lock "$principal"
     fi
     # smbpasswd format names the uid of the host it came from.
-    printf '%s:%s:%s\n' "$principal" "$(id -u "$principal")" "${rest#*:}" >> "$pending"
-    if [[ -n "$account" ]]; then
-      install -m 0644 "$fragment" "$route_root/$principal.conf"
+    printf '%s:%s:%s:%s:%s:%s\n' "$principal" "$(id -u "$principal")" "$lm" "$nt" "$flags" "$rest" >> "$batch"
+    if [[ "$flags" != *D* ]]; then
+      live+=("$principal")
+      [[ -z "$account" ]] || ln -sfn "${namespace_root}/${account}" "$link_root/$principal"
     fi
     count=$((count + 1))
   done < "$store/passdb.smbpasswd"
-  (( count == 0 )) || pdbedit -s "$config" -i "smbpasswd:$pending" >/dev/null
-  printf '{"imported":%d,"export":true}\n' "$count"
+  if (( ${#live[@]} > 0 )); then
+    # Written first: a run that dies half way must still keep SMB stopped.
+    printf '%s\n' "${live[@]}" >> "$restore_pending"
+  fi
+  (( count == 0 )) || pdbedit -s "$config" -i "smbpasswd:$batch" >/dev/null
+  for principal in "${live[@]}"; do
+    smbpasswd -c "$config" -d "$principal" >/dev/null
+  done
+  printf '{"imported":%d,"export":true,"awaitingConfirmation":%d}\n' "$count" "${#live[@]}"
 }
 
-case "$action" in export) export_accounts ;; import) import_accounts ;; esac
+list_pending() {
+  [[ -f "$restore_pending" ]] || { printf '{"pending":[]}\n'; return 0; }
+  local principal target
+  while read -r principal; do
+    [[ "$principal" =~ $principal_pattern ]] || continue
+    target=$(readlink "$link_root/$principal" || true)
+    printf '%s %s\n' "$principal" "${target##*/}"
+  done < "$restore_pending" \
+    | jq -R 'split(" ") | {principal:.[0],accountId:.[1]}' | jq -sc '{pending:.}'
+}
+
+confirm_accounts() {
+  [[ -f "$restore_pending" ]] || { printf '{"enabled":0}\n'; return 0; }
+  local principal count=0
+  while read -r principal; do
+    [[ "$principal" =~ $principal_pattern ]] || continue
+    smbpasswd -c "$config" -e "$principal" >/dev/null
+    count=$((count + 1))
+  done < "$restore_pending"
+  rm -f -- "$restore_pending"
+  printf '{"enabled":%d}\n' "$count"
+}
+
+case "$action" in
+  export) export_accounts ;;
+  import) import_accounts ;;
+  pending) list_pending ;;
+  confirm) confirm_accounts ;;
+esac

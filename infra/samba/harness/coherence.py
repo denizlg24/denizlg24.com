@@ -10,7 +10,7 @@ import tempfile
 import time
 import unicodedata
 
-NAME = "deniz-smb-harness"
+NAME = os.environ.get("SMB_HARNESS_NAME", "deniz-smb-harness")
 SECRET = "harness-only-secret-0123456789ab"
 ALICE = "10000000-0000-4000-8000-000000000001"
 BOB = "20000000-0000-4000-8000-000000000002"
@@ -188,6 +188,16 @@ def isolation():
     report("smb2", inside(f"smbclient //127.0.0.1/Shared -U 'dc-bob-00000002%{SECRET}' -m SMB2_10 -c ls 2>&1", check=False)[-200:])
 
 
+def one_connection():
+    """A second logon on a connection must not repoint the first one's share."""
+    devices = ["dc-alice-00000001", "dc-bob-00000002"]
+    for order in (devices, devices[::-1]):
+        inside(f"rm -f {MERGED}/{ALICE}/marker-* {MERGED}/{BOB}/marker-*")
+        seen = json.loads(inside(f"python3 /repo/infra/samba/harness/one_connection.py {SECRET} {' '.join(order)}"))
+        own = all(found == [f"marker-{user}"] for user, views in seen.items() for found in views.values())
+        report(f"one_connection_{order[0][3:-9]}_first", {"each_sees_only_its_own": own, "seen": seen})
+
+
 def reconnect_and_revoke(root):
     api("printf still-here > again.txt")
     held = open(f"{root}/again.txt", "rb", buffering=0)
@@ -225,6 +235,7 @@ def main():
         client_metadata(root)
         protected_metadata(root)
         isolation()
+        one_connection()
         shared = mount("dc-alice-00000001", "Shared")
         if shared:
             with open(f"{shared}/dropped.txt", "w") as handle:
