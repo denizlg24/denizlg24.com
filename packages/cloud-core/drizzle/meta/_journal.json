@@ -512,6 +512,13 @@
       "when": 1797985689554,
       "tag": "0072_deploy_production_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797992716349,
+      "tag": "0073_smb_credentials",
+      "breakpoints": true
     }
   ]
 }

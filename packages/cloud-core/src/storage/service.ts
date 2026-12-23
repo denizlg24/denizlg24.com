@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, rename } from "node:fs/promises";
+import { link, open, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -1534,6 +1534,7 @@ export class StorageService {
 
   async deleteFile(principal: StoragePrincipal, id: string): Promise<void> {
     const file = await this.getFile(principal, id, "storage:delete", "modify");
+    await this.assertNotBeingWritten(file);
     await deletePath(this.#namespace.resolveFilePath(file));
     await this.db.delete(files).where(eq(files.id, id));
     void removeStorageDocuments(this.meili, [id]).catch(console.error);
@@ -3017,6 +3018,12 @@ export class StorageService {
     checksum: string;
     mimeType: string | null;
   }): Promise<StorageFile> {
+    if (input.existing) {
+      await this.assertNotBeingWritten(input.existing).catch(async (error) => {
+        if (input.sourceIsDisposable) await deletePath(input.source);
+        throw error;
+      });
+    }
     const tier = await this.#newFileTier(input.sizeBytes);
     const fileId = input.existing?.id ?? crypto.randomUUID();
     const finalDiskPath = this.#namespace.resolveNewFilePath(
@@ -3235,6 +3242,29 @@ export class StorageService {
    * Every failure is fatal to the request. An unreachable metadata service
    * means identity is unknown, and unknown identity must not stream bytes.
    */
+  /**
+   * A drive client still sending a file holds it open for writing. Renaming
+   * over it or unlinking it would let the rest of that upload land in an
+   * orphaned inode and report success, so the API refuses instead. A rename is
+   * safe and is not checked: the open file follows its new name.
+   *
+   * A host that cannot answer has no SMB server to protect, or is about to
+   * fail the operation anyway, so it does not block.
+   */
+  private async assertNotBeingWritten(file: StorageFile): Promise<void> {
+    if (!this.#metadata) return;
+    const busy = await this.#metadata
+      .openForWrite(file.path)
+      .catch(() => false);
+    if (busy) {
+      throw new StorageServiceError(
+        409,
+        "FILE_IN_USE",
+        "This file is being written by a connected device",
+      );
+    }
+  }
+
   private async assertNamespaceIdentity(file: StorageFile): Promise<void> {
     if (!this.#metadata) {
       if (this.#namespace.mode === "broker-mounted") {
@@ -3395,7 +3425,30 @@ export class StorageService {
         "A file already exists at the target path",
       );
     }
-    await copyAndVerify(upload.tempDiskPath, finalDiskPath, checksum);
+    // Copied beside the target and then linked into place: a client on the
+    // drive never sees a half-copied file, and `link` refuses to replace one
+    // that appeared meanwhile.
+    const stagedPath = `${finalDiskPath}.dav-staging-${crypto.randomUUID()}`;
+    try {
+      await ensureDir(dirname(stagedPath));
+      await copyAndVerify(upload.tempDiskPath, stagedPath, checksum);
+      await link(stagedPath, finalDiskPath);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "EEXIST"
+      ) {
+        throw new StorageServiceError(
+          409,
+          "FILE_EXISTS",
+          "A file already exists at the target path",
+        );
+      }
+      throw error;
+    } finally {
+      await deletePath(stagedPath).catch(console.error);
+    }
     const folder = await this.db.query.folders.findFirst({
       where: eq(folders.path, parentPath(upload.targetPath)),
     });

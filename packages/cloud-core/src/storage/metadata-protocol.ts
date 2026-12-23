@@ -28,6 +28,26 @@ export type MetadataRequest =
   // Assigns identity to an entry that has none. Only the privileged service can
   // do this, and only it can read an unstamped entry's timestamps at all.
   | { op: "adopt"; relativePath: string; ownerId?: string }
+  // Who the SMB audit stream says last wrote a path. Read-only, and a miss is
+  // "unknown" rather than "nobody": the stream is a log with a retention window.
+  | { op: "audit-writer"; relativePath: string }
+  // SMB account provisioning. Samba's passdb lives on the host, so the
+  // unprivileged API can only ask. The secret crosses this socket once and is
+  // never stored on the API side.
+  | {
+      op: "smb-provision";
+      accountId: string;
+      principal: string;
+      secret: string;
+    }
+  | { op: "smb-revoke"; principal: string }
+  // The device principals that can authenticate right now.
+  | { op: "smb-principals" }
+  // Who has signed in over SMB, and when. Best-effort and pathless.
+  | { op: "smb-sessions" }
+  // Whether anyone has the file open for writing, so the API does not rename
+  // over or unlink bytes a client is still sending.
+  | { op: "open-for-write"; relativePath: string }
   // Branch mount proof for the projector. Names no path: the branch roots are
   // the host's own configuration, and the API is never told where they are.
   | { op: "branch-markers" }
@@ -88,6 +108,13 @@ export interface MetadataListingPayload {
   problems: { code: MetadataFailure; relativePath: string }[];
 }
 
+export interface SmbSessionsPayload {
+  /** Most recent successful sign-in per principal since the host service started. */
+  connections: { at: number; from: string; principal: string; share: string }[];
+  /** Sessions open right now, per `smbstatus`. */
+  open: { from: string; principal: string }[];
+}
+
 export type MetadataResponse =
   | { ok: true; entry: MetadataEntryPayload }
   | {
@@ -99,6 +126,11 @@ export type MetadataResponse =
       };
       entry: MetadataEntryPayload;
     }
+  | { ok: true; writer: { at: number; principal: string } | null }
+  | { ok: true; provisioned: true }
+  | { ok: true; principals: string[] }
+  | { ok: true; smbSessions: SmbSessionsPayload }
+  | { ok: true; openForWrite: boolean }
   | { ok: true; listing: MetadataListingPayload }
   | { ok: true; branchMarkers: Record<string, string> }
   | { ok: true; branchUsage: BranchUsagePayload[] }

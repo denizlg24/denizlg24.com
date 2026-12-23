@@ -15,6 +15,8 @@ export interface XattrBackend {
   list(path: string): Promise<Record<string, string>>;
   set(path: string, key: string, value: string): Promise<void>;
   remove(path: string, key: string): Promise<void>;
+  /** Carries a possibly binary value across; an absent key is skipped. */
+  copy?(source: string, destination: string, key: string): Promise<void>;
 }
 
 export class XattrError extends Error {
@@ -113,6 +115,29 @@ export class AttrCommandXattrBackend implements XattrBackend {
     }
   }
 
+  async copy(source: string, destination: string, key: string): Promise<void> {
+    // Not --only-values: it ignores -e and prints the raw bytes.
+    const { code, stderr, stdout } = await run([
+      "getfattr",
+      "--absolute-names",
+      "-e",
+      "hex",
+      "-n",
+      key,
+      "--",
+      source,
+    ]);
+    if (code !== 0) {
+      if (/No such attribute|No data available/i.test(stderr)) return;
+      throw new XattrError(
+        `getfattr ${key} on ${source} failed: ${stderr.trim()}`,
+        classify(stderr),
+      );
+    }
+    const line = stdout.split("\n").find((each) => each.startsWith(`${key}=`));
+    if (line) await this.set(destination, key, line.slice(key.length + 1));
+  }
+
   async remove(path: string, key: string): Promise<void> {
     const { code, stderr } = await run(["setfattr", "-x", key, "--", path]);
     if (code === 0) return;
@@ -150,5 +175,10 @@ export class InMemoryXattrBackend implements XattrBackend {
 
   async remove(path: string, key: string): Promise<void> {
     this.entries.get(path)?.delete(key);
+  }
+
+  async copy(source: string, destination: string, key: string): Promise<void> {
+    const value = this.entries.get(source)?.get(key);
+    if (value !== undefined) this.bucket(destination).set(key, value);
   }
 }

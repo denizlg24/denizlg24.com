@@ -186,6 +186,78 @@ export const storageFolderResponseSchema = apiResponseSchema(
   storageFolderDetailSchema,
 );
 
+/** What the device runs; picks the connect instructions and the icon. */
+export const smbPlatformSchema = z.enum([
+  "mac",
+  "windows",
+  "ios",
+  "linux",
+  "other",
+]);
+export type SmbPlatform = z.infer<typeof smbPlatformSchema>;
+
+export const createSmbCredentialInputSchema = z.object({
+  deviceName: z.string().trim().min(1).max(255),
+  platform: smbPlatformSchema.nullish(),
+  expiresAt: cloudDateTimeSchema.nullish(),
+});
+export type CreateSmbCredentialInput = z.infer<
+  typeof createSmbCredentialInputSchema
+>;
+
+export const smbCredentialSchema = z.object({
+  id: z.uuid(),
+  /** The username to type on the device. */
+  principal: z.string(),
+  deviceName: z.string(),
+  platform: smbPlatformSchema.nullable().optional(),
+  /** Present on the superuser's `?owner=all` listing only. */
+  ownerUsername: z.string().optional(),
+  ownerId: z.uuid().optional(),
+  lastAuthenticatedAt: cloudDateTimeSchema.nullable(),
+  lastAuthenticatedFrom: z.string().nullable(),
+  /** A session is open on the host right now. */
+  connected: z.boolean().optional(),
+  expiresAt: cloudDateTimeSchema.nullable(),
+  createdAt: cloudDateTimeSchema,
+});
+export type SmbCredential = z.infer<typeof smbCredentialSchema>;
+
+/** The secret is present on the create response only; it is never stored. */
+export const issuedSmbCredentialSchema = smbCredentialSchema.extend({
+  secret: z.string(),
+});
+export type IssuedSmbCredentialResponse = z.infer<
+  typeof issuedSmbCredentialSchema
+>;
+export const smbCredentialListResponseSchema = apiResponseSchema(
+  z.array(smbCredentialSchema),
+);
+export const issuedSmbCredentialResponseSchema = apiResponseSchema(
+  issuedSmbCredentialSchema,
+);
+
+/** One share as each operating system addresses it. */
+export const smbShareSchema = z.object({
+  id: z.enum(["personal", "shared"]),
+  name: z.string(),
+  /** macOS (Finder, Go > Connect to Server) and iOS (Files). */
+  smbUrl: z.string(),
+  /** Windows Explorer and `net use`. */
+  uncPath: z.string(),
+});
+export type SmbShare = z.infer<typeof smbShareSchema>;
+
+export const smbServerSchema = z.object({
+  /** False when this deployment has no SMB server; `host` is then null. */
+  available: z.boolean(),
+  host: z.string().nullable(),
+  shares: z.array(smbShareSchema),
+  maxDevices: z.number().int().positive(),
+});
+export type SmbServer = z.infer<typeof smbServerSchema>;
+export const smbServerResponseSchema = apiResponseSchema(smbServerSchema);
+
 export const searchHitSchema = z.object({
   id: z.string(),
   name: z.string(),

@@ -4,6 +4,7 @@ import {
   type MetadataEntryPayload,
   type MetadataRequest,
   type MetadataResponse,
+  type SmbSessionsPayload,
 } from "./metadata-protocol";
 import { NamespaceResolveError } from "./metadata-resolve";
 import type {
@@ -33,8 +34,12 @@ export const TIER_LOCATE_MAX_PATHS = 1_000;
 function isRequest(value: unknown): value is MetadataRequest {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
-  // The branch operations name no single namespace path.
+  // The SMB account and branch operations name no namespace path.
   const isPathless =
+    candidate.op === "smb-provision" ||
+    candidate.op === "smb-revoke" ||
+    candidate.op === "smb-principals" ||
+    candidate.op === "smb-sessions" ||
     candidate.op === "branch-markers" ||
     candidate.op === "branch-usage" ||
     candidate.op === "tier-locate";
@@ -42,7 +47,19 @@ function isRequest(value: unknown): value is MetadataRequest {
   switch (candidate.op) {
     case "branch-markers":
     case "branch-usage":
+    case "smb-principals":
+    case "smb-sessions":
       return true;
+    case "smb-provision":
+      return (
+        typeof candidate.accountId === "string" &&
+        typeof candidate.principal === "string" &&
+        typeof candidate.secret === "string"
+      );
+    case "smb-revoke":
+      return typeof candidate.principal === "string";
+    case "audit-writer":
+    case "open-for-write":
     case "tier-locate":
       return (
         Array.isArray(candidate.relativePaths) &&
@@ -75,6 +92,20 @@ function isRequest(value: unknown): value is MetadataRequest {
   }
 }
 
+/** What only the host can do for the human shares. */
+export interface SmbHostAgent {
+  provision(input: {
+    accountId: string;
+    principal: string;
+    secret: string;
+  }): Promise<void>;
+  revoke(principal: string): Promise<void>;
+  principals(): Promise<string[]>;
+  sessions(): Promise<SmbSessionsPayload>;
+  writerOf(relativePath: string): { at: number; principal: string } | null;
+  openForWrite(relativePath: string): Promise<boolean>;
+}
+
 /**
  * Turns one protocol request into one response, mapping every internal failure
  * onto a stable code.
@@ -88,6 +119,7 @@ export async function handleMetadataRequest(
   body: unknown,
   branchMarkers?: () => Promise<Record<string, string>>,
   tiering?: BranchTieringAgent,
+  smb?: SmbHostAgent,
 ): Promise<MetadataResponse> {
   if (!isRequest(body)) {
     return {
@@ -98,6 +130,45 @@ export async function handleMetadataRequest(
   }
 
   try {
+    if (
+      body.op === "audit-writer" ||
+      body.op === "open-for-write" ||
+      body.op === "smb-provision" ||
+      body.op === "smb-revoke" ||
+      body.op === "smb-principals" ||
+      body.op === "smb-sessions"
+    ) {
+      if (!smb) {
+        return {
+          code: "UNAVAILABLE",
+          message: "SMB drives are not enabled on this host",
+          ok: false,
+        };
+      }
+      switch (body.op) {
+        case "audit-writer":
+          return { ok: true, writer: smb.writerOf(body.relativePath) };
+        case "open-for-write":
+          return {
+            ok: true,
+            openForWrite: await smb.openForWrite(body.relativePath),
+          };
+        case "smb-principals":
+          return { ok: true, principals: await smb.principals() };
+        case "smb-sessions":
+          return { ok: true, smbSessions: await smb.sessions() };
+        case "smb-provision":
+          await smb.provision({
+            accountId: body.accountId,
+            principal: body.principal,
+            secret: body.secret,
+          });
+          return { ok: true, provisioned: true };
+        case "smb-revoke":
+          await smb.revoke(body.principal);
+          return { ok: true, provisioned: true };
+      }
+    }
     if (body.op === "branch-markers") {
       // An absent provider answers with no markers rather than an error: the
       // projector reads an empty map as "cannot prove the branches held" and

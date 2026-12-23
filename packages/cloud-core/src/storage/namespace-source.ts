@@ -27,6 +27,12 @@ import type { NamespaceSource } from "./namespace-projector";
 export function createNamespaceSource(
   client: NamespaceMetadataClient,
   requestRootPath: string,
+  /**
+   * Maps an SMB principal to the account it belongs to. Lives here because the
+   * privileged metadata service never touches PostgreSQL: the API asks who
+   * wrote a path, resolves the principal, and hands the answer back down.
+   */
+  resolvePrincipalOwner?: (principal: string) => Promise<string | null>,
 ): NamespaceSource & ApplierSource {
   const toEntry = (payload: MetadataEntryPayload): NamespaceEntry => ({
     absolutePath: join(requestRootPath, payload.relativePath),
@@ -80,7 +86,18 @@ export function createNamespaceSource(
           entry: toEntry(await client.stat(relativePath)),
         };
       }
-      const result = await client.adopt(relativePath);
+      // A miss is "unknown", never "nobody": the audit stream is a log with a
+      // retention window, so anything older falls through to the tree.
+      let ownerId: string | undefined;
+      if (resolvePrincipalOwner) {
+        const writer = await client.auditWriter(relativePath).catch(() => null);
+        if (writer) {
+          ownerId =
+            (await resolvePrincipalOwner(writer.principal).catch(() => null)) ??
+            undefined;
+        }
+      }
+      const result = await client.adopt(relativePath, ownerId);
       return {
         attribution: result.attribution,
         entry: toEntry(result.entry),
