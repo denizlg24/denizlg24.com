@@ -5,6 +5,7 @@ export * from "./console";
 export * from "./cron";
 export * from "./deployments";
 export * from "./github";
+export * from "./github-oidc";
 export * from "./groups";
 export * from "./icons";
 export * from "./manifest";

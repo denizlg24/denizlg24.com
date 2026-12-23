@@ -266,6 +266,29 @@ Cross-cutting auth (parties, superuser tokens, rollout order) is in the root CLA
   edit of the row, like the redirect additions. `device.integration.test.ts`
   covers the flow.
 
+## GitHub Actions tokens for Terraform
+
+`POST /platform/v1/auth/github` (`src/platform/github-actions/`) exchanges a
+GitHub OIDC token for a 15-minute opaque `dzg_` token bound to a profile
+(`plan`, `apply`) and a workspace (= site name). Wire contract in
+`packages/schemas/src/platform/github-oidc.ts`.
+
+- **Off unless `GITHUB_OIDC_ENABLED=true`**; unsetting it and restarting
+  refuses every issued token. Tokens and used `jti`s live in Redis.
+- **Default deny.** `authorize.ts` is the whole list of what such a token may
+  call; a new route is closed to them until added there. A response a new
+  rule serves must be checked for secrets first.
+- **`policy.ts` pins the repository and owner ids and lists the workspaces.**
+  A new app is added there; its site is created by the owner, not by CI.
+- **CI never introduces or moves a secret reference**; the owner adds them.
+  Plain values `classifyLiteral` calls secret read as
+  `__deniz_withheld__`, so a site holding one always plans a change until the
+  value moves to a vault.
+- A `plan` lock yields to any other caller and expires with its token.
+- **GitHub setup is part of the control**: each `terraform-apply-<workspace>`
+  environment must be restricted to `main` with required reviewers. Claims cannot
+  distinguish a fork; GitHub denies fork PRs `id-token: write`.
+
 ## Owner console routes (plan 046)
 
 - **`/api/directory/*` is the owner's account console**: list, `/:userId`

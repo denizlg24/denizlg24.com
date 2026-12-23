@@ -1029,6 +1029,22 @@ export async function createRuntimeApp() {
           }
         : undefined,
       rateLimitStore: new RedisRateLimitStore(redis),
+      githubActions:
+        process.env.GITHUB_OIDC_ENABLED === "true"
+          ? {
+              tokens: {
+                async setIfAbsent(key, value, ttlSeconds) {
+                  const stored = await redis.set(
+                    `deniz-cloud:github-oidc:${key}`,
+                    value,
+                    { EX: ttlSeconds, NX: true },
+                  );
+                  return stored !== null;
+                },
+                get: (key) => redis.get(`deniz-cloud:github-oidc:${key}`),
+              },
+            }
+          : undefined,
       storage: {
         service: storageService,
         s3: s3Config,
