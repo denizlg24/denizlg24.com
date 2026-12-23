@@ -1,0 +1,15 @@
+[Unit]
+Description=Local language model
+Before=slices.target
+
+[Slice]
+# Far below deployments (200) and the platform (1000), so the model gives way
+# first. Being above builds (10) does not save it from them: generation waits on
+# its slowest thread, and falls to about 3 tokens/s while 8 threads are busy.
+# The weights are mmapped, so most of the memory is page cache the kernel
+# evicts at the ceiling.
+CPUWeight=40
+CPUQuota=600%
+MemoryMax=24G
+MemorySwapMax=0
+IOWeight=50

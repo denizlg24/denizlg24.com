@@ -68,3 +68,9 @@ scrape_configs:
     authorization:
       credentials_file: /etc/prometheus/secrets/agent-metrics-token
     static_configs: [{ targets: ["100.114.10.73:4010"] }]
+
+  # The local model (infra/llm). install-llm.sh writes this key.
+  - job_name: llm
+    authorization:
+      credentials_file: /etc/prometheus/secrets/llm-api-key
+    static_configs: [{ targets: ["127.0.0.1:8090"] }]

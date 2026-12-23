@@ -1,0 +1,92 @@
+# Local LLM on the Forge GPU, OpenAI-compatible. Rollout: infra/llm/README.md.
+name: ${COMPOSE_PROJECT_NAME:-llm}
+
+services:
+  llm:
+    # server-cuda, build 13642. It must stay on CUDA 12: 13 dropped the GTX 1060.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:e9f4ea45636bff0fee09f1f922ad8fdf8a23ed89ceb473ef3621a133cde1912c
+    restart: unless-stopped
+    cgroup_parent: llm.slice
+    devices:
+      - nvidia.com/gpu=all
+    command:
+      - --model
+      - /models/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+      - --alias
+      - qwen4-35b
+      - --host
+      - 0.0.0.0
+      - --api-key-file
+      - /run/secrets/api-keys
+      - --metrics
+      - --jinja
+      - --parallel
+      - "1"
+      - --threads
+      - "6"
+      - --ctx-size
+      - "131072"
+      # Every MiB the context gives back holds experts on the GPU. With the
+      # default f16 cache and 1 GiB margin, 128K drops from 21 to 14 tokens/s.
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --fit-target
+      - "400"
+      - --batch-size
+      - "2048"
+      - --ubatch-size
+      - "2048"
+      # The 11.5 GB n-gram table is read from the SSD row by row.
+      - --load-mode
+      - mmap
+      - --lazy-mode
+      - "on"
+      - --spec-type
+      - draft-mtp
+      - --spec-draft-n-max
+      - "2"
+      # Earlier conversations kept in RAM; anonymous memory, unlike the weights.
+      - --cache-ram
+      - "3072"
+      - --temp
+      - "0.7"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+      - --min-p
+      - "0"
+    ports:
+      # Loopback only: `tailscale serve` fronts it for the owner's devices.
+      - "127.0.0.1:${LLM_PORT:-8090}:8080"
+    networks:
+      forge-apps:
+        aliases: [llm]
+    volumes:
+      - ${LLM_MODELS_DIR:-/mnt/models}:/models:ro
+      - ${LLM_KEYS_FILE:-/etc/forge/llm/api-keys}:/run/secrets/api-keys:ro
+    mem_limit: 24g
+    memswap_limit: 24g
+    oom_score_adj: 900
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 5m
+    logging:
+      driver: journald
+      options:
+        tag: llm
+
+networks:
+  forge-apps:
+    external: true

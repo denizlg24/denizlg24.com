@@ -51,6 +51,14 @@ groups:
           summary: "Forge deploy agent is not answering"
           replaces: "forge host unreachable"
 
+      - alert: LlmDown
+        # Loading the weights takes about 80 seconds, so a restart stays quiet.
+        expr: up{job="llm"} == 0
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "The local language model is not answering"
+
       - alert: FileDescriptorsHigh
         # replaces: "file descriptors high" (max 5m > 70, 5m, warn) and
         # "api process fds high" (max 5m > 75, 5m, error). Merged: 80 % system-wide
