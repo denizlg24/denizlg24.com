@@ -7,15 +7,12 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/common.sh
 source "${script_dir}/../lib/common.sh"
 config=""
-sync_source=ssh
 while (($#)); do
   case "$1" in
     --config) config="${2:-}"; shift 2 ;;
-    --source) sync_source="${2:-}"; shift 2 ;;
-    *) echo "Usage: install --config FILE [--source ssh|r2]" >&2; exit 2 ;;
+    *) echo "Usage: install --config FILE" >&2; exit 2 ;;
   esac
 done
-[[ "$sync_source" == ssh || "$sync_source" == r2 ]] || dr_die "source must be ssh or r2"
 [[ "$(uname -s)" == Darwin ]] || { echo "STOP: macOS is required" >&2; exit 1; }
 [[ "$config" == /* && -f "$config" && ! -L "$config" ]] \
   || { echo "STOP: config must be an absolute path to a regular, non-symlink file" >&2; exit 1; }
@@ -92,8 +89,7 @@ for managed_root in "$install_root" "$log_root" "$launch_agents"; do
   dr_assert_managed_directory_path "$managed_root" "$managed_root"
 done
 for target in \
-  "$install_root/macos/dr-sync" "$install_root/macos/dr-r2" \
-  "$install_root/lib/r2-object" "$install_root/lib/r2_catalog.py" "$install_root/lib/r2_bridge.py" \
+  "$install_root/macos/dr-sync" \
   "$install_root/lib/common.sh" "$install_root/macos/dr-icloud-state" \
   "$install_root/macos/dr-menubar" "$plist"; do
   [[ ! -L "$target" ]] || dr_die "refusing to replace a symlinked Mac installation target: ${target}"
@@ -111,9 +107,9 @@ dr_assert_managed_directory_path "$install_root" "$install_root/macos"
 dr_assert_managed_directory_path "$install_root" "$install_root/lib"
 dr_assert_managed_directory_path "$install_root" "$install_root/schemas"
 install -m 0700 "$script_dir/dr-sync" "$install_root/macos/dr-sync"
-install -m 0700 "$script_dir/dr-r2" "$install_root/macos/dr-r2"
-install -m 0700 "$script_dir/../lib/r2-object" "$install_root/lib/r2-object"
-install -m 0600 "$script_dir/../lib/r2_catalog.py" "$script_dir/../lib/r2_bridge.py" "$install_root/lib/"
+# Removes the object-storage bridge an earlier install left behind.
+rm -f -- "$install_root/macos/dr-r2" "$install_root/lib/r2-object" \
+  "$install_root/lib/r2_catalog.py" "$install_root/lib/r2_bridge.py"
 install -m 0600 "$script_dir/../lib/common.sh" "$install_root/lib/common.sh"
 install -m 0600 "$script_dir/../schemas/"*.json "$install_root/schemas/"
 binary_tmp="$(mktemp "$install_root/macos/dr-icloud-state.XXXXXX")"
@@ -141,12 +137,12 @@ app_stage="$(mktemp -d "$install_root/.dr-app.XXXXXX")"
 bundle="$app_stage/DR Backups.app"
 install -d -m 0755 "$bundle/Contents/MacOS"
 install -m 0755 "$install_root/macos/dr-menubar" "$bundle/Contents/MacOS/dr-menubar"
-python3 - "$bundle/Contents/Info.plist" "$install_root" "$config" "$sync_source" "$log_root" <<'PY'
+python3 - "$bundle/Contents/Info.plist" "$install_root" "$config" "$log_root" <<'PY'
 import plistlib
 import sys
-path, root, config, source, logs = sys.argv[1:]
-arguments = ["--command", f"{root}/macos/dr-{'r2' if source == 'r2' else 'sync'}",
-             "--config", config, "--source", source, "--interval", "3600", "--schedule-enabled", "true",
+path, root, config, logs = sys.argv[1:]
+arguments = ["--command", f"{root}/macos/dr-sync",
+             "--config", config, "--interval", "3600", "--schedule-enabled", "true",
              "--log-root", logs, "--state", f"{root}/menubar-state.json"]
 with open(path, "wb") as stream:
     plistlib.dump({"CFBundleIdentifier": "com.denizlg24.dr-backups", "CFBundleName": "DR Backups",
@@ -170,13 +166,9 @@ escaped_log="${log_root//&/\\&}"; escaped_log="${escaped_log//|/\\|}"
 escaped_agent_path="${agent_path//&/\\&}"; escaped_agent_path="${escaped_agent_path//|/\\|}"
 escaped_menu_program="${menu_program//&/\\&}"; escaped_menu_program="${escaped_menu_program//|/\\|}"
 plist_tmp="$(mktemp "${launch_agents}/com.denizlg24.dr-sync.XXXXXX.plist")"
-sync_command=dr-sync
-[[ "$sync_source" != r2 ]] || sync_command=dr-r2
 sed -e "s|__INSTALL_ROOT__|$escaped_install|g" -e "s|__CONFIG_PATH__|$escaped_config|g" -e "s|__LOG_ROOT__|$escaped_log|g" \
   -e "s|__AGENT_PATH__|$escaped_agent_path|g" \
   -e "s|__MENU_PROGRAM__|$escaped_menu_program|g" \
-  -e "s|__SYNC_COMMAND__|$sync_command|g" \
-  -e "s|__SYNC_SOURCE__|$sync_source|g" \
   "$script_dir/com.denizlg24.dr-sync.plist.in" > "$plist_tmp"
 plutil -lint "$plist_tmp" >/dev/null
 mv -f -- "$plist_tmp" "$plist"

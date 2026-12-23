@@ -10,7 +10,12 @@ import { z } from "zod";
 import { AccessError, cloudRequest } from "./auth";
 import { backupHealth, backupRunSummary } from "./backups";
 import { betterList, betterRequest, textAttribute } from "./better-stack";
-import { catalog, groups as catalogGroups, drJobs } from "./catalog";
+import {
+  catalog,
+  groups as catalogGroups,
+  drJobs,
+  isRetiredBackupJob,
+} from "./catalog";
 import {
   resolveServices,
   type ServiceOverride,
@@ -482,7 +487,9 @@ export async function serviceSamples(serviceId: string, minutes: number) {
 
 export async function backupsOverview(now = Date.now()) {
   const c = await collections();
-  const rows = await c.backups.find({}).toArray();
+  const rows = (await c.backups.find({}).toArray()).filter(
+    (backup) => !isRetiredBackupJob(backup.job),
+  );
   const backups = rows.map((backup) => ({
     id: backup.id,
     name: drJobs.find((job) => job.id === backup.id)?.name ?? backup.name,

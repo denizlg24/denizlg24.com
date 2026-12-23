@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore R2 payload on the target and authenticate it before activation."""
+"""Restore a repository payload on the target and authenticate it before activation."""
 import argparse
 import hashlib
 import json
@@ -50,18 +50,12 @@ def main():
         raise ValueError("invalid source host")
     if not re.fullmatch(r"[0-9a-f]{64}", args.snapshot) or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256):
         raise ValueError("invalid snapshot or manifest hash")
-    if credentials != root / ("r2-restore-" + args.host + ".json") or credentials.is_symlink():
+    if credentials != root / ("restic-restore-" + args.host + ".json") or credentials.is_symlink():
         raise ValueError("unsafe credential path")
     destination = root / args.host
     try:
         secrets = json.loads(credentials.read_text())
-        # Object storage needs its credentials; the recovery drive (rest:)
-        # needs only the repository password.
-        if args.repository.startswith("rest:"):
-            allowed = {"RESTIC_PASSWORD"}
-        else:
-            allowed = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION", "RESTIC_PASSWORD"}
-        if set(secrets) != allowed or any(not isinstance(v, str) or not v for v in secrets.values()):
+        if set(secrets) != {"RESTIC_PASSWORD"} or any(not isinstance(v, str) or not v for v in secrets.values()):
             raise ValueError("invalid restore credentials")
         env = os.environ.copy()
         env.update(secrets)
@@ -71,7 +65,7 @@ def main():
             # payload merely because the directory is present.
             verify_payload(destination, args.manifest_sha256, args.host)
             return
-        with tempfile.TemporaryDirectory(prefix=".r2-" + args.host + "-", dir=root) as stage:
+        with tempfile.TemporaryDirectory(prefix=".restore-" + args.host + "-", dir=root) as stage:
             subprocess.run(["restic", "restore", "--no-lock", args.snapshot, "--target", stage], env=env, check=True)
             manifests = list(Path(stage).rglob("snapshot-manifest.json"))
             if len(manifests) != 1:

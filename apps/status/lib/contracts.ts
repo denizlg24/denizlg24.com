@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BACKUP_JOBS, RETIRED_BACKUP_JOBS } from "./model";
 
 const date = z.iso.datetime({ offset: true });
 const check = z.object({
@@ -51,7 +52,7 @@ export const monitoringSchema = z.object({
 });
 export const backupReportSchema = z
   .object({
-    job: z.enum(["backup", "r2-sync", "r2-retention", "offsite", "icloud"]),
+    job: z.enum([...BACKUP_JOBS, ...RETIRED_BACKUP_JOBS]),
     runId: z.string().min(1).max(160),
     status: z.enum(["pending", "running", "completed", "failed"]),
     startedAt: date,

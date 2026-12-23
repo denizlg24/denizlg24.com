@@ -28,7 +28,7 @@ import (
 )
 
 // Signed READY manifests list every repository object; matches the recovery
-// catalog's 16 MiB read limit (infra/dr/lib/r2_catalog.py).
+// catalog's 16 MiB read limit (infra/dr/lib/recovery_catalog.py).
 const maxManifestBytes = 16 << 20
 
 var manifestName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)

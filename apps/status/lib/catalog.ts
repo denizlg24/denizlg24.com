@@ -1,4 +1,4 @@
-import type { Service } from "./model";
+import { RETIRED_BACKUP_JOBS, type Service } from "./model";
 
 const definitions = [
   ["cloud", "Cloud", "Applications", "Your projects and databases."],
@@ -121,18 +121,6 @@ export const drJobs = [
     job: "backup",
   },
   {
-    id: "dr:pi:r2-sync",
-    name: "Pi · R2 offsite copy",
-    profile: "pi",
-    job: "r2-sync",
-  },
-  {
-    id: "dr:forge:r2-sync",
-    name: "Forge · R2 offsite copy",
-    profile: "forge",
-    job: "r2-sync",
-  },
-  {
     id: "dr:pi:offsite",
     name: "Pi · recovery drive copy",
     profile: "pi",
@@ -145,21 +133,13 @@ export const drJobs = [
     job: "offsite",
   },
   {
-    id: "dr:pi:r2-retention",
-    name: "Pi · R2 retention",
-    profile: "pi",
-    job: "r2-retention",
-  },
-  {
-    id: "dr:forge:r2-retention",
-    name: "Forge · R2 retention",
-    profile: "forge",
-    job: "r2-retention",
-  },
-  {
     id: "dr:mac:icloud",
     name: "iCloud · independent copy",
     profile: "mac",
     job: "icloud",
   },
 ] as const;
+
+export function isRetiredBackupJob(job: string | undefined) {
+  return RETIRED_BACKUP_JOBS.some((retired) => retired === job);
+}

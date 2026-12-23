@@ -31,10 +31,10 @@ const backup: Backup = {
 };
 
 describe("backup evidence", () => {
-  test("an empty R2 copy is distinguished from transferring a snapshot", () => {
+  test("an empty offsite copy is distinguished from transferring a snapshot", () => {
     const copy: Backup = {
       ...backup,
-      job: "r2-sync",
+      job: "offsite",
       detail: 'DR_STATUS {"phase":"completed","snapshotsCopied":0}',
     };
     expect(backupStateLabel(copy, now)).toBe("Up to date · no new snapshots");
@@ -45,6 +45,24 @@ describe("backup evidence", () => {
       "no new snapshots",
     );
     expect(backupRunSummary(backup)).toContain("capture data");
+  });
+  test("only offsite jobs read up to date when nothing was copied", () => {
+    for (const job of [
+      "backup",
+      "icloud",
+      "r2-sync",
+      "r2-retention",
+    ] as const) {
+      const other: Backup = {
+        ...backup,
+        job,
+        detail: 'DR_STATUS {"phase":"completed","snapshotsCopied":0}',
+      };
+      expect(backupStateLabel(other, now)).not.toBe(
+        "Up to date · no new snapshots",
+      );
+      expect(backupRunSummary(other) ?? "").not.toContain("already up to date");
+    }
   });
   test("fresh polling does not make old recovery data current", () => {
     const stale = {

@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location("restore_r2", Path(__file__).parents[1] / "remote/restore-r2.py")
+spec = importlib.util.spec_from_file_location("restore_payload", Path(__file__).parents[1] / "remote/restore-payload.py")
 restore = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(restore)
 

@@ -1,4 +1,4 @@
-"""Signed R2 recovery catalog. Only metadata is downloaded; no restore or writes.
+"""Signed recovery drive catalog. Only metadata is downloaded; no restore or writes.
 
 READY inventories describe the source repository. A restic copy has different
 pack/snapshot IDs, so authenticate READY, resolve `original`, then authenticate
@@ -15,7 +15,6 @@ import re
 import urllib.request
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
 UTC = dt.timezone.utc
 HOSTS = {"pi": "pi-cloud", "forge": "forge"}
 HEX = r"[0-9a-f]{64}"
@@ -49,19 +48,6 @@ def private_file(value):
     return path
 
 
-def r2_env():
-    env = dict(os.environ)
-    if not re.fullmatch(r"https://[A-Za-z0-9.-]+", env.get("R2_ENDPOINT", "")):
-        raise ValueError("R2_ENDPOINT must be a bare HTTPS origin")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", env.get("R2_BUCKET", "")):
-        raise ValueError("invalid R2_BUCKET")
-    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
-        if not env.get(key):
-            raise ValueError(f"{key} is required")
-    env["AWS_DEFAULT_REGION"] = env.get("AWS_DEFAULT_REGION", "auto")
-    return env
-
-
 def drive_env():
     env = dict(os.environ)
     if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", env.get("DR_OFFSITE_URL", "")):
@@ -75,16 +61,12 @@ class Catalog:
         self.host = HOSTS[profile]
         self.work = Path(work) / self.host
         self.work.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.source = os.environ.get("DR_RECOVERY_SOURCE", "r2")
-        self.env = drive_env() if self.source == "drive" else r2_env()
+        self.env = drive_env()
         suffix = "PI" if profile == "pi" else "FORGE"
         password = self.env.get(f"DR_RESTIC_PASSWORD_FILE_{suffix}") or self.env.get("DR_RESTIC_PASSWORD_FILE", "")
         self.env["RESTIC_PASSWORD_FILE"] = str(private_file(password))
-        if self.source == "drive":
-            self.drive_base = f"{self.env['DR_OFFSITE_URL']}/{profile}"
-            self.repository = f"rest:{self.drive_base}/"
-        else:
-            self.repository = f"s3:{self.env['R2_ENDPOINT']}/{self.env['R2_BUCKET']}/{self.host}"
+        self.drive_base = f"{self.env['DR_OFFSITE_URL']}/{profile}"
+        self.repository = f"rest:{self.drive_base}/"
         self.env["RESTIC_REPOSITORY"] = self.repository
         self.signer = self.env.get(f"DR_HOST_SIGNER_{suffix}", self.host)
         self.signers = self.env.get("DR_ALLOWED_SIGNERS", "")
@@ -111,44 +93,25 @@ class Catalog:
     def restic_json(self, *args):
         return json.loads(self.restic(*args))
 
-    def objects(self):
-        if self.source == "drive":
-            # The drive keeps every generation in one repository and prefixes
-            # READY names with the generation; present them as R2 keys.
-            with urllib.request.urlopen(f"{self.drive_base}/ready/", timeout=30) as response:
-                names = json.loads(response.read())
-            lines = []
-            for name in names:
-                match = re.fullmatch(r"([0-9]{4}-Q[1-4])\.(.+\.json)", name)
-                if match:
-                    lines.append(f"0\t{self.host}/{match[1]}/ready/{match[2]}")
-            return lines
-        return run([str(ROOT / "lib/r2-object"), "list", f"{self.host}/"], env=self.env).decode().splitlines()
+    def ready_names(self):
+        """(generation, snapshot id) of each READY manifest on the drive."""
+        with urllib.request.urlopen(f"{self.drive_base}/ready/", timeout=30) as response:
+            names = json.loads(response.read())
+        pattern = rf"([0-9]{{4}}-Q[1-4])\.({self.host}-[0-9]{{8}}T[0-9]{{6}}Z)\.json"
+        return [match.groups() for name in names if (match := re.fullmatch(pattern, name))]
 
-    def fetch(self, key, dest):
-        if self.source != "drive":
-            run([str(ROOT / "lib/r2-object"), "get", key, dest], env=self.env)
-            return
-        _, generation, _, name = key.split("/", 3)
-        with urllib.request.urlopen(f"{self.drive_base}/ready/{generation}.{name}", timeout=30) as response:
+    def fetch(self, name, dest):
+        with urllib.request.urlopen(f"{self.drive_base}/ready/{name}", timeout=30) as response:
             body = response.read(16 * 1024 * 1024 + 1)
         if len(body) > 16 * 1024 * 1024:
             raise ValueError("READY exceeds 16 MiB metadata limit")
         Path(dest).write_bytes(body)
 
     def load(self):
-        pattern = rf"{self.host}/([0-9]{{4}}-Q[1-4])/ready/({self.host}-[0-9]{{8}}T[0-9]{{6}}Z)\.json"
-        for line in self.objects():
-            size, key = line.split("\t", 1)
-            match = re.fullmatch(pattern, key)
-            if not match:
-                continue
-            if int(size) > 16 * 1024 * 1024:
-                raise ValueError("READY exceeds 16 MiB metadata limit")
-            generation, snapshot_id = match.groups()
+        for generation, snapshot_id in self.ready_names():
             path = self.work / f"{snapshot_id}.json"
-            for remote, dest in [(key, path), (key + ".sig", Path(str(path) + ".sig"))]:
-                self.fetch(remote, dest)
+            for suffix in ("", ".sig"):
+                self.fetch(f"{generation}.{snapshot_id}.json{suffix}", f"{path}{suffix}")
             run(["ssh-keygen", "-q", "-Y", "verify", "-f", self.signers, "-I", self.signer,
                  "-n", "deniz-dr-ready", "-s", str(path) + ".sig"], input=path.read_bytes())
             ready = json.loads(path.read_bytes())
@@ -164,7 +127,7 @@ class Catalog:
                 matches = {s["id"]: s for s in matches}
                 if len(matches) == 1:
                     snapshot = next(iter(matches.values()))
-            item = {"ready": ready, "key": key, "path": str(path), "snapshot": snapshot}
+            item = {"ready": ready, "path": str(path), "snapshot": snapshot}
             if snapshot is None:
                 self.missing.append(item)
                 continue
@@ -224,7 +187,7 @@ def select(catalogs, wanted="latest"):
         result = next(([pi, forge] for pi in ordered["pi"] for forge in ordered["forge"]
                        if pi["ready"]["forgeControlPlaneSha256"] == forge["ready"]["forgeControlPlaneSha256"]), None)
         if result is None:
-            raise ValueError("no compatible Pi/Forge control-plane pair in R2")
+            raise ValueError("no compatible Pi/Forge control-plane pair on the recovery drive")
     if len({i["ready"]["forgeControlPlaneSha256"] for i in result}) != 1:
         raise ValueError("selected snapshots have incompatible control planes")
     return result
