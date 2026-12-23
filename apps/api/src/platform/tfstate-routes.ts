@@ -2,6 +2,7 @@ import type { AuthVariables, Database } from "@repo/cloud-core";
 import { ValidationError } from "@repo/cloud-core";
 import {
   acquireLock,
+  currentLock,
   deleteState,
   KmsError,
   type LockInfo,
@@ -47,6 +48,11 @@ function parseInfo(text: string): LockInfo {
     );
   }
 }
+
+const HOLDER = "DenizHolder";
+const HOLDER_EXPIRES = "DenizHolderExpiresAt";
+const PLAN_HOLDER = "github-actions:plan";
+const APPLY_HOLDER = "github-actions:apply";
 
 // Terraform cannot send the caller header, so an unlabelled request is terraform.
 function tfCaller(context: Context): PlatformCaller {
@@ -102,12 +108,27 @@ export function tfStateRoutes(options: TfStateRouteOptions) {
   async function lock(context: Context) {
     const workspace = workspaceOf(context);
     const info = parseInfo(await context.req.text());
-    const held = await acquireLock(
-      vaultContext(),
-      workspace,
-      String(info.ID),
-      info,
-    );
+    const principal = context.get("githubActions");
+    const stored: LockInfo = principal
+      ? {
+          ...info,
+          [HOLDER]: principal.profile === "plan" ? PLAN_HOLDER : APPLY_HOLDER,
+          [HOLDER_EXPIRES]: principal.expiresAt,
+        }
+      : info;
+    const acquire = () =>
+      acquireLock(vaultContext(), workspace, String(info.ID), stored);
+    let held = await acquire();
+    // A plan token is in the hands of unmerged code and cannot write state, so
+    // its lock never keeps a trusted caller out, nor outlives its token.
+    if (
+      held?.info[HOLDER] === PLAN_HOLDER &&
+      (principal?.profile !== "plan" ||
+        Number(held.info[HOLDER_EXPIRES]) <= Date.now())
+    ) {
+      await releaseLock(vaultContext(), workspace, held.lockId);
+      held = await acquire();
+    }
     if (held) return context.json(held.info, 423);
     await audit(context, workspace, "lock");
     return context.json(info, 200);
@@ -119,6 +140,20 @@ export function tfStateRoutes(options: TfStateRouteOptions) {
     let lockId: string | undefined;
     if (text.trim() !== "") {
       lockId = String(parseInfo(text).ID);
+    }
+    const principal = context.get("githubActions");
+    if (principal) {
+      if (lockId === undefined) {
+        throw new ValidationError("A lock ID is required", "INVALID_BODY");
+      }
+      const lock = await currentLock(vaultContext(), workspace);
+      const releasable =
+        principal.profile === "apply"
+          ? [PLAN_HOLDER, APPLY_HOLDER]
+          : [PLAN_HOLDER];
+      if (lock && !releasable.includes(String(lock.info[HOLDER]))) {
+        return context.json(lock.info, 423);
+      }
     }
     const held = await releaseLock(vaultContext(), workspace, lockId);
     if (held) return context.json(held.info, 423);
