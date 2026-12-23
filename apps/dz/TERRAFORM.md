@@ -179,7 +179,12 @@ printed with `# ---- <file> ----` headers; `--no-values` omits
 ## Per-app deploys (`apps/<app>/infra`)
 
 An app with an `infra/` workspace is deployed by
-`.github/workflows/terraform.yml` instead of by the push webhook. `apps/api`
+`.github/workflows/terraform.yml` instead of by the push webhook. An app with a
+second site adds `infra-<suffix>/` beside it
+(`apps/stockwatcher/infra-worker`); both are affected by the same changes.
+
+The committed workspaces manage the site and its deployments only. Settings and
+domains stay managed on the platform for now. `apps/api`
 and the compose services stay out. The API accepts tokens from that file path
 only.
 
@@ -209,9 +214,9 @@ An apply is refused when its plan destroys or replaces anything but
 
 ```json
 {
-  "workspace": "macros-admin",
+  "workspace": "macros",
   "paths": ["apps/macros-mobile/CHANGELOG.md"],
-  "migrates": "Drizzle, by macros-migrations.yml"
+  "migrates": "Drizzle, by macros-migrations.yml on merge to main"
 }
 ```
 

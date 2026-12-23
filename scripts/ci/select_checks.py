@@ -64,7 +64,7 @@ def select(paths: list[str]) -> dict[str, bool]:
         if path.startswith("scripts/ci/"):
             continue
         # terraform.yml formats and plans these; no JavaScript check reads them.
-        if re.fullmatch(r"apps/[^/]+/infra/[^/]+\.tf", path):
+        if re.fullmatch(r"apps/[^/]+/infra(-[a-z0-9-]+)?/[^/]+\.tf", path):
             continue
         if path.startswith("apps/macros-vision/"):
             checks["macros_vision"] = True

@@ -1,0 +1,4 @@
+{
+  "workspace": "nutrition",
+  "migrates": "Drizzle, by hand (bun run db:migrate) before merging"
+}
