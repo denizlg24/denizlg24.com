@@ -182,7 +182,7 @@ runs on the target and every finding is a blocker listed in one pass:
 Bootstrap then installs only what is missing for the Pi (fuse3, and restic
 when absent). It does not reinstall or downgrade
 Forge's runtime, rewrite apt sources, join Tailscale, reset the firewall,
-mask cloudflared, or touch `/mnt/storage`, swap, `forge-apps` or the `forge`
+mask cloudflared, or touch `/mnt/build`, swap, `forge-apps` or the `forge`
 user. Firewall rules are only added, and only when `ufw` is active. Shared DR
 unit files and `r2-object` already on the host are kept. The restore itself
 accepts `/mnt/ssd` and `/mnt/hdd` on different filesystems here.

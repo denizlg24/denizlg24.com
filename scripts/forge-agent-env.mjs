@@ -81,8 +81,8 @@ CONTROL_PLANE_URL=${controlPlane}
 ${maxConcurrentBuilds ? `MAX_CONCURRENT_BUILDS=${maxConcurrentBuilds}\n` : ""}
 # Production paths. Deliberately not taken from .env: those are this laptop's.
 BUILD_ROOT=${arg("build-root") ?? "/srv/forge/builds"}
-LOG_ROOT=/mnt/storage/forge/logs
-CACHE_ROOT=/mnt/storage/forge/cache
+LOG_ROOT=/mnt/build/forge/logs
+CACHE_ROOT=/mnt/build/forge/cache
 # tmpfs — a resolved env set must never reach the disk.
 RUN_ENV_ROOT=/run/forge
 DOCKER_SOCKET=/var/run/docker.sock
