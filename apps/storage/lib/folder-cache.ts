@@ -21,6 +21,8 @@ export const keys = {
   shares: ["shares"] as const,
   share: (id: string) => ["share", id] as const,
   people: ["people"] as const,
+  smb: ["smb"] as const,
+  devices: ["devices"] as const,
   usage: ["usage"] as const,
   search: (q: string, scope: string, page: number) =>
     ["search", q, scope, page] as const,
