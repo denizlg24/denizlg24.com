@@ -5,8 +5,10 @@ Usage: measure.py LABEL [list,open,read,write,small]   (server already up)
 Prints one JSON line.
 Every section remounts first, so no number is served from a warm client cache.
 """
+import ctypes
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,7 +52,24 @@ def list_names(root):
     assert len(os.listdir(f"{root}/large")) == 2000
 
 
+def list_finder(root):
+    """getattrlistbulk, as Finder and Foundation list: attributes with the names."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    common = 0x80000000 | 0x1 | 0x8 | 0x200 | 0x400 | 0x4000
+    # RETURNED_ATTRS, NAME, OBJTYPE, CRTIME, MODTIME, FNDRINFO; TOTALSIZE, ALLOCSIZE
+    wanted = struct.pack("HHIIIII", 5, 0, common, 0, 0, 0x2 | 0x4, 0)
+    buffer = ctypes.create_string_buffer(256 * 1024)
+    directory = os.open(f"{root}/large", os.O_RDONLY)
+    count = 0
+    size = ctypes.c_size_t(len(buffer))
+    while (found := libc.getattrlistbulk(directory, wanted, buffer, size, ctypes.c_uint64(0))) > 0:
+        count += found
+    os.close(directory)
+    assert found == 0 and count == 2000, (found, count, ctypes.get_errno())
+
+
 def list_large(root):
+    # One round trip per file: `ls -l`, not what a person browsing sees.
     with os.scandir(f"{root}/large") as entries:
         count = sum(1 for entry in entries if entry.stat().st_size >= 0)
     assert count == 2000, count
@@ -108,6 +127,8 @@ def main():
     if "list" in sections:
         with Mount() as root:
             results["list_2000_names_s"] = timed(lambda: list_names(root))
+        with Mount() as root:
+            results["list_2000_finder_s"] = timed(lambda: list_finder(root))
         with Mount() as root:
             results["list_2000_stat_s"] = timed(lambda: list_large(root))
     if "open" in sections:
