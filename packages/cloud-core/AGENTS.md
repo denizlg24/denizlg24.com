@@ -176,8 +176,25 @@ Docker against a mergerfs namespace (`run.sh up new`, `coherence.py`,
 `variants.sh`).
 
 - **No leases, oplocks or durable handles.** An API rename or unlink raises
-  nothing Samba can act on, so a client holding a lease would keep serving its
-  cache. macOS measured no faster with them.
+  nothing Samba can act on, not even a kernel lease break, so a client holding
+  a lease serves the replaced file from its cache (over 45 s measured). They
+  save macOS no round trips over an open and a re-open together. The same holds
+  for directory leases on Samba 4.25.
+- **Freshness comes from change notification.** inotify sees the API's writes
+  through mergerfs, so a watched folder updates at once. A Mac program that
+  re-lists without watching can lag 30 s, whatever the server does. A file held
+  open on a Mac keeps showing the old version there until it is closed.
+  macOS tells versions apart by size and mtime, so a replacement must never
+  carry over both.
+- **`fruit:convert_adouble` stays off, `readdir_attr:aapl_finder_info` on.**
+  Conversion probes for a `._` sidecar at every entry and made listings about
+  ten times slower; without Finder info macOS shows every label as unset.
+  Sidecars from before native streams keep their tags to themselves until a Mac
+  lists their folder once with conversion on (`smbclient` does not trigger it).
+- **Benchmark listings with `getattrlistbulk` or Foundation, not `ls -l` or
+  `stat` in a loop.** Finder's API gets 2,000 files in about 25 requests; a
+  per-file `stat` costs a round trip each. A cold open is three (create, read,
+  close), four when the app calls `fstat`, and no server option changes that.
 - **The API never rewrites bytes in place** (it publishes new inodes), and
   refuses to replace or delete a file a client holds open for writing
   (`FILE_IN_USE`).
