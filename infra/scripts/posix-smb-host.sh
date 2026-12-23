@@ -97,8 +97,11 @@ wait_for_address() {
   done
 }
 
+# Samba skips an IPv4 /32 on a point-to-point device, which tailscale0 is, and
+# then listens on IPv6 alone. The range tailnet addresses come from is accepted,
+# and smbd still binds only the address itself.
 rendered_interfaces() {
-  printf 'interfaces = lo %s\n' "$(printf '%s' "$1" | tr '\n' ' ')"
+  printf 'interfaces = lo %s\n' "$(printf '%s' "$1" | sed 's#/32$#/10#' | tr '\n' ' ')"
 }
 
 firewall_start() {

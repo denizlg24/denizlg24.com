@@ -4,12 +4,14 @@ Real systemd, smbd and scripts. Devices sign in with smbprotocol, which can
 hold several people's sessions on one TCP connection, as SMB allows.
 """
 
+import fcntl
 import functools
 import hashlib
 import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import time
 import unittest
@@ -140,6 +142,14 @@ def listening():
     return True
 
 
+def smb_addresses():
+    """Every address with a listener on the SMB port, wildcards included."""
+    return {
+        line.split()[3].rsplit(":", 1)[0].strip("[]")
+        for line in must("ss", "-Hltn", "sport = :445").splitlines()
+    }
+
+
 def set_free_space(gibibytes):
     """An empty tmpfs has exactly its size free, and costs no memory."""
     must("mount", "-o", f"remount,size={gibibytes}g", HOT_VOLUME)
@@ -179,6 +189,33 @@ def broken(command):
         yield
     finally:
         must("umount", target)
+
+
+@contextmanager
+def tailnet_tun(*addresses):
+    """Puts a TUN device in place of the suite's tailscale0, as tailscaled does.
+
+    Unlike the stand-in it is point-to-point and has no broadcast address.
+    """
+    must("ip", "link", "set", "tailscale0", "down")
+    must("ip", "link", "set", "tailscale0", "name", "standin0")
+    try:
+        # The device exists, with a carrier, for as long as this stays open.
+        device = os.open("/dev/net/tun", os.O_RDWR)
+        try:
+            tunsetiff, iff_tun, iff_no_pi = 0x400454CA, 0x0001, 0x1000
+            fcntl.ioctl(
+                device, tunsetiff, struct.pack("16sH22x", b"tailscale0", iff_tun | iff_no_pi)
+            )
+            for address in addresses:
+                must("ip", "address", "add", address, "dev", "tailscale0")
+            must("ip", "link", "set", "tailscale0", "up")
+            yield
+        finally:
+            os.close(device)
+    finally:
+        must("ip", "link", "set", "standin0", "name", "tailscale0")
+        must("ip", "link", "set", "tailscale0", "up")
 
 
 @contextmanager
@@ -462,6 +499,35 @@ class TwoPeopleOnOneConnectionTest(SmbHostTest):
         }
         eventually(lambda: len(credited()) == len(expected), 5)
         self.assertEqual(credited(), expected)
+
+
+class PointToPointTailnetTest(SmbHostTest):
+    """tailscale0 as on the real host: a TUN device with a /32 and a /128."""
+
+    IPV4 = "100.101.12.7"
+    OTHER_IPV4 = "100.88.3.21"
+    IPV6 = "fd7a:115c:a1e0::5a01:cb7"
+    LOOPBACK = {"127.0.0.1", "::1"}
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(tailnet_tun(f"{self.IPV4}/32", f"{self.IPV6}/128"))
+        self.start()
+
+    def assert_listens_on_loopback_and(self, *addresses):
+        expected = self.LOOPBACK | set(addresses)
+        eventually(lambda: smb_addresses() == expected)
+        self.assertEqual(smb_addresses(), expected)
+
+    def test_listens_on_loopback_and_both_tailnet_addresses_only(self):
+        self.assert_listens_on_loopback_and(self.IPV4, self.IPV6)
+
+    def test_guard_follows_a_changed_ipv4_address(self):
+        self.assert_listens_on_loopback_and(self.IPV4, self.IPV6)
+        must("ip", "address", "del", f"{self.IPV4}/32", "dev", "tailscale0")
+        must("ip", "address", "add", f"{self.OTHER_IPV4}/32", "dev", "tailscale0")
+        must(*script("host", "guard"))
+        self.assert_listens_on_loopback_and(self.OTHER_IPV4, self.IPV6)
 
 
 class DeviceCredentialTest(SmbHostTest):
