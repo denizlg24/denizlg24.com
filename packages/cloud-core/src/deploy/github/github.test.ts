@@ -141,6 +141,65 @@ describe("planPushDeployment", () => {
     ).toBeNull();
     expect(planPushDeployment(push(), off)?.kind).toBe("production");
   });
+
+  describe("production trigger", () => {
+    const piped: WebhookTarget = { ...target, productionTrigger: "pipeline" };
+    const feature = push({ ref: "refs/heads/feature" });
+
+    it("plans nothing for the production branch of a pipeline target", () => {
+      expect(planPushDeployment(push(), piped)).toBeNull();
+      expect(planPushDeployment(push({ forced: true }), piped)).toBeNull();
+      expect(
+        planPushDeployment(push({ ref: "refs/heads/release" }), {
+          ...piped,
+          productionBranch: "release",
+        }),
+      ).toBeNull();
+    });
+
+    it("reads a target without the field as push", () => {
+      expect("productionTrigger" in target).toBe(false);
+      expect(planPushDeployment(push(), target)?.kind).toBe("production");
+      expect(planPushDeployment(push(), target)).toEqual(
+        planPushDeployment(push(), { ...target, productionTrigger: "push" }),
+      );
+    });
+
+    it("plans previews and routed environments the same either way", () => {
+      const rules: WebhookTarget["rules"] = [
+        {
+          id: "rule-1",
+          targetId: "t1",
+          environmentId: "env-staging",
+          matchType: "exact",
+          pattern: "staging",
+          priority: 100,
+          enabled: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+      const staging = push({ ref: "refs/heads/staging" });
+      expect(planPushDeployment(feature, piped)?.kind).toBe("preview");
+      expect(planPushDeployment(feature, piped)).toEqual(
+        planPushDeployment(feature, target),
+      );
+      expect(planPushDeployment(staging, { ...piped, rules })?.kind).toBe(
+        "environment",
+      );
+      expect(planPushDeployment(staging, { ...piped, rules })).toEqual(
+        planPushDeployment(staging, { ...target, rules }),
+      );
+    });
+
+    it("does not switch pushes back on when auto deploy is off", () => {
+      for (const productionTrigger of ["push", "pipeline"] as const) {
+        const off = { ...target, autoDeploy: false, productionTrigger };
+        expect(planPushDeployment(push(), off)).toBeNull();
+        expect(planPushDeployment(feature, off)).toBeNull();
+      }
+    });
+  });
 });
 
 describe("comparisonBase", () => {

@@ -1,4 +1,9 @@
+import {
+  type DeploymentStatus,
+  isTerminalDeploymentStatus,
+} from "@repo/schemas/cloud";
 import type {
+  DeploymentFeedItem,
   Operation,
   OperationStatus,
   ProvisioningState,
@@ -32,6 +37,25 @@ export function idOf(
     names[index] ?? "",
   ]);
   return `/resourceGroups/${group}/providers/${provider}/${tail.join("/")}`;
+}
+
+/** The fields a deployment's `status` determines, for a run with no stored error. */
+export function deploymentOutcome(
+  status: DeploymentStatus,
+): Pick<DeploymentFeedItem, "phase" | "terminal" | "failure"> {
+  const code =
+    status === "failed"
+      ? "deployment_failed"
+      : status === "interrupted"
+        ? "agent_lost"
+        : status === "cancelled" || status === "superseded"
+          ? status
+          : null;
+  return {
+    phase: null,
+    terminal: isTerminalDeploymentStatus(status),
+    failure: code === null ? null : { code, message: `fixture ${code}` },
+  };
 }
 
 export interface EnvelopeOptions {
@@ -98,6 +122,7 @@ export function site(
       cpuLimit: 1,
       autoDeploy: true,
       previewDeploys: true,
+      productionTrigger: "push",
       pausedAt: null,
     },
   };

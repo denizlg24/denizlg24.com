@@ -169,6 +169,10 @@ import {
   updateDeployTargetInputSchema,
   type WebhookDeployIntent,
 } from "@repo/schemas/cloud";
+import type {
+  DeploySiteRequest,
+  DeploySiteResponse,
+} from "@repo/schemas/platform";
 import {
   and,
   desc,
@@ -194,6 +198,7 @@ import type { GithubSurfaces } from "./github-surfaces";
 import {
   type ForgeOps,
   hasImmutableRecoveryImage,
+  liveDeploymentOrder,
   type RouteSlot,
   recordedRecoveryBuilder,
 } from "./ops";
@@ -1133,6 +1138,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           cpuLimit: input.cpuLimit.toFixed(2),
           autoDeploy: input.autoDeploy,
           previewDeploys: input.previewDeploys,
+          productionTrigger: input.productionTrigger,
         })
         .returning();
       if (!target) throw new Error("Deploy target insert returned no row");
@@ -2921,6 +2927,8 @@ export function deployRoutes(options: DeployRouteOptions) {
     triggeredBy: "manual" | "rollback" | "api" | "git";
     createdBy: string | null;
     prNumber?: number | null;
+    /** Asked again under the capacity lock; a row it returns stands in. */
+    reuse?: (tx: Pick<Database, "select">) => Promise<DeploymentRow | null>;
   }) {
     // Central rather than per-caller: a webhook, a manual deploy, a redeploy
     // and a rollback all land here, and a paused target that still built from
@@ -2998,8 +3006,10 @@ export function deployRoutes(options: DeployRouteOptions) {
     // Insert first, then call Cloudflare. The reverse leaves an orphan record
     // nothing knows about if the insert loses a race; this leaves a row with
     // no record, which the deployment itself repairs or fails on.
-    const created = await db.transaction(async (tx) => {
+    const { row: created, reused } = await db.transaction(async (tx) => {
       await lockDeployCapacity(tx);
+      const standing = await input.reuse?.(tx);
+      if (standing) return { row: standing, reused: true };
       // Same reasoning as the bindings check above: refusing here costs a
       // request, and finding out after the build costs three minutes, a
       // container, and possibly the host. The advisory lock makes two
@@ -3030,8 +3040,9 @@ export function deployRoutes(options: DeployRouteOptions) {
         })
         .returning();
       if (!row) throw new Error("Deployment insert returned no row");
-      return row;
+      return { row, reused: false };
     });
+    if (reused) return created;
 
     // A deployment holding a stable slot is reached through that slot's name, so
     // its own random-suffixed hostname is a record nobody resolves — one burned
@@ -3100,6 +3111,153 @@ export function deployRoutes(options: DeployRouteOptions) {
       repo: target.repoName,
       ref,
     });
+  }
+
+  /**
+   * The commit behind a deploy-by-sha, refused unless the production branch
+   * contains it. Anything GitHub cannot confirm is a refusal.
+   */
+  async function productionCommit(
+    target: DeployTargetRow,
+    sha: string,
+  ): Promise<GithubCommit> {
+    const installationId = target.githubInstallationId;
+    if (!options.github || installationId === null) {
+      throw new ConflictError(
+        "Deploying by commit needs the GitHub App installed on this repository",
+        "GITHUB_NOT_CONNECTED",
+      );
+    }
+    const repository = {
+      installationId,
+      owner: target.repoOwner,
+      repo: target.repoName,
+    };
+    try {
+      const commit = await options.github.client
+        .resolveCommit({ ...repository, ref: sha })
+        .catch((error: unknown) => {
+          if (
+            error instanceof GithubApiError &&
+            (error.status === 404 || error.status === 422)
+          ) {
+            throw new ValidationError(
+              `${sha} is not a commit on ${target.repoOwner}/${target.repoName}`,
+              "GIT_SHA_NOT_FOUND",
+            );
+          }
+          throw error;
+        });
+      const contained = await options.github.client.isCommitOnBranch({
+        ...repository,
+        branch: target.productionBranch,
+        sha: commit.sha,
+      });
+      if (contained === null) {
+        throw new ConflictError(
+          `The production branch ${target.productionBranch} is not on GitHub`,
+          "PRODUCTION_BRANCH_NOT_FOUND",
+        );
+      }
+      if (!contained) {
+        throw new ValidationError(
+          `${sha} is not on the production branch ${target.productionBranch}`,
+          "SHA_NOT_ON_PRODUCTION_BRANCH",
+        );
+      }
+      return commit;
+    } catch (error) {
+      if (error instanceof CloudCoreError || error instanceof GithubApiError) {
+        throw error;
+      }
+      console.error("[deploy] commit verification failed", error);
+      throw new GithubApiError("GitHub could not be reached", 502);
+    }
+  }
+
+  /**
+   * The production deployment that already answers a request for `sha`, or
+   * null when queueing one is what would get that commit serving. Only the
+   * newest run in flight counts, because it is the one that ends up live.
+   * A live release counts only on request: nothing records which settings a
+   * run was built with, so it may be stale.
+   */
+  async function standingProductionDeployment(
+    executor: Pick<Database, "select">,
+    input: { targetId: string; sha: string; reuseLive: boolean },
+  ): Promise<DeploymentRow | null> {
+    const production = and(
+      eq(deployments.targetId, input.targetId),
+      eq(deployments.kind, "production"),
+    );
+    const [pending] = await executor
+      .select()
+      .from(deployments)
+      .where(
+        and(
+          production,
+          inArray(deployments.status, ["queued", "building", "deploying"]),
+        ),
+      )
+      .orderBy(desc(deployments.createdAt))
+      .limit(1);
+    if (pending) return pending.gitSha === input.sha ? pending : null;
+    if (!input.reuseLive) return null;
+    const [live] = await executor
+      .select()
+      .from(deployments)
+      .where(and(production, eq(deployments.status, "ready")))
+      .orderBy(liveDeploymentOrder)
+      .limit(1);
+    return live?.gitSha === input.sha ? live : null;
+  }
+
+  async function deployProductionSha(input: {
+    target: DeployTargetRow;
+    sha: string;
+    force: boolean;
+    reuseLive: boolean;
+    createdBy: string;
+  }): Promise<DeploySiteResponse> {
+    const { target } = input;
+    const project = await db.query.projects.findFirst({
+      where: eq(projects.id, target.projectId),
+    });
+    if (!project) {
+      throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
+    }
+    const commit = await productionCommit(target, input.sha);
+
+    let standing: DeploymentRow | null = null;
+    const reuse = async (executor: Pick<Database, "select">) => {
+      standing = await standingProductionDeployment(executor, {
+        targetId: target.id,
+        sha: commit.sha,
+        reuseLive: input.reuseLive,
+      });
+      return standing;
+    };
+    // Before the enqueue's preflight as well as inside it: a reused run must
+    // not be refused because a new one would not fit or resolve today.
+    if (!input.force) {
+      const found = await reuse(db);
+      if (found) return { deploymentId: found.id, reused: true };
+    }
+
+    const created = await enqueueDeployment({
+      target,
+      projectSlug: project.slug,
+      ref: target.productionBranch,
+      sha: commit.sha,
+      message: commit.message,
+      kind: "production",
+      triggeredBy: "manual",
+      createdBy: input.createdBy,
+      ...(input.force ? {} : { reuse }),
+    });
+    const reused = standing !== null;
+    if (!reused) await options.github?.surfaces.onEnqueued(created, target);
+    return { deploymentId: created.id, reused };
   }
 
   const REF_INPUT_ERRORS: Record<string, string> = {
@@ -5280,15 +5438,24 @@ export function deployRoutes(options: DeployRouteOptions) {
       remove: deleteSite,
       deploy: async (
         target: DeployTargetRow,
-        ref: string | undefined,
+        request: DeploySiteRequest,
         ownerId: string,
-      ) => {
+      ): Promise<DeploySiteResponse> => {
+        if (request.sha !== undefined) {
+          return deployProductionSha({
+            target,
+            sha: request.sha,
+            force: request.force ?? false,
+            reuseLive: request.reuseLive ?? false,
+            createdBy: ownerId,
+          });
+        }
         const created = await enqueueManualDeployment({
           target,
-          ref: ref ?? target.productionBranch,
+          ref: request.ref ?? target.productionBranch,
           createdBy: ownerId,
         });
-        return { deploymentId: created.id };
+        return { deploymentId: created.id, reused: false };
       },
     },
     republishSiteRoutes: async (targetId: string): Promise<void> => {

@@ -43,6 +43,7 @@ var siteSpec = &resourceSpec{
 		{name: "cpu_limit", json: "cpuLimit", codec: float64Codec{}, mode: modeOptionalComputed, desc: "CPU weight."},
 		{name: "auto_deploy", json: "autoDeploy", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Deploy on push to the production branch; true when unset."},
 		{name: "preview_deploys", json: "previewDeploys", codec: boolCodec{}, mode: modeOptionalComputed, desc: "Deploy previews; true when unset."},
+		{name: "production_trigger", json: "productionTrigger", codec: stringCodec{}, mode: modeOptionalComputed, oneOf: []string{"push", "pipeline"}, desc: "What deploys production: push (every push to the production branch) or pipeline (only an explicit deploy); push when unset."},
 		{name: "paused_at", json: "pausedAt", codec: stringCodec{}, mode: modeComputed, desc: "When the site was paused; null while running."},
 	},
 }
