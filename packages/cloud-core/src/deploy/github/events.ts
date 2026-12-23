@@ -1,4 +1,5 @@
 import type {
+  DeployProductionTrigger,
   GithubPullRequestEvent,
   GithubPushEvent,
   WebhookDeployIntent,
@@ -9,6 +10,8 @@ import { type BranchRoutingConfig, resolveBranchRoute } from "../environments";
 /** What a target must look like for the decision; the row has far more on it. */
 export interface WebhookTarget extends BranchRoutingConfig {
   autoDeploy: boolean;
+  /** Absent reads as `push`. */
+  productionTrigger?: DeployProductionTrigger;
 }
 
 export function branchFromRef(ref: string): string | null {
@@ -33,6 +36,9 @@ export function planPushDeployment(
   if (!target.autoDeploy) return null;
   const route = resolveBranchRoute(branch, target);
   if (!route) return null;
+  if (route.kind === "production" && target.productionTrigger === "pipeline") {
+    return null;
+  }
   return {
     kind: route.kind,
     environmentId: route.environmentId,

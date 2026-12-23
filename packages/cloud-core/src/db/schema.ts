@@ -11,6 +11,7 @@ import {
   DEPLOY_DOMAIN_STATUSES,
   DEPLOY_ENV_SCOPES,
   DEPLOY_ENV_SOURCES,
+  DEPLOY_PRODUCTION_TRIGGERS,
   DEPLOY_RUNTIMES,
   DEPLOY_TRIGGERS,
   DEPLOYMENT_KINDS,
@@ -1195,6 +1196,13 @@ export const deployTargets = pgTable(
       .default("10.0"),
     autoDeploy: boolean("auto_deploy").notNull().default(true),
     previewDeploys: boolean("preview_deploys").notNull().default(true),
+    /** `pipeline` stops a push to the production branch from deploying it. */
+    productionTrigger: varchar("production_trigger", {
+      length: 16,
+      enum: DEPLOY_PRODUCTION_TRIGGERS,
+    })
+      .notNull()
+      .default("push"),
     /**
      * Set means the target is off: nothing enqueues, its production container
      * has been torn down, and admission control stops charging the host for a

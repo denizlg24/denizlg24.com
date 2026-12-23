@@ -5,6 +5,8 @@ import {
   updateDeployTargetInputSchema,
 } from "@repo/schemas/cloud";
 import {
+  type DeploySiteRequest,
+  type DeploySiteResponse,
   domainProperties,
   type ParsedResourceId,
   type PlatformCaller,
@@ -96,14 +98,14 @@ export interface SiteOperations {
   remove(target: DeployTargetRow): Promise<void>;
   /**
    * Queues a deployment of the head of `ref` (the production branch when
-   * omitted) as the Forge routes do. Refuses a paused target with
-   * `TARGET_PAUSED`.
+   * omitted) as the Forge routes do, or with `sha` a production deployment of
+   * that commit. Refuses a paused target with `TARGET_PAUSED`.
    */
   deploy(
     target: DeployTargetRow,
-    ref: string | undefined,
+    request: DeploySiteRequest,
     ownerId: string,
-  ): Promise<{ deploymentId: string }>;
+  ): Promise<DeploySiteResponse>;
 }
 
 export interface WebProviderDeps {
@@ -203,6 +205,7 @@ function createRequest(
     cpuLimit: properties.cpuLimit,
     autoDeploy: properties.autoDeploy,
     previewDeploys: properties.previewDeploys,
+    productionTrigger: properties.productionTrigger,
   });
   if (
     request.memoryLimitMb !== null &&
@@ -253,6 +256,11 @@ function sitePatch(
   set("cpuLimit", current.cpuLimit, desired.cpuLimit);
   set("autoDeploy", current.autoDeploy, desired.autoDeploy);
   set("previewDeploys", current.previewDeploys, desired.previewDeploys);
+  set(
+    "productionTrigger",
+    current.productionTrigger,
+    desired.productionTrigger,
+  );
   return parseProperties(updateDeployTargetInputSchema, patch);
 }
 

@@ -67,6 +67,7 @@ function targetRow(overrides: Partial<DeployTargetRow> = {}): DeployTargetRow {
     cpuLimit: "1.00",
     autoDeploy: true,
     previewDeploys: true,
+    productionTrigger: "push",
     pausedAt: null,
     envoyProjectId: null,
     settingsSource: "legacy",

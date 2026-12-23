@@ -2,7 +2,7 @@
 #
 # Every deploy target and every row of `resources` must appear in exactly one
 # group or the backfill refuses to run. Counts under `expected` are the
-# 2026-12-02 inventory; a drift fails the run instead of backfilling a
+# 2026-12-22 inventory; a drift fails the run instead of backfilling a
 # different estate than the one reviewed.
 #
 # sites:     a target name, or { target, project?, as? }. `project` is the
@@ -31,12 +31,12 @@
 version: 1
 
 expected:
-  projects: 54
+  projects: 55
   databaseOnlyProjects: 10
-  targets: 45
+  targets: 46
   pausedTargets: 6
   resources: 34
-  activeDomains: 60
+  activeDomains: 61
 
 projects: {}
 
@@ -68,6 +68,7 @@ groups:
       - { target: sandbox, project: denizlg24-com }
       - browser
       - email-classifier
+      - speech
     resources:
       - { kind: mongodb, name: portofolio-2026, as: portofolio-2026-mongo }
 
