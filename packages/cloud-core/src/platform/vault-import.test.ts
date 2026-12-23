@@ -6,6 +6,7 @@ import {
   type EnvLiteralInput,
   type FixedSecretInput,
   planVaultImport,
+  settingsDocumentFor,
   vaultNameFor,
 } from "./index";
 
@@ -49,7 +50,86 @@ describe("vaultNameFor", () => {
   });
 });
 
+describe("settingsDocumentFor", () => {
+  const STAGING = "4c1d0000-0000-4000-8000-0000000000e1";
+  const DEFAULT = "4c1d0000-0000-4000-8000-0000000000e2";
+  const GONE = "4c1d0000-0000-4000-8000-0000000000e3";
+  const names = new Map([
+    [STAGING, "staging"],
+    [DEFAULT, "default"],
+  ]);
+
+  test("each scope names its document", () => {
+    const documentOf = (
+      scope: "all" | "production" | "preview" | "environment",
+      environmentId: string | null = null,
+    ) => settingsDocumentFor({ scope, environmentId }, names);
+    expect(documentOf("all")).toBe("default");
+    expect(documentOf("production")).toBe("production");
+    expect(documentOf("preview")).toBe("preview");
+    expect(documentOf("environment", STAGING)).toBe("staging");
+  });
+
+  test("an environment row whose name is unknown or default has none", () => {
+    for (const environmentId of [GONE, DEFAULT])
+      expect(
+        settingsDocumentFor({ scope: "environment", environmentId }, names),
+      ).toBeNull();
+  });
+});
+
 describe("planVaultImport", () => {
+  test("a key in several documents gets one entry in each, none skipped", () => {
+    const values = {
+      default: "for-all",
+      production: "for-production",
+      preview: "for-preview",
+      staging: "for-staging",
+    };
+    const plan = planVaultImport(
+      Object.entries(values).map(([document, value]) =>
+        literal({ key: "SPLIT", document, value }),
+      ),
+      [],
+    );
+    expect(plan.skipped).toEqual([]);
+    expect(plan.settings).toHaveLength(4);
+    const planned = Object.fromEntries(
+      plan.settings.map((setting) => [
+        setting.document ?? "default",
+        plan.secrets.find(({ name }) => name === setting.secret)?.value,
+      ]),
+    );
+    expect(planned).toEqual(values);
+  });
+
+  test("one value in two documents is one secret and two entries", () => {
+    const plan = planVaultImport(
+      ["production", "preview"].map((document) =>
+        literal({ document, value: "twice" }),
+      ),
+      [],
+    );
+    expect(plan.secrets).toHaveLength(1);
+    expect(plan.settings.map(({ document }) => document).sort()).toEqual([
+      "preview",
+      "production",
+    ]);
+  });
+
+  test("two rows claiming one scoped document are skipped", () => {
+    const plan = planVaultImport(
+      ["one", "two"].map((value) =>
+        literal({ key: "TWICE", document: "production", value }),
+      ),
+      [],
+    );
+    expect(plan.settings).toEqual([]);
+    expect(plan.secrets).toEqual([]);
+    expect(plan.skipped.length).toBeGreaterThan(0);
+    for (const { label } of plan.skipped) expect(label).toContain("TWICE");
+  });
+
   test("an empty input plans nothing", () => {
     expect(planVaultImport([], [])).toEqual({
       secrets: [],

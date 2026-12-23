@@ -158,6 +158,9 @@ dz site settings-source preview <site> [platform|legacy] -g <group>
 dz site settings-source set <site> platform|legacy [--accept env:KEY ...] -g <group>
 ```
 
+With preview deploys off, a preview slot the current source cannot resolve is
+listed as `not-in-use` and does not hold up the switch.
+
 `deniz_site_settings` is the `default` document, read by every deployment.
 Values for one slot go in a document named `production`, `preview` or after a
 custom environment (`dz site settings set --slot`), which Terraform does not
@@ -179,7 +182,12 @@ printed with `# ---- <file> ----` headers; `--no-values` omits
 ## Per-app deploys (`apps/<app>/infra`)
 
 An app with an `infra/` workspace is deployed by
-`.github/workflows/terraform.yml` instead of by the push webhook. `apps/api`
+`.github/workflows/terraform.yml` instead of by the push webhook. An app with a
+second site adds `infra-<suffix>/` beside it
+(`apps/stockwatcher/infra-worker`); both are affected by the same changes.
+
+The committed workspaces manage the site and its deployments only. Settings and
+domains stay managed on the platform for now. `apps/api`
 and the compose services stay out. The API accepts tokens from that file path
 only.
 
@@ -209,9 +217,9 @@ An apply is refused when its plan destroys or replaces anything but
 
 ```json
 {
-  "workspace": "macros-admin",
+  "workspace": "macros",
   "paths": ["apps/macros-mobile/CHANGELOG.md"],
-  "migrates": "Drizzle, by macros-migrations.yml"
+  "migrates": "Drizzle, by macros-migrations.yml on merge to main"
 }
 ```
 
@@ -264,6 +272,10 @@ resource "deniz_site" "app" {
   name               = "macros-admin"
   production_trigger = "pipeline"
   # the rest as `dz group export -g macros --format tf` writes it
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "deniz_site_deployment" "app" {
@@ -276,6 +288,10 @@ resource "deniz_site_deployment" "app" {
   }
 }
 ```
+
+`prevent_destroy` stays on: `project_slug` replaces the site when it changes, and
+it is the project's slug, which often differs from the site's name
+(`forge` is `forge-server`).
 
 `create_before_destroy` is required: without it a failed deployment leaves no
 commit recorded in state, and an older run could then deploy over production.

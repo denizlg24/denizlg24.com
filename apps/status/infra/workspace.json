@@ -1,0 +1,4 @@
+{
+  "workspace": "status",
+  "migrates": "Mongo indexes, by hand (bun run db:setup)"
+}

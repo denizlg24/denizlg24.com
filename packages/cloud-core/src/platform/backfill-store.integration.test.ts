@@ -215,6 +215,26 @@ describeDb("platform backfill against Postgres", () => {
     expect(countChanges(again)).toBe(0);
   });
 
+  test("a rerun drops a stale connection and keeps a setting reference beside it", async () => {
+    await backfill(db, fullSnapshot(), FULL_MANIFEST);
+    const [edge] = await db.select().from(rmReferences);
+    if (edge === undefined) throw new Error("no connection reference");
+    await db.insert(rmReferences).values({
+      fromResourceId: edge.fromResourceId,
+      toResourceId: edge.toResourceId,
+      kind: "setting",
+      createdBy: "backfill",
+    });
+
+    const disconnected = { ...fullSnapshot(), connections: [] };
+    const plan = await backfill(db, disconnected, FULL_MANIFEST);
+    const left = await db.select().from(rmReferences);
+    expect(left.map(({ kind }) => kind)).toEqual(["setting"]);
+    expect(
+      countChanges(diffRegistry(plan.desired, await readExistingRegistry(db))),
+    ).toBe(0);
+  });
+
   test("a vanished target is soft-deleted with its domain and references, and a rerun is clean", async () => {
     await backfill(db, fullSnapshot(), FULL_MANIFEST);
     const [site] = await db

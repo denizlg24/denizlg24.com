@@ -12,6 +12,7 @@ import {
   type SettingsSourcePreview,
   type SettingsSourceResult,
   settingsSourcePreviewRequestSchema,
+  settingsSourcePreviewSchema,
   settingsSourceRequestSchema,
 } from "@repo/schemas/platform";
 
@@ -200,6 +201,60 @@ describe("set", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("SETTINGS_SOURCE_DIFFERS");
     expect(result.stderr).toContain("CHANGED_KEY");
+  });
+});
+
+describe("a preview slot that is not in use", () => {
+  const unused: SettingsSourcePreview = {
+    ...COMPARISON,
+    environments: [
+      ...COMPARISON.environments,
+      {
+        environment: "preview",
+        kind: "preview",
+        status: "legacy-failed",
+        missing: [],
+        extra: [],
+        different: [],
+        same: [],
+        unresolved: ["UNUSED_KEY"],
+        provided: [],
+        inUse: false,
+      },
+    ],
+  };
+  const switched: SettingsSourceResult = { ...unused, changed: true };
+
+  beforeEach(() => {
+    api.on("POST", `${PREFIX}${PREVIEW}`, () => json(200, unused));
+    api.on("PUT", `${PREFIX}${SOURCE}`, () => json(200, switched));
+  });
+
+  /** The STATE cell of the row that names `key`. */
+  function stateOf(output: string, key: string): string | undefined {
+    const column = lineWith(output, "STATE").indexOf("STATE");
+    return lineWith(output, key).slice(column).trim().split(/\s+/)[0];
+  }
+
+  test("preview prints not-in-use as its state and no other slot's", async () => {
+    const { exitCode, stdout } = await dz("preview", "web");
+    expect(exitCode).toBe(0);
+    expect(stateOf(stdout, "UNUSED_KEY")).toBe("not-in-use");
+    expect(lineWith(stdout, "UNUSED_KEY")).toContain("preview");
+    expect(stateOf(stdout, "CHANGED_KEY")).toBe("different");
+    expect(stateOf(stdout, "LOST_KEY")).not.toBe("not-in-use");
+  });
+
+  test("-o json includes inUse: false on that slot alone", async () => {
+    const seen = await dz("preview", "web", "-o", "json");
+    expect(parseJson(seen.stdout)).toEqual(unused);
+    const set = await dz("set", "web", "platform", "-o", "json");
+    expect(parseJson(set.stdout)).toEqual(switched);
+  });
+
+  test("an answer parses with and without inUse", () => {
+    expect(settingsSourcePreviewSchema.parse(unused)).toEqual(unused);
+    expect(settingsSourcePreviewSchema.parse(COMPARISON)).toEqual(COMPARISON);
   });
 });
 

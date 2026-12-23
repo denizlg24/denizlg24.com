@@ -28,6 +28,10 @@ instead of pointing at production.
   the public share page, so both stay in sync.
 - `app/(app)/folders/[id]/` — the browser. `_components/browser.tsx` owns
   selection, keyboard handling and drag-drop; the rest are leaves.
+- `app/(app)/devices/` — connecting a computer or phone to the network drives.
+  Addresses come from `GET /api/storage/smb`; the password exists only in the
+  add dialog. The connect steps follow Apple's and Microsoft's current guides,
+  so re-check them when a new OS version ships.
 
 ## Verifying against real infra
 

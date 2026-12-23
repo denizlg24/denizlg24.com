@@ -80,6 +80,63 @@ describe("parseSmbAuditLine", () => {
   });
 });
 
+describe("audit lines whose names contain the separator", () => {
+  const CREATED = `${ROOT}/shared/a|b.pdf`;
+
+  it("keeps | as part of a created path", () => {
+    for (const line of [
+      `dc-x-1|1.2.3.4|Shared|create_file|ok|0x80|file|create|${CREATED}`,
+      `dc-x-1|1.2.3.4|Shared|mkdirat|ok|${CREATED}`,
+    ]) {
+      expect(parseSmbAuditLine(line)).toMatchObject({
+        absolutePath: CREATED,
+        principal: "dc-x-1",
+      });
+    }
+  });
+
+  it("keeps every | of a name made of them", () => {
+    const path = `${ROOT}/shared/||x||`;
+    expect(
+      parseSmbAuditLine(
+        `dc-x-1|1.2.3.4|Shared|create_file|ok|0x80|file|create|${path}`,
+      )?.absolutePath,
+    ).toBe(path);
+  });
+
+  // A name crafted to look like a second path must not credit that path.
+  it("does not credit a path embedded in a created name", () => {
+    const path = `${ROOT}/shared/x|${ROOT}/shared/victim.pdf`;
+    expect(
+      parseSmbAuditLine(
+        `dc-x-1|1.2.3.4|Shared|create_file|ok|0x80|file|create|${path}`,
+      )?.absolutePath,
+    ).toBe(path);
+  });
+
+  it("ignores a rename it cannot split into two paths", () => {
+    for (const paths of [
+      `${ROOT}/shared/a|b.pdf|${ROOT}/shared/c.pdf`,
+      `${ROOT}/shared/a.pdf|${ROOT}/shared/b|c.pdf`,
+      `${ROOT}/shared/a.pdf|${ROOT}/shared/b.pdf|${ROOT}/shared/victim.pdf`,
+    ]) {
+      expect(
+        parseSmbAuditLine(`dc-x-1|1.2.3.4|Shared|renameat|ok|${paths}`),
+      ).toBeNull();
+    }
+  });
+
+  it("ignores a sign-in with more fields than a sign-in has", () => {
+    for (const line of [
+      "dc-x-1|1.2.3.4|Personal|connect|ok|Personal|extra",
+      "dc-victim|100.64.0.9|dc-x-1|1.2.3.4|Personal|connect|ok|Personal",
+      "dc-victim|100.64.0.9|Personal|connect|ok|Personal|1.2.3.4|Personal|connect|fail|x",
+    ]) {
+      expect(parseSmbConnectLine(line)).toBeNull();
+    }
+  });
+});
+
 describe("RecentWriterIndex", () => {
   const event = (path: string, principal: string) => ({
     absolutePath: `${ROOT}/${path}`,

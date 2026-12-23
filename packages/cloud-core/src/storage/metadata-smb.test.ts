@@ -230,6 +230,48 @@ describe("SMB operations that fail", () => {
     expect(calls).toEqual([]);
   });
 
+  it("tells a host that is not there from one that could not check", async () => {
+    const code = async (attempt: Promise<unknown>) => {
+      const error = await failure(attempt);
+      if (!(error instanceof MetadataClientError)) throw error;
+      return error.code;
+    };
+    const { root } = await hostService();
+    const absent = new NamespaceMetadataClient({
+      socketPath: join(root, "nobody-listens.sock"),
+      token: "unused-token",
+    });
+    expect(await code(absent.openForWrite("shared/open.txt"))).toBe(
+      "UNAVAILABLE",
+    );
+
+    const broken = await connect(
+      recordingAgent({
+        openForWrite: async () => {
+          throw new Error("fcntl: permission denied");
+        },
+      }).agent,
+    );
+    expect(await code(broken.openForWrite("shared/open.txt"))).toBe(
+      "CHECK_FAILED",
+    );
+  });
+
+  it("does not take a slow answer about an open file for an absent host", async () => {
+    const client = await connect(
+      recordingAgent({
+        openForWrite: async () => {
+          await Bun.sleep(1_000);
+          return false;
+        },
+      }).agent,
+    );
+    const startedAt = performance.now();
+    const error = await failure(client.openForWrite("shared/open.txt", 50));
+    expect(error).toMatchObject({ code: "CHECK_FAILED" });
+    expect(performance.now() - startedAt).toBeLessThan(900);
+  });
+
   it("gives up on a host that is slow to list sessions", async () => {
     const { agent } = recordingAgent({
       sessions: async () => {

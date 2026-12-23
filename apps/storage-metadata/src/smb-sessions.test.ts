@@ -102,6 +102,60 @@ describe("following Samba's audit log", () => {
     ]);
   });
 
+  const CREATE =
+    "|100.64.0.5|Shared|create_file|ok|0x80|file|create|/srv/deniz-cloud/storage/shared/";
+  const journal = (message: unknown) =>
+    `${JSON.stringify({ MESSAGE: message, PRIORITY: "5", SYSLOG_IDENTIFIER: "smbd_audit" })}\n`;
+
+  it("reads the message out of journald's JSON", async () => {
+    const { tail, write } = tailOf();
+    write(journal(`${PRINCIPAL}|100.64.0.5|Personal|connect|ok|Personal`));
+    write(journal(`${PRINCIPAL}${CREATE}relatório "final".pdf`));
+    await eventually(
+      () => tail.writerOf('shared/relatório "final".pdf') !== null,
+    );
+    expect(tail.connectionOf(PRINCIPAL)).toMatchObject({
+      from: "100.64.0.5",
+      share: "Personal",
+    });
+    expect(tail.writerOf('shared/relatório "final".pdf')?.principal).toBe(
+      PRINCIPAL,
+    );
+  });
+
+  // journald writes a message that is not valid UTF-8 as an array of bytes.
+  it("ignores a message that is not text, and reads on", async () => {
+    const { tail, write } = tailOf();
+    const bytes = [...new TextEncoder().encode(`${PRINCIPAL}${CREATE}b.pdf`)];
+    for (const message of [bytes, null, 7, { text: "x" }]) {
+      write(journal(message));
+    }
+    write(`${JSON.stringify({ PRIORITY: "5" })}\n`);
+    write(journal(`${PRINCIPAL}${CREATE}after.pdf`));
+    await eventually(() => tail.writerOf("shared/after.pdf") !== null);
+    expect(tail.writerOf("shared/after.pdf")?.principal).toBe(PRINCIPAL);
+    expect(tail.writerOf("shared/b.pdf")).toBeNull();
+    expect(tail.size).toBe(1);
+  });
+
+  // A file can be named so that its second line reads as someone else's entry.
+  it("ignores a message holding a newline, whichever line is forged", async () => {
+    const { tail, write } = tailOf();
+    write(
+      journal(`${PRINCIPAL}${CREATE}x\ndc-victim-89abcdef${CREATE}forged.pdf`),
+    );
+    write(
+      journal(
+        `${PRINCIPAL}${CREATE}y\ndc-victim-89abcdef|100.64.0.6|Personal|connect|ok|Personal`,
+      ),
+    );
+    write(journal(`${PRINCIPAL}${CREATE}after.pdf`));
+    await eventually(() => tail.writerOf("shared/after.pdf") !== null);
+    expect(tail.writerOf("shared/forged.pdf")).toBeNull();
+    expect(tail.connectionOf("dc-victim-89abcdef")).toBeNull();
+    expect(tail.size).toBe(1);
+  });
+
   it("answers nothing when journald cannot be read", () => {
     const tail = new SmbAuditTail({
       namespaceRoot: "/srv/deniz-cloud/storage",

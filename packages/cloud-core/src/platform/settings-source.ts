@@ -81,7 +81,8 @@ async function slotsOf(
 
 type Rendered =
   | { env: Record<string, string> }
-  | { unresolved: readonly string[] };
+  /** `known` is a value that cannot resolve, not a fault reaching it. */
+  | { unresolved: readonly string[]; known: boolean };
 
 async function render(
   resolve: () => Promise<Record<string, string>>,
@@ -89,13 +90,12 @@ async function render(
   try {
     return { env: await resolve() };
   } catch (error) {
-    return {
-      unresolved:
-        error instanceof PlatformSettingError ||
-        error instanceof BindingUnresolvableError
-          ? error.keys
-          : [],
-    };
+    if (error instanceof PlatformSettingError) {
+      return { unresolved: error.keys, known: !error.fault };
+    }
+    return error instanceof BindingUnresolvableError
+      ? { unresolved: error.keys, known: true }
+      : { unresolved: [], known: false };
   }
 }
 
@@ -127,7 +127,20 @@ async function compareSlot(
   const resolvers = context.slotResolvers(slot);
   const legacy = await render(resolvers.legacy);
   const platform = await render(resolvers.platform);
-  const base = { environment: slot.label, kind: slot.kind, provided };
+  // A manual deploy or a pull request command builds a preview even with preview
+  // deploys off, so the slot only stops counting when that cannot work today.
+  const current = target.settingsSource === "platform" ? platform : legacy;
+  const unused =
+    slot.kind === "preview" &&
+    !target.previewDeploys &&
+    "unresolved" in current &&
+    current.known;
+  const base = {
+    environment: slot.label,
+    kind: slot.kind,
+    provided,
+    ...(unused ? { inUse: false as const } : {}),
+  };
   const none = { missing: [], extra: [], different: [], same: [] };
   if ("unresolved" in legacy) {
     return {
@@ -188,10 +201,12 @@ function blockedSlots(
   environments: readonly SettingsEnvironmentComparison[],
   target: SettingsSource,
 ): SettingsEnvironmentComparison[] {
-  return environments.filter((entry) =>
-    target === "platform"
-      ? entry.status !== "compared"
-      : entry.status === "legacy-failed",
+  return environments.filter(
+    (entry) =>
+      entry.inUse !== false &&
+      (target === "platform"
+        ? entry.status !== "compared"
+        : entry.status === "legacy-failed"),
   );
 }
 
@@ -223,11 +238,12 @@ async function inputsDigest(
   executor: Executor,
   targetId: string,
   siteRowId: string,
-): Promise<string> {
+): Promise<{ digest: string; target: TargetInputs | undefined }> {
   const [target] = await executor
     .select({
       projectId: deployTargets.projectId,
       settingsSource: deployTargets.settingsSource,
+      previewDeploys: deployTargets.previewDeploys,
       envoyProjectId: deployTargets.envoyProjectId,
       envoyPassphrase: deployTargets.envoyPassphrase,
     })
@@ -271,7 +287,7 @@ async function inputsDigest(
           })
           .from(kvSecrets)
           .orderBy(asc(kvSecrets.id));
-  return createHash("sha256")
+  const digest = createHash("sha256")
     .update(
       JSON.stringify([
         target,
@@ -283,6 +299,34 @@ async function inputsDigest(
       ]),
     )
     .digest("hex");
+  return { digest, target };
+}
+
+/** The target columns the comparison takes from `context.target`. */
+type TargetInputs = Pick<
+  DeployTargetRow,
+  | "projectId"
+  | "settingsSource"
+  | "previewDeploys"
+  | "envoyProjectId"
+  | "envoyPassphrase"
+>;
+
+function sameInputs(a: TargetInputs, b: TargetInputs): boolean {
+  return (
+    a.projectId === b.projectId &&
+    a.settingsSource === b.settingsSource &&
+    a.previewDeploys === b.previewDeploys &&
+    a.envoyProjectId === b.envoyProjectId &&
+    a.envoyPassphrase === b.envoyPassphrase
+  );
+}
+
+function changedError(): ConflictError {
+  return new ConflictError(
+    "Settings changed while they were being compared; preview again",
+    "SETTINGS_SOURCE_CHANGED",
+  );
 }
 
 function describe(differences: readonly Difference[]): string {
@@ -310,6 +354,10 @@ export async function switchSettingsSource(
     throw new ConflictError(`${resourceId} is gone`, "SETTINGS_SOURCE_CHANGED");
   }
   const before = await inputsDigest(db, target.id, site.id);
+  // Loaded by the caller, so possibly older than the baseline.
+  if (!before.target || !sameInputs(before.target, target)) {
+    throw changedError();
+  }
   const preview = await previewSettingsSource(context, request.source);
   if (preview.source === request.source) return { ...preview, changed: false };
 
@@ -342,11 +390,11 @@ export async function switchSettingsSource(
 
   await db.transaction(async (tx) => {
     const locked = await lockSiteSettings(tx, target.id);
-    if (!locked || (await inputsDigest(tx, target.id, locked.id)) !== before) {
-      throw new ConflictError(
-        "Settings changed while they were being compared; preview again",
-        "SETTINGS_SOURCE_CHANGED",
-      );
+    if (
+      !locked ||
+      (await inputsDigest(tx, target.id, locked.id)).digest !== before.digest
+    ) {
+      throw changedError();
     }
     await assertNotLocked(tx, id.group, id, "write");
     await tx

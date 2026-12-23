@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# hold-lock shared|exclusive REPOSITORY: starts a real restic process that keeps
+# its lock until it is killed, and prints its pid and lock id once it holds one.
+# Killing "feeder" ends a shared holder's input, so its backup completes.
+# A shared lock comes from a backup waiting for stdin, an exclusive one from a
+# password change waiting for the new password.
+set -euo pipefail
+mode="$1"
+export RESTIC_REPOSITORY="$2" RESTIC_PASSWORD_FILE=/etc/deniz-dr/forge-restic-password
+export RESTIC_CACHE_DIR=/tmp/holder-cache
+work="$(mktemp -d /tmp/holder.XXXXXX)"
+locks() { find "$RESTIC_REPOSITORY/locks" -type f -printf '%f\n'; }
+locks > "$work/before"
+mkfifo "$work/input"
+setsid sleep infinity <> "$work/input" >&0 2>/dev/null &
+feeder=$!
+case "$mode" in
+  shared) setsid /opt/restic/selected backup --stdin --stdin-filename held --host holder < "$work/input" > "$work/log" 2>&1 & ;;
+  exclusive) setsid /opt/restic/selected key passwd --new-password-file "$work/input" < /dev/null > "$work/log" 2>&1 & ;;
+esac
+holder=$!
+for (( attempt = 0; attempt < 200; attempt++ )); do
+  # A lock is written as <id>-tmp-<n> first.
+  lock="$(locks | grep -vxFf "$work/before" | grep -xE '[0-9a-f]{64}' || true)"
+  if [[ -n "$lock" ]] && kill -0 "$holder"; then
+    jq -cn --argjson pid "$holder" --argjson feeder "$feeder" --arg lock "$lock" \
+      '{pid: $pid, feeder: $feeder, lock: $lock}' | tee "/tmp/held-$mode.json"
+    exit 0
+  fi
+  sleep 0.05
+done
+cat "$work/log" >&2
+exit 1
