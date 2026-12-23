@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { type GroupsManifest, groupsManifestSchema } from "./index";
+import {
+  type GroupsManifest,
+  groupsManifestSchema,
+  type ManifestSite,
+} from "./index";
 
 const MANIFEST_PATH = join(
   import.meta.dir,
@@ -14,6 +18,10 @@ async function loadManifest(): Promise<GroupsManifest> {
   return groupsManifestSchema.parse(raw);
 }
 
+function siteName(site: ManifestSite): string {
+  return site.as ?? site.target;
+}
+
 describe("infra/platform/groups.yaml", () => {
   test("parses with the manifest schema", async () => {
     const raw: unknown = Bun.YAML.parse(await Bun.file(MANIFEST_PATH).text());
@@ -22,14 +30,26 @@ describe("infra/platform/groups.yaml", () => {
     expect(result.success).toBe(true);
   });
 
-  test("declares 45 sites across all groups", async () => {
+  test("declares 46 sites across all groups", async () => {
     const manifest = await loadManifest();
     const sites = Object.values(manifest.groups).reduce(
       (sum, group) => sum + group.sites.length,
       0,
     );
-    expect(sites).toBe(45);
-    expect(manifest.expected.targets).toBe(45);
+    expect(sites).toBe(46);
+    expect(manifest.expected.targets).toBe(46);
+  });
+
+  test("declares speech as a site of the denizlg24 group", async () => {
+    const manifest = await loadManifest();
+    const names = manifest.groups.denizlg24?.sites.map(siteName) ?? [];
+    expect(names).toContain("speech");
+  });
+
+  test("expects 55 projects and 61 active domains", async () => {
+    const { expected } = await loadManifest();
+    expect(expected.projects).toBe(55);
+    expect(expected.activeDomains).toBe(61);
   });
 
   test("declares 34 legacy resources across all groups", async () => {
@@ -62,6 +82,22 @@ describe("infra/platform/groups.yaml", () => {
     expect(keys.filter((key, index) => keys.indexOf(key) !== index)).toEqual(
       [],
     );
+  });
+
+  test("no site name is declared in more than one group", async () => {
+    const manifest = await loadManifest();
+    const groupsByName = new Map<string, Set<string>>();
+    for (const [group, { sites }] of Object.entries(manifest.groups)) {
+      for (const site of sites) {
+        const name = siteName(site);
+        const groups = groupsByName.get(name) ?? new Set<string>();
+        groupsByName.set(name, groups.add(group));
+      }
+    }
+    const shared = [...groupsByName]
+      .filter(([, groups]) => groups.size > 1)
+      .map(([name, groups]) => `${name}: ${[...groups].join(", ")}`);
+    expect(shared).toEqual([]);
   });
 
   test("no legacy resource is assigned to two groups", async () => {
