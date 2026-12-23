@@ -50,7 +50,7 @@ while IFS= read -r reference; do
   sudo -u forge docker pull "$reference" >/dev/null
 done < <(jq -r '.images[].reference' "$manifest")
 
-install -d -m 0750 -o forge -g forge /mnt/storage/forge/builds /mnt/storage/forge/logs /mnt/storage/forge/cache /mnt/storage/forge/buildkit
+install -d -m 0750 -o forge -g forge /mnt/build/forge/builds /mnt/build/forge/logs /mnt/build/forge/cache /mnt/build/buildkit
 tailnet_ip="$(tailscale ip -4 | head -1)"
 [[ "$tailnet_ip" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "STOP: target has no Tailscale IPv4" >&2; exit 1; }
 [[ "$agent_url" == "http://${tailnet_ip}:4010" ]] || { echo "STOP: recovery agent URL does not name this target" >&2; exit 1; }

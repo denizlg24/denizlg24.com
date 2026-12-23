@@ -1,31 +1,19 @@
 # BuildKit's content store, snapshots and cache all resolve beneath this root.
-# The service bind-mounts it from /mnt/storage/forge/buildkit.
+# The service bind-mounts it from /mnt/build/buildkit.
 root = "/var/lib/buildkit"
 
 [worker.oci]
   enabled = true
   gc = true
-  # These three decide whether GC ever runs at all, and the previous values —
-  # 75% of a 916 GiB disk with a 150 GB free floor — put the trigger point past
-  # 700 GB of cache. Nothing collected for months while the cache grew to
-  # 324 GB, and the hourly `forge_gc` pass reported 0 bytes reclaimed every
-  # time because there was nothing for it to reclaim: BuildKit was doing
-  # exactly what it had been told.
-  #
-  # A cap is the whole mechanism. `maxUsedSpace` is what actually bounds the
-  # cache; `minFreeSpace` is a second guard for the disk this shares with
-  # checkouts and logs, and `reservedSpace` keeps a warm floor that GC will not
-  # cut into however cold the records look.
+  # `maxUsedSpace` is what bounds the cache: without a cap below the disk's
+  # size GC never runs. The volume is 200 GB of NVMe shared with checkouts and
+  # logs, which `minFreeSpace` leaves room for.
   reservedSpace = "20GB"
-  maxUsedSpace = "150GB"
-  minFreeSpace = "100GB"
-  # A worker-wide cap on concurrent solve steps, not a per-build one. Held at 2
-  # while the agent ran a single build at a time; three concurrent builds
-  # against the same 2 would serialise them and make the extra slots useless.
-  # This is that same per-build 2, multiplied by MAX_CONCURRENT_BUILDS — and it
-  # stays deliberately modest because the cache is on a 7200rpm disk, where
-  # more concurrent steps buys contention rather than throughput.
-  max-parallelism = 6
+  maxUsedSpace = "130GB"
+  minFreeSpace = "35GB"
+  # Worker-wide, not per build. forge-agent-install renders it from the number
+  # of concurrent builds the slice allows.
+  max-parallelism = 9
 
 [worker.containerd]
   enabled = false

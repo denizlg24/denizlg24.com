@@ -74,7 +74,7 @@
   and restarts BuildKit when idle), restart the agent. Verified against a real
   buildx build in a local registry:2 container; not run on the Forge host.
 - **`BUILD_ROOT` defaults to `/srv/forge/builds` on the system SSD**, no longer
-  the HDD's `/mnt/storage/forge/builds`; `forge-agent-env.mjs` writes the new
+  the retired HDD's `/mnt/storage/forge/builds`; `forge-agent-env.mjs` writes the new
   default (`--build-root` overrides), the unit no longer requires the builds
   mount, and DR inventory lists the new paths. An existing agent.env keeps
   whatever it names.

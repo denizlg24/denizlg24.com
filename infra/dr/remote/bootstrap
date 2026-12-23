@@ -218,12 +218,12 @@ if [[ "$coresident" == true ]]; then
     ufw allow in on tailscale0 to any port 3001 proto tcp comment 'Pi API via Tailscale'
   fi
 else
-install -d -m 0755 /mnt/storage
-if ! mountpoint -q /mnt/storage; then
+install -d -m 0755 /mnt/build
+if ! mountpoint -q /mnt/build; then
   install -d -m 0755 /srv/deniz-dr/forge/storage
-  mount --bind /srv/deniz-dr/forge/storage /mnt/storage
-  grep -Fq '/srv/deniz-dr/forge/storage /mnt/storage none bind' /etc/fstab \
-    || printf '/srv/deniz-dr/forge/storage /mnt/storage none bind 0 0\n' >> /etc/fstab
+  mount --bind /srv/deniz-dr/forge/storage /mnt/build
+  grep -Fq '/srv/deniz-dr/forge/storage /mnt/build none bind' /etc/fstab \
+    || printf '/srv/deniz-dr/forge/storage /mnt/build none bind 0 0\n' >> /etc/fstab
 fi
 
 if ! swapon --show=NAME --noheadings | grep -q .; then
