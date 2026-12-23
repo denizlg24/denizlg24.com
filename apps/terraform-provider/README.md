@@ -85,7 +85,7 @@ timeout is 90 minutes. Cancelling or timing out stops the wait, not the deployme
 - `group`, `site`, `commit_sha` and `triggers` replace, which deploys again. `commit_sha` is sent lowercased.
 - `force` and `reuse_live` are the API's flags; they are read only when deploying, and changing them alone deploys nothing.
 - Computed: `id` (the deployment id), `status`, `hostname`, `reused`.
-- A refresh updates `status`. A deployment the API no longer has keeps its state. Destroy only forgets it.
+- A refresh updates `status`. A deployment the API no longer has, or one the token may not read (a GitHub Actions `plan` token), keeps its state. Destroy only forgets it.
 - Import id: `/resourceGroups/<g>/providers/Deniz.Web/sites/<site>/deployments/<deployment id>`; only a deployment that became ready.
 
 ## Not built

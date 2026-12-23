@@ -191,7 +191,8 @@ func stopReason(ctx context.Context, timeout time.Duration) string {
 }
 
 // Read keeps the state of a deployment the API no longer has: history being
-// cleaned up is no reason to deploy again.
+// cleaned up is no reason to deploy again. A CI plan token may not read
+// deployments at all, and must still be able to plan.
 func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state deploymentModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -199,7 +200,7 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 	deployment, err := r.api.GetDeployment(ctx, state.ID.ValueString())
-	if client.IsNotFound(err) {
+	if client.IsNotFound(err) || client.IsCode(err, "GITHUB_TOKEN_FORBIDDEN") {
 		return
 	}
 	if err != nil {
