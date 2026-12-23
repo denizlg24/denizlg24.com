@@ -13,6 +13,7 @@ export interface RequestOptions {
   body?: unknown;
   ifMatch?: string;
   ifNoneMatch?: string;
+  signal?: AbortSignal;
   /** Path is absolute on the API host instead of under /platform/v1. */
   raw?: boolean;
 }
@@ -54,6 +55,7 @@ export class ApiClient {
       return await fetch(this.url(path, options), {
         method,
         headers,
+        signal: options.signal,
         body:
           options.body === undefined ? undefined : JSON.stringify(options.body),
       });

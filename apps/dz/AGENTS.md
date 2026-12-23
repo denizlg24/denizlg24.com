@@ -23,7 +23,7 @@ It imports `@repo/schemas/platform` and never redefines a wire type; only the
   through `POST /api/deploy/resources/:id/credentials`.
 - Not built yet: `--query` (JMESPath), device-code login, `dz-v*` release
   workflow and Homebrew formula, the 038 verbs the API has no route for
-  (`deploy`, `logs`, `rollback`, `slot`, `identity`, `mongo`/`redis`/`bucket`,
+  (`logs`, `rollback`, `slot`, `identity`, `mongo`/`redis`/`bucket`,
   `infra`, `vault secret rotate|recover|purge`).
 - **`group export`** (`src/terraform/`): `--format tf|json`, `--out <dir>`.
   `mapping.ts` is the property-to-attribute table the Terraform provider
@@ -37,8 +37,12 @@ It imports `@repo/schemas/platform` and never redefines a wire type; only the
   `zzz_dz_override.tf` into the module for the length of the run. See
   `TERRAFORM.md`.
 - **Token sources** (`src/auth/token-source.ts`, `TokenSource`): every command
-  takes the first of `DZ_ACCESS_TOKEN_COMMAND` (a `sh -c` line printing one
-  access token), `DZ_CLIENT_SECRET`, the stored session. A new source (GitHub
-  OIDC) goes in `createSource` in `session.ts`, usually via `cachedSource`.
+  takes the first of GitHub Actions OIDC (`DZ_GITHUB_PROFILE` +
+  `DZ_GITHUB_WORKSPACE`, `github.ts`), `DZ_ACCESS_TOKEN_COMMAND` (a `sh -c` line
+  printing one access token), `DZ_CLIENT_SECRET`, the stored session. Sources
+  are picked in `createSource` in `session.ts`.
+- **`site deploy <name> [--sha <commit>] [--force|--reuse-live] [--wait]`**:
+  `--wait` polls `/platform/v1/deployments/{id}` (default 1800s) and fails
+  unless the run ends `ready`.
 - Plain settings values are exported to a gitignored `settings.auto.tfvars`
   (`--no-values` omits it); `--format json` keeps them inline.

@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { usesGithub } from "../auth/github";
 import { tokenSource } from "../auth/session";
 import type { Command, Ctx } from "../command";
 import { CliError } from "../errors";
@@ -31,6 +32,8 @@ const WITHHELD = [
   "DZ_ACCESS_TOKEN_COMMAND",
   "DENIZ_CLIENT_SECRET",
 ];
+/** Anything that would let the child mint a token of its own on a runner. */
+const GITHUB_VARIABLES = /^(ACTIONS_ID_TOKEN_|DZ_GITHUB_)/;
 
 function childDirectory(globals: string[]): string {
   const chdir = globals.filter((arg) => arg.startsWith("-chdir=")).at(-1);
@@ -80,6 +83,11 @@ async function runTofu(ctx: Ctx): Promise<number> {
       DENIZ_TOKEN: proxy.secret,
     };
     for (const name of WITHHELD) delete env[name];
+    if (usesGithub(ctx.settings)) {
+      for (const name of Object.keys(env)) {
+        if (GITHUB_VARIABLES.test(name)) delete env[name];
+      }
+    }
 
     if (subcommand !== "init") {
       const init = Bun.spawn(

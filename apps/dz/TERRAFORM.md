@@ -124,8 +124,20 @@ token on these routes (no Basic auth). `dz tofu [--] <tofu args>` (alias
 - On SIGINT/SIGTERM the proxy stays up until tofu has unlocked and exited.
   Off a terminal tofu runs in its own process group and dz forwards signals.
 
-The binary is `$DZ_TOFU`, else `tofu`, else `terraform` on PATH. Tokens come
-from `DZ_ACCESS_TOKEN_COMMAND`, else `DZ_CLIENT_ID`/`DZ_CLIENT_SECRET`, else
+`Location` and `Operation-Location` headers naming the API are rewritten to the
+proxy.
+
+### GitHub Actions
+
+With `DZ_GITHUB_PROFILE=plan|apply` and `DZ_GITHUB_WORKSPACE=<site>`, dz
+exchanges the job's OIDC token (`permissions: id-token: write`) for a
+15-minute platform token and exchanges again before it expires. This wins over
+every other source. Both tokens are registered with `::add-mask::` on stderr,
+and tofu gets neither `ACTIONS_ID_TOKEN_*` nor `DZ_GITHUB_*`. What each
+profile may do is in `@repo/schemas` `platform/github-oidc.ts`.
+
+The binary is `$DZ_TOFU`, else `tofu`, else `terraform` on PATH. Otherwise
+tokens come from `DZ_ACCESS_TOKEN_COMMAND`, else `DZ_CLIENT_ID`/`DZ_CLIENT_SECRET`, else
 the `dz login` session.
 
 Without dz: `tofu init -reconfigure -backend-config=backend.hcl` with

@@ -2,6 +2,7 @@ import { OAUTH_SUPERUSER_SCOPE } from "@repo/schemas/cloud";
 import { z } from "zod";
 import { requireClientId, type Settings } from "../config";
 import { CliError, messageOf } from "../errors";
+import { githubSource, usesGithub } from "./github";
 import { listenForRedirect } from "./loopback";
 import { codeChallenge, randomToken } from "./pkce";
 import {
@@ -284,6 +285,7 @@ function sessionSource(settings: Settings): TokenSource {
 const sources = new WeakMap<Settings, TokenSource>();
 
 function createSource(settings: Settings): TokenSource {
+  if (usesGithub(settings)) return githubSource(settings);
   if (settings.tokenCommand) return commandSource(settings.tokenCommand);
   if (settings.clientSecret) {
     return cachedSource(() => clientCredentialsToken(settings));

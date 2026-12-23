@@ -7,11 +7,16 @@ import {
 } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { PLATFORM_API_PREFIX } from "@repo/schemas/platform";
+import {
+  OPERATION_LOCATION_HEADER,
+  PLATFORM_API_PREFIX,
+} from "@repo/schemas/platform";
 import type { TokenSource } from "../auth/token-source";
 import { CliError, messageOf } from "../errors";
 
 export const PROXY_USERNAME = "dz";
+const OPERATION_HEADER = OPERATION_LOCATION_HEADER.toLowerCase();
+const ABSOLUTE_URL = /^([a-z][a-z0-9+.-]*:|[\\/]{2})/i;
 // The API's state limit (64 MiB) with room to spare, so it does the refusing.
 const MAX_BODY_BYTES = 65 * 1024 * 1024;
 
@@ -38,6 +43,12 @@ export interface Proxy {
   url: string;
   secret: string;
   close(): Promise<void>;
+}
+
+interface Rewrite {
+  location(value: string): string;
+  /** Null drops the header. */
+  operation(value: string): string | null;
 }
 
 class Refusal extends Error {
@@ -167,7 +178,7 @@ async function* chunksOf(stream: ReadableStream<Uint8Array>) {
 async function relay(
   upstream: Response,
   response: ServerResponse,
-  locate: (location: string) => string,
+  rewrite: Rewrite,
 ): Promise<void> {
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of upstream.headers) {
@@ -176,7 +187,13 @@ async function relay(
   const cookies = upstream.headers.getSetCookie();
   if (cookies.length > 0) headers["set-cookie"] = cookies;
   const location = upstream.headers.get("location");
-  if (location !== null) headers.location = locate(location);
+  if (location !== null) headers.location = rewrite.location(location);
+  const operation = upstream.headers.get(OPERATION_HEADER);
+  if (operation !== null) {
+    const rewritten = rewrite.operation(operation);
+    if (rewritten === null) delete headers[OPERATION_HEADER];
+    else headers[OPERATION_HEADER] = rewritten;
+  }
   response.writeHead(upstream.status, headers);
   if (!upstream.body) {
     response.end();
@@ -221,19 +238,32 @@ export async function startProxy(options: {
   const authorized = secretCheck(secret);
   let url = "";
 
-  const locate = (location: string): string => {
-    const target = new URL(location, `${api.origin}${base}/`);
+  /** The proxy's address for a URL inside the platform API, else null. */
+  const throughProxy = (value: string): string | null => {
+    const target = new URL(value, `${api.origin}${base}/`);
     if (
       target.origin !== api.origin ||
       !target.pathname.startsWith(`${base}${PLATFORM_API_PREFIX}/`)
     ) {
+      return null;
+    }
+    return `${url}${target.pathname.slice(base.length)}${target.search}`;
+  };
+  const rewrite: Rewrite = {
+    location(value) {
+      const rewritten = throughProxy(value);
+      if (rewritten !== null) return rewritten;
       throw new Refusal(
         502,
         "REDIRECT_REFUSED",
         "The API redirected outside itself",
       );
-    }
-    return `${url}${target.pathname.slice(base.length)}${target.search}`;
+    },
+    // A path already resolves against the proxy. An absolute URL would be
+    // followed past it, so one that cannot be rewritten is dropped and the
+    // provider falls back to the operation id in the body.
+    operation: (value) =>
+      ABSOLUTE_URL.test(value) ? throughProxy(value) : value,
   };
 
   const server = createServer((request, response) => {
@@ -246,7 +276,7 @@ export async function startProxy(options: {
       const target = upstreamUrl(api, base, request.url ?? "");
       const body = await readBody(request);
       const upstream = await send(request, target, body, options.source);
-      await relay(upstream, response, locate);
+      await relay(upstream, response, rewrite);
     };
     handle()
       .catch((error: unknown) => {
