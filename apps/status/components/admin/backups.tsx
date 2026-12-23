@@ -367,24 +367,10 @@ function evidenceFacts(backup: BackupRow) {
       ),
     },
   ];
-  if (backup.job === "r2-sync" || backup.job === "r2-retention") {
-    items.push({
-      label: "Offsite snapshots",
-      value: evidence.snapshotCount ?? "—",
-    });
-    items.push({
-      label: backup.job === "r2-sync" ? "Copied" : "Removed",
-      value:
-        (backup.job === "r2-sync"
-          ? evidence.snapshotsCopied
-          : evidence.snapshotsRemoved) ?? "—",
-    });
-  } else {
-    items.push({
-      label: "Snapshot data",
-      value: bytes(backup.sizeBytes ?? evidence.sizeBytes),
-    });
-  }
+  items.push({
+    label: "Snapshot data",
+    value: bytes(backup.sizeBytes ?? evidence.sizeBytes),
+  });
   if (backup.job === "backup") {
     items.push(
       { label: "New data", value: bytes(evidence.newBytes) },

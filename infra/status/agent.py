@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-JOBS = ("backup", "r2-sync", "r2-retention", "offsite")
+JOBS = ("backup", "offsite")
 UTC = dt.timezone.utc
 
 

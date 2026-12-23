@@ -3,7 +3,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { buildCaddyConfig, CaddyError, CaddyRouter } from "./caddy";
-import { fakeFetch, withTempDir } from "./fixtures";
+import {
+  type FakeCaddyAdmin,
+  fakeCaddyAdmin,
+  fakeFetch,
+  servedNames,
+  withTempDir,
+} from "./fixtures";
 
 interface LoadedConfig {
   apps: {
@@ -910,4 +916,1007 @@ describe("CaddyRouter", () => {
       expect(caddy.loads).toHaveLength(0);
     });
   });
+});
+
+describe("CaddyRouter handover", () => {
+  const APP = "app.denizlg24.com";
+  const APEX = "denizlg24.com";
+  const WWW = "www.denizlg24.com";
+  const OLD_OWN = "app-old.denizlg24.com";
+  const NEW_OWN = "app-new.denizlg24.com";
+  const OLD_UPSTREAM = "127.0.0.1:1001";
+  const NEW_UPSTREAM = "127.0.0.1:1002";
+
+  const oldRoute = {
+    deploymentId: "dep-old",
+    projectSlug: "app",
+    kind: "production" as const,
+    hostname: OLD_OWN,
+    port: 1001,
+  };
+  const newRoute = {
+    deploymentId: "dep-new",
+    projectSlug: "app",
+    kind: "production" as const,
+    hostname: NEW_OWN,
+    port: 1002,
+  };
+
+  function stateRouter(dir: string, admin: FakeCaddyAdmin): CaddyRouter {
+    return new CaddyRouter({
+      statePath: join(dir, "caddy", "config.json"),
+      fetchImplementation: admin.implementation,
+    });
+  }
+
+  function serving(instance: CaddyRouter) {
+    return servedNames(JSON.stringify(instance.config()));
+  }
+
+  /** `dep-old` live on the slot's names, `dep-new` on nothing but its own. */
+  async function withSlot(
+    body: (context: {
+      instance: CaddyRouter;
+      admin: FakeCaddyAdmin;
+      dir: string;
+    }) => Promise<void>,
+  ): Promise<void> {
+    await withTempDir(async (dir) => {
+      const admin = fakeCaddyAdmin();
+      const instance = stateRouter(dir, admin);
+      await instance.publish(oldRoute);
+      await instance.rehost("dep-old", [OLD_OWN, APP, APEX], {
+        redirects: [{ hostname: WWW, to: APEX }],
+      });
+      await instance.publish(newRoute);
+      admin.loads.length = 0;
+      await body({ instance, admin, dir });
+    });
+  }
+
+  async function writeState(dir: string, entries: object[]): Promise<void> {
+    await mkdir(join(dir, "caddy"), { recursive: true });
+    await writeFile(join(dir, "caddy", "config.json"), JSON.stringify(entries));
+  }
+
+  it("moves served and redirected names in one load and leaves each own name in place", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.handover("dep-new", ["dep-old"]);
+
+      expect(admin.loads).toEqual([
+        {
+          [OLD_OWN]: OLD_UPSTREAM,
+          [NEW_OWN]: NEW_UPSTREAM,
+          [APP]: NEW_UPSTREAM,
+          [APEX]: NEW_UPSTREAM,
+          [WWW]: `-> https://${APEX}`,
+        },
+      ]);
+    });
+  });
+
+  it("attributes the moved redirects to the successor", async () => {
+    await withSlot(async ({ instance }) => {
+      await instance.handover("dep-new", ["dep-old"]);
+      // Withdrawing the predecessor would take the redirect with it otherwise.
+      await instance.withdraw("dep-old");
+
+      expect(serving(instance)).toEqual({
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+        [APEX]: NEW_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+      });
+    });
+  });
+
+  it("lists every name that moved, redirect sources included", async () => {
+    await withSlot(async ({ instance }) => {
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+      expect([...hostnames].sort()).toEqual([APP, APEX, WWW].sort());
+    });
+  });
+
+  it("knows the predecessor's own name wherever it sits in the list", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.rehost("dep-old", [APP, OLD_OWN]);
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+
+      expect(hostnames).toEqual([APP]);
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+      });
+    });
+  });
+
+  it("remembers the own name across an agent restart", async () => {
+    await withSlot(async ({ instance, dir }) => {
+      await instance.rehost("dep-old", [APP, OLD_OWN]);
+
+      const admin = fakeCaddyAdmin();
+      const restarted = stateRouter(dir, admin);
+      await restarted.restore();
+      await restarted.handover("dep-new", ["dep-old"]);
+
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+      });
+    });
+  });
+
+  it("moves everything from a predecessor that no longer serves its own name", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.rehost("dep-old", [APP, APEX]);
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+
+      expect([...hostnames].sort()).toEqual([APP, APEX].sort());
+      expect(admin.current).toEqual({
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+        [APEX]: NEW_UPSTREAM,
+      });
+    });
+  });
+
+  it("leaves an own name that redirects with its deployment", async () => {
+    await withSlot(async ({ instance }) => {
+      await instance.rehost("dep-old", [APP], {
+        redirects: [{ hostname: OLD_OWN, to: APP }],
+      });
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+
+      expect(hostnames).toEqual([APP]);
+      expect(serving(instance)).toEqual({
+        [OLD_OWN]: `-> https://${APP}`,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+      });
+    });
+  });
+
+  it("collects the names of several predecessors in one load", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.publish({
+        ...oldRoute,
+        deploymentId: "dep-older",
+        hostname: "app-older.denizlg24.com",
+        port: 1000,
+      });
+      await instance.rehost("dep-older", [
+        "app-older.denizlg24.com",
+        "docs.denizlg24.com",
+      ]);
+      admin.loads.length = 0;
+
+      const { hostnames } = await instance.handover("dep-new", [
+        "dep-old",
+        "dep-older",
+      ]);
+
+      expect([...hostnames].sort()).toEqual(
+        [APP, APEX, WWW, "docs.denizlg24.com"].sort(),
+      );
+      expect(admin.loads).toEqual([
+        {
+          "app-older.denizlg24.com": "127.0.0.1:1000",
+          "docs.denizlg24.com": NEW_UPSTREAM,
+          [OLD_OWN]: OLD_UPSTREAM,
+          [NEW_OWN]: NEW_UPSTREAM,
+          [APP]: NEW_UPSTREAM,
+          [APEX]: NEW_UPSTREAM,
+          [WWW]: `-> https://${APEX}`,
+        },
+      ]);
+    });
+  });
+
+  it("does not touch another project's route", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.publish({
+        deploymentId: "dep-other",
+        projectSlug: "other",
+        kind: "production",
+        hostname: "other.denizlg24.com",
+        port: 2000,
+      });
+      await instance.handover("dep-new", ["dep-old"]);
+      expect(admin.current["other.denizlg24.com"]).toBe("127.0.0.1:2000");
+    });
+  });
+
+  it("treats the first name as the own one on state without a record of it", async () => {
+    await withTempDir(async (dir) => {
+      await writeState(dir, [
+        {
+          deploymentId: "dep-old",
+          projectSlug: "app",
+          kind: "production",
+          hostnames: [OLD_OWN, APP, APEX],
+          redirects: [{ hostname: WWW, to: APEX }],
+          upstream: OLD_UPSTREAM,
+        },
+      ]);
+      const admin = fakeCaddyAdmin();
+      const instance = stateRouter(dir, admin);
+      await instance.restore();
+      await instance.publish(newRoute);
+
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+
+      expect([...hostnames].sort()).toEqual([APP, APEX, WWW].sort());
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+        [APEX]: NEW_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+      });
+    });
+  });
+
+  it("keeps the destination of redirects persisted as aliases of a canonical name", async () => {
+    await withTempDir(async (dir) => {
+      await writeState(dir, [
+        {
+          deploymentId: "dep-old",
+          projectSlug: "app",
+          kind: "production",
+          hostnames: [OLD_OWN, APEX],
+          redirectHostnames: [WWW],
+          canonical: APEX,
+          upstream: OLD_UPSTREAM,
+        },
+      ]);
+      const admin = fakeCaddyAdmin();
+      const instance = stateRouter(dir, admin);
+      await instance.restore();
+      await instance.publish(newRoute);
+
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+      expect([...hostnames].sort()).toEqual([APEX, WWW].sort());
+
+      await instance.withdraw("dep-old");
+      expect(admin.current).toEqual({
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APEX]: NEW_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+      });
+    });
+  });
+
+  it("serves the moved names without the preview gateway when the successor is production", async () => {
+    await withTempDir(async (dir) => {
+      const admin = fakeCaddyAdmin();
+      const instance = stateRouter(dir, admin);
+      await instance.publish({ ...oldRoute, kind: "preview" });
+      await instance.rehost("dep-old", [OLD_OWN, APP]);
+      await instance.publish(newRoute);
+      expect(admin.current[APP]).toBe(`auth ${OLD_UPSTREAM}`);
+
+      await instance.handover("dep-new", ["dep-old"]);
+
+      expect(admin.current).toEqual({
+        [OLD_OWN]: `auth ${OLD_UPSTREAM}`,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: NEW_UPSTREAM,
+      });
+    });
+  });
+
+  it("puts the moved names behind the preview gateway when the successor is a preview", async () => {
+    await withTempDir(async (dir) => {
+      const admin = fakeCaddyAdmin();
+      const instance = stateRouter(dir, admin);
+      await instance.publish(oldRoute);
+      await instance.rehost("dep-old", [OLD_OWN, APP]);
+      await instance.publish({ ...newRoute, kind: "preview" });
+
+      await instance.handover("dep-new", ["dep-old"]);
+
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: `auth ${NEW_UPSTREAM}`,
+        [APP]: `auth ${NEW_UPSTREAM}`,
+      });
+    });
+  });
+
+  it("loads nothing but still holds the predecessor when it has only its own name", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.rehost("dep-old", [OLD_OWN]);
+      admin.loads.length = 0;
+
+      const { hostnames } = await instance.handover("dep-new", ["dep-old"]);
+
+      expect(hostnames).toEqual([]);
+      expect(admin.loads).toEqual([]);
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(false);
+      expect(admin.loads).toEqual([]);
+    });
+  });
+
+  it("loads nothing for a predecessor that has no route", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const { hostnames } = await instance.handover("dep-new", ["dep-gone"]);
+      expect(hostnames).toEqual([]);
+      expect(admin.loads).toEqual([]);
+    });
+  });
+
+  it("refuses a successor that has no route and changes nothing", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const before = structuredClone(instance.routes());
+
+      await expect(
+        instance.handover("dep-missing", ["dep-old"]),
+      ).rejects.toThrow();
+
+      expect(instance.routes()).toEqual(before);
+      expect(admin.loads).toEqual([]);
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+    });
+  });
+
+  it("leaves the table exactly as it was when Caddy rejects the load", async () => {
+    await withSlot(async ({ instance, admin, dir }) => {
+      const before = structuredClone(instance.routes());
+      const config = JSON.stringify(instance.config());
+      admin.reject = () => true;
+
+      await expect(
+        instance.handover("dep-new", ["dep-old"]),
+      ).rejects.toBeInstanceOf(CaddyError);
+
+      expect(instance.routes()).toEqual(before);
+      expect(JSON.stringify(instance.config())).toBe(config);
+
+      const restarted = stateRouter(dir, fakeCaddyAdmin());
+      await restarted.restore();
+      expect(JSON.stringify(restarted.config())).toBe(config);
+    });
+  });
+
+  it("does not hold the predecessor after a rejected load", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      admin.reject = () => true;
+      await expect(instance.handover("dep-new", ["dep-old"])).rejects.toThrow();
+      admin.reject = () => false;
+
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+    });
+  });
+
+  it("refuses to rehost a predecessor after the handover", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await instance.handover("dep-new", ["dep-old"]);
+      const config = JSON.stringify(instance.config());
+      admin.loads.length = 0;
+
+      expect(
+        await instance.rehost("dep-old", [OLD_OWN, APP, APEX], {
+          redirects: [{ hostname: WWW, to: APEX }],
+        }),
+      ).toBe(false);
+
+      expect(admin.loads).toEqual([]);
+      expect(JSON.stringify(instance.config())).toBe(config);
+    });
+  });
+
+  it("refuses a rehost that was queued behind the handover", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const [, rehosted] = await Promise.all([
+        instance.handover("dep-new", ["dep-old"]),
+        instance.rehost("dep-old", [OLD_OWN, APP]),
+      ]);
+
+      expect(rehosted).toBe(false);
+      expect(admin.current[APP]).toBe(NEW_UPSTREAM);
+    });
+  });
+
+  it("settle releases the predecessors that were not retired and keeps the rest refused", async () => {
+    await withSlot(async ({ instance }) => {
+      await instance.publish({
+        ...oldRoute,
+        deploymentId: "dep-older",
+        hostname: "app-older.denizlg24.com",
+        port: 1000,
+      });
+      const { settle } = await instance.handover("dep-new", [
+        "dep-old",
+        "dep-older",
+      ]);
+
+      settle(["dep-old"]);
+
+      expect(
+        await instance.rehost("dep-older", ["app-older.denizlg24.com"]),
+      ).toBe(true);
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(false);
+    });
+  });
+
+  it("settle with nothing retired releases every predecessor", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const { settle } = await instance.handover("dep-new", ["dep-old"]);
+      settle([]);
+
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+      expect(admin.current[APP]).toBe(OLD_UPSTREAM);
+    });
+  });
+
+  it("revert restores the earlier routes in Caddy, in memory and on disk", async () => {
+    await withSlot(async ({ instance, admin, dir }) => {
+      const before = structuredClone(instance.routes());
+      const config = JSON.stringify(instance.config());
+      const { revert } = await instance.handover("dep-new", ["dep-old"]);
+
+      await revert();
+
+      expect(instance.routes()).toEqual(before);
+      expect(JSON.stringify(instance.config())).toBe(config);
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: OLD_UPSTREAM,
+        [APEX]: OLD_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+      });
+      const restarted = stateRouter(dir, fakeCaddyAdmin());
+      await restarted.restore();
+      expect(JSON.stringify(restarted.config())).toBe(config);
+    });
+  });
+
+  it("revert releases every predecessor", async () => {
+    await withSlot(async ({ instance }) => {
+      const { revert } = await instance.handover("dep-new", ["dep-old"]);
+      await revert();
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+    });
+  });
+
+  it("revert releases a predecessor that had nothing to move", async () => {
+    await withSlot(async ({ instance }) => {
+      await instance.rehost("dep-old", [OLD_OWN]);
+      const { revert } = await instance.handover("dep-new", ["dep-old"]);
+      await revert();
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+    });
+  });
+
+  // The drain between a handover and its revert is long enough for another
+  // project to deploy or be torn down.
+  it("revert keeps what other deployments changed since the handover", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const other = {
+        projectSlug: "other",
+        kind: "production" as const,
+      };
+      await instance.publish({
+        ...other,
+        deploymentId: "dep-leaving",
+        hostname: "leaving.denizlg24.com",
+        port: 2000,
+      });
+      const { revert } = await instance.handover("dep-new", ["dep-old"]);
+      await instance.withdraw("dep-leaving");
+      await instance.publish({
+        ...other,
+        deploymentId: "dep-arriving",
+        hostname: "arriving.denizlg24.com",
+        port: 2001,
+      });
+
+      await revert();
+
+      expect(admin.current).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [NEW_OWN]: NEW_UPSTREAM,
+        [APP]: OLD_UPSTREAM,
+        [APEX]: OLD_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+        "arriving.denizlg24.com": "127.0.0.1:2001",
+      });
+    });
+  });
+
+  it("releases a retired deployment once it is published again", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const { settle } = await instance.handover("dep-new", ["dep-old"]);
+      settle(["dep-old"]);
+
+      await instance.publish({ ...oldRoute, port: 1003 });
+
+      expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+      expect(admin.current[APP]).toBe("127.0.0.1:1003");
+    });
+  });
+
+  it("makes the control plane's later rehost of the successor a no-op", async () => {
+    await withSlot(async ({ instance }) => {
+      const { settle } = await instance.handover("dep-new", ["dep-old"]);
+      settle(["dep-old"]);
+      const config = JSON.stringify(instance.config());
+
+      expect(
+        await instance.rehost("dep-new", [NEW_OWN, APP, APEX], {
+          redirects: [{ hostname: WWW, to: APEX }],
+        }),
+      ).toBe(true);
+
+      expect(JSON.stringify(instance.config())).toBe(config);
+    });
+  });
+
+  it("does not lose a route published alongside the handover", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      await Promise.all([
+        instance.handover("dep-new", ["dep-old"]),
+        instance.publish({
+          deploymentId: "dep-other",
+          projectSlug: "other",
+          kind: "production",
+          hostname: "other.denizlg24.com",
+          port: 2000,
+        }),
+      ]);
+      expect(admin.current[APP]).toBe(NEW_UPSTREAM);
+      expect(admin.current["other.denizlg24.com"]).toBe("127.0.0.1:2000");
+    });
+  });
+
+  it("carries the slot's names through successive deploys, each keeping its own", async () => {
+    await withSlot(async ({ instance, admin }) => {
+      const first = await instance.handover("dep-new", ["dep-old"]);
+      first.settle(["dep-old"]);
+      await instance.withdraw("dep-old");
+      await instance.rehost("dep-new", [NEW_OWN, APP, APEX], {
+        redirects: [{ hostname: WWW, to: APEX }],
+      });
+
+      await instance.publish({
+        ...newRoute,
+        deploymentId: "dep-newest",
+        hostname: "app-newest.denizlg24.com",
+        port: 1003,
+      });
+      const second = await instance.handover("dep-newest", ["dep-new"]);
+
+      expect([...second.hostnames].sort()).toEqual([APP, APEX, WWW].sort());
+      expect(admin.current).toEqual({
+        [NEW_OWN]: NEW_UPSTREAM,
+        "app-newest.denizlg24.com": "127.0.0.1:1003",
+        [APP]: "127.0.0.1:1003",
+        [APEX]: "127.0.0.1:1003",
+        [WWW]: `-> https://${APEX}`,
+      });
+    });
+  });
+
+  /** How many routes each name is listed on, served or redirected. */
+  function owners(instance: CaddyRouter, name: string): string[] {
+    return instance
+      .routes()
+      .filter(
+        (entry) =>
+          entry.hostnames.includes(name) ||
+          entry.redirects?.some((redirect) => redirect.hostname === name),
+      )
+      .map((entry) => entry.deploymentId);
+  }
+
+  async function restart(dir: string) {
+    const admin = fakeCaddyAdmin();
+    const instance = stateRouter(dir, admin);
+    await instance.restore();
+    return { instance, admin };
+  }
+
+  const OLD_SLOT = {
+    [OLD_OWN]: OLD_UPSTREAM,
+    [APP]: OLD_UPSTREAM,
+    [APEX]: OLD_UPSTREAM,
+    [WWW]: `-> https://${APEX}`,
+  };
+  const OTHER = {
+    deploymentId: "dep-other",
+    projectSlug: "other",
+    kind: "production" as const,
+    hostname: "other.denizlg24.com",
+    port: 2000,
+  };
+
+  describe("withdrawing during an open handover", () => {
+    it("gives the names back and drops the new route in one load", async () => {
+      await withSlot(async ({ instance, admin, dir }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+        admin.loads.length = 0;
+
+        await instance.withdraw("dep-new");
+
+        expect(admin.loads).toEqual([OLD_SLOT]);
+        expect(instance.routes().map((entry) => entry.deploymentId)).toEqual([
+          "dep-old",
+        ]);
+        expect(serving((await restart(dir)).instance)).toEqual(OLD_SLOT);
+      });
+    });
+
+    it("lets the old deployment be rehosted again", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+        await instance.withdraw("dep-new");
+
+        expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+        expect(admin.current).toEqual({
+          [OLD_OWN]: OLD_UPSTREAM,
+          [APP]: OLD_UPSTREAM,
+        });
+      });
+    });
+
+    it("gives each of several predecessors its own names back", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        await instance.publish({
+          ...oldRoute,
+          deploymentId: "dep-older",
+          hostname: "app-older.denizlg24.com",
+          port: 1000,
+        });
+        await instance.rehost("dep-older", [
+          "app-older.denizlg24.com",
+          "docs.denizlg24.com",
+        ]);
+        await instance.handover("dep-new", ["dep-old", "dep-older"]);
+
+        await instance.withdraw("dep-new");
+
+        expect(admin.current).toEqual({
+          ...OLD_SLOT,
+          "app-older.denizlg24.com": "127.0.0.1:1000",
+          "docs.denizlg24.com": "127.0.0.1:1000",
+        });
+      });
+    });
+
+    it("changes nothing and keeps the handover open when Caddy rejects the load", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+        const before = structuredClone(instance.routes());
+        const served = admin.current;
+        admin.reject = () => true;
+
+        await expect(instance.withdraw("dep-new")).rejects.toBeInstanceOf(
+          CaddyError,
+        );
+        admin.reject = () => false;
+
+        expect(instance.routes()).toEqual(before);
+        expect(admin.current).toEqual(served);
+        expect(
+          await instance.rehost("dep-old", [OLD_OWN, APP, APEX], {
+            redirects: [{ hostname: WWW, to: APEX }],
+          }),
+        ).toBe(false);
+
+        // Still open, so a second attempt gives the names back.
+        await instance.withdraw("dep-new");
+        expect(admin.current).toEqual(OLD_SLOT);
+      });
+    });
+
+    it("can still revert after a rejected withdraw", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        admin.reject = () => true;
+        await expect(instance.withdraw("dep-new")).rejects.toThrow();
+        admin.reject = () => false;
+
+        await revert();
+
+        expect(admin.current).toEqual({ ...OLD_SLOT, [NEW_OWN]: NEW_UPSTREAM });
+      });
+    });
+
+    it("leaves the moved names on the new deployment when the old one is withdrawn", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+        await instance.withdraw("dep-old");
+
+        expect(admin.current).toEqual({
+          [NEW_OWN]: NEW_UPSTREAM,
+          [APP]: NEW_UPSTREAM,
+          [APEX]: NEW_UPSTREAM,
+          [WWW]: `-> https://${APEX}`,
+        });
+      });
+    });
+
+    it("gives nothing back once the handover has settled", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { settle } = await instance.handover("dep-new", ["dep-old"]);
+        await settle(["dep-old"]);
+        await instance.withdraw("dep-new");
+
+        expect(admin.current).toEqual({ [OLD_OWN]: OLD_UPSTREAM });
+      });
+    });
+
+    it("leaves a name another deployment claimed where it is", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+        await instance.publish(OTHER);
+        await instance.rehost("dep-other", [OTHER.hostname, APP]);
+
+        await instance.withdraw("dep-new");
+
+        expect(admin.current).toEqual({
+          ...OLD_SLOT,
+          [APP]: "127.0.0.1:2000",
+          [OTHER.hostname]: "127.0.0.1:2000",
+        });
+        expect(owners(instance, APP)).toEqual(["dep-other"]);
+      });
+    });
+
+    it("makes a later revert do nothing", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        await instance.withdraw("dep-new");
+        await instance.rehost("dep-old", [OLD_OWN, APP]);
+        const config = JSON.stringify(instance.config());
+        admin.loads.length = 0;
+
+        await revert();
+
+        expect(admin.loads).toEqual([]);
+        expect(JSON.stringify(instance.config())).toBe(config);
+      });
+    });
+  });
+
+  describe("reverting after other changes", () => {
+    it("leaves a served name another deployment claimed on that deployment alone", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        await instance.publish(OTHER);
+        await instance.rehost("dep-other", [OTHER.hostname, APP]);
+
+        await revert();
+
+        expect(owners(instance, APP)).toEqual(["dep-other"]);
+        expect(owners(instance, APEX)).toEqual(["dep-old"]);
+        expect(admin.current).toEqual({
+          ...OLD_SLOT,
+          [NEW_OWN]: NEW_UPSTREAM,
+          [APP]: "127.0.0.1:2000",
+          [OTHER.hostname]: "127.0.0.1:2000",
+        });
+      });
+    });
+
+    it("leaves a redirect another deployment claimed on that deployment alone", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        await instance.publish(OTHER);
+        await instance.rehost("dep-other", [OTHER.hostname], {
+          redirects: [{ hostname: WWW, to: OTHER.hostname }],
+        });
+
+        await revert();
+
+        expect(owners(instance, WWW)).toEqual(["dep-other"]);
+        expect(admin.current[WWW]).toBe(`-> https://${OTHER.hostname}`);
+        expect(admin.current[APP]).toBe(OLD_UPSTREAM);
+      });
+    });
+
+    it("does not bring back a name the new deployment has given up", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        await instance.rehost("dep-new", [NEW_OWN, APP]);
+
+        await revert();
+
+        expect(admin.current).toEqual({
+          [OLD_OWN]: OLD_UPSTREAM,
+          [NEW_OWN]: NEW_UPSTREAM,
+          [APP]: OLD_UPSTREAM,
+        });
+      });
+    });
+
+    it("does not give the old deployment a name it never had", async () => {
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        await instance.rehost(
+          "dep-new",
+          [NEW_OWN, APP, APEX, "added.denizlg24.com"],
+          { redirects: [{ hostname: WWW, to: APEX }] },
+        );
+
+        await revert();
+
+        expect(admin.current).toEqual({
+          ...OLD_SLOT,
+          [NEW_OWN]: NEW_UPSTREAM,
+          "added.denizlg24.com": NEW_UPSTREAM,
+        });
+      });
+    });
+
+    /** What is left once the new deployment is gone too, as after a failed run. */
+    async function afterFailedRun(
+      requests: {
+        hostnames: string[];
+        redirects?: { hostname: string; to: string }[];
+      }[],
+    ) {
+      let served = {};
+      await withSlot(async ({ instance, admin }) => {
+        const { revert } = await instance.handover("dep-new", ["dep-old"]);
+        for (const { hostnames, redirects } of requests) {
+          expect(
+            await instance.rehost("dep-old", hostnames, { redirects }),
+          ).toBe(false);
+        }
+        await revert();
+        await instance.withdraw("dep-new");
+        served = admin.current;
+      });
+      return served;
+    }
+
+    it("drops the names a refused rehost no longer asked for", async () => {
+      expect(await afterFailedRun([{ hostnames: [OLD_OWN, APP] }])).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [APP]: OLD_UPSTREAM,
+      });
+    });
+
+    it("goes by the latest of several refused rehosts", async () => {
+      expect(
+        await afterFailedRun([
+          { hostnames: [OLD_OWN, APP] },
+          {
+            hostnames: [OLD_OWN, APEX],
+            redirects: [{ hostname: WWW, to: APEX }],
+          },
+        ]),
+      ).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [APEX]: OLD_UPSTREAM,
+        [WWW]: `-> https://${APEX}`,
+      });
+    });
+
+    it("returns a name in the role a refused rehost asked for", async () => {
+      expect(
+        await afterFailedRun([
+          {
+            hostnames: [OLD_OWN, APEX, WWW],
+            redirects: [{ hostname: APP, to: APEX }],
+          },
+        ]),
+      ).toEqual({
+        [OLD_OWN]: OLD_UPSTREAM,
+        [APEX]: OLD_UPSTREAM,
+        [WWW]: OLD_UPSTREAM,
+        [APP]: `-> https://${APEX}`,
+      });
+    });
+
+    it("does not apply names a refused rehost added", async () => {
+      expect(
+        await afterFailedRun([
+          {
+            hostnames: [OLD_OWN, APP, APEX, "added.denizlg24.com"],
+            redirects: [
+              { hostname: WWW, to: APEX },
+              { hostname: "added-alias.denizlg24.com", to: APEX },
+            ],
+          },
+        ]),
+      ).toEqual(OLD_SLOT);
+    });
+  });
+
+  describe("after an agent restart", () => {
+    it("still refuses a deployment that was retired", async () => {
+      await withSlot(async ({ instance, dir }) => {
+        const { settle } = await instance.handover("dep-new", ["dep-old"]);
+        await settle(["dep-old"]);
+
+        const restarted = await restart(dir);
+        expect(await restarted.instance.rehost("dep-old", [OLD_OWN, APP])).toBe(
+          false,
+        );
+        expect(serving(restarted.instance)[APP]).toBe(NEW_UPSTREAM);
+      });
+    });
+
+    it("accepts a retired deployment once it has been published again", async () => {
+      await withSlot(async ({ instance, dir }) => {
+        const { settle } = await instance.handover("dep-new", ["dep-old"]);
+        await settle(["dep-old"]);
+
+        const second = await restart(dir);
+        await second.instance.publish({ ...oldRoute, port: 1003 });
+        expect(await second.instance.rehost("dep-old", [OLD_OWN])).toBe(true);
+
+        const third = await restart(dir);
+        expect(await third.instance.rehost("dep-old", [OLD_OWN, APP])).toBe(
+          true,
+        );
+        expect(third.admin.current[APP]).toBe("127.0.0.1:1003");
+      });
+    });
+
+    it("accepts a deployment the handover released", async () => {
+      await withSlot(async ({ instance, dir }) => {
+        const { settle } = await instance.handover("dep-new", ["dep-old"]);
+        await settle([]);
+
+        const restarted = await restart(dir);
+        expect(await restarted.instance.rehost("dep-old", [OLD_OWN, APP])).toBe(
+          true,
+        );
+      });
+    });
+
+    it("accepts the old deployment when the agent died with the handover open", async () => {
+      await withSlot(async ({ instance, dir }) => {
+        await instance.handover("dep-new", ["dep-old"]);
+
+        const restarted = await restart(dir);
+        expect(await restarted.instance.rehost("dep-old", [OLD_OWN, APP])).toBe(
+          true,
+        );
+        expect(restarted.admin.current[APP]).toBe(OLD_UPSTREAM);
+      });
+    });
+
+    it("rehosts entries an older agent persisted", async () => {
+      await withTempDir(async (dir) => {
+        await writeState(dir, [
+          {
+            deploymentId: "dep-old",
+            projectSlug: "app",
+            kind: "production",
+            hostnames: [OLD_OWN],
+            upstream: OLD_UPSTREAM,
+          },
+        ]);
+        const { instance, admin } = await restart(dir);
+        expect(await instance.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+        expect(admin.current).toEqual({
+          [OLD_OWN]: OLD_UPSTREAM,
+          [APP]: OLD_UPSTREAM,
+        });
+      });
+    });
+  });
+
+  it.each(["revert", "withdraw"] as const)(
+    "never moves names back onto a stopped deployment on %s",
+    async (step) => {
+      await withSlot(async ({ instance, admin }) => {
+        const handover = await instance.handover("dep-new", ["dep-old"]);
+        await handover.retire?.("dep-old");
+
+        if (step === "revert") await handover.revert();
+        else await instance.withdraw("dep-new");
+
+        expect(admin.current[APP]).not.toBe(OLD_UPSTREAM);
+        expect(admin.current[APEX]).not.toBe(OLD_UPSTREAM);
+      });
+    },
+  );
 });

@@ -243,8 +243,8 @@ validate_compose() {
     # Compose renders a writable bind as read_only:null, not false, so this
     # asserts "not read-only" rather than an exact false.
     ([volumes[] | select(.type == "bind" and .source == "/srv/deniz-cloud/storage" and .target == "/data/storage" and (.read_only != true))] | length) == 1 and
-    ([volumes[] | select(.type == "bind")] | length) == 14 and
-    ([volumes[] | select(.type == "bind") | .target] | unique | length) == 14 and
+    ([volumes[] | select(.type == "bind")] | length) == 15 and
+    ([volumes[] | select(.type == "bind") | .target] | unique | length) == 15 and
     ([volumes[] | select(.type == "bind") | select(
       (.source == "/srv/deniz-cloud/storage" and .target == "/data/storage") or
       (.source == "/run/deniz-cloud" and .target == "/run/deniz-cloud") or
@@ -274,6 +274,9 @@ validate_compose() {
       # is a tmpfs, so the `../../sda1` targets resolve to nothing there.
       (.source == "/dev/disk/by-uuid" and .target == "/host/dev/disk/by-uuid" and .read_only == true) or
       (.source == "/mnt/hdd/backups" and .target == "/backups") or
+      # The KMS root key. Read-only: the API unwraps vault keys with it and must
+      # never be able to replace it.
+      (.source == "/etc/deniz-kms" and .target == "/etc/deniz-kms" and .read_only == true) or
       (.source == "/var/lib/deniz-cloud" and .target == "/host-control")
     )] | length) == ([volumes[] | select(.type == "bind")] | length)
   ' <<< "$rendered" >/dev/null || { echo "Rendered API volumes bypass the merged namespace or expose a broad/private storage root" >&2; return 1; }

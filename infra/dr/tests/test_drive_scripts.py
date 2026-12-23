@@ -352,14 +352,14 @@ class RecoverFixture(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def recover(self, profile, *configured):
+    def recover(self, profile, *configured, source=("--source", "drive")):
         lines = [f"DR_LOCAL_CACHE={self.base / 'cache'}", f"DR_BREAK_GLASS_FILE={self.break_glass}"]
         lines += [f"{name}={self.passwords[name]}" for name in configured]
         config = self.private("config.env", "\n".join(lines))
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home),
                "TMPDIR": str(self.base), "DR_ICLOUD_HELPER": "/usr/bin/true"}
         return subprocess.run(["bash", str(RECOVER), "--config", str(config), "--profile", profile,
-                               "--source", "drive", "--drive-url", "http://127.0.0.1:9", "--check-only"],
+                               *source, "--drive-url", "http://127.0.0.1:9", "--check-only"],
                               env=env, capture_output=True, text=True, timeout=120)
 
 
@@ -375,6 +375,13 @@ class RecoverDrivePasswordTest(RecoverFixture):
 
     def test_pi_without_its_offsite_password_dies_naming_it(self):
         self.assertDiesNaming(self.recover("pi", FORGE_VAR), PI_VAR)
+
+    def test_the_drive_is_the_default_source(self):
+        self.assertDiesNaming(self.recover("pi", FORGE_VAR, source=()), PI_VAR)
+
+    def test_an_icloud_recovery_asks_for_no_offsite_password(self):
+        result = self.recover("pi", source=("--source", "icloud"))
+        self.assertDoesNotAskFor(result, PI_VAR)
 
     def test_pi_does_not_require_the_forge_offsite_password(self):
         self.assertDoesNotAskFor(self.recover("pi", PI_VAR), FORGE_VAR)

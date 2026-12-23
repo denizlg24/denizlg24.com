@@ -6,9 +6,8 @@ case "${1:-}" in
 Usage: dr-backups COMMAND [OPTIONS]
 
 Commands:
-  status                    Show Pi and Forge copy progress
-  run|copy [--profile P]    Copy all, pi, or forge to iCloud now
-  download [OPTIONS]        Download and verify an encrypted recovery copy
+  status                    Show Pi and Forge copy state
+  run|copy                  Copy Pi and Forge to iCloud now
   menu                      Reopen the menu bar app after Quit
   logs                      Open the menu bar and task log directory
 EOF
@@ -27,4 +26,4 @@ EOF
     exit
     ;;
 esac
-exec "__INSTALL_ROOT__/macos/dr-r2" --config "__CONFIG_PATH__" "$@"
+exec "__INSTALL_ROOT__/macos/dr-sync" --config "__CONFIG_PATH__" "$@"

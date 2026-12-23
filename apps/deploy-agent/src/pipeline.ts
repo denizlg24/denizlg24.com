@@ -69,6 +69,8 @@ export interface PipelineOptions {
   network: string;
   buildMemoryLimit: string;
   drainMs: number;
+  /** How long undoing a failed handover waits for the host mutation lock. */
+  restoreLockWaitMs?: number;
   healthPollMs?: number;
   secrets?: SecretsProvider;
   moduleGraph?: ModuleGraphReporter;
@@ -86,6 +88,8 @@ export interface PipelineOptions {
     signal: AbortSignal,
   ) => Promise<() => Promise<void>>;
 }
+
+const RESTORE_LOCK_WAIT_MS = 30_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -105,19 +109,21 @@ export function createDeploymentRunner(
     // across the run: the lock is shared with every other deployment and with
     // the root-run DR backup, and health polling and the drain are idle waiting
     // that used to keep both queued behind them.
-    const lock: HostLock = async (operation) => {
-      const release = await options.acquireHostMutationLock?.(
-        owner,
-        context.signal,
-      );
-      try {
-        return await operation();
-      } finally {
-        await release?.().catch((error: unknown) =>
-          log.note(`host mutation lock release failed: ${errorMessage(error)}`),
-        );
-      }
-    };
+    const lockUnder =
+      (signal: AbortSignal): HostLock =>
+      async (operation) => {
+        const release = await options.acquireHostMutationLock?.(owner, signal);
+        try {
+          return await operation();
+        } finally {
+          await release?.().catch((error: unknown) =>
+            log.note(
+              `host mutation lock release failed: ${errorMessage(error)}`,
+            ),
+          );
+        }
+      };
+    const lock = lockUnder(context.signal);
 
     try {
       // The image tag is reserved on the row before anything builds, and this
@@ -216,6 +222,14 @@ export function createDeploymentRunner(
         drainMs: options.drainMs,
         sleep: options.sleep,
         lock,
+        routes: options.routes,
+        // The deadline starts when the restore does, not before the drain.
+        restoreLock: (operation) =>
+          lockUnder(
+            AbortSignal.timeout(
+              options.restoreLockWaitMs ?? RESTORE_LOCK_WAIT_MS,
+            ),
+          )(operation),
       });
       for (const entry of reaped)
         options.ports.releaseOwner(entry.deploymentId);

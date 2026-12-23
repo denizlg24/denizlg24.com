@@ -2,30 +2,11 @@ import AppKit
 import Darwin
 import Foundation
 
-private enum Profile: String, CaseIterable {
-  case all
-  case pi
-  case forge
-
-  var label: String {
-    switch self {
-    case .all: "Pi + Forge"
-    case .pi: "Pi"
-    case .forge: "Forge"
-    }
-  }
-
-  var hosts: Set<Profile> {
-    self == .all ? [.pi, .forge] : [self]
-  }
-}
-
 private struct Options {
   let command: URL
   let config: URL
   let logRoot: URL
   let state: URL
-  let source: String
   let interval: TimeInterval
   let scheduleEnabled: Bool
 
@@ -44,7 +25,6 @@ private struct Options {
       let config = values["--config"], config.hasPrefix("/"),
       let logRoot = values["--log-root"], logRoot.hasPrefix("/"),
       let state = values["--state"], state.hasPrefix("/"),
-      let source = values["--source"], ["r2", "ssh"].contains(source),
       let intervalText = values["--interval"],
       let interval = TimeInterval(intervalText), 300...604_800 ~= interval,
       let enabledText = values["--schedule-enabled"],
@@ -56,7 +36,6 @@ private struct Options {
     self.config = URL(fileURLWithPath: config)
     self.logRoot = URL(fileURLWithPath: logRoot, isDirectory: true)
     self.state = URL(fileURLWithPath: state)
-    self.source = source
     self.interval = interval
     self.scheduleEnabled = scheduleEnabled
   }
@@ -69,7 +48,7 @@ private enum MenuBarError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .usage:
-      "usage: dr-menubar --command PATH --config PATH --source ssh|r2 --interval SECONDS --schedule-enabled true|false --log-root PATH --state PATH"
+      "usage: dr-menubar --command PATH --config PATH --interval SECONDS --schedule-enabled true|false --log-root PATH --state PATH"
     case .commandUnavailable:
       "The installed DR command is unavailable. Re-run the Mac DR installer."
     }
@@ -124,15 +103,13 @@ private func waitForExit(_ pid: pid_t) -> Int32 {
 private final class RunningJob {
   let id = UUID()
   let title: String
-  let profile: Profile
   let command: String
   let startedAt = Date()
   let log: FileHandle
   let logURL: URL
 
-  init(title: String, profile: Profile, command: String, log: FileHandle, logURL: URL) {
+  init(title: String, command: String, log: FileHandle, logURL: URL) {
     self.title = title
-    self.profile = profile
     self.command = command
     self.log = log
     self.logURL = logURL
@@ -179,7 +156,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
   private func installSignalHandler() {
     let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
     source.setEventHandler { [weak self] in
-      self?.startCycle(profile: .all, scheduled: false)
+      self?.startCycle(scheduled: false)
     }
     source.resume()
     signalSource = source
@@ -211,14 +188,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
           "id": job.id.uuidString,
           "title": job.title,
           "command": job.command,
-          "profile": job.profile.rawValue,
           "startedAt": iso.string(from: job.startedAt),
           "log": job.logURL.path,
         ]
       }
     let state: [String: Any] = [
       "schemaVersion": 1,
-      "source": options.source,
       "intervalSeconds": Int(options.interval),
       "scheduleEnabled": options.scheduleEnabled,
       "nextRunAt": nextRunAt.map(iso.string(from:)) ?? NSNull(),
@@ -258,88 +233,35 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     scheduleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
       guard let self else { return }
       self.nextRunAt = Date().addingTimeInterval(self.options.interval)
-      self.startCycle(profile: .all, scheduled: true)
+      self.startCycle(scheduled: true)
       self.scheduleNextCycle()
     }
     writeState()
   }
 
-  private func cycleIsRunning(for profile: Profile) -> Bool {
-    activeJobs.values.contains { job in
-      job.command == "cycle" && !job.profile.hosts.isDisjoint(with: profile.hosts)
-    }
+  private var cycleIsRunning: Bool {
+    activeJobs.values.contains { $0.command == "cycle" }
   }
 
-  private func startCycle(profile: Profile, scheduled: Bool) {
-    guard !cycleIsRunning(for: profile) else {
+  private func startCycle(scheduled: Bool) {
+    guard !cycleIsRunning else {
       if !scheduled { NSSound.beep() }
       return
     }
-    var arguments = ["--config", options.config.path, "cycle"]
-    if options.source == "r2" {
-      arguments += ["--profile", profile.rawValue]
-    } else if profile != .all {
-      return
-    }
-    let prefix = scheduled ? "Scheduled copy" : "Copy"
     startProcess(
-      title: "\(prefix): \(profile.label)",
-      profile: profile,
+      title: scheduled ? "Scheduled copy" : "Copy",
       command: "cycle",
-      arguments: arguments,
-      contributesReport: profile == .all
+      arguments: ["--config", options.config.path, "cycle"]
     )
   }
 
   @objc private func runCopy(_ sender: NSMenuItem) {
-    guard let raw = sender.representedObject as? String,
-      let profile = Profile(rawValue: raw)
-    else { return }
-    startCycle(profile: profile, scheduled: false)
+    startCycle(scheduled: false)
   }
 
-  @objc private func download(_ sender: NSMenuItem) {
-    guard options.source == "r2",
-      let raw = sender.representedObject as? String,
-      let profile = Profile(rawValue: raw)
-    else { return }
-    let panel = NSOpenPanel()
-    panel.title = "Choose where to keep the encrypted backup"
-    panel.message =
-      "A verified \(profile.label) backup will be downloaded inside the selected folder."
-    panel.prompt = "Download"
-    panel.canChooseFiles = false
-    panel.canChooseDirectories = true
-    panel.canCreateDirectories = true
-    panel.allowsMultipleSelection = false
-    NSApp.activate(ignoringOtherApps: true)
-    guard panel.runModal() == .OK, let destination = panel.url else { return }
-    startProcess(
-      title: "Download: \(profile.label)",
-      profile: profile,
-      command: "download",
-      arguments: [
-        "--config", options.config.path,
-        "download", "--profile", profile.rawValue,
-        "--destination", destination.path,
-      ],
-      contributesReport: false
-    )
-  }
-
-  private func startProcess(
-    title: String,
-    profile: Profile,
-    command: String,
-    arguments: [String],
-    contributesReport: Bool
-  ) {
+  private func startProcess(title: String, command: String, arguments: [String]) {
     guard FileManager.default.isExecutableFile(atPath: options.command.path) else {
-      recordLaunchFailure(
-        title: title,
-        error: MenuBarError.commandUnavailable,
-        contributesReport: contributesReport
-      )
+      recordLaunchFailure(title: title, error: MenuBarError.commandUnavailable)
       return
     }
     do {
@@ -351,7 +273,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
       let stamp = iso.string(from: Date())
         .replacingOccurrences(of: ":", with: "-")
       let logURL = options.logRoot.appendingPathComponent(
-        "\(command)-\(profile.rawValue)-\(stamp).log")
+        "\(command)-\(stamp).log")
       FileManager.default.createFile(
         atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
       let handle = try FileHandle(forWritingTo: logURL)
@@ -364,88 +286,82 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         throw error
       }
       let job = RunningJob(
-        title: title, profile: profile, command: command, log: handle, logURL: logURL)
+        title: title, command: command, log: handle, logURL: logURL)
       DispatchQueue.global(qos: .utility).async { [weak self] in
         let status = waitForExit(pid)
         DispatchQueue.main.async {
-          self?.finish(job: job, status: status, contributesReport: contributesReport)
+          self?.finish(job: job, status: status)
         }
       }
       activeJobs[job.id] = job
-      if contributesReport {
-        let lastSuccess = report["lastSuccessAt"] ?? NSNull()
-        report = [
-          "job": "icloud",
-          "runId": iso.string(from: job.startedAt),
-          "status": "running",
-          "startedAt": iso.string(from: job.startedAt),
-          "completedAt": NSNull(),
-          "lastSuccessAt": lastSuccess,
-          "nextRunAt": nextRunAt.map(iso.string(from:)) ?? NSNull(),
-          "durationMs": NSNull(),
-          "sizeBytes": NSNull(),
-          "enabled": options.scheduleEnabled,
-          "schedule": String(Int(options.interval)),
-          "detail": "Copying and verifying the independent iCloud backup.",
-          "verification": NSNull(),
-        ]
-      }
+      let lastSuccess = report["lastSuccessAt"] ?? NSNull()
+      report = [
+        "job": "icloud",
+        "runId": iso.string(from: job.startedAt),
+        "status": "running",
+        "startedAt": iso.string(from: job.startedAt),
+        "completedAt": NSNull(),
+        "lastSuccessAt": lastSuccess,
+        "nextRunAt": nextRunAt.map(iso.string(from:)) ?? NSNull(),
+        "durationMs": NSNull(),
+        "sizeBytes": NSNull(),
+        "enabled": options.scheduleEnabled,
+        "schedule": String(Int(options.interval)),
+        "detail": "Copying and verifying the independent iCloud backup.",
+        "verification": NSNull(),
+      ]
       writeState()
       updateStatusIcon()
       rebuildMenu()
     } catch {
-      recordLaunchFailure(title: title, error: error, contributesReport: contributesReport)
+      recordLaunchFailure(title: title, error: error)
     }
   }
 
-  private func finish(job: RunningJob, status: Int32, contributesReport: Bool) {
+  private func finish(job: RunningJob, status: Int32) {
     try? job.log.close()
     activeJobs.removeValue(forKey: job.id)
     let completedAt = Date()
     let succeeded = status == 0
     lastTask = (job.title, succeeded, completedAt, job.logURL)
-    if contributesReport {
-      let completed = iso.string(from: completedAt)
-      let lastSuccess = succeeded ? completed : report["lastSuccessAt"] ?? NSNull()
-      report["status"] = succeeded ? "completed" : "failed"
-      report["completedAt"] = completed
-      report["lastSuccessAt"] = lastSuccess
-      report["nextRunAt"] = nextRunAt.map(iso.string(from:)) ?? NSNull()
-      report["durationMs"] = max(0, Int(completedAt.timeIntervalSince(job.startedAt) * 1_000))
-      report["detail"] =
-        "\(job.title) exited with code \(status). Full output is retained on the Mac."
-      report["verification"] =
-        succeeded
-        ? "The iCloud cycle completed its source checks, signature validation, and confirmed upload steps."
-        : NSNull()
-    }
+    let completed = iso.string(from: completedAt)
+    let lastSuccess = succeeded ? completed : report["lastSuccessAt"] ?? NSNull()
+    report["status"] = succeeded ? "completed" : "failed"
+    report["completedAt"] = completed
+    report["lastSuccessAt"] = lastSuccess
+    report["nextRunAt"] = nextRunAt.map(iso.string(from:)) ?? NSNull()
+    report["durationMs"] = max(0, Int(completedAt.timeIntervalSince(job.startedAt) * 1_000))
+    report["detail"] =
+      "\(job.title) exited with code \(status). Full output is retained on the Mac."
+    report["verification"] =
+      succeeded
+      ? "The iCloud cycle completed its source checks, signature validation, and confirmed upload steps."
+      : NSNull()
     writeState()
     refreshStatus()
     updateStatusIcon()
     rebuildMenu()
   }
 
-  private func recordLaunchFailure(title: String, error: Error, contributesReport: Bool) {
+  private func recordLaunchFailure(title: String, error: Error) {
     let completedAt = Date()
     lastTask = (title, false, completedAt, options.logRoot)
-    if contributesReport {
-      let completed = iso.string(from: completedAt)
-      report = [
-        "job": "icloud",
-        "runId": completed,
-        "status": "failed",
-        "startedAt": completed,
-        "completedAt": completed,
-        "lastSuccessAt": report["lastSuccessAt"] ?? NSNull(),
-        "nextRunAt": nextRunAt.map(iso.string(from:)) ?? NSNull(),
-        "durationMs": 0,
-        "sizeBytes": NSNull(),
-        "enabled": options.scheduleEnabled,
-        "schedule": String(Int(options.interval)),
-        "detail": "The menu bar app could not start the copy: \(error.localizedDescription)",
-        "verification": NSNull(),
-      ]
-    }
+    let completed = iso.string(from: completedAt)
+    report = [
+      "job": "icloud",
+      "runId": completed,
+      "status": "failed",
+      "startedAt": completed,
+      "completedAt": completed,
+      "lastSuccessAt": report["lastSuccessAt"] ?? NSNull(),
+      "nextRunAt": nextRunAt.map(iso.string(from:)) ?? NSNull(),
+      "durationMs": 0,
+      "sizeBytes": NSNull(),
+      "enabled": options.scheduleEnabled,
+      "schedule": String(Int(options.interval)),
+      "detail": "The menu bar app could not start the copy: \(error.localizedDescription)",
+      "verification": NSNull(),
+    ]
     fputs("dr-menubar: \(error.localizedDescription)\n", stderr)
     writeState()
     updateStatusIcon()
@@ -549,35 +465,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     menu.addItem(.separator())
-    addAction(
-      "Copy Pi + Forge Now", selector: #selector(runCopy(_:)), profile: .all,
-      enabled: !cycleIsRunning(for: .all))
-    if options.source == "r2" {
-      addAction(
-        "Copy Pi Now", selector: #selector(runCopy(_:)), profile: .pi,
-        enabled: !cycleIsRunning(for: .pi))
-      addAction(
-        "Copy Forge Now", selector: #selector(runCopy(_:)), profile: .forge,
-        enabled: !cycleIsRunning(for: .forge))
-    }
-
-    if options.source == "r2" {
-      menu.addItem(.separator())
-      let downloads = NSMenu()
-      for profile in Profile.allCases {
-        let item = NSMenuItem(
-          title: profile == .all ? "Latest Pi + Forge Pair…" : "Latest \(profile.label) Copy…",
-          action: #selector(download(_:)),
-          keyEquivalent: ""
-        )
-        item.target = self
-        item.representedObject = profile.rawValue
-        downloads.addItem(item)
-      }
-      let parent = NSMenuItem(title: "Download Encrypted Backup", action: nil, keyEquivalent: "")
-      parent.submenu = downloads
-      menu.addItem(parent)
-    }
+    let copy = NSMenuItem(
+      title: "Copy Pi + Forge Now", action: #selector(runCopy(_:)), keyEquivalent: "")
+    copy.target = self
+    copy.isEnabled = !cycleIsRunning
+    menu.addItem(copy)
 
     menu.addItem(.separator())
     let refresh = NSMenuItem(
@@ -614,21 +506,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
       return
     }
     let phase = (state["phase"] as? String ?? "unknown").replacingOccurrences(of: "-", with: " ")
-    if let confirmed = state["confirmedObjects"] as? Int,
-      let total = state["totalObjects"] as? Int, total > 0
-    {
-      addInfo("\(label) · \(phase) \(confirmed)/\(total)")
-    } else {
-      addInfo("\(label) · \(phase)")
-    }
-  }
-
-  private func addAction(_ title: String, selector: Selector, profile: Profile, enabled: Bool) {
-    let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
-    item.target = self
-    item.representedObject = profile.rawValue
-    item.isEnabled = enabled
-    menu.addItem(item)
+    addInfo("\(label) · \(phase)")
   }
 
   @objc private func refresh(_ sender: NSMenuItem) {

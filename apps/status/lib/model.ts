@@ -33,12 +33,19 @@ export type Service = {
   latencyMs: number | null;
   evidence: Evidence[];
 };
+export const BACKUP_JOBS = ["backup", "offsite", "icloud"] as const;
+// Jobs that no longer exist but are still named by stored documents, and by
+// host agents that have not been upgraded yet.
+export const RETIRED_BACKUP_JOBS = ["r2-sync", "r2-retention"] as const;
+export type StoredBackupJob =
+  | (typeof BACKUP_JOBS)[number]
+  | (typeof RETIRED_BACKUP_JOBS)[number];
 export type Backup = {
   id: string;
   name: string;
   provider: "cloud" | "dr";
   profile?: "pi" | "forge" | "mac";
-  job?: "backup" | "r2-sync" | "r2-retention" | "offsite" | "icloud";
+  job?: StoredBackupJob;
   status: "unknown" | "pending" | "running" | "completed" | "failed";
   reportedAt: string;
   runId: string | null;
@@ -138,7 +145,7 @@ export type Daily = {
 export type Command = {
   _id: string;
   profile: "pi" | "forge" | "mac";
-  job: "backup" | "r2-sync" | "r2-retention" | "offsite" | "icloud";
+  job: StoredBackupJob;
   action: "run" | "schedule";
   schedule: string | null;
   enabled: boolean | null;
