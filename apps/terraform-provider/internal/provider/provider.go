@@ -125,6 +125,7 @@ func (p *denizProvider) Resources(context.Context) []func() resource.Resource {
 		newGenericResource(schedulerJobSpec),
 		newSecretResource,
 		newLockResource,
+		newDeploymentResource,
 	}
 }
 
