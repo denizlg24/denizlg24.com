@@ -47,15 +47,16 @@
   STOPs with the inventory-mismatch message. It clears on the next run.
 - **Build capacity comes from the build slice.** `MAX_CONCURRENT_BUILDS` unset:
   `max(1, min(floor(memory.max / BUILD_MEMORY_LIMIT_MB), floor(cpu cores / 2)))`
-  read from `BUILD_CGROUP_PATH` (default `/sys/fs/cgroup/forge-build.slice`);
+  read from `BUILD_CGROUP_PATH` (default `/sys/fs/cgroup/forge.slice/forge-build.slice`);
   with no readable limit (macOS, no unit installed) it is 1. Set, it wins and
   may exceed 4 up to the derived value. `forge-agent-install` renders BuildKit's
   `max-parallelism` from the same quota (3 per build, capped at 1.5x cores)
   into the active toml, and adds the registry stanza when
   `IMAGE_HANDOFF=registry`. `BUILDKIT_CGROUP_ARGS=--cgroup-parent=forge-build.slice`
   in `/etc/forge/buildkit-storage.env` is what places BuildKit in the slice.
-  The Forge host runs 3: the slice is 20 GB and 8 of its 12 cores, and
-  `MAX_CONCURRENT_BUILDS` stays unset there so the slice remains the one figure.
+  On the 64 GB host the slice (20 GB, 8 of 12 cores) gives 3. It decides only
+  while `MAX_CONCURRENT_BUILDS` is absent from `agent.env` and BuildKit runs in
+  the slice.
 - **Checkouts come from a shared git mirror** (`GIT_MIRROR_ROOT`, default
   `/srv/forge/git-mirrors`, `off` restores a clone per build). Fetches are
   serialised per repository and skipped when the commit is present; each

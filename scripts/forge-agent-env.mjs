@@ -44,8 +44,7 @@ if (buildStorage !== "hdd" && buildStorage !== "ssd") {
   process.exit(1);
 }
 const maxConcurrentBuilds =
-  arg("max-concurrent-builds") ??
-  (buildStorage === "ssd" ? "2" : (env.MAX_CONCURRENT_BUILDS ?? "3"));
+  arg("max-concurrent-builds") ?? env.MAX_CONCURRENT_BUILDS;
 
 const token = env.AGENT_TOKEN ?? "";
 if (token.length < 32) {
@@ -78,10 +77,8 @@ CONTROL_PLANE_URL=${controlPlane}
 
 # Concurrent *builds*, not concurrent deployments — a run hands its slot back
 # the moment the image exists and finishes starting the container outside the
-# cap. The SSD profile defaults to two so exports cannot monopolise the runtime
-# disk. Keep this in step with BuildKit's worker-wide parallelism.
-MAX_CONCURRENT_BUILDS=${maxConcurrentBuilds}
-
+# cap. Absent, the agent derives it from forge-build.slice.
+${maxConcurrentBuilds ? `MAX_CONCURRENT_BUILDS=${maxConcurrentBuilds}\n` : ""}
 # Production paths. Deliberately not taken from .env: those are this laptop's.
 BUILD_ROOT=${arg("build-root") ?? "/srv/forge/builds"}
 LOG_ROOT=/mnt/storage/forge/logs

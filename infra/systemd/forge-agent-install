@@ -121,7 +121,7 @@ install_staged() {
 # forge-build.slice, so a host that has not adopted it keeps its hand-set value.
 # Prints 1 when it modified the file.
 render_buildkit_config() {
-  local file="$1" slice=/sys/fs/cgroup/forge-build.slice env=/etc/forge/agent.env
+  local file="$1" slice=/sys/fs/cgroup/forge.slice/forge-build.slice env=/etc/forge/agent.env
   local mem cpu quota period build_mb explicit cap cores_cap mem_cap wanted n before
   [ -f "$file" ] && [ -f "$slice/memory.max" ] || return 0
   before="$(cksum < "$file")"
