@@ -10,7 +10,16 @@ import {
   summarizeSite,
   visitUrl,
 } from "./site-summary";
-import { DAY, HOUR, idOf, iso, MINUTE, NOW, site } from "./test-fixtures";
+import {
+  DAY,
+  deploymentOutcome,
+  HOUR,
+  idOf,
+  iso,
+  MINUTE,
+  NOW,
+  site,
+} from "./test-fixtures";
 
 const GROUP = "shortn-prod";
 const SITE = "shortn-web";
@@ -33,6 +42,7 @@ function deployment(
     group: GROUP,
     kind,
     status,
+    ...deploymentOutcome(status),
     gitRef: "main",
     gitSha: label,
     gitMessage: `commit ${label}`,

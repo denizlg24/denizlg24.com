@@ -5,8 +5,8 @@ import { GithubAppClient, type TokenCache } from "@repo/cloud-core/deploy";
  * GitHub's REST API over in-memory installations, for integration tests that
  * need a real `GithubAppClient` without the network. Shapes follow GitHub's
  * published REST reference (installations, installation repositories,
- * branches, contents, commits), not anything the API under test does with
- * them. Writes the deploy path makes back to GitHub (check runs, deployments,
+ * branches, contents, commits, compare, pulls), not anything the API under
+ * test does with them. Writes the deploy path makes back to GitHub (check runs, deployments,
  * statuses) are acknowledged and recorded.
  *
  * Repository trees use the same notation as cloud-core's detection tests:
@@ -27,6 +27,13 @@ export interface FakeRepo {
   branches?: Record<string, string>;
   /** Branch name to the tree at its head. */
   trees?: Record<string, FakeTree>;
+  /**
+   * Commit SHA to its parents' SHAs. Branch heads exist without being listed;
+   * list them to give them history.
+   */
+  commits?: Record<string, string[]>;
+  /** Open pull requests from a branch of this repository, by number. */
+  pulls?: Record<number, { ref: string; sha: string }>;
 }
 
 export interface FakeInstallation {
@@ -88,6 +95,8 @@ export class FakeGithub {
   readonly unmatched: RecordedRequest[] = [];
   /** Exact lowercase pathname to the status GitHub should answer it with. */
   readonly failures = new Map<string, number>();
+  /** Exact lowercase pathnames that fail below HTTP, as a dead network does. */
+  readonly unreachable = new Set<string>();
   /** Installation ids whose repository listing fails with a 500. */
   readonly failingInstallations = new Set<number>();
   readonly client: GithubAppClient;
@@ -145,6 +154,9 @@ export class FakeGithub {
     };
     this.requests.push(recorded);
 
+    if (this.unreachable.has(path.toLowerCase())) {
+      throw new TypeError("fake GitHub is unreachable");
+    }
     const failure = this.failures.get(path.toLowerCase());
     if (failure !== undefined) {
       return Response.json(
@@ -265,9 +277,22 @@ export class FakeGithub {
     const commitSha = (ref: string): string | null => {
       const head = branches[ref];
       if (head !== undefined) return head;
-      if (/^[0-9a-f]{40}$/.test(ref) && Object.values(branches).includes(ref))
-        return ref;
-      return null;
+      if (!/^[0-9a-f]{40}$/.test(ref)) return null;
+      const known =
+        Object.values(branches).includes(ref) ||
+        repo.commits?.[ref] !== undefined;
+      return known ? ref : null;
+    };
+    /** The commit and everything reachable from it. */
+    const history = (sha: string): Set<string> => {
+      const seen = new Set<string>();
+      const queue = [sha];
+      for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(...(repo.commits?.[next] ?? []));
+      }
+      return seen;
     };
     const commitJson = (sha: string, ref: string) => ({
       sha,
@@ -301,6 +326,65 @@ export class FakeGithub {
       }
       return Response.json(commitJson(sha, ref));
     }
+
+    const compare = /^\/compare\/(.+?)\.\.\.(.+)$/.exec(rest);
+    if (compare?.[1] !== undefined && compare[2] !== undefined) {
+      const base = commitSha(decodeURIComponent(compare[1]));
+      const head = commitSha(decodeURIComponent(compare[2]));
+      if (base === null || head === null) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const inBase = history(base);
+      const inHead = history(head);
+      if (![...inHead].some((sha) => inBase.has(sha))) {
+        return Response.json(
+          { message: `No common ancestor between ${base} and ${head}.` },
+          { status: 404 },
+        );
+      }
+      const aheadBy = [...inHead].filter((sha) => !inBase.has(sha)).length;
+      const behindBy = [...inBase].filter((sha) => !inHead.has(sha)).length;
+      const status =
+        aheadBy > 0
+          ? behindBy > 0
+            ? "diverged"
+            : "ahead"
+          : behindBy > 0
+            ? "behind"
+            : "identical";
+      return Response.json({
+        status,
+        ahead_by: aheadBy,
+        behind_by: behindBy,
+        total_commits: aheadBy,
+        files:
+          aheadBy > 0 ? [{ filename: "package.json", status: "modified" }] : [],
+      });
+    }
+
+    const pull = /^\/pulls\/(\d+)$/.exec(rest);
+    if (pull?.[1] !== undefined) {
+      const number = Number(pull[1]);
+      const open = repo.pulls?.[number];
+      if (open === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const full = { full_name: `${repo.owner}/${repo.name}` };
+      return Response.json({
+        number,
+        state: "open",
+        draft: false,
+        title: `Pull request ${number}`,
+        head: { ref: open.ref, sha: open.sha, repo: full },
+        base: {
+          ref: defaultBranch,
+          sha: branches[defaultBranch] ?? null,
+          repo: full,
+        },
+      });
+    }
+
+    if (/^\/issues\/\d+\/comments$/.test(rest)) return Response.json([]);
 
     const gitRef = /^\/git\/refs?\/heads\/(.+)$/.exec(rest);
     if (gitRef?.[1] !== undefined) {

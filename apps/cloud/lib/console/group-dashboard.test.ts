@@ -7,6 +7,7 @@ import { KINDS, kindOf } from "./kinds";
 import {
   bucket,
   DAY,
+  deploymentOutcome,
   endpoint,
   HOUR,
   idOf,
@@ -35,6 +36,7 @@ function deployment(
     group: GROUP,
     kind,
     status,
+    ...deploymentOutcome(status),
     gitRef: "main",
     gitSha: `${siteName}-${deploymentCounter}`,
     gitMessage: null,

@@ -58,14 +58,39 @@ export type PutResourceRequest = z.infer<typeof putResourceRequestSchema>;
 export const patchResourceRequestSchema = putResourceRequestSchema;
 export type PatchResourceRequest = PutResourceRequest;
 
-/** `ref` is a branch, tag or commit; the production branch when omitted. */
-export const deploySiteRequestSchema = z.object({
-  ref: z.string().min(1).max(255).optional(),
-});
+/**
+ * Two ways to name what to deploy, never both.
+ *
+ * `ref` is a branch, tag or commit, the production branch when omitted; which
+ * slot it builds follows the branch rules, so anything that is not a routed
+ * branch (a commit included) is a preview.
+ *
+ * `sha` is a full commit id that must be on the production branch, and always
+ * deploys to production. A production deployment of it that is still in flight
+ * is returned instead of queueing another; `reuseLive` extends that to the one
+ * already serving, and `force` always queues. `force` and `reuseLive` mean
+ * nothing without `sha`.
+ */
+export const deploySiteRequestSchema = z
+  .object({
+    ref: z.string().min(1).max(255).optional(),
+    sha: z
+      .string()
+      .toLowerCase()
+      .regex(/^[0-9a-f]{40}$/, "sha must be a full 40 character commit id")
+      .optional(),
+    force: z.boolean().optional(),
+    reuseLive: z.boolean().optional(),
+  })
+  .refine((body) => body.ref === undefined || body.sha === undefined, {
+    message: "Send ref or sha, not both",
+    path: ["sha"],
+  });
 export type DeploySiteRequest = z.infer<typeof deploySiteRequestSchema>;
 
 export const deploySiteResponseSchema = z.object({
   deploymentId: z.uuid(),
+  reused: z.boolean(),
 });
 export type DeploySiteResponse = z.infer<typeof deploySiteResponseSchema>;
 

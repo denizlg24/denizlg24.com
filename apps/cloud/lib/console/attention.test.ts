@@ -12,6 +12,7 @@ import {
 } from "./attention";
 import {
   DAY,
+  deploymentOutcome,
   HOUR,
   iso,
   MINUTE,
@@ -307,6 +308,7 @@ function deployment(input: {
     group,
     kind: input.kind ?? "production",
     status: input.status,
+    ...deploymentOutcome(input.status),
     gitRef: "refs/heads/main",
     gitSha: input.gitSha ?? "abcdef0123456789abcdef0123456789abcdef01",
     gitMessage: null,

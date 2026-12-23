@@ -1,4 +1,7 @@
+import { isTerminalDeploymentStatus } from "@repo/schemas/cloud";
 import {
+  type DeploymentFailure,
+  type DeploymentFailureCode,
   type DeploymentFeedItem,
   type DeploymentFeedQuery,
   deploymentFeedItemSchema,
@@ -8,7 +11,11 @@ import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { rmResourceGroups, rmResources } from "../db/platform-schema";
-import { deployDeploymentScreenshots, deployments } from "../db/schema";
+import {
+  type DeploymentRow,
+  deployDeploymentScreenshots,
+  deployments,
+} from "../db/schema";
 import { NotFoundError } from "../errors";
 import { decodeTimeCursor, encodeTimeCursor } from "./cursor";
 import type { Page } from "./registry";
@@ -49,6 +56,56 @@ function selectFeedRows(
     .limit(limit);
 }
 
+const FAILURE_MESSAGES: Record<DeploymentFailureCode, string> = {
+  health_check_failed: "The container did not pass its health check",
+  container_exited: "The container exited before it became healthy",
+  out_of_memory: "The container exceeded its memory ceiling",
+  target_missing: "The site was deleted before this deployment finished",
+  agent_lost: "The agent stopped reporting before the deployment finished",
+  cancelled: "The deployment was cancelled",
+  superseded: "A newer deployment replaced this one before it was ready",
+  deployment_failed: "The deployment failed; its log has the cause",
+};
+
+/** Matches the fixed sentences the deploy agent and control plane write. */
+function failedCode(error: string | null): DeploymentFailureCode {
+  if (error === null) return "deployment_failed";
+  if (/^Container exceeded its \d+ MB memory ceiling/.test(error)) {
+    return "out_of_memory";
+  }
+  if (error === "Container exited before it became healthy") {
+    return "container_exited";
+  }
+  if (/^Health check (did not answer|kept answering HTTP)/.test(error)) {
+    return "health_check_failed";
+  }
+  if (error === "The deploy target no longer exists") return "target_missing";
+  return "deployment_failed";
+}
+
+function failureCode(deployment: DeploymentRow): DeploymentFailureCode | null {
+  switch (deployment.status) {
+    case "failed":
+      return failedCode(deployment.error);
+    case "interrupted":
+      return "agent_lost";
+    case "cancelled":
+      return "cancelled";
+    case "superseded":
+      // A release retired by its successor did not fail.
+      return deployment.readyAt === null ? "superseded" : null;
+    default:
+      return null;
+  }
+}
+
+function deploymentFailure(
+  deployment: DeploymentRow,
+): DeploymentFailure | null {
+  const code = failureCode(deployment);
+  return code === null ? null : { code, message: FAILURE_MESSAGES[code] };
+}
+
 function toFeedItem({
   deployment,
   screenshot,
@@ -62,6 +119,9 @@ function toFeedItem({
     group,
     kind: deployment.kind,
     status: deployment.status,
+    phase: deployment.phase,
+    terminal: isTerminalDeploymentStatus(deployment.status),
+    failure: deploymentFailure(deployment),
     gitRef: deployment.gitRef,
     gitSha: deployment.gitSha,
     gitMessage: deployment.gitMessage,

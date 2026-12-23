@@ -72,6 +72,7 @@ export async function readLegacySnapshot(
         cpuLimit: legacyTargets.cpuLimit,
         autoDeploy: legacyTargets.autoDeploy,
         previewDeploys: legacyTargets.previewDeploys,
+        productionTrigger: legacyTargets.productionTrigger,
         pausedAt: legacyTargets.pausedAt,
       })
       .from(legacyTargets),

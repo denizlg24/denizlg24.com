@@ -549,6 +549,34 @@ export class GithubAppClient {
     };
   }
 
+  /**
+   * Whether `sha` is the head of `branch` or an ancestor of it; null when the
+   * repository has no such branch. The branch is read by name so a tag that
+   * shares it cannot stand in.
+   */
+  async isCommitOnBranch(input: {
+    installationId: number;
+    owner: string;
+    repo: string;
+    branch: string;
+    sha: string;
+  }): Promise<boolean | null> {
+    const token = await this.installationToken(input.installationId);
+    const repository = `/repos/${input.owner}/${input.repo}`;
+    const branch = await this.#maybeJson<{ commit: { sha: string } }>(
+      `${repository}/branches/${encodeURIComponent(input.branch)}`,
+      { method: "GET", token },
+    );
+    if (branch === null) return null;
+    const head = branch.commit.sha;
+    if (head === input.sha) return true;
+    const comparison = await this.#json<{ status?: string }>(
+      `${repository}/compare/${head}...${input.sha}?per_page=1`,
+      { method: "GET", token },
+    );
+    return comparison.status === "behind" || comparison.status === "identical";
+  }
+
   /** Null for a pull request that no longer exists. */
   async getPullRequest(input: {
     installationId: number;
