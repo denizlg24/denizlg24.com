@@ -54,7 +54,8 @@
   into the active toml, and adds the registry stanza when
   `IMAGE_HANDOFF=registry`. `BUILDKIT_CGROUP_ARGS=--cgroup-parent=forge-build.slice`
   in `/etc/forge/buildkit-storage.env` is what places BuildKit in the slice.
-  Start the new box at 1 and move to 2 after measuring a peak (plan 038).
+  The Forge host runs 3: the slice is 20 GB and 8 of its 12 cores, and
+  `MAX_CONCURRENT_BUILDS` stays unset there so the slice remains the one figure.
 - **Checkouts come from a shared git mirror** (`GIT_MIRROR_ROOT`, default
   `/srv/forge/git-mirrors`, `off` restores a clone per build). Fetches are
   serialised per repository and skipped when the commit is present; each
