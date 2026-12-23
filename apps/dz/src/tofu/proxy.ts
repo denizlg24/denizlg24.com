@@ -240,7 +240,9 @@ export async function startProxy(options: {
 
   /** The proxy's address for a URL inside the platform API, else null. */
   const throughProxy = (value: string): string | null => {
-    const target = new URL(value, `${api.origin}${base}/`);
+    const from = `${api.origin}${base}/`;
+    if (!URL.canParse(value, from)) return null;
+    const target = new URL(value, from);
     if (
       target.origin !== api.origin ||
       !target.pathname.startsWith(`${base}${PLATFORM_API_PREFIX}/`)

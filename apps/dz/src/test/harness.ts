@@ -77,6 +77,8 @@ interface Route {
   method: string;
   path: string | RegExp;
   respond: Responder;
+  /** Answered without looking at the Authorization header. */
+  open: boolean;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,7 +239,12 @@ export class FakeApi {
   }
 
   on(method: string, path: string | RegExp, respond: Responder): void {
-    this.routes.unshift({ method, path, respond });
+    this.routes.unshift({ method, path, respond, open: false });
+  }
+
+  /** A platform route that needs no access token. */
+  onOpen(method: string, path: string, respond: Responder): void {
+    this.routes.unshift({ method, path, respond, open: true });
   }
 
   addGroup(group: ResourceGroup): void {
@@ -340,8 +347,15 @@ export class FakeApi {
       return new Response("authorize page", { status: 200 });
     }
 
+    const custom = this.routes.find(
+      (route) =>
+        route.method === req.method &&
+        (typeof route.path === "string"
+          ? route.path === path
+          : route.path.test(path)),
+    );
     const isApi = path.startsWith(PREFIX) || path.startsWith("/api/deploy");
-    if (isApi) {
+    if (isApi && custom?.open !== true) {
       const auth = req.headers.get("authorization") ?? "";
       const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
       if (this.rejectAll || !this.validTokens.has(token)) {
@@ -350,14 +364,7 @@ export class FakeApi {
       }
     }
 
-    for (const route of this.routes) {
-      if (route.method !== req.method) continue;
-      const matches =
-        typeof route.path === "string"
-          ? route.path === path
-          : route.path.test(path);
-      if (matches) return route.respond(req);
-    }
+    if (custom !== undefined) return custom.respond(req);
 
     if (path.startsWith(PREFIX)) return this.platformRoute(req);
     return apiError(404, "ROUTE_NOT_FOUND", `No route ${req.method} ${path}`);
@@ -909,6 +916,8 @@ export interface RunOptions {
   cwd?: string;
   /** Starts dz as the leader of its own process group. */
   detached?: boolean;
+  /** Sends stderr to this file, so a test can read it while dz runs. */
+  stderrFile?: string;
 }
 
 export interface RunningDz {
@@ -981,17 +990,27 @@ export class Sandbox {
       env: this.env(api, options),
       stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
       stdout: "pipe",
-      stderr: "pipe",
+      stderr:
+        options.stderrFile === undefined
+          ? "pipe"
+          : Bun.file(options.stderrFile),
       detached: options.detached ?? false,
     });
     const timer = setTimeout(
       () => proc.kill("SIGKILL"),
       options.timeoutMs ?? 25_000,
     );
+    const readStderr = async (): Promise<string> => {
+      if (typeof proc.stderr !== "number" && options.stderrFile === undefined) {
+        return await new Response(proc.stderr).text();
+      }
+      await proc.exited;
+      return await Bun.file(options.stderrFile ?? "").text();
+    };
     const finish = async (): Promise<DzResult> => {
       const [stdout, stderr, exitCode] = await Promise.all([
         new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
+        readStderr(),
         proc.exited,
       ]);
       clearTimeout(timer);
