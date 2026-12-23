@@ -27,7 +27,7 @@ PI_ROOTS = (
 RETIRED_SAMBA_PATHS = ('/etc/samba/deniz-cloud-personal', '/etc/samba/deniz-cloud-storage.conf')
 FORGE_UNITS = ('forge-agent', 'forge-caddy', 'forge-buildkit')
 COLLIDING_PORTS = (3001, 3003, 3004, 5433, 6380, 6381, 7700, 27018)
-DR_TEMPLATES = ('backup', 'heartbeat', 'r2-sync', 'r2-retention')
+DR_TEMPLATES = ('backup', 'heartbeat', 'offsite')
 RUNTIME_PACKAGES = {
     'docker-ce': '5:27.3.1-1~ubuntu.24.04~noble',
     'docker-ce-cli': '5:27.3.1-1~ubuntu.24.04~noble',

@@ -68,15 +68,21 @@ describe("recovery drive copy runs", () => {
     ).not.toBe(upToDate);
   });
 
-  test("the R2 copy keeps its own wording", () => {
+  describe("a stored R2 copy row", () => {
     const r2: Backup = { ...offsite, id: "dr:forge:r2-sync", job: "r2-sync" };
-    expect(backupStateLabel({ ...r2, detail: evidence(0) }, now)).toBe(
-      upToDate,
-    );
-    expect(backupRunSummary({ ...r2, detail: evidence(0) })).not.toContain(
-      "recovery drive",
-    );
-    expect(backupRunSummary({ ...r2, detail: null })).not.toBe(copying);
+
+    test("is labelled with its status", () => {
+      for (const detail of [evidence(0), evidence(2), null])
+        expect(backupStateLabel({ ...r2, detail }, now)).toBe("completed");
+      expect(
+        backupStateLabel({ ...r2, status: "running", completedAt: null }, now),
+      ).toBe("running");
+    });
+
+    test("has no run summary", () => {
+      for (const detail of [evidence(0), evidence(2), null])
+        expect(backupRunSummary({ ...r2, detail })).toBeNull();
+    });
   });
 });
 

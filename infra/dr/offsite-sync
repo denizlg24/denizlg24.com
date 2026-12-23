@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Pushes signed snapshots to the recovery drive (plan 040 §5.4). Replaces
-# r2-sync once 040 §5.7 passes; until then both run.
+# Pushes signed snapshots to the recovery drive (plan 040 §5.4).
 set -Eeuo pipefail
 umask 077
 script_dir="$(cd "$(dirname "$0")" && pwd)"

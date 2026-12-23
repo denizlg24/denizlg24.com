@@ -43,7 +43,7 @@ done
 pi_files=(
   /usr/local/bin/cloud-terminal /usr/local/bin/cloud-storage-metadata /usr/local/bin/picron
   /etc/deniz-dr/pi.env /etc/deniz-dr/pi-restic-password /etc/deniz-dr/pi-signing-key
-  /etc/deniz-dr/external.env /etc/deniz-dr/r2-pi.env
+  /etc/deniz-dr/external.env /etc/deniz-dr/offsite-pi.env
   /var/lib/deniz-dr/repositories/pi-cloud /var/lib/deniz-dr/ready/pi-cloud /var/lib/deniz-dr/locks/pi-cloud.lock
   /srv/deniz-dr/pi-images.override.yml /srv/deniz-dr/markets-images.override.yml /srv/deniz-dr/nutrition-images.override.yml
 )
@@ -77,7 +77,7 @@ done
 # The DR unit files are shared with the Forge profile, so only the Pi
 # instances (and the Pi-only external export) count as collisions.
 pi_dr_units=(deniz-dr-external-export.timer)
-for template in backup heartbeat r2-sync r2-retention; do
+for template in backup heartbeat offsite; do
   pi_dr_units+=("deniz-dr-${template}@pi.service" "deniz-dr-${template}@pi.timer")
 done
 for unit in "${pi_dr_units[@]}"; do

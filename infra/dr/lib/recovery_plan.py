@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Metadata-only recovery rehearsal, also used to select real R2 recoveries."""
+"""Metadata-only recovery rehearsal, also used to select real recoveries from the drive."""
 import argparse
 import datetime as dt
 import hashlib
@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 
-from r2_catalog import Catalog, UTC, select, timestamp
+from recovery_catalog import Catalog, UTC, select, timestamp
 from recovery_packages import resolve, policy_hash
 
 
@@ -81,7 +81,7 @@ def plan(catalogs, items, mode, coresident=False):
             "fence sources and prove dedicated DR tunnel probes",
             "switch reviewed DNS, active-site leases and backup ownership",
             "verify public applications and exercise rollback"]
-    return {"schemaVersion": 1, "mode": mode, "source": os.environ.get("DR_RECOVERY_SOURCE", "r2"), "writes": False, "coresident": coresident,
+    return {"schemaVersion": 1, "mode": mode, "source": "drive", "writes": False, "coresident": coresident,
             "metadataVerified": True, "restoreVerified": False, "liveRehearsalPassed": False,
             "createdAt": now.isoformat(), "snapshots": snapshots, "blockers": blockers,
             "preflightCompatible": not blockers, "targetPackages": target_packages,
@@ -115,11 +115,11 @@ def main():
             for item in items:
                 catalog = catalogs[item["ready"]["profile"]]
                 ready = item["ready"]
-                destination = Path(args.stage) / ("r2-" + catalog.host)
+                destination = Path(args.stage) / ("catalog-" + catalog.host)
                 (destination / "ready").mkdir(parents=True, mode=0o700)
                 for suffix in ("", ".sig"):
                     shutil.copyfile(item["path"] + suffix, destination / "ready" / (ready["snapshotId"] + ".json" + suffix))
-                output.append({"hydrated": True, "verified": True, "source": catalog.source, "host": catalog.host,
+                output.append({"hydrated": True, "verified": True, "source": "drive", "host": catalog.host,
                                "snapshotId": ready["snapshotId"], "generation": ready["generation"],
                                "path": str(destination), "repository": catalog.repository,
                                "resticSnapshotId": item["snapshot"]["id"],

@@ -3,9 +3,11 @@
 For the physical Pi recovery, three-way data merge and homeward cutover, follow [Return production to Forge](return-to-forge.md).
 
 The recovery scope is Pi-Cloud's cloud data and Forge's application
-deployments. Cloudflare R2 is the unattended offsite store, with an optional
-independent copy on iCloud. Recovery can target the Pi profile, the Forge
-profile, or both together on a single x86_64 Ubuntu server.
+deployments. Each host keeps its own quarterly restic repositories, and the
+offsite copy lives on a travelling recovery drive served by the
+[Recovery Drive app](../../apps/recovery-drive/README.md). Recovery can target
+the Pi profile, the Forge profile, or both together on a single x86_64 Ubuntu
+server.
 
 This page documents what is protected, how the backup and recovery flow fits
 together, and why the retention and compatibility rules are shaped the way they
@@ -42,29 +44,28 @@ flowchart TB
     forgestage --> localforge[(Forge quarterly restic repository)]
     localpi --> ready[Restic check, active-site lease and signed completion]
     localforge --> ready
-    ready --> sync[Hourly offsite copy · host lock · verified signature]
-    sync --> copy[Copy absent recent snapshots, including quarter rollover]
-    copy --> r2[(R2 · per-host repository prefixes)]
-    copy --> publication[Publish signature first, then completion record]
-    publication --> r2
-    r2 --> retained[Weekly forget and prune with guards and checks]
-    retained --> heartbeat[Per-host offsite heartbeat covers upload and retention]
-    sync --> heartbeat
+    ready --> sync[Hourly offsite copy · verified signature]
+    sync --> drive[(Recovery drive · one repository per profile, append-only)]
+    sync --> publication[Publish signature first, then completion record]
+    publication --> drive
+    sync --> heartbeat[Per-host offsite heartbeat]
     localpi -.-> bridge[Optional Mac and iCloud bridge]
     localforge -.-> bridge
-    bridge -.-> icloud[(Independent Apple offsite copy)]
+    bridge -.-> icloud[(Independent Apple copy)]
     registry[(Private container registry)] --> pin
 ```
 
-A backup is offsite only when R2 holds both its restic snapshot and its signed
-completion record. The originating host's repository is staging, because it
-lives on the machine it protects.
+A backup is offsite only when the drive holds both its restic snapshot and its
+signed completion record. The originating host's repository is staging, because
+it lives on the machine it protects. The drive is often unplugged or its host
+asleep; the hourly job then skips, and the heartbeat alerts once its grace
+period passes.
 
 Restic copies receive new snapshot IDs in the destination repository, so
 recovery resolves the signed source ID through the destination's `original`
 field and validates the embedded snapshot manifest against the signed hash. The
-completion record's pack inventory describes the source repository, not R2's
-repacked copy — a distinction that matters because verifying the copy against
+completion record's pack inventory describes the source repository, not the
+drive's repacked copy — a distinction that matters because verifying the copy against
 the wrong inventory would fail for a healthy backup.
 
 | Protected state | Captured and verified by |
@@ -93,63 +94,22 @@ runs only a resource agent.
 
 ## Retention
 
-The R2 repository for **each** host retains the union of:
+Each host's local quarterly repository keeps every snapshot within 14 days, 90
+daily points and 12 monthly points, pruned by the backup run itself and grouped
+by host only: every capture has a different staging path and every quarter a
+different tag, so grouping by either would never converge.
 
-| Rule | Recovery points kept |
-| --- | --- |
-| Safety floor | Latest 3, or every snapshot while bootstrapping with fewer |
-| Recent window | Every snapshot within 14 days of the latest |
-| Daily history | Latest snapshot on each of the latest 90 populated days |
-| Monthly history | Latest snapshot in each of the latest 12 populated months |
+The drive is append-only to the hosts, so neither a compromised host nor a bad
+prune can destroy the offsite copy. Removing data needs a maintenance grant
+signed with the owner's key (`infra/dr/drive-maintenance`), after which the
+owner runs `restic forget` and `prune` against the drive's repositories. A lock
+left by an interrupted push is a condition to look at before clearing.
 
-Grouping is by host only. Every capture has a different staging path and every
-quarter has a different tag, so grouping by either would create independent
-retention groups that never converge and therefore never clean up.
-
-Cleanup reads R2 itself and never infers deletion from local snapshot absence.
-It stops for an empty or unreadable repository, invalid signatures, a missing
-completion record for a retained point, future timestamps, no new offsite point
-in 36 hours, a repository that changed during planning, any deletion inside the
-last 14 days, or a deletion set exceeding a quarter of the snapshots. That
-ceiling is reviewable within a narrow range; raising it to get past a failing
-check defeats its purpose.
-
-After preflight it verifies the repository, forgets the exact reviewed IDs,
-prunes unreferenced data, verifies again, and only then deletes the obsolete
-completion and signature pairs. A daily timer attempts maintenance, and a
-successful run suppresses repeats for six days so that lock contention or a
-failure can be retried the next day rather than waiting a week. Copy, backup
-and retention share a host lock, and restic holds its own repository locks on
-top of that. Retention failure is persisted until a successful retry, so a
-later upload cannot silently clear its alert, and a stale retention marker
-fails the offsite heartbeat on its own. Automatic unlocking is deliberately
-absent: a stuck lock is a condition to look at, not to clear.
-
-The hourly uploader copies only snapshots from the last 14 days, which is what
-stops an old local repository from resurrecting snapshots that were
-intentionally retired offsite. It checks every local quarter so that a quarter
-boundary cannot strand a recent upload. Importing older history is an explicit
-operator action rather than something the timer can decide.
-
-Object-lifecycle expiry must not be configured on the repository's data, index,
-key, snapshot or config prefixes. A retained snapshot can reference a much older
-shared pack, so restic has to be the component that decides which packs are
-unreachable before anything deletes them. The upstream
-[retention semantics](https://restic.readthedocs.io/en/stable/060_forget.html)
-and [R2 object lifecycles](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
-document both halves of that interaction.
-
-Retention bounds retained history, not the size of the live dataset. The Pi
-namespace is archived and compressed before restic sees it, so deduplication is
-limited whenever that large archive changes. Stored bytes and growth are
-therefore reviewed alongside the policy, and no byte ceiling is allowed to
-delete a last valid recovery point.
-
-Recovery installs both offsite services and the trusted signing keys on a
-recovered host but leaves their timers disabled until cutover transfers
-ownership. Cutover stops the source's uploads and retention; rollback transfers
-them back. Missing offsite configuration stops continuity installation before
-cutover rather than after it.
+Recovery installs the offsite units and the trusted signing keys on a recovered
+host but leaves their timers disabled until cutover transfers ownership. Cutover
+stops the source's uploads; rollback transfers them back. The drive settings
+(`/etc/deniz-dr/offsite.env` and the drive passwords) are not captured in
+snapshots, so a rebuilt host pushes offsite only after they are installed.
 
 ## Recovery without a VPS or large local disk
 
@@ -267,8 +227,8 @@ keep their history and stop being checked.
 ## Validation
 
 The offline test suite exercises real, tiny restic repositories and signing
-keys, metadata-only reads, tampering rejection, retention safety floors, stale
-and future snapshots, excessive deletion, compatible-pair selection and package
+keys, metadata-only reads, tampering rejection, stale and future snapshots,
+compatible-pair selection and package
 mismatch handling. Web tests cover credential destinations, redirect
 protection, shared probes and component-specific failures.
 

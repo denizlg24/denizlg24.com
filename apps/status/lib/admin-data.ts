@@ -20,7 +20,7 @@ import {
 } from "./admin-rows";
 import { adminSession } from "./auth";
 import { backupHealth, backupStateLabel } from "./backups";
-import { catalog, drJobs } from "./catalog";
+import { catalog, drJobs, isRetiredBackupJob } from "./catalog";
 import { resolveBinding, resolveServices, type StatusConfig } from "./config";
 import { collections, statusConfig } from "./db";
 import {
@@ -276,7 +276,9 @@ export const loadBackups = cache(async (): Promise<BackupRow[]> => {
     .find({})
     .sort({ provider: 1, name: 1 })
     .toArray();
-  const rows = stored.map((backup) => toBackupRow(backup, now));
+  const rows = stored
+    .filter((backup) => !isRetiredBackupJob(backup.job))
+    .map((backup) => toBackupRow(backup, now));
   for (const job of drJobs)
     if (!rows.some((row) => row.id === job.id))
       rows.push(toBackupRow(placeholderBackup(job), now));

@@ -4,6 +4,7 @@ import {
   statusMaintenanceInputSchema,
 } from "@repo/schemas/status";
 import { z } from "zod";
+import { BACKUP_JOBS } from "./model";
 
 // The admin forms and the HTTP API validate with the same contracts; the
 // forms only add the id of the record they edit.
@@ -59,7 +60,7 @@ export const calendarInput = z
 export const backupCommandInput = z
   .object({
     profile: z.enum(["pi", "forge", "mac"]),
-    job: z.enum(["backup", "r2-sync", "r2-retention", "offsite", "icloud"]),
+    job: z.enum(BACKUP_JOBS),
     action: z.enum(["run", "schedule"]),
     schedule: calendarInput.nullable(),
     enabled: z.boolean().nullable(),

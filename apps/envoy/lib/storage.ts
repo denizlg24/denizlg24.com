@@ -23,47 +23,12 @@ export function getS3ClientOptions(env: EnvoyStorageEnv) {
   } as const;
 }
 
-export function getLegacyR2Config(env: EnvoyStorageEnv) {
-  const values = [
-    env.R2_ACCOUNT_ID,
-    env.R2_ACCESS_KEY_ID,
-    env.R2_SECRET_ACCESS_KEY,
-    env.R2_BUCKET,
-  ];
-  if (values.every((value) => value === undefined)) return null;
-  if (values.some((value) => value === undefined)) {
-    throw new Error(
-      "R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET must be configured together",
-    );
-  }
-
-  return {
-    bucket: env.R2_BUCKET as string,
-    clientOptions: {
-      region: "auto",
-      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      credentials: {
-        accessKeyId: env.R2_ACCESS_KEY_ID as string,
-        secretAccessKey: env.R2_SECRET_ACCESS_KEY as string,
-      },
-    },
-  } as const;
-}
-
 let primaryClient: S3Client | undefined;
-let legacyClient: S3Client | undefined;
 let ensureBucketPromise: Promise<void> | undefined;
 
 function getPrimaryClient() {
   primaryClient ??= new S3Client(getS3ClientOptions(getEnv()));
   return primaryClient;
-}
-
-function getLegacyLocation() {
-  const config = getLegacyR2Config(getEnv());
-  if (!config) return null;
-  legacyClient ??= new S3Client(config.clientOptions);
-  return { client: legacyClient, bucket: config.bucket };
 }
 
 function isNotFound(error: unknown) {
@@ -127,20 +92,9 @@ export async function getUploadUrl(key: string, expiresInSeconds = 300) {
 
 export async function getDownloadUrl(key: string, expiresInSeconds = 300) {
   await ensureBucket();
-  const env = getEnv();
-  let client = getPrimaryClient();
-  let bucket = env.ENVOY_S3_BUCKET;
-
-  if (!(await objectExistsAt(client, bucket, key))) {
-    const legacy = getLegacyLocation();
-    if (legacy && (await objectExistsAt(legacy.client, legacy.bucket, key))) {
-      ({ client, bucket } = legacy);
-    }
-  }
-
   const url = await getSignedUrl(
-    client,
-    new GetObjectCommand({ Bucket: bucket, Key: key }),
+    getPrimaryClient(),
+    new GetObjectCommand({ Bucket: getEnv().ENVOY_S3_BUCKET, Key: key }),
     { expiresIn: expiresInSeconds },
   );
   return { method: "GET", url } as const;
@@ -148,13 +102,7 @@ export async function getDownloadUrl(key: string, expiresInSeconds = 300) {
 
 export async function objectExists(key: string) {
   await ensureBucket();
-  const env = getEnv();
-  if (await objectExistsAt(getPrimaryClient(), env.ENVOY_S3_BUCKET, key)) {
-    return true;
-  }
-
-  const legacy = getLegacyLocation();
-  return legacy ? objectExistsAt(legacy.client, legacy.bucket, key) : false;
+  return objectExistsAt(getPrimaryClient(), getEnv().ENVOY_S3_BUCKET, key);
 }
 
 export function blobKey(userId: string, projectId: string, hash: string) {

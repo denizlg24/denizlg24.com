@@ -8,11 +8,9 @@
   <array>
     <string>__MENU_PROGRAM__</string>
     <string>--command</string>
-    <string>__INSTALL_ROOT__/macos/__SYNC_COMMAND__</string>
+    <string>__INSTALL_ROOT__/macos/dr-sync</string>
     <string>--config</string>
     <string>__CONFIG_PATH__</string>
-    <string>--source</string>
-    <string>__SYNC_SOURCE__</string>
     <string>--interval</string>
     <string>3600</string>
     <string>--schedule-enabled</string>
