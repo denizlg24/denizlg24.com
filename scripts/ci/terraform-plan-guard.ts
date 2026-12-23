@@ -131,21 +131,32 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-async function main() {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      "allow-destroy": { type: "boolean", default: false },
-      "report-only": { type: "boolean", default: false },
-    },
-  });
-  const [command, path] = positionals;
-  if (!path || (command !== "plan" && command !== "deployments")) {
-    console.error(
-      "usage: terraform-plan-guard.ts plan|deployments <file.json>",
-    );
-    process.exit(2);
+function readArguments() {
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        "allow-destroy": { type: "boolean", default: false },
+        "report-only": { type: "boolean", default: false },
+      },
+    });
+    const [command, path, ...rest] = positionals;
+    if (
+      path &&
+      rest.length === 0 &&
+      (command === "plan" || command === "deployments")
+    ) {
+      return { values, command, path };
+    }
+  } catch {
+    // An unknown flag must not exit 1, which means a refused plan.
   }
+  console.error("usage: terraform-plan-guard.ts plan|deployments <file.json>");
+  return process.exit(2);
+}
+
+async function main() {
+  const { values, command, path } = readArguments();
   const json = await readJson(path);
 
   if (command === "deployments") {
@@ -165,8 +176,14 @@ async function main() {
     console.log(`Destroying or replacing, as allowed: ${addresses}`);
     return;
   }
+  if (values["report-only"]) {
+    console.log(
+      `Report only: an apply would be refused, it destroys or replaces: ${addresses}`,
+    );
+    return;
+  }
   console.log(`Apply is refused, it destroys or replaces: ${addresses}`);
-  if (!values["report-only"]) process.exit(1);
+  process.exit(1);
 }
 
 if (import.meta.main) await main();
