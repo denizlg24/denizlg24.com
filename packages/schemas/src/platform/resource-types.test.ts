@@ -306,3 +306,42 @@ describe("site health timeout property", () => {
     ).toBe(false);
   });
 });
+
+describe("site production trigger", () => {
+  const named = {
+    projectSlug: "acme",
+    repository: { owner: "denizlg24", name: "acme" },
+  };
+  const { productionTrigger: _, ...stored } = {
+    ...VALID_PROPERTIES["Deniz.Web/sites"],
+    productionTrigger: "push",
+  };
+
+  test("a stored site without it reads as push", () => {
+    expect(siteProperties.parse(stored).productionTrigger).toBe("push");
+  });
+
+  test("a create without it is push", () => {
+    expect(siteCreateProperties.parse(named).productionTrigger).toBe("push");
+  });
+
+  test.each(["push", "pipeline"] as const)("%s is kept", (value) => {
+    const fields = { productionTrigger: value };
+    expect(
+      siteProperties.parse({ ...stored, ...fields }).productionTrigger,
+    ).toBe(value);
+    expect(
+      siteCreateProperties.parse({ ...named, ...fields }).productionTrigger,
+    ).toBe(value);
+  });
+
+  test.each(["manual", "PUSH", "", null, true])("%p is refused", (value) => {
+    const fields = { productionTrigger: value };
+    expect(siteProperties.safeParse({ ...stored, ...fields }).success).toBe(
+      false,
+    );
+    expect(
+      siteCreateProperties.safeParse({ ...named, ...fields }).success,
+    ).toBe(false);
+  });
+});

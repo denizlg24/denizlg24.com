@@ -807,6 +807,7 @@ describe("attributes", () => {
         "cpu_limit",
         "auto_deploy",
         "preview_deploys",
+        "production_trigger",
       ].sort(),
     );
     const values = Object.fromEntries(
@@ -832,6 +833,7 @@ describe("attributes", () => {
       cpu_limit: 2.5,
       auto_deploy: false,
       preview_deploys: true,
+      production_trigger: "push",
     });
   });
 

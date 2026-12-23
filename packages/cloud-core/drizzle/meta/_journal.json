@@ -505,6 +505,13 @@
       "when": 1797605215732,
       "tag": "0071_drop_alert_engine",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797985689554,
+      "tag": "0072_deploy_production_trigger",
+      "breakpoints": true
     }
   ]
 }

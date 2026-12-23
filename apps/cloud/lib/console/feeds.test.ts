@@ -18,7 +18,14 @@ import {
   shortSha,
   splitOperations,
 } from "./feeds";
-import { iso, MINUTE, NOW, operation, SECOND } from "./test-fixtures";
+import {
+  deploymentOutcome,
+  iso,
+  MINUTE,
+  NOW,
+  operation,
+  SECOND,
+} from "./test-fixtures";
 
 const OPEN: DeploymentStatus[] = ["queued", "building", "deploying"];
 
@@ -37,6 +44,7 @@ function deployment(
     group: "shortn-prod",
     kind: "production",
     status: input.status ?? "ready",
+    ...deploymentOutcome(input.status ?? "ready"),
     gitRef: "refs/heads/main",
     gitSha: "0123456789abcdef0123456789abcdef01234567",
     gitMessage: null,

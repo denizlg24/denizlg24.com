@@ -59,7 +59,7 @@ export function siteRoutes(options: SiteRouteOptions) {
         );
       }
       return context.json(
-        await sites.deploy(target, body.ref, context.get("user").id),
+        await sites.deploy(target, body, context.get("user").id),
       );
     }),
   );
