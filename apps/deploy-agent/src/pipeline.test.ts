@@ -1,18 +1,24 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DeploymentStatusUpdate } from "@repo/schemas/cloud";
 
 import { BuildLogStore } from "./build-log";
+import { CaddyRouter } from "./caddy";
 import {
   deploymentRequest,
+  type FakeContainer,
   type FakeExec,
+  fakeCaddyAdmin,
+  fakeDocker,
   fakeExec,
   withTempDir,
 } from "./fixtures";
 import { createDeploymentRunner, type PipelineOptions } from "./pipeline";
 import { PortAllocator } from "./ports";
 import type { RecoveryPushJob } from "./recovery-push";
-import type { RouteManager } from "./run";
+import { type RouteManager, teardownDeployment } from "./run";
 
 function routeRecorder(): RouteManager & { published: number[] } {
   const published: number[] = [];
@@ -690,5 +696,681 @@ describe("createDeploymentRunner", () => {
       expect(lines.join("\n")).toContain("deployment failed");
       expect(lines.join("\n")).toContain("missing lockfile");
     });
+  });
+});
+
+/**
+ * The real router and a stateful Docker, so what is asserted is what a visitor
+ * would get: which container answers the domain, and whether it is running.
+ */
+describe("createDeploymentRunner replacing a live production container", () => {
+  const APP = "app.denizlg24.com";
+  const WWW = "www.denizlg24.com";
+  const OLD_OWN = "hello-old.denizlg24.com";
+  const NEW_OWN = "hello-new.denizlg24.com";
+  const OLD_UPSTREAM = "127.0.0.1:1001";
+  const BEFORE = {
+    [OLD_OWN]: OLD_UPSTREAM,
+    [APP]: OLD_UPSTREAM,
+    [WWW]: `-> https://${APP}`,
+  };
+
+  type DockerHooks = NonNullable<Parameters<typeof fakeDocker>[1]>;
+
+  async function withLiveSlot(
+    options: {
+      kind?: "production" | "preview" | "environment";
+      previous?: Partial<FakeContainer> | null;
+      others?: string[];
+      before?: DockerHooks["before"];
+      onDrain?: (slot: {
+        controller: AbortController;
+        admin: ReturnType<typeof fakeCaddyAdmin>;
+        router: CaddyRouter;
+        docker: ReturnType<typeof fakeDocker>;
+        deploymentId: string;
+        readState: () => string;
+      }) => void | Promise<void>;
+      onStop?: (controller: AbortController, readState: () => string) => void;
+      pipeline?: Partial<PipelineOptions>;
+    },
+    body: (
+      slot: ReturnType<typeof harness> & {
+        run: () => Promise<DeploymentStatusUpdate>;
+        admin: ReturnType<typeof fakeCaddyAdmin>;
+        router: CaddyRouter;
+        docker: ReturnType<typeof fakeDocker>;
+        deploymentId: string;
+        events: string[];
+        outages: string[];
+        newUpstream: () => string;
+        logText: () => Promise<string>;
+        readState: () => string;
+      },
+    ) => Promise<void>,
+  ): Promise<void> {
+    await withTempDir(async (dir) => {
+      const request = deploymentRequest({
+        kind: options.kind ?? "production",
+        hostname: NEW_OWN,
+      });
+      const { deploymentId, targetId } = request;
+      const admin = fakeCaddyAdmin();
+      const router = new CaddyRouter({
+        statePath: join(dir, "caddy", "config.json"),
+        fetchImplementation: admin.implementation,
+      });
+      const readState = () =>
+        readFileSync(join(dir, "caddy", "config.json"), "utf8");
+      const previous = {
+        projectSlug: "hello-world",
+        kind: "production" as const,
+      };
+      await router.publish({
+        ...previous,
+        deploymentId: "dep-old",
+        hostname: OLD_OWN,
+        port: 1001,
+      });
+      await router.rehost("dep-old", [OLD_OWN, APP], {
+        redirects: [{ hostname: WWW, to: APP }],
+      });
+      const live = (id: string, port: number): FakeContainer => ({
+        id: `cid-${id}`,
+        deploymentId: id,
+        targetId,
+        kind: "production",
+        port,
+        running: true,
+      });
+      const containers =
+        options.previous === null
+          ? []
+          : [{ ...live("dep-old", 1001), ...options.previous }];
+      for (const [index, id] of (options.others ?? []).entries()) {
+        await router.publish({
+          ...previous,
+          deploymentId: id,
+          hostname: `${id}.denizlg24.com`,
+          port: 1002 + index,
+        });
+        containers.push(live(id, 1002 + index));
+      }
+      admin.loads.length = 0;
+
+      const events: string[] = [];
+      const outages: string[] = [];
+      const controller = new AbortController();
+      const upstreams = () =>
+        docker.containers
+          .filter((container) => container.running)
+          .map((container) => `127.0.0.1:${container.port}`);
+      const checkSite = (moment: string) => {
+        const upstream = admin.current[APP];
+        if (upstream === undefined || !upstreams().includes(upstream)) {
+          outages.push(`${moment}: ${APP} -> ${upstream}`);
+        }
+      };
+      const docker = fakeDocker(containers, {
+        before: options.before,
+        after: (verb, container) => {
+          const which =
+            container?.deploymentId === deploymentId
+              ? "new"
+              : container?.deploymentId;
+          events.push(`${verb}:${which}`);
+          checkSite(`${verb}:${which}`);
+          if (verb === "stop") options.onStop?.(controller, readState);
+        },
+      });
+      const newUpstream = () => {
+        const started = docker.containers.find(
+          (container) => container.deploymentId === deploymentId,
+        );
+        return `127.0.0.1:${started?.port}`;
+      };
+      admin.onAccepted = (names) => {
+        events.push(
+          `load:${names[APP] === OLD_UPSTREAM ? "domain-on-old" : "domain-on-new"}`,
+        );
+        checkSite("load");
+      };
+
+      const parts = harness(dir, docker, {
+        routes: router,
+        healthProbe: async () => {
+          events.push("probe");
+          return 200;
+        },
+        sleep: async (ms) => {
+          events.push(`sleep:${ms}`);
+          await options.onDrain?.({
+            controller,
+            admin,
+            router,
+            docker,
+            deploymentId,
+            readState,
+          });
+        },
+        acquireHostMutationLock: async (_owner, signal) => {
+          signal.throwIfAborted();
+          return async () => {};
+        },
+        ...options.pipeline,
+      });
+      const run = () =>
+        parts.runner(request, {
+          ...parts.context,
+          signal: controller.signal,
+          report: async (update) => {
+            if (update.status === "ready") events.push("ready");
+            await parts.context.report(update);
+          },
+        });
+      const logText = async () => {
+        const lines: string[] = [];
+        for await (const line of parts.logs.stream(deploymentId)) {
+          lines.push(line);
+        }
+        return lines.join("\n");
+      };
+
+      await body({
+        ...parts,
+        run,
+        admin,
+        router,
+        docker,
+        deploymentId,
+        events,
+        outages,
+        newUpstream,
+        logText,
+        readState,
+      });
+    });
+  }
+
+  /** The agent coming back up on the state it had written at some moment. */
+  async function rehostOldAfterRestart(
+    state: string,
+    deploymentId = "dep-old",
+  ): Promise<{ accepted: boolean; domain: string | undefined }> {
+    return withTempDir(async (dir) => {
+      await mkdir(join(dir, "caddy"), { recursive: true });
+      await writeFile(join(dir, "caddy", "config.json"), state);
+      const admin = fakeCaddyAdmin();
+      const router = new CaddyRouter({
+        statePath: join(dir, "caddy", "config.json"),
+        fetchImplementation: admin.implementation,
+      });
+      await router.restore();
+      const accepted = await router.rehost(deploymentId, [
+        `${deploymentId}-own.denizlg24.com`,
+        APP,
+      ]);
+      return { accepted, domain: admin.current[APP] };
+    });
+  }
+
+  it("publishes, gates, hands over, drains, removes the old container, then reports ready", async () => {
+    await withLiveSlot({}, async ({ run, events }) => {
+      await run();
+
+      expect(events.filter((event) => event !== "probe")).toEqual([
+        "run:new",
+        "load:domain-on-old",
+        "load:domain-on-new",
+        "sleep:10000",
+        "stop:dep-old",
+        "rm:dep-old",
+        "ready",
+      ]);
+      const probe = events.indexOf("probe");
+      expect(probe).toBeGreaterThan(events.indexOf("run:new"));
+      expect(probe).toBeLessThan(events.indexOf("load:domain-on-new"));
+    });
+  });
+
+  it("never leaves the domain on a container that is not running", async () => {
+    await withLiveSlot({}, async ({ run, outages, admin, newUpstream }) => {
+      const final = await run();
+
+      expect(outages).toEqual([]);
+      expect(newUpstream()).toBe(`127.0.0.1:${final.port}`);
+      expect(admin.current[APP]).toBe(newUpstream());
+      expect(admin.current[NEW_OWN]).toBe(newUpstream());
+      expect(admin.current[WWW]).toBe(`-> https://${APP}`);
+    });
+  });
+
+  it("refuses the control plane's attempt to move the domain back mid-deploy", async () => {
+    const answers: boolean[] = [];
+    await withLiveSlot(
+      {
+        onDrain: async ({ router }) => {
+          answers.push(await router.rehost("dep-old", [OLD_OWN, APP]));
+        },
+      },
+      async ({ run, router, admin, outages, newUpstream }) => {
+        await run();
+        answers.push(await router.rehost("dep-old", [OLD_OWN, APP]));
+
+        expect(answers).toEqual([false, false]);
+        expect(outages).toEqual([]);
+        expect(admin.current[APP]).toBe(newUpstream());
+      },
+    );
+  });
+
+  it.each([
+    { name: "on a target's first deployment", options: { previous: null } },
+    {
+      name: "when the previous production container is not running",
+      options: { previous: { running: false } },
+    },
+    {
+      name: "when only another target's production container is running",
+      options: { previous: { targetId: "another-target" } },
+    },
+    { name: "for a preview", options: { kind: "preview" as const } },
+    { name: "for an environment", options: { kind: "environment" as const } },
+  ])("does not hand over $name", async ({ options }) => {
+    await withLiveSlot(
+      options,
+      async ({ run, admin, docker, deploymentId }) => {
+        const others = docker.running();
+        const final = await run();
+
+        expect(final.status).toBe("ready");
+        // Its own name and nothing else.
+        expect(admin.loads).toHaveLength(1);
+        expect(admin.current[APP]).toBe(OLD_UPSTREAM);
+        expect(docker.running()).toEqual([...others, deploymentId].sort());
+      },
+    );
+  });
+
+  function rejectHandover(admin: ReturnType<typeof fakeCaddyAdmin>) {
+    admin.reject = (names) => names[APP] !== OLD_UPSTREAM;
+  }
+
+  it("fails and leaves the old deployment serving when Caddy rejects the handover", async () => {
+    await withLiveSlot(
+      {},
+      async ({ run, admin, docker, router, events, outages }) => {
+        const before = structuredClone(router.routes());
+        rejectHandover(admin);
+
+        await expect(run()).rejects.toThrow();
+
+        expect(router.routes()).toEqual(before);
+        expect(admin.current).toEqual(BEFORE);
+        expect(docker.containers.map((item) => item.deploymentId)).toEqual([
+          "dep-old",
+        ]);
+        expect(docker.running()).toEqual(["dep-old"]);
+        expect(outages).toEqual([]);
+        expect(events).not.toContain("ready");
+      },
+    );
+  });
+
+  it("fails and puts the old deployment back when cancelled during the drain", async () => {
+    await withLiveSlot(
+      { onDrain: ({ controller }) => controller.abort(new Error("cancelled")) },
+      async ({ run, admin, docker, router, events, outages }) => {
+        const before = structuredClone(router.routes());
+
+        await expect(run()).rejects.toThrow();
+
+        expect(router.routes()).toEqual(before);
+        expect(admin.current).toEqual(BEFORE);
+        expect(docker.containers.map((item) => item.deploymentId)).toEqual([
+          "dep-old",
+        ]);
+        expect(docker.running()).toEqual(["dep-old"]);
+        expect(outages).toEqual([]);
+        expect(events).not.toContain("ready");
+      },
+    );
+  });
+
+  it("lets the old deployment be rehosted again after a failed deploy", async () => {
+    await withLiveSlot(
+      { onDrain: ({ controller }) => controller.abort(new Error("cancelled")) },
+      async ({ run, router }) => {
+        await expect(run()).rejects.toThrow();
+        expect(await router.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+      },
+    );
+  });
+
+  it("keeps the new container and throws the original error when the routes cannot be restored", async () => {
+    await withLiveSlot(
+      {
+        onDrain: ({ admin }) => {
+          admin.reject = () => true;
+          throw new Error("drain exploded");
+        },
+      },
+      async ({
+        run,
+        admin,
+        docker,
+        deploymentId,
+        events,
+        outages,
+        newUpstream,
+      }) => {
+        await expect(run()).rejects.toThrow("drain exploded");
+
+        expect(docker.running()).toEqual(["dep-old", deploymentId].sort());
+        expect(admin.current[APP]).toBe(newUpstream());
+        expect(outages).toEqual([]);
+        expect(events).not.toContain("ready");
+      },
+    );
+  });
+
+  it("still reports ready when removing the stopped container fails", async () => {
+    await withLiveSlot(
+      {
+        before: (verb, container) => {
+          if (verb === "rm" && container?.deploymentId === "dep-old") {
+            throw new Error("rm exploded");
+          }
+          return undefined;
+        },
+      },
+      async ({ run, admin, docker, deploymentId, newUpstream, logText }) => {
+        const final = await run();
+
+        expect(final.status).toBe("ready");
+        expect(docker.running()).toEqual([deploymentId]);
+        expect(admin.current[APP]).toBe(newUpstream());
+        expect(await logText()).toContain("rm exploded");
+      },
+    );
+  });
+
+  it("still reports ready when it is cancelled after the old container stopped", async () => {
+    await withLiveSlot(
+      { onStop: (controller) => controller.abort(new Error("cancelled")) },
+      async ({ run, admin, docker, deploymentId, newUpstream, outages }) => {
+        const final = await run();
+
+        expect(final.status).toBe("ready");
+        expect(docker.running()).toEqual([deploymentId]);
+        expect(admin.current[APP]).toBe(newUpstream());
+        expect(outages).toEqual([]);
+      },
+    );
+  });
+
+  it("releases only the predecessor whose container would not stop", async () => {
+    await withLiveSlot(
+      {
+        others: ["dep-stuck"],
+        before: (verb, container) =>
+          verb === "stop" && container?.deploymentId === "dep-stuck"
+            ? { exitCode: 1, stderr: "cannot stop" }
+            : undefined,
+      },
+      async ({ run, router, docker, deploymentId, outages }) => {
+        const final = await run();
+
+        expect(final.status).toBe("ready");
+        expect(docker.running()).toEqual(["dep-stuck", deploymentId].sort());
+        expect(outages).toEqual([]);
+        expect(
+          await router.rehost("dep-stuck", ["dep-stuck.denizlg24.com"]),
+        ).toBe(true);
+        expect(await router.rehost("dep-old", [OLD_OWN, APP])).toBe(false);
+      },
+    );
+  });
+
+  it("fails without stopping the old container when the new route is withdrawn during the drain", async () => {
+    await withLiveSlot(
+      {
+        onDrain: ({ router, deploymentId }) => router.withdraw(deploymentId),
+      },
+      async ({ run, admin, docker, events, outages }) => {
+        await expect(run()).rejects.toThrow();
+
+        expect(events).not.toContain("stop:dep-old");
+        expect(events).not.toContain("rm:dep-old");
+        expect(events).not.toContain("ready");
+        expect(admin.current).toEqual(BEFORE);
+        expect(docker.running()).toEqual(["dep-old"]);
+        expect(outages).toEqual([]);
+      },
+    );
+  });
+
+  it("keeps the old deployment serving when the new one is torn down during the drain", async () => {
+    await withLiveSlot(
+      {
+        onDrain: async ({ router, docker, deploymentId }) => {
+          await teardownDeployment({
+            deploymentId,
+            exec: docker.exec,
+            routes: router,
+          });
+        },
+      },
+      async ({ run, admin, docker, router, events, outages }) => {
+        await expect(run()).rejects.toThrow();
+
+        expect(events).not.toContain("stop:dep-old");
+        expect(events).not.toContain("ready");
+        expect(admin.current).toEqual(BEFORE);
+        expect(docker.running()).toEqual(["dep-old"]);
+        expect(outages).toEqual([]);
+        expect(await router.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+      },
+    );
+  });
+
+  it("carries on when withdrawing the new route was rejected", async () => {
+    await withLiveSlot(
+      {
+        onDrain: async ({ router, admin, deploymentId }) => {
+          admin.reject = () => true;
+          await expect(router.withdraw(deploymentId)).rejects.toThrow();
+          admin.reject = () => false;
+        },
+      },
+      async ({ run, admin, docker, deploymentId, newUpstream, outages }) => {
+        expect((await run()).status).toBe("ready");
+        expect(docker.running()).toEqual([deploymentId]);
+        expect(admin.current[APP]).toBe(newUpstream());
+        expect(outages).toEqual([]);
+      },
+    );
+  });
+
+  it("refuses the old deployment after a restart from the moment it stopped", async () => {
+    const states: string[] = [];
+    await withLiveSlot(
+      { onStop: (_controller, readState) => states.push(readState()) },
+      async ({ run, readState, newUpstream }) => {
+        await run();
+        states.push(readState());
+
+        expect(states).toHaveLength(2);
+        for (const state of states) {
+          expect(await rehostOldAfterRestart(state)).toEqual({
+            accepted: false,
+            domain: newUpstream(),
+          });
+        }
+      },
+    );
+  });
+
+  it("accepts the old deployment after a restart during the drain", async () => {
+    const states: string[] = [];
+    await withLiveSlot(
+      {
+        onDrain: ({ readState }) => {
+          states.push(readState());
+        },
+      },
+      async ({ run }) => {
+        await run();
+        expect(await rehostOldAfterRestart(states[0] ?? "")).toEqual({
+          accepted: true,
+          domain: OLD_UPSTREAM,
+        });
+      },
+    );
+  });
+
+  it("accepts a deployment whose container would not stop after a restart", async () => {
+    await withLiveSlot(
+      {
+        others: ["dep-stuck"],
+        before: (verb, container) =>
+          verb === "stop" && container?.deploymentId === "dep-stuck"
+            ? { exitCode: 1, stderr: "cannot stop" }
+            : undefined,
+      },
+      async ({ run, readState }) => {
+        await run();
+        const state = readState();
+        expect((await rehostOldAfterRestart(state, "dep-stuck")).accepted).toBe(
+          true,
+        );
+        expect((await rehostOldAfterRestart(state)).accepted).toBe(false);
+      },
+    );
+  });
+
+  /** Free until `block`, then waits until the caller gives up or `free`. */
+  function contendedLock() {
+    let gate: Promise<void> | null = null;
+    let open = () => {};
+    return {
+      block: () => {
+        gate = new Promise((resolve) => {
+          open = resolve;
+        });
+      },
+      free: () => open(),
+      acquire: async (_owner: string, signal: AbortSignal) => {
+        signal.throwIfAborted();
+        if (gate !== null) {
+          await Promise.race([
+            gate,
+            new Promise<never>((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason));
+            }),
+          ]);
+        }
+        return async () => {};
+      },
+    };
+  }
+
+  it.each([
+    {
+      name: "failed",
+      interrupt: () => {
+        throw new Error("drain exploded");
+      },
+    },
+    {
+      name: "was cancelled",
+      interrupt: (controller: AbortController) =>
+        controller.abort(new Error("drain exploded")),
+    },
+  ])(
+    "gives the routes back without the lock, leaving the new container up, when the drain $name and the lock never comes",
+    async ({ interrupt }) => {
+      const lock = contendedLock();
+      await withLiveSlot(
+        {
+          onDrain: ({ controller }) => {
+            lock.block();
+            interrupt(controller);
+          },
+          pipeline: {
+            acquireHostMutationLock: lock.acquire,
+            restoreLockWaitMs: 20,
+          },
+        },
+        async ({
+          run,
+          admin,
+          router,
+          docker,
+          deploymentId,
+          events,
+          outages,
+          newUpstream,
+        }) => {
+          await expect(run()).rejects.toThrow("drain exploded");
+
+          expect(admin.current).toEqual({
+            ...BEFORE,
+            [NEW_OWN]: newUpstream(),
+          });
+          expect(docker.running()).toEqual(["dep-old", deploymentId].sort());
+          expect(outages).toEqual([]);
+          expect(events).not.toContain("ready");
+          expect(await router.rehost("dep-old", [OLD_OWN, APP])).toBe(true);
+        },
+      );
+    },
+  );
+
+  it("never moves the domain back to a stopped container when the lock is lost after the stop", async () => {
+    const lock = contendedLock();
+    await withLiveSlot(
+      {
+        onStop: (controller) => {
+          lock.block();
+          controller.abort(new Error("cancelled"));
+        },
+        pipeline: {
+          acquireHostMutationLock: lock.acquire,
+          restoreLockWaitMs: 20,
+        },
+      },
+      async ({ run, admin, router, docker, deploymentId, newUpstream }) => {
+        expect((await run()).status).toBe("ready");
+
+        expect(docker.running()).toEqual([deploymentId]);
+        expect(admin.current[APP]).toBe(newUpstream());
+        expect(await router.rehost("dep-old", [OLD_OWN, APP])).toBe(false);
+      },
+    );
+  });
+
+  it("restores once a busy lock comes free within the wait", async () => {
+    const lock = contendedLock();
+    await withLiveSlot(
+      {
+        onDrain: () => {
+          lock.block();
+          setTimeout(lock.free, 20);
+          throw new Error("drain exploded");
+        },
+        pipeline: {
+          acquireHostMutationLock: lock.acquire,
+          restoreLockWaitMs: 4_000,
+        },
+      },
+      async ({ run, admin, docker, outages }) => {
+        await expect(run()).rejects.toThrow("drain exploded");
+
+        expect(admin.current).toEqual(BEFORE);
+        expect(docker.running()).toEqual(["dep-old"]);
+        expect(outages).toEqual([]);
+      },
+    );
   });
 });
