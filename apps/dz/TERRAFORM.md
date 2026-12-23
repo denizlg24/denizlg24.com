@@ -336,6 +336,20 @@ unknown to this check.
    the site and stops push deploys (`production_trigger = "pipeline"`).
 5. Merge. The push applies the workspace.
 
+A site that does not exist yet (`apps/llm-gateway`, `apps/ai-gateway`) goes the
+other way round: merge first, release the API for `policy.ts`, then create it
+locally, since a pipeline cannot. The plan on its pull request fails with
+`UNKNOWN_WORKSPACE` until that release. Then:
+
+1. `apply -target=deniz_site_settings.app`.
+2. The site comes with `<project_slug>.denizlg24.com`, so import it:
+   `import deniz_site_domain.app /resourceGroups/<g>/providers/Deniz.Web/sites/<s>/domains/<host>`.
+3. It starts on the legacy settings source and would deploy without any setting:
+   `dz site settings-source set <site> platform`, accepting each key for
+   `production` and `preview`. A preview slot that cannot resolve a resource
+   needs a placeholder first (`dz site settings set … --slot preview`), removed after.
+4. `apply`, then approve the waiting pipeline run.
+
 ### Rolling back
 
 Run the workflow from `main` with `workspace` and the older `sha`. The

@@ -3,20 +3,17 @@
 Qwen4-35B-A3B on the Forge GPU (GTX 1060 6 GB), served by llama.cpp. The compose
 file is `infra/compose/docker-compose.llm.yml`, the cgroup `infra/systemd/llm.slice`.
 
-| Caller | Base URL |
-|---|---|
-| Owner's devices (tailnet) | `https://forge.tail498716.ts.net/v1` |
-| Forge deployments | `http://llm:8080/v1` |
-| Forge host | `http://127.0.0.1:8090/v1` |
+Everything calls it through the gateway, `https://llms.denizlg24.com`
+(`apps/llm-gateway`), which holds the API keys, limits, queue and traces. The
+engine itself listens only on the `forge-apps` network (`http://llm:8080`) and
+the host's loopback (`127.0.0.1:8090`).
 
-Model `qwen4-35b`, 128K context, one request at a time; others queue. It answers
-Chat Completions, Responses (Codex) and, without the `/v1` in the base URL,
-Anthropic Messages (Claude Code). Nothing is published to the internet or the LAN.
+Model `qwen4-35b`, 128K context, one request at a time.
 
 ## Keys
 
-`/etc/forge/llm/api-keys`, one per line under a `# name` line. Give each app its
-own key. llama-server reads the file at start:
+`/etc/forge/llm/api-keys`, one per line under a `# name` line: `gateway` and
+`prometheus`. Apps get gateway keys instead. llama-server reads the file at start:
 `docker compose -f /opt/llm/infra/compose/docker-compose.llm.yml restart`.
 
 ## Install or update
