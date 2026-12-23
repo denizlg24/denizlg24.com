@@ -53,6 +53,7 @@ export interface Settings {
   issuer: string;
   clientId: string | null;
   clientSecret: string | null;
+  tokenCommand: string | null;
   group: string | null;
 }
 
@@ -73,6 +74,7 @@ export async function loadSettings(): Promise<Settings> {
     issuer: issuer.replace(/\/+$/, ""),
     clientId: process.env.DZ_CLIENT_ID ?? file["client-id"] ?? null,
     clientSecret: process.env.DZ_CLIENT_SECRET ?? null,
+    tokenCommand: process.env.DZ_ACCESS_TOKEN_COMMAND || null,
     group: process.env.DZ_GROUP ?? file.group ?? null,
   };
 }

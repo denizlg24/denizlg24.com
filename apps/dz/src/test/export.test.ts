@@ -615,12 +615,19 @@ describe("dz group export --format tf output", () => {
     }
   });
 
-  test(".gitignore lists *.auto.tfvars, .terraform/ and *.tfstate*", async () => {
+  test(".gitignore lists values, state, plans, the lock file and dz's override", async () => {
     const files = await exportTf();
     const lines = fileOf(files, ".gitignore")
       .split("\n")
       .map((line) => line.trim());
-    for (const pattern of ["*.auto.tfvars", ".terraform/", "*.tfstate*"]) {
+    for (const pattern of [
+      "*.auto.tfvars",
+      ".terraform/",
+      ".terraform.lock.hcl",
+      "*.tfstate*",
+      "*.tfplan",
+      "zzz_dz_override.tf",
+    ]) {
       expect(lines).toContain(pattern);
     }
   });
