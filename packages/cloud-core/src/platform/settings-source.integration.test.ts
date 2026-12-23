@@ -24,10 +24,12 @@ import {
   rmResources,
   users,
 } from "../db/schema";
+import { BindingUnresolvableError } from "../deploy/env";
 import { CloudCoreError } from "../errors";
 import {
   assertSlotReferences,
   createRootKeyRing,
+  PlatformSettingError,
   previewSettingsSource,
   putVault,
   type SettingsSlot,
@@ -367,6 +369,14 @@ describeDb("settings source switch", () => {
           .where(eq(resourceConnections.resourceId, database)),
     ],
     [
+      "preview deploys turned off",
+      () =>
+        db
+          .update(deployTargets)
+          .set({ previewDeploys: false })
+          .where(eq(deployTargets.id, site)),
+    ],
+    [
       "a new version of a referenced secret",
       () => setSecret(vaults, GROUP, "race-kv", "token", { value: "second" }),
     ],
@@ -391,6 +401,231 @@ describeDb("settings source switch", () => {
       expect(retried.changed).toBe(true);
     });
   }
+
+  describe("the preview slot with preview deploys off", () => {
+    type Outcome = Env | Error;
+    type Side = "legacy" | "platform";
+    const SAME: Env = { MODE: "one" };
+    const OTHER: Env = { MODE: "two" };
+    const unbound = () =>
+      new BindingUnresolvableError(["database.postgres.url"], ["LOST"]);
+    const unset = () =>
+      new PlatformSettingError(
+        "LOST does not resolve",
+        "PLATFORM_SETTING_UNRESOLVABLE",
+        ["LOST"],
+      );
+    const fault = () => new Error("connection reset by peer");
+
+    async function configure(source: Side, previewDeploys: boolean) {
+      await db
+        .update(deployTargets)
+        .set({ settingsSource: source, previewDeploys })
+        .where(eq(deployTargets.id, site));
+    }
+
+    /** `slot` renders the given outcomes; every other slot is the same twice. */
+    async function rendering(
+      outcomes: Record<Side, Outcome>,
+      slot = "preview",
+    ): Promise<SettingsSourceContext> {
+      const render = async (outcome: Outcome): Promise<Env> => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      };
+      return {
+        db,
+        id: siteId("web"),
+        target: await targetRow(),
+        slotResolvers: ({ label }) => ({
+          legacy: () => render(label === slot ? outcomes.legacy : SAME),
+          platform: () => render(label === slot ? outcomes.platform : SAME),
+        }),
+      };
+    }
+
+    /** What a switch to the other source with `accept` ends in. */
+    async function outcomeOf(
+      context: SettingsSourceContext,
+      accept: { environment: string; key: string }[] = [],
+    ): Promise<string> {
+      const from = context.target.settingsSource;
+      const to = from === "legacy" ? "platform" : "legacy";
+      let outcome = "switched";
+      try {
+        await switchSettingsSource(context, {
+          source: to,
+          accept,
+          caller: "cli",
+        });
+      } catch (error) {
+        if (!(error instanceof CloudCoreError)) throw error;
+        outcome = error.code;
+      }
+      expect((await targetRow()).settingsSource).toBe(
+        outcome === "switched" ? to : from,
+      );
+      return outcome;
+    }
+
+    async function compared(context: SettingsSourceContext) {
+      const result = await previewSettingsSource(
+        context,
+        context.target.settingsSource === "legacy" ? "platform" : "legacy",
+      );
+      const flagged = result.environments
+        .filter((entry) => "inUse" in entry)
+        .map(({ environment, inUse }) => ({ environment, inUse }));
+      const preview = result.environments.find(
+        ({ environment }) => environment === "preview",
+      );
+      if (preview === undefined) throw new Error("preview is not listed");
+      return { ready: result.ready, flagged, preview };
+    }
+
+    const UNUSED = [{ environment: "preview", inUse: false as const }];
+
+    const skipped: [string, Side, Record<Side, Outcome>][] = [
+      [
+        "legacy cannot resolve it and platform can",
+        "legacy",
+        { legacy: unbound(), platform: SAME },
+      ],
+      [
+        "neither source resolves it, on legacy",
+        "legacy",
+        { legacy: unbound(), platform: unset() },
+      ],
+      [
+        "platform cannot resolve it and legacy can",
+        "platform",
+        { legacy: SAME, platform: unset() },
+      ],
+      [
+        "neither source resolves it, on platform",
+        "platform",
+        { legacy: unbound(), platform: unset() },
+      ],
+    ];
+    for (const [label, source, outcomes] of skipped) {
+      test(`${label}: listed as not in use, and the switch needs nothing accepted`, async () => {
+        await configure(source, false);
+        const { ready, flagged, preview } = await compared(
+          await rendering(outcomes),
+        );
+        expect(flagged).toEqual(UNUSED);
+        expect(ready).toBe(true);
+        expect(preview.status).toEndWith("-failed");
+        expect(preview.unresolved).toEqual(["LOST"]);
+        expect(await outcomeOf(await rendering(outcomes))).toBe("switched");
+      });
+    }
+
+    for (const [source, outcomes] of [
+      ["legacy", { legacy: SAME, platform: unset() }],
+      ["platform", { legacy: unbound(), platform: SAME }],
+    ] as const) {
+      test(`${source} resolves it and the other source does not: refused`, async () => {
+        await configure(source, false);
+        const { ready, flagged } = await compared(await rendering(outcomes));
+        expect(flagged).toEqual([]);
+        expect(ready).toBe(false);
+        expect(await outcomeOf(await rendering(outcomes))).toBe(
+          "SETTINGS_SOURCE_UNRESOLVABLE",
+        );
+      });
+    }
+
+    for (const source of ["legacy", "platform"] as const) {
+      test(`both resolve it differently, on ${source}: refused unless accepted`, async () => {
+        await configure(source, false);
+        const outcomes = { legacy: SAME, platform: OTHER };
+        const { ready, flagged } = await compared(await rendering(outcomes));
+        expect(flagged).toEqual([]);
+        expect(ready).toBe(false);
+        expect(await outcomeOf(await rendering(outcomes))).toBe(
+          "SETTINGS_SOURCE_DIFFERS",
+        );
+        expect(
+          await outcomeOf(await rendering(outcomes), [
+            { environment: "preview", key: "MODE" },
+          ]),
+        ).toBe("switched");
+      });
+    }
+
+    const faults: [string, Side, Record<Side, Outcome>][] = [
+      [
+        "legacy, platform resolving",
+        "legacy",
+        { legacy: fault(), platform: SAME },
+      ],
+      [
+        "legacy, platform unresolvable",
+        "legacy",
+        { legacy: fault(), platform: unset() },
+      ],
+      [
+        "platform, legacy unresolvable",
+        "platform",
+        { legacy: unbound(), platform: fault() },
+      ],
+    ];
+    for (const [label, source, outcomes] of faults) {
+      test(`a fault while reading ${label}: preview still blocks`, async () => {
+        await configure(source, false);
+        const { ready, flagged } = await compared(await rendering(outcomes));
+        expect(flagged).toEqual([]);
+        expect(ready).toBe(false);
+        expect(await outcomeOf(await rendering(outcomes))).toBe(
+          "SETTINGS_SOURCE_UNRESOLVABLE",
+        );
+      });
+    }
+
+    for (const slot of ["production", "staging"]) {
+      for (const previewDeploys of [false, true]) {
+        test(`${slot} still blocks with preview deploys ${previewDeploys ? "on" : "off"}`, async () => {
+          await configure("legacy", previewDeploys);
+          const outcomes = { legacy: unbound(), platform: unset() };
+          const { ready, flagged } = await compared(
+            await rendering(outcomes, slot),
+          );
+          expect(flagged).toEqual([]);
+          expect(ready).toBe(false);
+          expect(await outcomeOf(await rendering(outcomes, slot))).toBe(
+            "SETTINGS_SOURCE_UNRESOLVABLE",
+          );
+        });
+      }
+    }
+
+    test("preview deploys on: a preview neither source resolves blocks", async () => {
+      await configure("legacy", true);
+      const outcomes = { legacy: unbound(), platform: unset() };
+      const { ready, flagged, preview } = await compared(
+        await rendering(outcomes),
+      );
+      expect(flagged).toEqual([]);
+      expect(ready).toBe(false);
+      expect(preview.unresolved).toEqual(["LOST"]);
+      expect(await outcomeOf(await rendering(outcomes))).toBe(
+        "SETTINGS_SOURCE_UNRESOLVABLE",
+      );
+    });
+
+    test("turning preview deploys on while comparing is 409 SETTINGS_SOURCE_CHANGED", async () => {
+      await configure("legacy", false);
+      const racing = await context({
+        during: () => configure("legacy", true),
+      });
+      expect(await codeOf(switchSettingsSource(racing, toPlatform))).toBe(
+        "409 SETTINGS_SOURCE_CHANGED",
+      );
+      expect((await targetRow()).settingsSource).toBe("legacy");
+      expect(await activity()).toEqual([]);
+    });
+  });
 
   test("another site's settings changing does not refuse the switch", async () => {
     const racing = await context({

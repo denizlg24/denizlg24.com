@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   deployEnvVars,
+  deployTargets,
   rmActivity,
   rmResources,
   s3Credentials,
@@ -12,7 +13,7 @@ import {
   settingsSourceResultSchema,
   settingsSourceStateSchema,
 } from "@repo/schemas/platform";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { createDeployHost, errorOf } from "./deploy-host.test-support";
 import {
@@ -529,6 +530,130 @@ describeDb("switching a site's settings source", () => {
       expect(previewSlot?.unresolved).toEqual(["DB"]);
       expect(production?.status).toBe("compared");
       expect(production?.extra).toEqual(["DB"]);
+    });
+  });
+
+  describe("a production-only database and preview deploys off", () => {
+    async function previewDeploys(
+      { targetId }: TestSite,
+      on: boolean,
+    ): Promise<void> {
+      await host.db
+        .update(deployTargets)
+        .set({ previewDeploys: on })
+        .where(eq(deployTargets.id, targetId));
+    }
+
+    /** Both sources read a database only production is connected to. */
+    async function productionOnly(name: string): Promise<TestSite> {
+      const site = await fixture.site(name);
+      const db = await fixture.database("postgres", `${name}-db`);
+      await fixture.connect(db, site, "production");
+      await fixture.legacyVars(site, [
+        {
+          key: "DATABASE_URL",
+          source: "binding",
+          reference: "database.postgres.url",
+          scope: "all",
+        },
+      ]);
+      await fixture.settings(site, {
+        DATABASE_URL: resource(`${name}-db`, "connectionString"),
+      });
+      return site;
+    }
+
+    const flagged = (environments: SettingsEnvironmentComparison[]) =>
+      environments
+        .filter((entry) => "inUse" in entry)
+        .map(({ environment, inUse }) => ({ environment, inUse }));
+
+    test("the preview is listed as not in use, and the site switches there and back", async () => {
+      const site = await productionOnly("unused-preview");
+      await previewDeploys(site, false);
+      for (const target of ["platform", "legacy"] as const) {
+        const seen = await preview(site, { source: target });
+        expect(seen.ready).toBe(true);
+        expect(flagged(seen.environments)).toEqual([
+          { environment: "preview", inUse: false },
+        ]);
+        const [previewSlot, production] = sorted(seen.environments);
+        expect(previewSlot?.status).toEndWith("-failed");
+        expect(previewSlot?.unresolved).toEqual(["DATABASE_URL"]);
+        expect(production).toEqual({
+          ...empty("production", "production"),
+          same: ["DATABASE_URL"],
+        });
+        const result = await switched(site, target);
+        expect(result.changed).toBe(true);
+        expect(flagged(result.environments)).toEqual([
+          { environment: "preview", inUse: false },
+        ]);
+        expect(await source(site)).toBe(target);
+      }
+    });
+
+    test("with preview deploys on the same site is refused", async () => {
+      const site = await productionOnly("used-preview");
+      await previewDeploys(site, true);
+      const seen = await preview(site);
+      expect(seen.ready).toBe(false);
+      expect(flagged(seen.environments)).toEqual([]);
+      expect(await errorOf(await put(site, "platform"))).toBe(
+        "409 SETTINGS_SOURCE_UNRESOLVABLE",
+      );
+      expect(await source(site)).toBe("legacy");
+    });
+
+    test("a custom environment outside the connection still blocks", async () => {
+      const site = await productionOnly("unused-staging");
+      await host.addEnvironment(site.targetId, "staging", "staging");
+      await previewDeploys(site, false);
+      const seen = await preview(site);
+      expect(seen.ready).toBe(false);
+      expect(flagged(seen.environments)).toEqual([
+        { environment: "preview", inUse: false },
+      ]);
+      expect(await errorOf(await put(site, "platform"))).toBe(
+        "409 SETTINGS_SOURCE_UNRESOLVABLE",
+      );
+      expect(await source(site)).toBe("legacy");
+    });
+
+    test("a preview legacy resolves and platform does not is refused", async () => {
+      const site = await fixture.site("lost-preview");
+      await previewDeploys(site, false);
+      await fixture.legacyVars(site, [
+        { key: "A", source: "literal", value: LITERAL_VALUE, scope: "all" },
+      ]);
+      await fixture.settings(site, { A: plain(LITERAL_VALUE) });
+      await fixture.settings(
+        site,
+        { A: resource("no-such-db", "host") },
+        "preview",
+      );
+      const seen = await preview(site);
+      expect(seen.ready).toBe(false);
+      expect(flagged(seen.environments)).toEqual([]);
+      expect(await errorOf(await put(site, "platform"))).toBe(
+        "409 SETTINGS_SOURCE_UNRESOLVABLE",
+      );
+    });
+
+    test("a preview both resolve differently needs accepting", async () => {
+      const site = await fixture.site("differing-preview");
+      await previewDeploys(site, false);
+      await fixture.legacyVars(site, [
+        { key: "A", source: "literal", value: LITERAL_VALUE, scope: "all" },
+      ]);
+      await fixture.settings(site, { A: plain(LITERAL_VALUE) });
+      await fixture.settings(site, { A: plain(OTHER_VALUE) }, "preview");
+      expect(flagged((await preview(site)).environments)).toEqual([]);
+      expect(await errorOf(await put(site, "platform"))).toBe(
+        "409 SETTINGS_SOURCE_DIFFERS",
+      );
+      const accept = [{ environment: "preview", key: "A" }];
+      expect((await switched(site, "platform", accept)).changed).toBe(true);
     });
   });
 
