@@ -1,0 +1,67 @@
+name: Set up dz and OpenTofu
+description: >-
+  Pinned OpenTofu, the deniz provider built from the checkout into a filesystem
+  mirror, and dz on PATH. Needs the repository checked out at the workspace root.
+
+inputs:
+  provider-version:
+    description: Version the provider is installed as in the mirror
+    default: "0.1.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Install OpenTofu
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_PATH/install-tofu.sh" "$RUNNER_TEMP/dz-tofu/bin"
+        echo "$RUNNER_TEMP/dz-tofu/bin" >> "$GITHUB_PATH"
+
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: apps/terraform-provider/go.mod
+        cache-dependency-path: apps/terraform-provider/go.sum
+
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: package.json
+
+    - name: Cache Bun downloads
+      uses: actions/cache@v6
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-
+
+    - name: Install dz dependencies
+      shell: bash
+      run: bun install --frozen-lockfile --filter dz
+
+    - name: Build the provider into a filesystem mirror
+      shell: bash
+      working-directory: apps/terraform-provider
+      env:
+        PROVIDER_VERSION: ${{ inputs.provider-version }}
+      run: |
+        plugins="$RUNNER_TEMP/dz-tofu/plugins"
+        mirror="$plugins/registry.denizlg24.com/denizlg24/deniz/$PROVIDER_VERSION/$(go env GOOS)_$(go env GOARCH)"
+        make install "VERSION=$PROVIDER_VERSION" "MIRROR=$mirror"
+        cat > "$RUNNER_TEMP/dz-tofu/tofu.rc" <<EOF
+        provider_installation {
+          filesystem_mirror {
+            path    = "$plugins"
+            include = ["registry.denizlg24.com/*/*"]
+          }
+          direct {
+            exclude = ["registry.denizlg24.com/*/*"]
+          }
+        }
+        EOF
+        echo "TF_CLI_CONFIG_FILE=$RUNNER_TEMP/dz-tofu/tofu.rc" >> "$GITHUB_ENV"
+
+    - name: Put dz on PATH
+      shell: bash
+      run: |
+        printf '#!/usr/bin/env bash\nexec bun "%s/apps/dz/src/index.ts" "$@"\n' "$GITHUB_WORKSPACE" \
+          > "$RUNNER_TEMP/dz-tofu/bin/dz"
+        chmod +x "$RUNNER_TEMP/dz-tofu/bin/dz"

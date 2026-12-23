@@ -241,6 +241,9 @@ async function main(): Promise<void> {
         "exec",
         pgName,
         "psql",
+        // The image's init server answers on the unix socket before restarting.
+        "-h",
+        "127.0.0.1",
         "-U",
         "postgres",
         "-d",

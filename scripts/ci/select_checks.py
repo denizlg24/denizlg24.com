@@ -16,6 +16,7 @@ def select(paths: list[str]) -> dict[str, bool]:
         "envoy_cli": False,
         "ssh_server": False,
         "picron": False,
+        "terraform_provider": False,
         "workflow_lint": False,
         "docker_prune": False,
     }
@@ -31,10 +32,19 @@ def select(paths: list[str]) -> dict[str, bool]:
             or (path.startswith("apps/") and name.startswith("Dockerfile"))
         ):
             checks["docker_prune"] = True
+        # The provider mirrors these, and its e2e drives them through the real API.
+        if path.startswith((
+            ".github/actions/setup-dz-tofu/",
+            "apps/api/src/platform/",
+            "apps/dz/src/terraform/",
+            "packages/schemas/src/platform/",
+        )) or path in {"apps/api/scripts/platform-terraform-e2e.ts", "apps/dz/src/commands/tofu.ts"}:
+            checks["terraform_provider"] = True
         if path == ".github/workflows/ci.yml":
             for name in (
                 "build", "macros_db", "macros_vision", "speech", "email_classifier",
-                "sandbox_runtime", "envoy_cli", "ssh_server", "picron", "docker_prune",
+                "sandbox_runtime", "envoy_cli", "ssh_server", "picron", "terraform_provider",
+                "docker_prune",
             ):
                 checks[name] = True
             checks["full_js"] = True
@@ -62,6 +72,8 @@ def select(paths: list[str]) -> dict[str, bool]:
             checks["ssh_server"] = True
         elif path.startswith("apps/picron/"):
             checks["picron"] = True
+        elif path.startswith("apps/terraform-provider/"):
+            checks["terraform_provider"] = True
         elif path.startswith("apps/sandbox/runtime/") or path == "apps/sandbox/runtime.Dockerfile":
             checks["sandbox_runtime"] = True
         elif path.startswith("apps/envoy-cli/"):
