@@ -6,9 +6,9 @@ Before=slices.target
 # The slice the agent derives its build capacity from (memory.max and cpu.max):
 # capacity = max(1, min(floor(MemoryMax / BUILD_MEMORY_LIMIT_MB), floor(cores / 2))).
 # Builds are the workload that gives way, so they sit at a tenth of the default
-# weight. These are the single-server figures from plan 038; one concurrent
-# build until a measured peak says otherwise.
+# weight. Three concurrent builds on the 12-core, 64 GB host: memory decides
+# (20G over 6 GB a build) and four cores stay free for everything else.
 CPUWeight=10
-CPUQuota=400%
-MemoryMax=10G
+CPUQuota=800%
+MemoryMax=20G
 IOWeight=100
