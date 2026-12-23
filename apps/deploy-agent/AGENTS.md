@@ -46,8 +46,8 @@
   move the names back. An entry is marked `retired` (persisted) just before its
   container is stopped and is refused from then on. A failure before anything is
   stopped, or withdrawing the new deployment mid-drain, gives back the names it
-  still holds. The restore waits 30 s for the host lock; past that the new
-  container is left serving. The API's later rehost is then a no-op.
+  still holds. The restore waits 30 s for the host lock; past that the names
+  are given back without it and the new container is left running. The API's later rehost is then a no-op.
 - **The host mutation lock is scoped, not held across a run.** The pipeline
   takes it for `docker run`, for the route publish, for the route handover, and
   for the stop/remove of superseded containers; health polling and the drain sleep run outside it.

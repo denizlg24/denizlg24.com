@@ -718,17 +718,7 @@ export async function reapSuperseded(
       );
       return reaped;
     }
-    // In this order: the new container is only removed once nothing routes to
-    // it, so a failed revert or withdraw, or a restore lock that cannot be had,
-    // leaves it running and serving.
-    await (options.restoreLock ?? lock)(async () => {
-      await handover?.revert();
-      await routes.withdraw(options.keepDeploymentId);
-      await removeContainer(
-        options.exec,
-        containerNameFor(options.keepDeploymentId),
-      );
-    }).catch((restoreError: unknown) => {
+    const note = (restoreError: unknown) =>
       options.log.note(
         `could not restore the previous routes: ${
           restoreError instanceof Error
@@ -736,6 +726,23 @@ export async function reapSuperseded(
             : String(restoreError)
         }`,
       );
+    let locked = false;
+    // In this order: the new container is only removed once nothing routes to
+    // it, so a failed revert or withdraw leaves it running.
+    await (options.restoreLock ?? lock)(async () => {
+      locked = true;
+      await handover?.revert();
+      await routes.withdraw(options.keepDeploymentId);
+      await removeContainer(
+        options.exec,
+        containerNameFor(options.keepDeploymentId),
+      );
+    }).catch(async (restoreError: unknown) => {
+      note(restoreError);
+      // Without the lock the names still go back: the failed deployment loses
+      // its storage credentials, and the route queue already serialises the
+      // load. Its container stays.
+      if (!locked) await handover?.revert().catch(note);
     });
     throw error;
   } finally {
