@@ -1,5 +1,5 @@
 import { type SmbPlatform, smbPlatformSchema } from "@repo/schemas/cloud";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, type SQL } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { authUser } from "../db/auth-schema";
@@ -204,7 +204,7 @@ export async function issueSmbCredential(
   if (live.length >= SMB_MAX_CREDENTIALS_PER_USER) {
     throw new SmbCredentialError(
       `At most ${SMB_MAX_CREDENTIALS_PER_USER} devices may be live at once`,
-      "INVALID_DEVICE_NAME",
+      "DEVICE_LIMIT_REACHED",
     );
   }
 
@@ -237,6 +237,12 @@ export async function issueSmbCredential(
   return { ...toSafe(row), secret };
 }
 
+export interface RevokedSmbCredential {
+  deviceName: string;
+  principal: string;
+  userId: string;
+}
+
 /**
  * Revokes a device credential.
  *
@@ -245,26 +251,59 @@ export async function issueSmbCredential(
  * visible and fixed by re-running. The reverse presents as a broken device and
  * invites someone to re-enable it.
  */
-export async function revokeSmbCredential(
+async function revokeMatching(
+  db: Database,
+  provisioner: SmbProvisioner,
+  condition: SQL | undefined,
+  reason: string,
+  onMarked?: (revoked: RevokedSmbCredential) => void,
+): Promise<boolean> {
+  const [row] = await db
+    .update(smbCredentials)
+    .set({ revokedAt: new Date(), revokedReason: reason })
+    .where(and(condition, isNull(smbCredentials.revokedAt)))
+    .returning();
+  if (!row) return false;
+  onMarked?.({
+    deviceName: row.deviceName,
+    principal: row.principal,
+    userId: row.userId,
+  });
+  await provisioner.revoke(row.principal);
+  return true;
+}
+
+export function revokeSmbCredential(
   db: Database,
   provisioner: SmbProvisioner,
   userId: string,
   id: string,
 ): Promise<boolean> {
-  const [row] = await db
-    .update(smbCredentials)
-    .set({ revokedAt: new Date(), revokedReason: "revoked by owner" })
-    .where(
-      and(
-        eq(smbCredentials.id, id),
-        eq(smbCredentials.userId, userId),
-        isNull(smbCredentials.revokedAt),
-      ),
-    )
-    .returning();
-  if (!row) return false;
-  await provisioner.revoke(row.principal);
-  return true;
+  return revokeMatching(
+    db,
+    provisioner,
+    and(eq(smbCredentials.id, id), eq(smbCredentials.userId, userId)),
+    "revoked by owner",
+  );
+}
+
+/**
+ * The superuser's revocation of any account's device. `onMarked` runs once the
+ * row is revoked, so it is recorded even when the host then fails.
+ */
+export function revokeAnySmbCredential(
+  db: Database,
+  provisioner: SmbProvisioner,
+  id: string,
+  onMarked: (revoked: RevokedSmbCredential) => void,
+): Promise<boolean> {
+  return revokeMatching(
+    db,
+    provisioner,
+    eq(smbCredentials.id, id),
+    "revoked by superuser",
+    onMarked,
+  );
 }
 
 export interface SmbHostAccounts extends Pick<SmbProvisioner, "revoke"> {

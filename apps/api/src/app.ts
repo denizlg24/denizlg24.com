@@ -1598,6 +1598,28 @@ export function createCloudApiApp(options: CloudApiOptions) {
         db: options.db,
         smb: options.storage.smb,
         storage: options.storage.service,
+        audit: (context, revoked) => {
+          const actor = context.get("user");
+          options.activity?.recorder.record({
+            category: "auth",
+            action: "storage.smb_device_revoked",
+            severity: "info",
+            actorType: "user",
+            actorId: actor.id,
+            actorLabel: actor.username,
+            method: context.req.method,
+            path: context.req.path,
+            ip: clientIp(context, options.isProduction),
+            userAgent: context.req.header("User-Agent") ?? null,
+            targetType: "user",
+            targetId: revoked.userId,
+            message: `Network drive revoked: ${revoked.deviceName}`,
+            metadata: {
+              credentialId: revoked.id,
+              principal: revoked.principal,
+            },
+          });
+        },
       }),
     );
     app.route(

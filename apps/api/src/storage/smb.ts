@@ -4,8 +4,10 @@ import {
   issueSmbCredential,
   listAllSmbCredentials,
   listSmbCredentials,
+  type RevokedSmbCredential,
   reconcileSmbAccess,
   requireSession,
+  revokeAnySmbCredential,
   revokeSmbCredential,
   SMB_MAX_CREDENTIALS_PER_USER,
   SmbCredentialError,
@@ -18,7 +20,7 @@ import {
   createSmbCredentialInputSchema,
   type SmbServer,
 } from "@repo/schemas/cloud";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 
 export interface SmbOptions {
@@ -113,6 +115,11 @@ export function smbRoutes(options: {
   db: Database;
   storage: Pick<StorageService, "roots">;
   smb?: SmbOptions;
+  /** Records a superuser revoking a device in the activity log. */
+  audit?: (
+    context: Context<{ Variables: AuthVariables }>,
+    revoked: RevokedSmbCredential & { id: string },
+  ) => void;
 }) {
   const { db, smb, storage } = options;
   const routes = new Hono<{ Variables: AuthVariables }>();
@@ -171,7 +178,10 @@ export function smbRoutes(options: {
       return context.json({ data: issued }, 201);
     } catch (error) {
       if (error instanceof SmbCredentialError) {
-        return context.json(failure(error.code, error.message), 400);
+        return context.json(
+          failure(error.code, error.message),
+          error.code === "DEVICE_LIMIT_REACHED" ? 409 : 400,
+        );
       }
       // The host agent's message can name host paths, so it is only logged.
       console.error("SMB provisioning failed", error);
@@ -183,17 +193,24 @@ export function smbRoutes(options: {
   });
 
   routes.delete("/smb-credentials/:id", requireSession(), async (context) => {
+    const user = context.get("user");
+    const anyOwner = context.req.query("owner") === "all";
+    if (anyOwner && user.role !== "superuser") {
+      return context.json(
+        failure("FORBIDDEN", "Only a superuser can revoke someone's device"),
+        403,
+      );
+    }
     if (!smb) return context.json(unavailable, 503);
     const id = context.req.param("id");
     const notFound = failure("NOT_FOUND", "Credential not found");
     if (!z.uuid().safeParse(id).success) return context.json(notFound, 404);
     try {
-      const revoked = await revokeSmbCredential(
-        db,
-        smb.provisioner,
-        context.get("user").id,
-        id,
-      );
+      const revoked = anyOwner
+        ? await revokeAnySmbCredential(db, smb.provisioner, id, (device) =>
+            options.audit?.(context, { ...device, id }),
+          )
+        : await revokeSmbCredential(db, smb.provisioner, user.id, id);
       return revoked
         ? context.json({ data: { id } })
         : context.json(notFound, 404);

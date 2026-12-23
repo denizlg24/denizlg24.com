@@ -18,6 +18,7 @@ export class SmbCredentialError extends Error {
     message: string,
     readonly code:
       | "INVALID_DEVICE_NAME"
+      | "DEVICE_LIMIT_REACHED"
       | "ACCOUNT_DISABLED"
       | "ALREADY_REVOKED"
       | "EXPIRED",
