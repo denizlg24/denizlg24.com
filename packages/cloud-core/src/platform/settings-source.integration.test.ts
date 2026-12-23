@@ -26,19 +26,31 @@ import {
   users,
 } from "../db/schema";
 import { BindingUnresolvableError } from "../deploy/env";
-import { CloudCoreError } from "../errors";
+import { updateDeployTarget } from "../deploy/targets";
+import {
+  CloudCoreError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "../errors";
 import {
   assertSlotReferences,
   createProviderRegistry,
   createRootKeyRing,
   createWebProvider,
+  KmsError,
+  lockSiteSettings,
   type PlatformProvider,
   PlatformSettingError,
   previewSettingsSource,
   putVault,
+  type ResourceReader,
   readSiteSettings,
   readSlotDocuments,
   requireSlotDocuments,
+  resolvePlatformDeploymentEnv,
+  type SecretReader,
   type SettingsSlot,
   type SettingsSourceContext,
   setSecret,
@@ -65,6 +77,8 @@ const SETTINGS: Record<string, SettingValue> = {
   TOKEN: { kind: "vault", vault: "race-kv", secret: "token" },
 };
 
+const ENVOY_PROJECT = "5e770000-0000-4000-8000-0000000000e1";
+const OTHER_ENVOY_PROJECT = "5e770000-0000-4000-8000-0000000000e2";
 const SETTINGS_TYPE = "Deniz.Web/sites/settings";
 
 type Env = Record<string, string>;
@@ -197,6 +211,22 @@ describeDb("settings source switch", () => {
 
   afterAll(async () => {
     await db.$client.end({ timeout: 5 });
+  });
+
+  async function addProject(slug: string): Promise<string> {
+    const [row] = await db
+      .insert(projects)
+      .values({ name: slug, slug, ownerId: OWNER })
+      .returning({ id: projects.id });
+    if (row === undefined) throw new Error("no project");
+    return row.id;
+  }
+
+  const envoyLink = (passphrase: string, project = ENVOY_PROJECT) => ({
+    envoyProjectId: project,
+    envoyPassphrase: `sealed-${passphrase}`,
+    envoyPassphraseIv: "iv",
+    envoyPassphraseAuthTag: "tag",
   });
 
   async function targetRow() {
@@ -377,6 +407,22 @@ describeDb("settings source switch", () => {
         db
           .delete(resourceConnections)
           .where(eq(resourceConnections.resourceId, database)),
+    ],
+    [
+      "an Envoy link",
+      () =>
+        db
+          .update(deployTargets)
+          .set(envoyLink("first"))
+          .where(eq(deployTargets.id, site)),
+    ],
+    [
+      "a move to another project",
+      async () =>
+        db
+          .update(deployTargets)
+          .set({ projectId: await addProject("elsewhere") })
+          .where(eq(deployTargets.id, site)),
     ],
     [
       "preview deploys turned off",
@@ -593,6 +639,242 @@ describeDb("settings source switch", () => {
       });
     }
 
+    describe("on platform, by what its readers answer", () => {
+      const vaulted: SettingValue = {
+        kind: "vault",
+        vault: "race-kv",
+        secret: "token",
+      };
+      const referenced: SettingValue = {
+        kind: "resource",
+        resource: "race-db",
+        property: "host",
+      };
+      const composed: SettingValue = {
+        kind: "template",
+        template: "x://${@resource(race-db).host}",
+      };
+      const throwing = (error: Error) => async (): Promise<never> => {
+        throw error;
+      };
+
+      interface Readers {
+        secret?: SecretReader;
+        resource?: ResourceReader;
+      }
+
+      /** What resolving `settings` through the real resolver throws. */
+      async function failure(
+        settings: Record<string, SettingValue>,
+        readers: Readers,
+      ): Promise<PlatformSettingError> {
+        const absent = async () => null;
+        try {
+          await resolvePlatformDeploymentEnv({
+            rows: [],
+            deployment: {
+              id: "d1",
+              sha: "a".repeat(40),
+              ref: "feature",
+              hostname: "preview.test",
+              kind: "preview",
+            },
+            project: { slug: "race", name: "race" },
+            resolvers: {
+              "database.postgres": absent,
+              "database.mongodb": absent,
+              "database.redis": absent,
+              "search.meilisearch": absent,
+              s3: absent,
+            },
+            decrypt: () => "",
+            settings,
+            readSecret: readers.secret ?? (async () => "a secret"),
+            readResource: readers.resource ?? (async () => "a property"),
+          });
+        } catch (error) {
+          if (error instanceof PlatformSettingError) return error;
+          throw error;
+        }
+        throw new Error("the settings resolved");
+      }
+
+      const UNRESOLVABLE = "PLATFORM_SETTING_UNRESOLVABLE";
+      const UNREADABLE = "PLATFORM_SETTING_UNREADABLE";
+      const cases: [
+        label: string,
+        value: SettingValue,
+        readers: Readers,
+        code: string,
+        fault: boolean,
+      ][] = [
+        [
+          "a resource that is not found",
+          referenced,
+          { resource: async () => null },
+          UNRESOLVABLE,
+          false,
+        ],
+        [
+          "a template's resource that is not found",
+          composed,
+          { resource: async () => null },
+          UNRESOLVABLE,
+          false,
+        ],
+        [
+          "a secret that is not found",
+          vaulted,
+          { secret: throwing(new NotFoundError("gone")) },
+          UNREADABLE,
+          false,
+        ],
+        [
+          "a secret in a state that forbids reading",
+          vaulted,
+          { secret: throwing(new ConflictError("off", "SECRET_DISABLED")) },
+          UNREADABLE,
+          false,
+        ],
+        [
+          "a KMS key that is unavailable",
+          vaulted,
+          { secret: throwing(new KmsError("no key", "KMS_KEY_MISSING")) },
+          UNREADABLE,
+          true,
+        ],
+        [
+          "a lost connection while reading a secret",
+          vaulted,
+          { secret: throwing(new Error("ECONNRESET")) },
+          UNREADABLE,
+          true,
+        ],
+        [
+          "a forbidden secret read",
+          vaulted,
+          { secret: throwing(new ForbiddenError("no")) },
+          UNREADABLE,
+          true,
+        ],
+        [
+          "an invalid secret read",
+          vaulted,
+          { secret: throwing(new ValidationError("no")) },
+          UNREADABLE,
+          true,
+        ],
+        [
+          "a lost connection while reading a resource",
+          referenced,
+          { resource: throwing(new Error("ECONNRESET")) },
+          UNRESOLVABLE,
+          true,
+        ],
+        [
+          "a resource reader that throws not-found",
+          referenced,
+          { resource: throwing(new NotFoundError("gone")) },
+          UNRESOLVABLE,
+          true,
+        ],
+        [
+          "a resource reader that throws a conflict",
+          referenced,
+          { resource: throwing(new ConflictError("busy")) },
+          UNRESOLVABLE,
+          true,
+        ],
+        [
+          "a lost connection while reading a template's resource",
+          composed,
+          { resource: throwing(new Error("ECONNRESET")) },
+          UNRESOLVABLE,
+          true,
+        ],
+      ];
+
+      async function expectVerdict(error: PlatformSettingError) {
+        await configure("platform", false);
+        const outcomes = { legacy: unbound(), platform: error };
+        const { ready, flagged } = await compared(await rendering(outcomes));
+        expect({ ready, flagged }).toEqual(
+          error.fault
+            ? { ready: false, flagged: [] }
+            : { ready: true, flagged: UNUSED },
+        );
+        expect(await outcomeOf(await rendering(outcomes))).toBe(
+          error.fault ? "SETTINGS_SOURCE_UNRESOLVABLE" : "switched",
+        );
+      }
+
+      for (const [label, value, readers, code, fault] of cases) {
+        test(`${label} ${fault ? "is a fault and blocks" : "leaves the preview not in use"}`, async () => {
+          const error = await failure({ KEY: value }, readers);
+          expect({
+            code: error.code,
+            keys: error.keys,
+            fault: error.fault,
+          }).toEqual({ code, keys: ["KEY"], fault });
+          await expectVerdict(error);
+        });
+      }
+
+      const mixed: [string, Record<string, SettingValue>, Readers][] = [
+        [
+          "a missing resource, then a vault fault",
+          { A: referenced, B: vaulted },
+          {
+            resource: async () => null,
+            secret: throwing(new Error("ECONNRESET")),
+          },
+        ],
+        [
+          "a vault fault, then a missing resource",
+          { A: vaulted, B: referenced },
+          {
+            resource: async () => null,
+            secret: throwing(new Error("ECONNRESET")),
+          },
+        ],
+        [
+          "a missing secret and a resource fault",
+          { A: vaulted, B: referenced },
+          {
+            resource: throwing(new Error("ECONNRESET")),
+            secret: throwing(new NotFoundError("gone")),
+          },
+        ],
+        [
+          "a missing secret, then another's fault",
+          { A: vaulted, B: { ...vaulted, secret: "other" } },
+          {
+            secret: async (_vault, name) => {
+              if (name === "token") throw new NotFoundError("gone");
+              throw new Error("ECONNRESET");
+            },
+          },
+        ],
+        [
+          "a secret's fault, then a missing one",
+          { A: { ...vaulted, secret: "other" }, B: vaulted },
+          {
+            secret: async (_vault, name) => {
+              if (name === "token") throw new NotFoundError("gone");
+              throw new Error("ECONNRESET");
+            },
+          },
+        ],
+      ];
+      for (const [label, settings, readers] of mixed) {
+        test(`${label}: the slot blocks`, async () => {
+          const error = await failure(settings, readers);
+          expect(error.fault).toBe(true);
+          await expectVerdict(error);
+        });
+      }
+    });
+
     for (const slot of ["production", "staging"]) {
       for (const previewDeploys of [false, true]) {
         test(`${slot} still blocks with preview deploys ${previewDeploys ? "on" : "off"}`, async () => {
@@ -660,6 +942,153 @@ describeDb("settings source switch", () => {
     expect(message).not.toContain("GREETING");
     expect(message).not.toContain("fake-password-value-12");
     await assertSlotReferences(db, site, SETTINGS, slot);
+  });
+
+  describe("a target that is no longer what is stored", () => {
+    const update = async (values: Partial<typeof deployTargets.$inferInsert>) =>
+      await db
+        .update(deployTargets)
+        .set(values)
+        .where(eq(deployTargets.id, site));
+
+    /** Switches with the target read before `change`, and what it left. */
+    async function switchStale(change: () => Promise<unknown>) {
+      const stale = await context();
+      await change();
+      const before = await targetRow();
+      const code = await codeOf(switchSettingsSource(stale, toPlatform));
+      expect(await targetRow()).toEqual(before);
+      expect(await activity()).toEqual([]);
+      return code;
+    }
+
+    const stale: [string, () => Promise<unknown>][] = [
+      ["previewDeploys", () => update({ previewDeploys: false })],
+      ["settingsSource", () => update({ settingsSource: "platform" })],
+      [
+        "projectId",
+        async () => update({ projectId: await addProject("elsewhere") }),
+      ],
+      ["envoyProjectId", () => update({ envoyProjectId: OTHER_ENVOY_PROJECT })],
+      ["envoyPassphrase", () => update({ envoyPassphrase: "sealed-second" })],
+    ];
+    for (const [field, change] of stale) {
+      test(`${field} changed since it was read is 409 SETTINGS_SOURCE_CHANGED`, async () => {
+        await update(envoyLink("first"));
+        expect(await switchStale(change)).toBe("409 SETTINGS_SOURCE_CHANGED");
+      });
+
+      if (field === "settingsSource") continue;
+      test(`${field} changed is refused though the target already names the requested source`, async () => {
+        await update({ ...envoyLink("first"), settingsSource: "platform" });
+        expect(await switchStale(change)).toBe("409 SETTINGS_SOURCE_CHANGED");
+      });
+    }
+
+    test("linking and unlinking Envoy since it was read are refused", async () => {
+      expect(await switchStale(() => update(envoyLink("first")))).toBe(
+        "409 SETTINGS_SOURCE_CHANGED",
+      );
+      expect(
+        await switchStale(() =>
+          update({
+            envoyProjectId: null,
+            envoyPassphrase: null,
+            envoyPassphraseIv: null,
+            envoyPassphraseAuthTag: null,
+          }),
+        ),
+      ).toBe("409 SETTINGS_SOURCE_CHANGED");
+    });
+
+    test("a target that names the requested source while legacy is stored is refused", async () => {
+      await update({ settingsSource: "platform" });
+      expect(
+        await switchStale(() => update({ settingsSource: "legacy" })),
+      ).toBe("409 SETTINGS_SOURCE_CHANGED");
+    });
+
+    test("the source changing during the comparison is refused", async () => {
+      const racing = await context({
+        during: () => update({ settingsSource: "platform" }),
+      });
+      expect(await codeOf(switchSettingsSource(racing, toPlatform))).toBe(
+        "409 SETTINGS_SOURCE_CHANGED",
+      );
+      expect(await activity()).toEqual([]);
+    });
+
+    test("a current target that names the requested source changes nothing", async () => {
+      await update({ settingsSource: "platform" });
+      const result = await switchSettingsSource(await context(), toPlatform);
+      expect(result.changed).toBe(false);
+      expect(await activity()).toEqual([]);
+    });
+
+    test("a field the switch does not compare does not refuse it", async () => {
+      const read = await context();
+      await update({ healthPath: "/live" });
+      const result = await switchSettingsSource(read, toPlatform);
+      expect(result.changed).toBe(true);
+      expect(await targetRow()).toMatchObject({
+        settingsSource: "platform",
+        healthPath: "/live",
+      });
+    });
+  });
+
+  describe("updating a target while its settings are locked", () => {
+    /** Runs `patch` under a held lock: whether it waited, and what it left. */
+    async function patchWhileLocked(
+      patch: Parameters<typeof updateDeployTarget>[2],
+    ) {
+      const target = await targetRow();
+      const sent: Promise<unknown>[] = [];
+      const waited = await db.transaction(async (tx) => {
+        await lockSiteSettings(tx, site);
+        const [holder] = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid() AS pid`,
+        );
+        if (holder === undefined) throw new Error("no backend");
+        let settled = false;
+        sent.push(
+          updateDeployTarget(db, target, patch).finally(() => {
+            settled = true;
+          }),
+        );
+        const deadline = Date.now() + 4_000;
+        while (!settled && Date.now() < deadline) {
+          const [blocked] = await db.execute<{ count: number }>(
+            sql`SELECT count(*)::int AS count FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid))`,
+          );
+          if ((blocked?.count ?? 0) > 0) break;
+          await Bun.sleep(10);
+        }
+        return !settled;
+      });
+      await Promise.all(sent);
+      return waited;
+    }
+
+    test("a patch with previewDeploys waits, then applies", async () => {
+      expect(await patchWhileLocked({ previewDeploys: false })).toBe(true);
+      expect((await targetRow()).previewDeploys).toBe(false);
+    });
+
+    test("previewDeploys beside other fields waits, then applies them all", async () => {
+      expect(
+        await patchWhileLocked({ previewDeploys: false, healthPath: "/live" }),
+      ).toBe(true);
+      expect(await targetRow()).toMatchObject({
+        previewDeploys: false,
+        healthPath: "/live",
+      });
+    });
+
+    test("a patch without previewDeploys does not wait", async () => {
+      expect(await patchWhileLocked({ healthPath: "/live" })).toBe(false);
+      expect((await targetRow()).healthPath).toBe("/live");
+    });
   });
 
   describe("the default document", () => {

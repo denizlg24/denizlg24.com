@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   deployEnvVars,
   deployTargets,
+  kvVaults,
+  resources,
   rmActivity,
   rmResources,
   s3Credentials,
@@ -10,6 +12,7 @@ import { lockSiteSettings, readSiteSettings } from "@repo/cloud-core/platform";
 import {
   type SettingsEnvironmentComparison,
   type SettingsSource,
+  type SettingValue,
   settingsSourcePreviewSchema,
   settingsSourceResultSchema,
   settingsSourceStateSchema,
@@ -26,6 +29,7 @@ import {
   type TestDatabase,
   type TestSite,
   type TestSlot,
+  template,
 } from "./site-settings.test-support";
 
 /**
@@ -711,6 +715,149 @@ describeDb("switching a site's settings source", () => {
         "409 SETTINGS_SOURCE_UNRESOLVABLE",
       );
       expect(await source(site)).toBe("legacy");
+    });
+
+    describe("on platform, with a setting only the preview reads", () => {
+      const HOUR = 3_600_000;
+      const KEYLESS = "keyless-kv";
+
+      const vaultPath = (vault: string) =>
+        `/resourceGroups/${GROUP}/providers/Deniz.KeyVault/vaults/${vault}`;
+      const secretPath = (name: string) =>
+        `${vaultPath(VAULT)}/secrets/${name}`;
+      const inAnHour = (sign: 1 | -1) =>
+        new Date(Date.now() + sign * HOUR).toISOString();
+
+      beforeAll(async () => {
+        const secrets: [string, Record<string, unknown>][] = [
+          ["disabled", {}],
+          ["expired", { expiresAt: inAnHour(-1) }],
+          ["not-yet", { notBefore: inAnHour(1) }],
+          ["no-version", { enabled: false }],
+        ];
+        for (const [name, options] of secrets)
+          await host.write(secretPath(name), {
+            method: "PUT",
+            body: { value: VAULT_VALUE, ...options },
+          });
+        await host.write(secretPath("disabled"), {
+          method: "PATCH",
+          body: { enabled: false },
+        });
+
+        await fixture.vaultSecret(KEYLESS, "token", VAULT_VALUE);
+        await host.db
+          .update(kvVaults)
+          .set({ wrappingKeyId: "root-9" })
+          .where(eq(kvVaults.name, KEYLESS));
+      });
+
+      /**
+       * On platform, previews off: production is the same on both sides, and
+       * legacy cannot resolve the preview. `values` is the preview's document.
+       */
+      async function onPlatform(
+        name: string,
+        values: (site: TestSite) => Promise<Record<string, SettingValue>>,
+      ): Promise<TestSite> {
+        const site = await productionOnly(name);
+        await previewDeploys(site, false);
+        await fixture.settings(
+          site,
+          { DATABASE_URL: plain("unused"), ...(await values(site)) },
+          "preview",
+        );
+        await fixture.forceSource(site, "platform");
+        return site;
+      }
+
+      /** A Redis cache a preview reaches but whose password cannot be read. */
+      async function sealedCache(site: TestSite): Promise<SettingValue> {
+        const cache = await fixture.database("redis", `${site.name}-cache`);
+        await fixture.connect(cache, site);
+        await host.db
+          .update(resources)
+          .set({ authTag: Buffer.alloc(16).toString("base64") })
+          .where(eq(resources.id, cache.resourceId));
+        return resource(cache.name, "password");
+      }
+
+      const unusable: [string, (site: TestSite) => Promise<SettingValue>][] = [
+        ["a missing resource", async () => resource("no-such-db", "host")],
+        [
+          "a resource out of reach",
+          async (site) => resource(`${site.name}-db`, "host"),
+        ],
+        [
+          "a resource without the property",
+          async (site) => {
+            const cache = await fixture.database("redis", `${site.name}-cache`);
+            await fixture.connect(cache, site);
+            return resource(cache.name, "database");
+          },
+        ],
+        [
+          "a template of a missing resource",
+          async () => template("x://${@resource(no-such-db).host}"),
+        ],
+        ["a missing vault", async () => secret("no-such-kv", "token")],
+        ["a missing secret", async () => secret(VAULT, "no-such-secret")],
+        ["a disabled secret", async () => secret(VAULT, "disabled")],
+        ["an expired secret", async () => secret(VAULT, "expired")],
+        ["a secret not yet valid", async () => secret(VAULT, "not-yet")],
+        [
+          "a secret with no enabled version",
+          async () => secret(VAULT, "no-version"),
+        ],
+      ];
+      for (const [index, [label, value]] of unusable.entries()) {
+        test(`${label} leaves the preview not in use`, async () => {
+          const site = await onPlatform(`unusable-${index}`, async (made) => ({
+            KEY: await value(made),
+          }));
+          const seen = await preview(site, { source: "legacy" });
+          expect(flagged(seen.environments)).toEqual([
+            { environment: "preview", inUse: false },
+          ]);
+          expect(seen.ready).toBe(true);
+          expect((await switched(site, "legacy")).changed).toBe(true);
+          expect(await source(site)).toBe("legacy");
+        });
+      }
+
+      const faulty: [
+        string,
+        (site: TestSite) => Promise<Record<string, SettingValue>>,
+      ][] = [
+        [
+          "a vault whose KMS key is gone",
+          async () => ({ KEY: secret(KEYLESS, "token") }),
+        ],
+        [
+          "a resource whose credential cannot be decrypted",
+          async (site) => ({ KEY: await sealedCache(site) }),
+        ],
+        [
+          "a missing setting beside a vault fault",
+          async () => ({
+            A_LOST: resource("no-such-db", "host"),
+            KEY: secret(KEYLESS, "token"),
+            Z_LOST: secret(VAULT, "no-such-secret"),
+          }),
+        ],
+      ];
+      for (const [index, [label, values]] of faulty.entries()) {
+        test(`${label} blocks the switch`, async () => {
+          const site = await onPlatform(`faulty-${index}`, values);
+          const seen = await preview(site, { source: "legacy" });
+          expect(flagged(seen.environments)).toEqual([]);
+          expect(seen.ready).toBe(false);
+          expect(await errorOf(await put(site, "legacy"))).toBe(
+            "409 SETTINGS_SOURCE_UNRESOLVABLE",
+          );
+          expect(await source(site)).toBe("platform");
+        });
+      }
     });
 
     test("a custom environment outside the connection still blocks", async () => {
