@@ -263,11 +263,7 @@ export function diffRegistry(
             scope: edge.scope,
           })
         : null;
-    if (
-      id === null ||
-      !wantedEdges.has(id) ||
-      presentEdges.has(id)
-    ) {
+    if (id === null || !wantedEdges.has(id) || presentEdges.has(id)) {
       changes.deleteReferences.push({ id: edge.id });
     } else {
       presentEdges.add(id);
