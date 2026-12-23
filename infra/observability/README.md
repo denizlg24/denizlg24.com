@@ -2,18 +2,18 @@
 
 Plan 038 phase 7: Prometheus, Loki, Alloy, Alertmanager, Grafana and exporters.
 Compose file: `infra/compose/docker-compose.observability.yml` (host network,
-loopback only, `observability.slice`). Nothing here is deployed.
+loopback only, `observability.slice`).
 
 | Path | What |
 |---|---|
-| `prometheus/prometheus.yml` | scrape jobs, 90 d / 40 GB retention flags are in the compose file |
+| `prometheus/prometheus.yml` | scrape jobs, 90 d / 15 GB retention flags are in the compose file |
 | `rules/recording.yml`, `rules/alerts.yml` | recording rules, alert rules |
 | `alertmanager/alertmanager.yml` | page / warn routes, Better Stack heartbeat |
 | `loki/loki.yml`, `alloy/config.alloy` | logs, 30 d retention |
 | `grafana/` | provisioned datasources; dashboards as code in `grafana/dashboards` |
 | `../systemd/observability.slice` | `CPUWeight=200`, `MemoryMax=4G` |
 
-Data: Prometheus on LV `metrics` (`/mnt/ssd/prometheus`, 40 GiB cap), Loki on
+Data: Prometheus on LV `metrics` (`/mnt/ssd/prometheus`, a 20 GiB volume, 15 GB cap), Loki on
 `/mnt/disks/hdd8/system/loki`, Grafana/Alertmanager/Alloy state and the
 textfile dir under `/var/lib/observability`. Config is the only thing in DR.
 
@@ -128,21 +128,26 @@ database exporter metric names are from memory: check them against live
 
 Both variables are in `docker-compose.pi.yml` and `.env.example`.
 
-## Rollout (phase 7; starts after the 0b flatten)
+## Rollout
 
-1. Host prep: install `observability.slice`; create the `metrics` LV mount, the
-   Loki dir and `/var/lib/observability/{alertmanager,grafana,alloy,textfile}`;
-   chown them to 65534, 10001 (loki), 472 (grafana).
-2. Secrets under `/etc/forge/observability/{prometheus,alertmanager}/` (file
-   names are in the two configs), plus `.env.observability`: `OPS_ALERT_EMAIL_*`,
-   `GRAFANA_OAUTH_CLIENT_*`, `POSTGRES_EXPORTER_DSN`, `MONGODB_EXPORTER_URI`,
-   `REDIS_EXPORTER_*`. Create the grafana client on auth.denizlg24.com.
-3. Refresh every image digest in the compose file, then
-   `docker compose -f docker-compose.observability.yml --env-file .env.observability up -d`.
-4. Point the `deploy-agent` target at `AGENT_BIND_ADDRESS`; add the Caddy
-   `metrics` option; add Grafana to Caddy (`grafana.denizlg24.com` to 127.0.0.1:3300).
+`release-observability.yml` runs `infra/scripts/install-observability.sh` on the
+host for every change on `main`: it validates, installs under
+`/opt/observability`, checks every service answers and otherwise returns to the
+previous release. Set up once, by hand:
+
+1. `/etc/forge/observability/compose.env` (0600): `OPS_ALERT_EMAIL_TO/FROM`,
+   `GRAFANA_OAUTH_CLIENT_ID/SECRET`, `POSTGRES_EXPORTER_DSN`,
+   `MONGODB_EXPORTER_URI`, `REDIS_EXPORTER_ADDR/USER/PASSWORD`. Each engine has
+   a read-only `metrics_exporter` account.
+2. One file per secret in `/etc/forge/observability/{prometheus,alertmanager}/`,
+   owned by 65534; the names are in the two configs.
+3. Meilisearch's `metrics` experimental feature, and a key limited to
+   `metrics.get`.
+4. Add `grafana.denizlg24.com` to the platform tunnel, before the wildcard, as
+   `http://127.0.0.1:3300`.
 5. Ship the API (`/metrics` and webhook, tokens above), the agent `/metrics`, and the DR
-   textfile exporter. Create the Better Stack heartbeat (OpenTofu).
+   textfile exporter. The Better Stack heartbeat
+   is `Forge monitoring`; the free plan allows ten and no phone push.
 6. The API's alert engine is already gone (migration 0070 drops `alert_rules`
    and the `alert_evaluation` tasks). Forge's Observability pages read
    Prometheus; the `metrics_samples` store and sampler stay for the Overview

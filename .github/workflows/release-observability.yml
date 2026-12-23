@@ -1,0 +1,53 @@
+name: Release monitoring
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/observability/**"
+      - "!infra/observability/README.md"
+      - "infra/compose/docker-compose.observability.yml"
+      - "infra/scripts/install-observability.sh"
+      - "infra/systemd/observability.slice"
+      - ".github/workflows/release-observability.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-observability
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Forge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: forge
+    env:
+      FORGE_HOST: ${{ vars.FORGE_TAILNET_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Install and check
+        run: |
+          FORGE_ADDR="$(bash infra/scripts/wait-tailnet-ssh.sh "$FORGE_HOST" denizlg24)"
+          tar -czf observability.tgz infra/observability \
+            infra/compose/docker-compose.observability.yml infra/systemd/observability.slice
+          options=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes)
+          remote="$(ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" mktemp -d /tmp/observability.XXXXXX)"
+          [[ "$remote" =~ ^/tmp/observability\.[A-Za-z0-9]+$ ]]
+          # shellcheck disable=SC2029
+          trap 'ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" "rm -rf $remote"' EXIT
+          scp "${options[@]}" observability.tgz infra/scripts/install-observability.sh \
+            "denizlg24@${FORGE_ADDR}:${remote}/"
+          # shellcheck disable=SC2029
+          ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" \
+            "tar --no-same-owner -xzf $remote/observability.tgz -C $remote && sudo -n bash $remote/install-observability.sh $remote"

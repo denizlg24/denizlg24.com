@@ -250,6 +250,270 @@ describe("authentication", () => {
   });
 });
 
+interface ExpositionSample {
+  name: string;
+  type: string;
+  value: number;
+}
+
+const METRIC_TYPES = ["counter", "gauge", "histogram", "summary", "untyped"];
+const SAMPLE_LINE =
+  /^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^\n]*\})? ([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?: -?\d+)?$/;
+const TYPE_LINE = /^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) ([a-z]+)$/;
+
+function parseExposition(body: string): ExpositionSample[] {
+  if (!body.endsWith("\n")) throw new Error("body does not end with a newline");
+  const types = new Map<string, string>();
+  const samples: ExpositionSample[] = [];
+  for (const line of body.slice(0, -1).split("\n")) {
+    if (line === "" || line.startsWith("# HELP ")) continue;
+    if (line.startsWith("#")) {
+      const [, name, type] = TYPE_LINE.exec(line) ?? [];
+      if (!name || !type || !METRIC_TYPES.includes(type)) {
+        throw new Error(`malformed comment line: ${line}`);
+      }
+      if (types.has(name)) throw new Error(`repeated TYPE for ${name}`);
+      types.set(name, type);
+      continue;
+    }
+    const [, name, , value] = SAMPLE_LINE.exec(line) ?? [];
+    if (!name || !value) throw new Error(`malformed sample line: ${line}`);
+    const type =
+      types.get(name) ?? types.get(name.replace(/_(bucket|sum|count)$/, ""));
+    if (!type) throw new Error(`no TYPE line before the sample: ${line}`);
+    samples.push({ name, type, value: Number(value) });
+  }
+  return samples;
+}
+
+function sampleOf(samples: ExpositionSample[], name: string): ExpositionSample {
+  const matching = samples.filter((sample) => sample.name === name);
+  const [sample] = matching;
+  if (!sample || matching.length > 1) {
+    throw new Error(`expected one ${name} sample, found ${matching.length}`);
+  }
+  return sample;
+}
+
+async function scrape(
+  instance: ReturnType<typeof createAgentApp>,
+): Promise<ExpositionSample[]> {
+  const response = await instance.request("/metrics", { headers: AUTH });
+  expect(response.status).toBe(200);
+  return parseExposition(await response.text());
+}
+
+function cpuSeconds(): number {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000_000;
+}
+
+function burnCpu(seconds: number): void {
+  const target = cpuSeconds() + seconds;
+  while (cpuSeconds() < target) Math.sqrt(Math.random());
+}
+
+function brokenApp() {
+  const touched: string[] = [];
+  let armed = false;
+  const fail = (name: string): never => {
+    touched.push(name);
+    throw new Error(`${name} must not be used`);
+  };
+  const trap = <T extends object>(name: string, target: T): T =>
+    new Proxy(target, {
+      get: (object, property) =>
+        armed
+          ? fail(`${name}.${String(property)}`)
+          : Reflect.get(object, property, object),
+    });
+  const { queue, logs } = app();
+  const instance = createAgentApp({
+    token: TOKEN,
+    health: trap("health", healthStub("ok")),
+    telemetry: trap("telemetry", telemetryStub("ok")),
+    hardware: async () => fail("hardware"),
+    network: async () => fail("network"),
+    queue: trap("queue", queue),
+    logs: trap("logs", logs),
+    routes: () => fail("routes"),
+    teardown: async () => fail("teardown"),
+    restart: async () => fail("restart"),
+    applyEnv: async () => fail("applyEnv"),
+    recover: async () => fail("recover"),
+    publishRecovery: async () => fail("publishRecovery"),
+    rehost: async () => fail("rehost"),
+    collectGarbage: async () => fail("collectGarbage"),
+    requestReboot: async () => fail("requestReboot"),
+  });
+  armed = true;
+  return { instance, touched };
+}
+
+describe("GET /metrics", () => {
+  const refusedHeaders: [string, Record<string, string>][] = [
+    ["no token", {}],
+    ["a wrong token", { authorization: "Bearer wrong" }],
+    [
+      "a wrong token of the right length",
+      { authorization: `Bearer ${"x".repeat(TOKEN.length)}` },
+    ],
+    ["a truncated token", { authorization: `Bearer ${TOKEN.slice(0, -1)}` }],
+    ["the token under another scheme", { authorization: `Basic ${TOKEN}` }],
+  ];
+
+  for (const [label, headers] of refusedHeaders) {
+    it(`refuses ${label} exactly as the other guarded routes do`, async () => {
+      const { instance } = app();
+      const guarded = await instance.request("/routes", { headers });
+      const response = await instance.request("/metrics", { headers });
+      const body = await response.text();
+
+      expect(response.status).toBe(401);
+      expect(response.status).toBe(guarded.status);
+      expect(response.headers.get("content-type")).toBe(
+        guarded.headers.get("content-type"),
+      );
+      expect(body).toBe(await guarded.text());
+      expect(body).not.toContain("process_");
+      expect(body).not.toContain("# TYPE");
+    });
+  }
+
+  it("answers as text/plain in exposition format 0.0.4", async () => {
+    const response = await app().instance.request("/metrics", {
+      headers: AUTH,
+    });
+    const [mediaType, ...parameters] = (
+      response.headers.get("content-type") ?? ""
+    )
+      .split(";")
+      .map((part) => part.trim());
+
+    expect(response.status).toBe(200);
+    expect(mediaType).toBe("text/plain");
+    expect(parameters).toContain("version=0.0.4");
+  });
+
+  it("types every sample, one per line, with finite values", async () => {
+    const samples = await scrape(app().instance);
+
+    expect(samples.length).toBeGreaterThanOrEqual(3);
+    for (const sample of samples) {
+      expect(Number.isFinite(sample.value)).toBe(true);
+    }
+  });
+
+  it("exposes the process metrics with their types", async () => {
+    const samples = await scrape(app().instance);
+
+    expect(sampleOf(samples, "process_cpu_seconds_total").type).toBe("counter");
+    expect(sampleOf(samples, "process_resident_memory_bytes").type).toBe(
+      "gauge",
+    );
+    expect(sampleOf(samples, "process_start_time_seconds").type).toBe("gauge");
+  });
+
+  it("reports CPU time in seconds, user and system together", async () => {
+    const { instance } = app();
+    burnCpu(0.05);
+    const before = cpuSeconds();
+    const { value } = sampleOf(
+      await scrape(instance),
+      "process_cpu_seconds_total",
+    );
+    const after = cpuSeconds();
+
+    expect(value).toBeGreaterThanOrEqual(0);
+    expect(value).toBeGreaterThanOrEqual(before - 0.02);
+    expect(value).toBeLessThanOrEqual(after + 0.02);
+  });
+
+  it("never lowers the CPU counter and raises it as CPU is spent", async () => {
+    const { instance } = app();
+    const read = async () =>
+      sampleOf(await scrape(instance), "process_cpu_seconds_total").value;
+
+    const first = await read();
+    const second = await read();
+    burnCpu(0.1);
+    const third = await read();
+
+    expect(second).toBeGreaterThanOrEqual(first);
+    expect(third - second).toBeGreaterThanOrEqual(0.08);
+  });
+
+  it("reports resident memory in bytes", async () => {
+    const { value } = sampleOf(
+      await scrape(app().instance),
+      "process_resident_memory_bytes",
+    );
+    const reference = process.memoryUsage().rss;
+
+    expect(value).toBeGreaterThan(0);
+    expect(value).toBeGreaterThan(reference / 4);
+    expect(value).toBeLessThan(reference * 4);
+  });
+
+  it("reports a start time in Unix seconds within this process's life", async () => {
+    const { value } = sampleOf(
+      await scrape(app().instance),
+      "process_start_time_seconds",
+    );
+    const now = Date.now() / 1_000;
+
+    expect(value).toBeLessThanOrEqual(now);
+    expect(value).toBeGreaterThanOrEqual(now - process.uptime() - 2);
+  });
+
+  it("keeps the start time fixed between requests", async () => {
+    const { instance } = app();
+    const read = async () =>
+      sampleOf(await scrape(instance), "process_start_time_seconds").value;
+
+    const first = await read();
+    await Bun.sleep(2_500);
+    const second = await read();
+
+    expect(Math.abs(second - first)).toBeLessThanOrEqual(2);
+  });
+
+  it("answers without touching any dependency, even when all of them throw", async () => {
+    const { instance, touched } = brokenApp();
+    const samples = await scrape(instance);
+
+    expect(
+      sampleOf(samples, "process_resident_memory_bytes").value,
+    ).toBeGreaterThan(0);
+    expect(touched).toEqual([]);
+  });
+
+  it("answers while the agent is unavailable and its queue is full", async () => {
+    const { instance, queue } = app({ status: "unavailable" });
+    queue.submit(deploymentRequest());
+
+    expect((await instance.request("/healthz")).status).toBe(503);
+    expect(
+      sampleOf(await scrape(instance), "process_cpu_seconds_total").value,
+    ).toBeGreaterThanOrEqual(0);
+  });
+
+  it("leaves /healthz open to a caller without a valid token", async () => {
+    const { instance } = app();
+    await scrape(instance);
+
+    const callers: Record<string, string>[] = [
+      {},
+      { authorization: "Bearer wrong" },
+    ];
+    for (const headers of callers) {
+      const response = await instance.request("/healthz", { headers });
+      expect(response.status).toBe(200);
+      expect((await response.json()).status).toBe("ok");
+    }
+  });
+});
+
 describe("POST /deployments", () => {
   it("accepts a valid request", async () => {
     const request = deploymentRequest();

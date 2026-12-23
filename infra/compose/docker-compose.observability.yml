@@ -1,11 +1,10 @@
-# Observability stack (plan 038 phase 7). Prepared, not deployed: see
-# infra/observability/README.md for the rollout order.
+# Observability stack (plan 038 phase 7). Rollout: infra/observability/README.md.
 #
 # Image digests were resolved on 2026-12-03 and MUST be refreshed at rollout
 # (`docker buildx imagetools inspect <image:tag> --format '{{.Manifest.Digest}}'`).
 #
 # Everything runs on the host network and listens on 127.0.0.1 only, so no port
-# is published and the LAN cannot reach any of it; Caddy fronts Grafana. Every
+# is published and the LAN cannot reach any of it; the tunnel fronts Grafana. Every
 # container is under observability.slice (infra/systemd/observability.slice,
 # MemoryMax=4G); the per-service limits below sum to ~3.9 GiB.
 name: ${COMPOSE_PROJECT_NAME:-observability}
@@ -26,7 +25,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=90d
-      - --storage.tsdb.retention.size=40GB
+      - --storage.tsdb.retention.size=15GB
       - --web.listen-address=127.0.0.1:9090
       - --web.enable-lifecycle
     mem_limit: 1280m
@@ -128,7 +127,7 @@ services:
     image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
     pid: host
     command:
-      - --web.listen-address=127.0.0.1:9100
+      - --web.listen-address=127.0.0.1:9101
       - --path.rootfs=/host
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|run)($$|/)
       - --collector.textfile.directory=/textfile
@@ -148,6 +147,8 @@ services:
       - --listen_ip=127.0.0.1
       - --docker_only=true
       - --housekeeping_interval=30s
+      # `disk` walks every container's filesystem, a minute of reads per pass.
+      - --disable_metrics=disk,percpu,sched,tcp,udp,advtcp,process,hugetlb,referenced_memory,cpu_topology,resctrl,cpuset
       - --store_container_labels=false
       - --whitelisted_container_labels=forge.deployment,forge.project,forge.target,forge.kind
     mem_limit: 384m
@@ -172,8 +173,12 @@ services:
     image: percona/mongodb_exporter:0.55.0@sha256:97036738a551ced8134e4fb5e742df9dcac1a94a654b3a4cd9027c20ce59bb2a
     command:
       - --web.listen-address=127.0.0.1:9216
-      - --collect-all
+      # No per-collection collectors: they are 97 % of the series and no rule
+      # reads them.
       - --compatible-mode
+      - --collector.diagnosticdata
+      - --collector.replicasetstatus
+      - --collector.dbstats
     environment:
       MONGODB_URI: ${MONGODB_EXPORTER_URI:?MONGODB_EXPORTER_URI is required}
     mem_limit: 96m
@@ -184,6 +189,7 @@ services:
     command: [--web.listen-address=127.0.0.1:9121]
     environment:
       REDIS_ADDR: ${REDIS_EXPORTER_ADDR:-redis://127.0.0.1:6380}
+      REDIS_USER: ${REDIS_EXPORTER_USER:-}
       REDIS_PASSWORD: ${REDIS_EXPORTER_PASSWORD:-}
     mem_limit: 64m
 
@@ -198,10 +204,48 @@ services:
       - --smartctl.interval=120s
     mem_limit: 64m
 
-  nut-exporter:
+  # The API reads Prometheus, Loki and Alertmanager, none of which has any
+  # authentication, and lives on a bridge that cannot reach host loopback. A
+  # host port would open them to every deployed app, so the two relays meet on a
+  # unix socket instead: only containers on the platform network get through.
+  relay-host:
     <<: *defaults
-    image: druggeri/nut_exporter:3.3.0@sha256:276460d141c732772f8b1fcd785a7de272473e6d39fd85c32b163efc2999cb9a
-    environment:
-      NUT_EXPORTER_SERVER: ${NUT_SERVER:-127.0.0.1}
-      NUT_EXPORTER_WEB_LISTEN_ADDRESS: 127.0.0.1:9199
-    mem_limit: 64m
+    image: &socat alpine/socat@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908
+    user: "65534:65534"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        for port in 9090 9093 3100; do
+        socat UNIX-LISTEN:/relay/$$port,fork,unlink-early TCP:127.0.0.1:$$port & done; wait
+    mem_limit: 32m
+    tmpfs: [/tmp]
+    volumes: ["${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/relay:/relay"]
+
+  relay:
+    image: *socat
+    restart: unless-stopped
+    cgroup_parent: observability.slice
+    networks:
+      platform:
+        aliases: [observability]
+    user: "65534:65534"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        for port in 9090 9093 3100; do
+        socat TCP-LISTEN:$$port,fork,reuseaddr UNIX-CONNECT:/relay/$$port & done; wait
+    mem_limit: 32m
+    logging:
+      driver: journald
+    volumes: ["${OBSERVABILITY_STATE_DIR:-/var/lib/observability}/relay:/relay"]
+
+networks:
+  platform:
+    external: true
+    name: ${PLATFORM_NETWORK:-deniz-cloud_app}
