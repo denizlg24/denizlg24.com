@@ -9,6 +9,7 @@ export interface EngineCall {
   readonly body: JsonObject;
   /** True once the caller hung up before the reply was complete. */
   disconnected: boolean;
+  /** True from the moment the last chunk is handed over. */
   finished: boolean;
 }
 
@@ -123,7 +124,7 @@ export function startEngine(): FakeEngine {
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const encoder = new TextEncoder();
-          for (const step of reply.steps) {
+          for (const [index, step] of reply.steps.entries()) {
             if (call.disconnected) return;
             if (step.kind === "wait") {
               await Promise.race([step.until, hungUp.promise]);
@@ -132,6 +133,9 @@ export function startEngine(): FakeEngine {
               controller.error(new Error("fake engine died"));
               return;
             } else {
+              // The slot is free with the end of the answer, not of the
+              // connection: the next request may arrive before that closes.
+              if (index === reply.steps.length - 1) end("finished");
               controller.enqueue(
                 typeof step.data === "string"
                   ? encoder.encode(step.data)

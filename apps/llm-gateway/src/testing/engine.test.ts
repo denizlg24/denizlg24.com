@@ -65,6 +65,18 @@ describe("fake engine", () => {
     expect(reader.events.at(-1)?.data).toBe("[DONE]");
   });
 
+  test("is free as soon as the end of an answer can be read", async () => {
+    const e = engine();
+    for (let i = 0; i < 50; i += 1) {
+      const reader = new SseReader(await post(e.url, { stream: true }));
+      await reader.until("[DONE]");
+      expect(e.active).toBe(0);
+      expect(e.calls[i]?.finished).toBe(true);
+      await reader.finish();
+      expect(e.calls[i]?.disconnected).toBe(false);
+    }
+  });
+
   test("notices a caller that leaves before and during the answer", async () => {
     const e = engine();
     const never = gate();
