@@ -17,6 +17,7 @@ import {
 } from "@/components/scope-toggle";
 import { api, errorMessage } from "@/lib/api";
 import { keys } from "@/lib/folder-cache";
+import { isSystemFile } from "@/lib/system-files";
 
 const PAGE_SIZE = 48;
 
@@ -59,7 +60,9 @@ function SearchResults() {
     router.replace(`/search?${search.toString()}`);
   };
 
-  const hits = results.data?.data.hits ?? [];
+  const hits = (results.data?.data.hits ?? []).filter(
+    (hit) => !isSystemFile(hit.name),
+  );
   const total = results.data?.pagination.total ?? 0;
   const totalPages = results.data?.pagination.totalPages ?? 0;
 

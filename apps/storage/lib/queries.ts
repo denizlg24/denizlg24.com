@@ -40,6 +40,7 @@ import {
   type DeleteFailure,
   PendingDeletes,
 } from "./pending-deletes";
+import { isSystemFile } from "./system-files";
 
 export type { DeletableEntry, DeleteFailure } from "./pending-deletes";
 export { UNDO_WINDOW_MS } from "./pending-deletes";
@@ -549,11 +550,13 @@ export function useFolder(id: string | null): FolderView {
     });
     const seen = new Set<string>();
     const files: FileRow[] = [];
+    let hidden = 0;
     for (const page of pages) {
       for (const file of page.data.files) {
         if (seen.has(file.id)) continue;
         seen.add(file.id);
-        files.push(mark(file));
+        if (isSystemFile(file.filename)) hidden += 1;
+        else files.push(mark(file));
       }
     }
     return {
@@ -570,7 +573,12 @@ export function useFolder(id: string | null): FolderView {
       },
       loading: query.isPending && id !== null,
       loadingMore: query.isFetchingNextPage,
-      pagination: last?.pagination ?? null,
+      pagination: last
+        ? {
+            ...last.pagination,
+            total: Math.max(0, last.pagination.total - hidden),
+          }
+        : null,
       refreshing: query.isFetching && !query.isPending,
       relocatedTo,
       retry: () => void query.refetch(),
