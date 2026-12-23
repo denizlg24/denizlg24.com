@@ -90,8 +90,10 @@ async function render(
   try {
     return { env: await resolve() };
   } catch (error) {
-    return error instanceof PlatformSettingError ||
-      error instanceof BindingUnresolvableError
+    if (error instanceof PlatformSettingError) {
+      return { unresolved: error.keys, known: !error.fault };
+    }
+    return error instanceof BindingUnresolvableError
       ? { unresolved: error.keys, known: true }
       : { unresolved: [], known: false };
   }
@@ -236,7 +238,7 @@ async function inputsDigest(
   executor: Executor,
   targetId: string,
   siteRowId: string,
-): Promise<string> {
+): Promise<{ digest: string; target: TargetInputs | undefined }> {
   const [target] = await executor
     .select({
       projectId: deployTargets.projectId,
@@ -285,7 +287,7 @@ async function inputsDigest(
           })
           .from(kvSecrets)
           .orderBy(asc(kvSecrets.id));
-  return createHash("sha256")
+  const digest = createHash("sha256")
     .update(
       JSON.stringify([
         target,
@@ -297,6 +299,34 @@ async function inputsDigest(
       ]),
     )
     .digest("hex");
+  return { digest, target };
+}
+
+/** The target columns the comparison takes from `context.target`. */
+type TargetInputs = Pick<
+  DeployTargetRow,
+  | "projectId"
+  | "settingsSource"
+  | "previewDeploys"
+  | "envoyProjectId"
+  | "envoyPassphrase"
+>;
+
+function sameInputs(a: TargetInputs, b: TargetInputs): boolean {
+  return (
+    a.projectId === b.projectId &&
+    a.settingsSource === b.settingsSource &&
+    a.previewDeploys === b.previewDeploys &&
+    a.envoyProjectId === b.envoyProjectId &&
+    a.envoyPassphrase === b.envoyPassphrase
+  );
+}
+
+function changedError(): ConflictError {
+  return new ConflictError(
+    "Settings changed while they were being compared; preview again",
+    "SETTINGS_SOURCE_CHANGED",
+  );
 }
 
 function describe(differences: readonly Difference[]): string {
@@ -324,6 +354,10 @@ export async function switchSettingsSource(
     throw new ConflictError(`${resourceId} is gone`, "SETTINGS_SOURCE_CHANGED");
   }
   const before = await inputsDigest(db, target.id, site.id);
+  // Loaded by the caller, so possibly older than the baseline.
+  if (!before.target || !sameInputs(before.target, target)) {
+    throw changedError();
+  }
   const preview = await previewSettingsSource(context, request.source);
   if (preview.source === request.source) return { ...preview, changed: false };
 
@@ -356,11 +390,11 @@ export async function switchSettingsSource(
 
   await db.transaction(async (tx) => {
     const locked = await lockSiteSettings(tx, target.id);
-    if (!locked || (await inputsDigest(tx, target.id, locked.id)) !== before) {
-      throw new ConflictError(
-        "Settings changed while they were being compared; preview again",
-        "SETTINGS_SOURCE_CHANGED",
-      );
+    if (
+      !locked ||
+      (await inputsDigest(tx, target.id, locked.id)).digest !== before.digest
+    ) {
+      throw changedError();
     }
     await assertNotLocked(tx, id.group, id, "write");
     await tx

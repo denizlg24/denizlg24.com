@@ -3,10 +3,10 @@ import {
   type UpdateDeployTargetInput,
 } from "@repo/schemas/cloud";
 import { and, eq, ne } from "drizzle-orm";
-
 import type { Database } from "../db";
 import { type DeployTargetRow, deployTargets } from "../db/schema";
 import { ConflictError, ValidationError } from "../errors";
+import { lockSiteSettings } from "../platform/settings";
 import { isPostgresErrorCode } from "../services/database-errors";
 
 export type DeployTargetShape = Pick<
@@ -85,15 +85,21 @@ export async function updateDeployTarget(
   }
   const { cpuLimit, ...input } = patch;
   try {
-    const [updated] = await db
-      .update(deployTargets)
-      .set({
-        ...input,
-        ...(cpuLimit === undefined ? {} : { cpuLimit: cpuLimit.toFixed(2) }),
-        updatedAt: new Date(),
-      })
-      .where(eq(deployTargets.id, target.id))
-      .returning();
+    const [updated] = await db.transaction(async (tx) => {
+      // A settings source switch classifies the preview slot by this column.
+      if (input.previewDeploys !== undefined) {
+        await lockSiteSettings(tx, target.id);
+      }
+      return tx
+        .update(deployTargets)
+        .set({
+          ...input,
+          ...(cpuLimit === undefined ? {} : { cpuLimit: cpuLimit.toFixed(2) }),
+          updatedAt: new Date(),
+        })
+        .where(eq(deployTargets.id, target.id))
+        .returning();
+    });
     return updated ?? target;
   } catch (error) {
     // The preflight gives the usual request a useful response; the unique
