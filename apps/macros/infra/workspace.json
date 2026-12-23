@@ -1,0 +1,5 @@
+{
+  "workspace": "macros",
+  "paths": ["apps/macros-mobile/CHANGELOG.md"],
+  "migrates": "Drizzle, by macros-migrations.yml on merge to main"
+}

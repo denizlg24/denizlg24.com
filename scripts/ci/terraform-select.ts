@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Picks the OpenTofu workspaces (`apps/<app>/infra`) a change can affect.
+ * Picks the OpenTofu workspaces (`apps/<app>/infra` and `infra-<suffix>`) a
+ * change can affect.
  *
  *   bun scripts/ci/terraform-select.ts [--base <sha>] [--workspace <name>]
  *
@@ -99,7 +100,7 @@ export function discoverWorkspaces(tree: RepoTree): TerraformWorkspace[] {
   const configured = new Set<string>();
   const manifests = new Set<string>();
   for (const path of tree.keys()) {
-    const match = /^(apps\/[^/]+\/infra)\/([^/]+)$/.exec(path);
+    const match = /^(apps\/[^/]+\/infra(?:-[a-z0-9-]+)?)\/([^/]+)$/.exec(path);
     const [, directory, file] = match ?? [];
     if (!directory || !file) continue;
     if (file.endsWith(".tf")) configured.add(directory);
@@ -251,8 +252,7 @@ async function readTree(): Promise<RepoTree> {
         .filter(Boolean)
         .map(async (path): Promise<[string, string]> => {
           const manifest =
-            /(^|\/)package\.json$/.test(path) ||
-            path.endsWith(`/infra/${MANIFEST}`);
+            /(^|\/)package\.json$/.test(path) || path.endsWith(`/${MANIFEST}`);
           return [path, manifest ? await Bun.file(path).text() : ""];
         }),
     ),

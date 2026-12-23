@@ -1,0 +1,4 @@
+{
+  "workspace": "envoy-web",
+  "migrates": "Prisma, by db:migrate inside the image build"
+}
