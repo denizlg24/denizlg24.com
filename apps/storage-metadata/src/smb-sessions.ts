@@ -13,6 +13,8 @@ export interface SmbSessionsOptions {
   timeoutMs?: number;
 }
 
+const SMB_CONFIG = "/etc/samba/deniz-cloud-storage.conf";
+
 /**
  * `smbstatus -b`, bounded.
  *
@@ -22,7 +24,7 @@ export interface SmbSessionsOptions {
  * never an error: the audit stream still says who connected and when.
  */
 async function runSmbstatus(timeoutMs: number): Promise<string> {
-  const process = Bun.spawn(["smbstatus", "-b"], {
+  const process = Bun.spawn(["smbstatus", "-s", SMB_CONFIG, "-b"], {
     stderr: "ignore",
     stdout: "pipe",
   });

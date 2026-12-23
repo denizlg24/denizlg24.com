@@ -50,7 +50,12 @@ if (!(await namespaceIsMounted())) {
 }
 
 const xattr = new AttrCommandXattrBackend();
-const service = new NamespaceMetadataService(config.namespaceRoot, xattr);
+// Beside the SMB account export, so the DR config capture carries it.
+const service = new NamespaceMetadataService(
+  config.namespaceRoot,
+  xattr,
+  "/var/lib/deniz-cloud/smb-host/streams",
+);
 
 // The only process on the box that may open a branch path. Absent until the
 // host declares its branch roles, which is what keeps a not-yet-migrated

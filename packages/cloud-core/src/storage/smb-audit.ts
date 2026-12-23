@@ -71,11 +71,28 @@ function auditFields(line: string): string[] {
 }
 
 /**
+ * The path an operation is about. `|` separates fields and is also legal in a
+ * name, so the path is read from where it starts rather than from the end, and
+ * a rename that cannot be split unambiguously is not believed at all.
+ */
+function authoredPath(operation: string, fields: string[]): string | null {
+  const args = fields.slice(5);
+  // `create_file|ok|<access mask>|<type>|<disposition>|<path>`
+  if (operation === "create_file") {
+    const disposition = args[2];
+    return disposition && CREATING_DISPOSITIONS.has(disposition)
+      ? args.slice(3).join("|")
+      : null;
+  }
+  // `renameat|ok|<from>|<to>`: a move-in is credited to the destination.
+  if (operation === "renameat") {
+    return args.length === 2 ? (args[1] ?? null) : null;
+  }
+  return args.join("|");
+}
+
+/**
  * Parses one `smbd_audit` line, or returns null if it is not one we can use.
- *
- * The path is taken as the last field rather than a fixed index because the
- * argument count varies per operation — and for `renameat` the last field is
- * the destination, which is exactly the path a move-in should be credited to.
  */
 export function parseSmbAuditLine(line: string): ParsedAuditEvent | null {
   const fields = auditFields(line);
@@ -85,15 +102,11 @@ export function parseSmbAuditLine(line: string): ParsedAuditEvent | null {
   if (!principal || !share || !operation) return null;
   if (result !== "ok") return null;
   if (EXCLUDED_SHARES.has(share)) return null;
-  if (operation === "create_file") {
-    // `…|create_file|ok|<access mask>|<type>|<disposition>|<path>`
-    const disposition = fields[fields.length - 2];
-    if (!disposition || !CREATING_DISPOSITIONS.has(disposition)) return null;
-  } else if (!AUTHORING_OPERATIONS.has(operation)) {
+  if (operation !== "create_file" && !AUTHORING_OPERATIONS.has(operation)) {
     return null;
   }
 
-  const absolutePath = fields[fields.length - 1]?.trim();
+  const absolutePath = authoredPath(operation, fields)?.trim();
   if (!absolutePath?.startsWith("/")) return null;
 
   return { absolutePath, operation, principal, share };
@@ -122,7 +135,8 @@ export interface RecentConnection {
  */
 export function parseSmbConnectLine(line: string): ParsedConnectEvent | null {
   const fields = auditFields(line);
-  if (fields.length < 5) return null;
+  // `…|connect|ok|<share>`, and a share name holds no separator.
+  if (fields.length > 6 || fields.length < 5) return null;
   const [principal, from, share, operation, result] = fields;
   if (!principal || !from || !share) return null;
   if (operation !== "connect" || result !== "ok") return null;

@@ -22,14 +22,22 @@ export interface XattrBackend {
 export class XattrError extends Error {
   constructor(
     message: string,
-    readonly code: "UNSUPPORTED" | "DENIED" | "IO",
+    readonly code: "UNSUPPORTED" | "DENIED" | "NO_SPACE" | "IO",
   ) {
     super(message);
     this.name = "XattrError";
   }
 }
 
-function classify(stderr: string): "UNSUPPORTED" | "DENIED" | "IO" {
+/** getfattr prints `=`, newlines and backslashes in names as octal escapes. */
+function unescapeName(name: string): string {
+  return name.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+function classify(stderr: string): XattrError["code"] {
+  if (/No space left on device/i.test(stderr)) return "NO_SPACE";
   if (/Operation not supported/i.test(stderr)) return "UNSUPPORTED";
   if (/Permission denied|Operation not permitted/i.test(stderr)) {
     return "DENIED";
@@ -89,7 +97,7 @@ export class AttrCommandXattrBackend implements XattrBackend {
       if (!line || line.startsWith("#")) continue;
       const separator = line.indexOf("=");
       if (separator === -1) continue;
-      const key = line.slice(0, separator);
+      const key = unescapeName(line.slice(0, separator));
       const raw = line.slice(separator + 1);
       values[key] =
         raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
@@ -134,8 +142,12 @@ export class AttrCommandXattrBackend implements XattrBackend {
         classify(stderr),
       );
     }
-    const line = stdout.split("\n").find((each) => each.startsWith(`${key}=`));
-    if (line) await this.set(destination, key, line.slice(key.length + 1));
+    // The one line that is not the header; its name may be printed escaped.
+    const line = stdout
+      .split("\n")
+      .find((each) => !each.startsWith("#") && each.includes("="));
+    if (line)
+      await this.set(destination, key, line.slice(line.indexOf("=") + 1));
   }
 
   async remove(path: string, key: string): Promise<void> {

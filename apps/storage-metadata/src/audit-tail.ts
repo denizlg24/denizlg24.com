@@ -16,6 +16,22 @@ export interface AuditTailOptions {
 }
 
 /**
+ * The one audit record a line of journal JSON carries, or null when it carries
+ * none that can be trusted. A line that is not JSON is taken as the message.
+ */
+function auditMessage(line: string): string | null {
+  if (!line.startsWith("{")) return line;
+  try {
+    const entry: unknown = JSON.parse(line);
+    if (typeof entry !== "object" || entry === null) return null;
+    if (!("MESSAGE" in entry) || typeof entry.MESSAGE !== "string") return null;
+    return /[\n\r]/.test(entry.MESSAGE) ? null : entry.MESSAGE;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Follows `smbd_audit` so adoption can ask who wrote a path, and so the
  * device list can ask who has signed in.
  *
@@ -74,7 +90,10 @@ export class SmbAuditTail {
               "smbd_audit",
               "-f",
               "-o",
-              "cat",
+              // One record per message, so a newline in a file name cannot
+              // pose as a line of its own.
+              "json",
+              "--output-fields=MESSAGE",
               "--since",
               "now",
             ],
@@ -114,9 +133,11 @@ export class SmbAuditTail {
           const line = buffer.slice(0, newline);
           buffer = buffer.slice(newline + 1);
           newline = buffer.indexOf("\n");
-          const event = parseSmbAuditLine(line);
+          const message = auditMessage(line);
+          if (message === null) continue;
+          const event = parseSmbAuditLine(message);
           if (event) this.#index.record(event);
-          const connect = parseSmbConnectLine(line);
+          const connect = parseSmbConnectLine(message);
           if (connect) this.#connections.record(connect);
         }
         // A single unterminated line must not grow without bound if the stream

@@ -1,4 +1,5 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   type ChecksumState,
   METADATA_SCHEMA_VERSION,
@@ -13,7 +14,7 @@ import {
   type ResolvedEntry,
   resolveNamespacePath,
 } from "./metadata-resolve";
-import type { XattrBackend } from "./xattr";
+import { type XattrBackend, XattrError } from "./xattr";
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -75,6 +76,9 @@ function requireUuid(
   return value;
 }
 
+/** What Samba stores a client's named streams as. */
+const STREAM_XATTR_PREFIX = "user.DosStream.";
+
 /**
  * The privileged half of the namespace: the only component that reads or
  * writes protected metadata.
@@ -88,7 +92,60 @@ export class NamespaceMetadataService {
   constructor(
     private readonly root: string,
     private readonly xattr: XattrBackend,
+    /** Where client streams that crowd out identity are moved to. */
+    private readonly streamStash?: string,
   ) {}
+
+  /**
+   * Writes a protected attribute, making room if the entry has none.
+   *
+   * ext4 gives a file about one block for all its attributes, and SMB clients
+   * can fill it with named streams. Identity has to win, or the file never
+   * reaches the web; the displaced stream is kept rather than discarded.
+   */
+  private async setProtected(
+    path: string,
+    key: string,
+    value: string,
+  ): Promise<void> {
+    for (;;) {
+      try {
+        await this.xattr.set(path, key, value);
+        return;
+      } catch (error) {
+        if (!(error instanceof XattrError) || error.code !== "NO_SPACE") {
+          throw error;
+        }
+        if (!(await this.stashLargestStream(path))) throw error;
+      }
+    }
+  }
+
+  private async stashLargestStream(path: string): Promise<boolean> {
+    if (!this.streamStash || !this.xattr.copy) return false;
+    let largest: { key: string; length: number } | null = null;
+    for (const [key, value] of Object.entries(await this.xattr.list(path))) {
+      if (!key.startsWith(STREAM_XATTR_PREFIX)) continue;
+      if (!largest || value.length > largest.length) {
+        largest = { key, length: value.length };
+      }
+    }
+    if (!largest) return false;
+    await mkdir(this.streamStash, { mode: 0o700, recursive: true });
+    const stashed = join(this.streamStash, crypto.randomUUID());
+    await writeFile(stashed, "", { flag: "wx", mode: 0o600 });
+    await this.xattr.copy(path, stashed, largest.key);
+    await this.xattr.remove(path, largest.key);
+    console.warn(
+      JSON.stringify({
+        event: "client-stream-stashed",
+        path,
+        stashed,
+        stream: largest.key,
+      }),
+    );
+    return true;
+  }
 
   private async readMetadata(
     entry: ResolvedEntry,
@@ -284,30 +341,47 @@ export class NamespaceMetadataService {
       );
     }
 
-    await this.xattr.set(
+    try {
+      await this.writeIdentity(entry, metadata);
+    } catch (error) {
+      // An id without the rest reads as a conflict to every retry, for good.
+      if (!existing) {
+        await this.xattr.remove(entry.absolutePath, PROTECTED_XATTR_KEYS.id);
+      }
+      throw error;
+    }
+
+    return this.readMetadata(entry, relativePath);
+  }
+
+  private async writeIdentity(
+    entry: ResolvedEntry,
+    metadata: ProtectedMetadata,
+  ): Promise<void> {
+    await this.setProtected(
       entry.absolutePath,
       PROTECTED_XATTR_KEYS.id,
       metadata.id,
     );
-    await this.xattr.set(
+    await this.setProtected(
       entry.absolutePath,
       PROTECTED_XATTR_KEYS.createdAt,
       metadata.createdAt,
     );
-    await this.xattr.set(
+    await this.setProtected(
       entry.absolutePath,
       PROTECTED_XATTR_KEYS.schemaVersion,
       METADATA_SCHEMA_VERSION,
     );
     if (metadata.ownerId) {
-      await this.xattr.set(
+      await this.setProtected(
         entry.absolutePath,
         PROTECTED_XATTR_KEYS.ownerId,
         metadata.ownerId,
       );
       await this.xattr.remove(entry.absolutePath, PROTECTED_XATTR_KEYS.scope);
     } else {
-      await this.xattr.set(
+      await this.setProtected(
         entry.absolutePath,
         PROTECTED_XATTR_KEYS.scope,
         "shared",
@@ -322,28 +396,26 @@ export class NamespaceMetadataService {
       const state: ChecksumState = metadata.checksum
         ? (metadata.checksumState ?? "verified")
         : "pending";
-      await this.xattr.set(
+      await this.setProtected(
         entry.absolutePath,
         PROTECTED_XATTR_KEYS.checksumState,
         state,
       );
       if (metadata.checksum) {
-        await this.xattr.set(
+        await this.setProtected(
           entry.absolutePath,
           PROTECTED_XATTR_KEYS.checksum,
           metadata.checksum.toLowerCase(),
         );
       }
       if (metadata.mimeType) {
-        await this.xattr.set(
+        await this.setProtected(
           entry.absolutePath,
           PROTECTED_XATTR_KEYS.mimeType,
           metadata.mimeType,
         );
       }
     }
-
-    return this.readMetadata(entry, relativePath);
   }
 
   /** Records a recomputed checksum, moving the entry back to `verified`. */
@@ -358,12 +430,12 @@ export class NamespaceMetadataService {
         "UNSUPPORTED_TYPE",
       );
     }
-    await this.xattr.set(
+    await this.setProtected(
       entry.absolutePath,
       PROTECTED_XATTR_KEYS.checksum,
       checksum.toLowerCase(),
     );
-    await this.xattr.set(
+    await this.setProtected(
       entry.absolutePath,
       PROTECTED_XATTR_KEYS.checksumState,
       "verified",
