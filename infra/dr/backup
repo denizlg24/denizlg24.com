@@ -926,6 +926,9 @@ fi
 export RESTIC_REPOSITORY="$repository" RESTIC_PASSWORD_FILE="$password_file"
 dr_phase restic-backup
 if [[ ! -f "$repository/config" ]]; then restic init >/dev/null; fi
+# A restic process that was killed leaves its lock behind. unlock removes only
+# locks whose owner is gone; an exclusive one would refuse the backup itself.
+restic unlock >/dev/null
 backup_json="$(mktemp "${staging_root}/restic-backup.XXXXXX.json")"
 (cd "$stage" && restic backup --json --host "$host_name" --tag "dr-${profile}" --tag "$generation" .) > "$backup_json"
 restic_snapshot_id="$(jq -rs '[.[] | select(.message_type=="summary")][-1].snapshot_id // empty' "$backup_json")"
@@ -934,8 +937,7 @@ rm -f -- "$backup_json"
 [[ "$restic_snapshot_id" =~ ^[0-9a-f]+$ ]] || dr_die "restic did not return a snapshot id"
 
 dr_phase retention
-# A restic process that was killed leaves its lock behind, and forget, prune and
-# check all need an exclusive one. unlock removes only locks whose owner is gone.
+# Again: forget, prune and check need an exclusive lock, and hours may have passed.
 restic unlock >/dev/null
 
 # Runs a restic command that needs an exclusive lock; returns 75 when a live
