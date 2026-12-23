@@ -83,6 +83,10 @@ def select(paths: list[str]) -> dict[str, bool]:
 
         if path.startswith(("apps/macros/db/", "apps/macros/drizzle/")) or path == "apps/macros/drizzle.config.ts":
             checks["macros_db"] = True
+        # packages/schemas tests this manifest, and turbo cannot see that from the path.
+        if path.startswith("infra/platform/"):
+            checks["build"] = True
+            checks["full_js"] = True
         if path.startswith("scripts/") or path in {"turbo.json", "biome.json", "biome.jsonc", "tsconfig.json"}:
             checks["build"] = True
             checks["full_js"] = True

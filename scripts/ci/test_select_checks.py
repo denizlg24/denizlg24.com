@@ -291,6 +291,52 @@ class SelectChecksTest(unittest.TestCase):
             with self.subTest(order=order):
                 self.assertEqual(enabled(list(order)), union)
 
+    def test_platform_infra_runs_full_javascript_only(self):
+        for path in (
+            "infra/platform/groups.yaml",
+            "infra/platform/groups.json",
+            "infra/platform/nested/deeper/values.yaml",
+            "infra/platform/Makefile",
+        ):
+            with self.subTest(path=path):
+                checks = select([path])
+                self.assertEqual({key for key, value in checks.items() if value}, {"build", "full_js"})
+
+    def test_platform_infra_markdown_runs_none(self):
+        for path in ("infra/platform/README.md", "infra/platform/nested/notes.md"):
+            with self.subTest(path=path):
+                self.assertFalse(any(select([path]).values()))
+
+    def test_platform_infra_markdown_does_not_suppress_a_sibling_file(self):
+        for paths in (
+            ["infra/platform/README.md", "infra/platform/groups.yaml"],
+            ["infra/platform/groups.yaml", "infra/platform/README.md"],
+        ):
+            with self.subTest(paths=paths):
+                checks = select(paths)
+                self.assertEqual({key for key, value in checks.items() if value}, {"build", "full_js"})
+
+    def test_other_infra_and_lookalike_paths_run_none(self):
+        for path in (
+            "infra/dr/lib/mongo-verifier.sh",
+            "infra/compose/docker-compose.pi.yml",
+            "infra/platform-notes.txt",
+            "infra/platform.yaml",
+            "infra/platforms/groups.yaml",
+            "infra/dr/platform/groups.yaml",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(any(select([path]).values()))
+
+    def test_platform_infra_adds_to_the_checks_of_other_paths(self):
+        for paths in (
+            ["infra/platform/groups.yaml", "apps/picron/main.go"],
+            ["apps/picron/main.go", "infra/platform/groups.yaml"],
+        ):
+            with self.subTest(paths=paths):
+                checks = select(paths)
+                self.assertEqual({key for key, value in checks.items() if value}, {"build", "full_js", "picron"})
+
 
 if __name__ == "__main__":
     unittest.main()
