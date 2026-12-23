@@ -6,6 +6,10 @@ import type {
 /** Plan 039 §4.2. Case-insensitive: env names are conventionally upper case. */
 const SECRET_KEY_PATTERN =
   /SECRET|KEY|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|DSN|WEBHOOK|SALT|SEED|COOKIE|SESSION/i;
+// Abbreviations, matched only as a whole `_`-separated word: BYPASS is not one.
+const SECRET_WORD_PATTERN = /(^|_)(PASS|PWD|PASSPHRASE)($|_)/i;
+const EMBEDDED_CREDENTIAL =
+  /\/\/[^/\s"'@]*:[^/\s"'@]+@|(^|[?&;\s])(password|pwd|secret|access_?token|api_?key)=[^&;\s]+/i;
 const TOKEN_PREFIX = /^(sk_|rk_|whsec_|ghp_|xox)/;
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
 
@@ -18,6 +22,8 @@ export interface Classification {
 }
 
 function hasUserinfo(value: string): boolean {
+  // Multi-host and `jdbc:` connection strings are not URLs a parser accepts.
+  if (EMBEDDED_CREDENTIAL.test(value)) return true;
   try {
     const url = new URL(value);
     return url.username !== "" || url.password !== "";
@@ -36,7 +42,9 @@ function hasTokenShape(value: string): boolean {
 
 export function classifyLiteral(key: string, value: string): Classification {
   const reasons: ClassificationReason[] = [];
-  if (SECRET_KEY_PATTERN.test(key)) reasons.push("key");
+  if (SECRET_KEY_PATTERN.test(key) || SECRET_WORD_PATTERN.test(key)) {
+    reasons.push("key");
+  }
   if (hasUserinfo(value)) reasons.push("userinfo");
   if (hasTokenShape(value)) reasons.push("token-shape");
   return { class: reasons.length > 0 ? "secret" : "plain", reasons };

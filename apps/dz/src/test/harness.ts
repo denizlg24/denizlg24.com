@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -49,6 +49,8 @@ export interface StoredResource {
 
 export interface RecordedRequest {
   method: string;
+  /** Path and query exactly as the server saw them, still percent-encoded. */
+  target: string;
   path: string;
   query: URLSearchParams;
   headers: Headers;
@@ -75,6 +77,8 @@ interface Route {
   method: string;
   path: string | RegExp;
   respond: Responder;
+  /** Answered without looking at the Authorization header. */
+  open: boolean;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -181,6 +185,8 @@ export class FakeApi {
   refreshError: "invalid_grant" | "invalid_client" | null = null;
   onRefresh: (() => Promise<void>) | null = null;
   rejectAll = false;
+  /** Runs before a 401 is answered, to delay it. */
+  onUnauthorized: (() => Promise<void>) | null = null;
   revokeStatus = 200;
   private counter = 0;
 
@@ -228,11 +234,17 @@ export class FakeApi {
     this.refreshError = null;
     this.onRefresh = null;
     this.rejectAll = false;
+    this.onUnauthorized = null;
     this.revokeStatus = 200;
   }
 
   on(method: string, path: string | RegExp, respond: Responder): void {
-    this.routes.unshift({ method, path, respond });
+    this.routes.unshift({ method, path, respond, open: false });
+  }
+
+  /** A platform route that needs no access token. */
+  onOpen(method: string, path: string, respond: Responder): void {
+    this.routes.unshift({ method, path, respond, open: true });
   }
 
   addGroup(group: ResourceGroup): void {
@@ -308,6 +320,7 @@ export class FakeApi {
     const url = new URL(request.url);
     const recorded: RecordedRequest = {
       method: request.method,
+      target: request.url.slice(url.origin.length),
       path: url.pathname,
       query: url.searchParams,
       headers: request.headers,
@@ -334,23 +347,24 @@ export class FakeApi {
       return new Response("authorize page", { status: 200 });
     }
 
+    const custom = this.routes.find(
+      (route) =>
+        route.method === req.method &&
+        (typeof route.path === "string"
+          ? route.path === path
+          : route.path.test(path)),
+    );
     const isApi = path.startsWith(PREFIX) || path.startsWith("/api/deploy");
-    if (isApi) {
+    if (isApi && custom?.open !== true) {
       const auth = req.headers.get("authorization") ?? "";
       const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
       if (this.rejectAll || !this.validTokens.has(token)) {
+        if (this.onUnauthorized !== null) await this.onUnauthorized();
         return apiError(401, "UNAUTHORIZED", "Invalid or expired token");
       }
     }
 
-    for (const route of this.routes) {
-      if (route.method !== req.method) continue;
-      const matches =
-        typeof route.path === "string"
-          ? route.path === path
-          : route.path.test(path);
-      if (matches) return route.respond(req);
-    }
+    if (custom !== undefined) return custom.respond(req);
 
     if (path.startsWith(PREFIX)) return this.platformRoute(req);
     return apiError(404, "ROUTE_NOT_FOUND", `No route ${req.method} ${path}`);
@@ -900,6 +914,15 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Working directory for dz; the sandbox root when unset. */
   cwd?: string;
+  /** Starts dz as the leader of its own process group. */
+  detached?: boolean;
+  /** Sends stderr to this file, so a test can read it while dz runs. */
+  stderrFile?: string;
+}
+
+export interface RunningDz {
+  readonly pid: number;
+  readonly result: Promise<DzResult>;
 }
 
 export class Sandbox {
@@ -952,25 +975,48 @@ export class Sandbox {
     args: string[],
     options: RunOptions = {},
   ): Promise<DzResult> {
+    return await (await this.start(api, args, options)).result;
+  }
+
+  /** Starts dz without waiting for it, for tests that act while it runs. */
+  async start(
+    api: FakeApi,
+    args: string[],
+    options: RunOptions = {},
+  ): Promise<RunningDz> {
     await Bun.write(join(this.home, ".keep"), "");
     const proc = Bun.spawn([process.execPath, DZ_ENTRY, ...args], {
       cwd: options.cwd ?? this.root,
       env: this.env(api, options),
       stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
       stdout: "pipe",
-      stderr: "pipe",
+      stderr:
+        options.stderrFile === undefined
+          ? "pipe"
+          : Bun.file(options.stderrFile),
+      detached: options.detached ?? false,
     });
     const timer = setTimeout(
       () => proc.kill("SIGKILL"),
       options.timeoutMs ?? 25_000,
     );
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    clearTimeout(timer);
-    return { exitCode, stdout, stderr };
+    const readStderr = async (): Promise<string> => {
+      if (typeof proc.stderr !== "number" && options.stderrFile === undefined) {
+        return await new Response(proc.stderr).text();
+      }
+      await proc.exited;
+      return await Bun.file(options.stderrFile ?? "").text();
+    };
+    const finish = async (): Promise<DzResult> => {
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        readStderr(),
+        proc.exited,
+      ]);
+      clearTimeout(timer);
+      return { exitCode, stdout, stderr };
+    };
+    return { pid: proc.pid, result: finish() };
   }
 
   async filesUnder(dir: string): Promise<string[]> {
@@ -986,6 +1032,74 @@ export class Sandbox {
       return [];
     }
   }
+}
+
+/**
+ * A value for DZ_ACCESS_TOKEN_COMMAND: a shell script that counts its runs and
+ * prints the token set for that run (the last one once they run out).
+ */
+export class TokenCommand {
+  private constructor(private readonly dir: string) {}
+
+  static async create(
+    sandbox: Sandbox,
+    tokens: string[],
+  ): Promise<TokenCommand> {
+    const dir = join(sandbox.root, "token-command");
+    await mkdir(dir, { recursive: true });
+    const command = new TokenCommand(dir);
+    await command.print(tokens);
+    await Bun.write(
+      join(dir, "token.sh"),
+      `cd ${JSON.stringify(dir)} || exit 9
+echo run >> runs
+if [ -f failure ]; then cat failure; exit 3; fi
+n=$(wc -l < runs)
+total=$(wc -l < tokens)
+if [ "$n" -gt "$total" ]; then n=$total; fi
+sed -n "$((n))p" tokens
+`,
+    );
+    return command;
+  }
+
+  get line(): string {
+    return `sh ${JSON.stringify(join(this.dir, "token.sh"))}`;
+  }
+
+  async print(tokens: string[]): Promise<void> {
+    await Bun.write(
+      join(this.dir, "tokens"),
+      tokens.map((token) => `${token}\n`).join(""),
+    );
+  }
+
+  /** From now on the command prints `stdout` and exits 3. */
+  async fail(stdout: string): Promise<void> {
+    await Bun.write(join(this.dir, "failure"), stdout);
+  }
+
+  async recover(): Promise<void> {
+    await rm(join(this.dir, "failure"), { force: true });
+  }
+
+  async runs(): Promise<number> {
+    const file = Bun.file(join(this.dir, "runs"));
+    if (!(await file.exists())) return 0;
+    return (await file.text()).split("\n").filter((l) => l !== "").length;
+  }
+}
+
+/** An access token shaped like the API's, expiring `seconds` from now. */
+export function jwtExpiringIn(seconds: number): string {
+  const part = (value: unknown) =>
+    base64url(Buffer.from(JSON.stringify(value), "utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    part({ alg: "EdDSA", typ: "JWT" }),
+    part({ sub: "dz", iat: now, exp: now + seconds, jti: randomUUID() }),
+    base64url(Buffer.from(randomUUID(), "utf8")),
+  ].join(".");
 }
 
 export interface LoginRun {

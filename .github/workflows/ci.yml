@@ -45,7 +45,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           python3 -m unittest discover -s scripts/ci -p 'test_*.py'
-          bun test scripts/ci/gate.test.ts
+          bun test scripts/ci
+          bun scripts/ci/terraform-select.ts > /dev/null
           python3 scripts/ci/check_release_workspaces.py
           if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"

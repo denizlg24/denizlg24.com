@@ -60,7 +60,7 @@ export interface ResourceManagerRouteOptions {
   /** Null or absent on a host with no deploy agent; runtime routes then answer 503. */
   console?: ConsoleService | null;
   /** Null or absent on a host with no deploy agent; deploy-now then answers 503. */
-  sites?: Pick<SiteOperations, "deploy"> | null;
+  sites?: Pick<SiteOperations, "deploy" | "settingsSource"> | null;
   /** Absent in tests that do not touch GitHub; its routes then answer 503. */
   github?: GithubBrowser;
   /** Null or absent on a host with no ops scheduler. */

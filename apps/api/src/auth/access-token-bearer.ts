@@ -12,6 +12,7 @@ import {
 } from "@repo/cloud-core/platform";
 import type { AccessTokenScope } from "@repo/schemas/platform";
 import { eq } from "drizzle-orm";
+import { GITHUB_SESSION_PREFIX } from "../platform/github-actions/principal";
 import { isActiveSuperuser } from "./better-auth";
 
 export const ACCESS_TOKEN_SESSION_PREFIX = "pat:";
@@ -27,6 +28,7 @@ export function isTokenSessionId(sessionId: string | undefined): boolean {
   return (
     sessionId !== undefined &&
     (sessionId.startsWith("oauth:") ||
+      sessionId.startsWith(GITHUB_SESSION_PREFIX) ||
       sessionId.startsWith(ACCESS_TOKEN_SESSION_PREFIX))
   );
 }

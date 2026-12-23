@@ -350,6 +350,7 @@ services:
       PICRON_ADMIN_USER: ${PICRON_ADMIN_USER:-}
       PICRON_ADMIN_PASSWORD: ${PICRON_ADMIN_PASSWORD:-}
       SCHEDULER_OAUTH_CLIENT_ID: ${SCHEDULER_OAUTH_CLIENT_ID:-}
+      GITHUB_OIDC_ENABLED: ${GITHUB_OIDC_ENABLED:-}
       SCHEDULER_RESOLVER_ORIGIN: ${SCHEDULER_RESOLVER_ORIGIN:-}
       SCHEDULER_SITE_HOST: ${SCHEDULER_SITE_HOST:-}
       FORGE_HEALTH_READ_TOKEN: ${FORGE_HEALTH_READ_TOKEN:-}
@@ -453,6 +454,9 @@ services:
       - ${STORAGE_BROKER_MOUNT_PATH:-/srv/deniz-cloud/api-storage}:/data/storage
       - ${BACKUP_DIR:?BACKUP_DIR is required}:/backups
       - ${HOST_CONTROL_DIR:-/var/lib/deniz-cloud}:/host-control
+      # Key Vault root keys, owned by the container's user. Empty or absent, vault
+      # routes answer 503 and everything else works.
+      - ${KMS_DIR:-/etc/deniz-kms}:/etc/deniz-kms:ro
     mem_limit: ${API_MEMORY_LIMIT:-0}
     oom_score_adj: 500
     # read_only is OFF deliberately. The runtime image ships only dist/ with no

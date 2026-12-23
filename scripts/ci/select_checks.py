@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Select independent CI jobs from NUL-delimited paths supplied by git diff."""
 
+import re
 import sys
 
 
@@ -61,6 +62,9 @@ def select(paths: list[str]) -> dict[str, bool]:
             checks["macros_db"] = True
             continue
         if path.startswith("scripts/ci/"):
+            continue
+        # terraform.yml formats and plans these; no JavaScript check reads them.
+        if re.fullmatch(r"apps/[^/]+/infra/[^/]+\.tf", path):
             continue
         if path.startswith("apps/macros-vision/"):
             checks["macros_vision"] = True

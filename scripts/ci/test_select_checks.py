@@ -337,6 +337,44 @@ class SelectChecksTest(unittest.TestCase):
                 checks = select(paths)
                 self.assertEqual({key for key, value in checks.items() if value}, {"build", "full_js", "picron"})
 
+    def test_workspace_terraform_runs_none(self):
+        for path in (
+            "apps/web/infra/main.tf",
+            "apps/stockwatcher/infra/variables.tf",
+            "apps/picron/infra/main.tf",
+            "apps/speech/infra/main.tf",
+            "apps/terraform-provider/infra/main.tf",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), set())
+
+    def test_workspace_terraform_does_not_suppress_other_paths(self):
+        for paths in permutations(["apps/web/infra/main.tf", "apps/web/app/page.tsx", "apps/picron/main.go"]):
+            with self.subTest(paths=paths):
+                self.assertEqual(enabled(list(paths)), {"build", "picron"})
+
+    def test_other_files_in_workspace_infra_count_as_the_app(self):
+        for path, expected in {
+            "apps/web/infra/workspace.json": {"build"},
+            "apps/web/infra/main.tf.json": {"build"},
+            "apps/picron/infra/workspace.json": {"picron"},
+            "apps/web/infra/README.md": set(),
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), expected)
+
+    def test_terraform_elsewhere_counts_as_its_directory(self):
+        for path, expected in {
+            "apps/web/main.tf": {"build"},
+            "apps/web/infra/modules/site/main.tf": {"build"},
+            "apps/web/server/infra/main.tf": {"build"},
+            "packages/ui/infra/main.tf": {"build"},
+            "apps/terraform-provider/examples/main.tf": {"terraform_provider"},
+            "infra/platform/main.tf": {"build", "full_js"},
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(enabled([path]), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

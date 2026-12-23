@@ -1,20 +1,39 @@
 import { createHash } from "node:crypto";
 
-import type { SettingValue } from "@repo/schemas/platform";
+import {
+  type DeploymentKind,
+  parseBindingReference,
+} from "@repo/schemas/cloud";
+import { type SettingValue, settingReferences } from "@repo/schemas/platform";
 
+import type { Database } from "../db";
+import type { DeployEnvVarRow } from "../db/schema";
 import {
   type ResolveDeploymentEnvOptions,
   type ResolvedDeploymentEnv,
+  referencesForRow,
   resolveDeploymentEnv,
 } from "../deploy/env";
 import { ValidationError } from "../errors";
+import {
+  findReferencedResource,
+  type ReferenceSlot,
+  type ResourceReader,
+  referenceSiteOf,
+  resourceHasProperty,
+} from "./resource-references";
+import { readSlotDocuments, type SlotDocuments } from "./settings";
 
 export type SecretReader = (vault: string, secret: string) => Promise<string>;
 
 export interface ResolvePlatformEnvOptions extends ResolveDeploymentEnvOptions {
-  /** The site's settings, key to value. Empty means nothing is overlaid. */
+  /** The settings this slot reads, key to value. */
   settings: Readonly<Record<string, SettingValue>>;
   readSecret: SecretReader;
+  /** Absent, every resource reference is unresolvable. */
+  readResource?: ResourceReader;
+  /** Keys from the slot's own document; absent means none are. */
+  ownKeys?: ReadonlySet<string>;
 }
 
 export class PlatformSettingError extends ValidationError {
@@ -26,39 +45,98 @@ export class PlatformSettingError extends ValidationError {
   }
 }
 
+/** What `@resource(...)` has no name for yet. */
+const PROVIDED_NAMESPACES = new Set([
+  "deployment",
+  "project",
+  "s3",
+  "search.meilisearch",
+]);
+
 /**
- * Plain and `@vault(...)` settings only. `@resource(...)` references and
- * templates resolve in the write phase; a setting of that kind refuses the
- * deploy rather than being skipped, because skipping would hand the container
- * a missing variable.
+ * A legacy row the platform source still honours: a binding, or a template,
+ * made only of values the platform provides per deployment and that no setting
+ * can express. Literals and database bindings are settings' business.
+ */
+export function isProvidedEnvRow(row: DeployEnvVarRow): boolean {
+  const references = referencesForRow(row);
+  return (
+    references.length > 0 &&
+    references.every((reference) => {
+      const namespace = parseBindingReference(reference)?.namespace;
+      return namespace !== undefined && PROVIDED_NAMESPACES.has(namespace);
+    })
+  );
+}
+
+async function resolveTemplate(
+  template: string,
+  readResource: ResourceReader,
+  ownDocument: boolean,
+): Promise<string | null> {
+  let rendered = template;
+  for (const reference of settingReferences({ kind: "template", template })) {
+    if (reference.kind !== "resource") continue;
+    const value = await readResource(
+      reference.resource,
+      reference.property,
+      ownDocument,
+    );
+    if (value === null) return null;
+    const token = `\${@resource(${reference.resource}).${reference.property}}`;
+    rendered = rendered.split(token).join(value);
+  }
+  return rendered;
+}
+
+/**
+ * Errors name keys only: a reader's own message may carry a vault, a resource
+ * or a connection string.
  */
 async function resolveSettings(
-  settings: Readonly<Record<string, SettingValue>>,
-  readSecret: SecretReader,
+  options: Pick<
+    ResolvePlatformEnvOptions,
+    "settings" | "readSecret" | "readResource" | "ownKeys"
+  >,
 ): Promise<Map<string, string>> {
+  const readResource = options.readResource ?? (async () => null);
   const resolved = new Map<string, string>();
-  const unsupported: string[] = [];
+  const unresolvable: string[] = [];
   const unreadable: string[] = [];
-  for (const [key, setting] of Object.entries(settings).sort(([a], [b]) =>
-    a.localeCompare(b),
+  for (const [key, setting] of Object.entries(options.settings).sort(
+    ([a], [b]) => a.localeCompare(b),
   )) {
     if (setting.kind === "plain") {
       resolved.set(key, setting.value);
     } else if (setting.kind === "vault") {
       try {
-        resolved.set(key, await readSecret(setting.vault, setting.secret));
+        resolved.set(
+          key,
+          await options.readSecret(setting.vault, setting.secret),
+        );
       } catch {
         unreadable.push(key);
       }
     } else {
-      unsupported.push(key);
+      const own = options.ownKeys?.has(key) ?? false;
+      let value: string | null = null;
+      try {
+        value =
+          setting.kind === "resource"
+            ? await readResource(setting.resource, setting.property, own)
+            : await resolveTemplate(setting.template, readResource, own);
+      } catch {
+        value = null;
+      }
+      if (value === null) unresolvable.push(key);
+      else resolved.set(key, value);
     }
   }
-  if (unsupported.length > 0) {
+  if (unresolvable.length > 0) {
     throw new PlatformSettingError(
-      `Settings of kind resource or template are not resolvable yet: ${unsupported.join(", ")}`,
-      "PLATFORM_SETTING_UNSUPPORTED",
-      unsupported,
+      `Resource references could not be resolved for: ${unresolvable.join(", ")}`,
+      "PLATFORM_SETTING_UNRESOLVABLE",
+      unresolvable,
     );
   }
   if (unreadable.length > 0) {
@@ -72,20 +150,84 @@ async function resolveSettings(
 }
 
 /**
- * The legacy resolver with the site's settings laid over it. A setting wins
- * over a legacy row of the same key whatever the row's source, and a literal
- * the settings replace is never decrypted. Bindings, templates and the
- * deployment and project namespaces still come from the legacy rows.
+ * What a deployment of a `platform` site resolves. Refuses a site with no
+ * `default` document rather than starting a container with next to nothing.
+ */
+export async function requireSlotDocuments(
+  db: Database,
+  targetId: string,
+  slot: { kind: DeploymentKind; environmentName?: string | null },
+): Promise<SlotDocuments> {
+  const documents = await readSlotDocuments(db, targetId, slot);
+  if (!documents.hasDefault) {
+    throw new PlatformSettingError(
+      "This site reads its environment from the platform and has no default settings document",
+      "PLATFORM_SETTINGS_MISSING",
+      [],
+    );
+  }
+  return documents;
+}
+
+/**
+ * The deploy pre-flight: every resource a slot's settings read is in reach of
+ * that slot. No value is read.
+ */
+export async function assertSlotReferences(
+  db: Database,
+  targetId: string,
+  settings: Readonly<Record<string, SettingValue>>,
+  slot: ReferenceSlot,
+  ownKeys: ReadonlySet<string> = new Set(),
+): Promise<void> {
+  const site = await referenceSiteOf(db, targetId);
+  const unresolvable: string[] = [];
+  for (const [key, setting] of Object.entries(settings).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    for (const reference of settingReferences(setting)) {
+      if (reference.kind !== "resource") continue;
+      const resource = site
+        ? await findReferencedResource(db, site, reference.resource, {
+            ...slot,
+            ownDocument: ownKeys.has(key),
+          })
+        : null;
+      if (
+        !resource ||
+        !resourceHasProperty(resource.kind, reference.property)
+      ) {
+        unresolvable.push(key);
+        break;
+      }
+    }
+  }
+  if (unresolvable.length > 0) {
+    throw new PlatformSettingError(
+      `Resource references could not be resolved for: ${unresolvable.join(", ")}`,
+      "PLATFORM_SETTING_UNRESOLVABLE",
+      unresolvable,
+    );
+  }
+}
+
+/**
+ * The environment of a `platform` site: its settings, plus the provided legacy
+ * rows. Legacy literals, database bindings and Envoy are not read, so a key
+ * removed from the settings is gone.
  */
 export async function resolvePlatformDeploymentEnv(
   options: ResolvePlatformEnvOptions,
 ): Promise<ResolvedDeploymentEnv> {
-  const overlay = await resolveSettings(options.settings, options.readSecret);
-  const legacy = await resolveDeploymentEnv({
+  const settings = await resolveSettings(options);
+  const provided = await resolveDeploymentEnv({
     ...options,
-    decrypt: (row) => (overlay.has(row.key) ? "" : options.decrypt(row)),
+    envoy: undefined,
+    rows: options.rows.filter(
+      (row) => isProvidedEnvRow(row) && !settings.has(row.key),
+    ),
   });
-  const env = { ...legacy.env, ...Object.fromEntries(overlay) };
+  const env = { ...provided.env, ...Object.fromEntries(settings) };
   return { env, keys: Object.keys(env).sort() };
 }
 
