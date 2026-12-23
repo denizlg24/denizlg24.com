@@ -270,8 +270,16 @@ resource "deniz_site_deployment" "app" {
   group      = deniz_site.app.group
   site       = deniz_site.app.name
   commit_sha = var.commit_sha
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 ```
+
+`create_before_destroy` is required: without it a failed deployment leaves no
+commit recorded in state, and an older run could then deploy over production.
+An apply that would replace the deployment destroy-first is refused.
 
 `.gitignore`: `.terraform/`, `.terraform.lock.hcl`, `*.tfstate*`, `*.tfplan`,
 `*.auto.tfvars`, `zzz_dz_override.tf`.
@@ -282,6 +290,21 @@ redeploy on a settings change. CI has no `settings.auto.tfvars`, so every value
 is in the committed, public configuration: plain non-secrets or `@vault(..)` /
 `@resource(..)` references. CI cannot add or move a reference, create a site, or
 change its repository or `production_trigger`; apply those locally first.
+
+### Out-of-order runs
+
+A push apply first reads the recorded `commit_sha` and succeeds without
+applying when its own commit is an ancestor of it (a late approval, a re-run,
+a job delayed behind a newer one). With nothing recorded it applies. A recorded
+commit git cannot compare (history rewritten) fails the job; dispatch the
+workflow to move on. Dispatches never skip.
+
+Apply jobs queue per workspace (`queue: max`) instead of replacing the pending
+one, so no newer commit is dropped by an older job joining after it. An
+unapproved job holds the queue until it is approved or rejected.
+
+Only what Terraform recorded counts: `dz site deploy` and console rollbacks are
+unknown to this check.
 
 ### Onboarding an app
 

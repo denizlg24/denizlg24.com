@@ -11,7 +11,7 @@
 import { parseArgs } from "node:util";
 
 /** Replacing one deploys; destroying one only forgets it. */
-const DEPLOYMENT_TYPE = "deniz_site_deployment";
+export const DEPLOYMENT_TYPE = "deniz_site_deployment";
 const ACTIONS = ["no-op", "read", "create", "update", "delete", "forget"];
 
 export interface ResourceChange {
@@ -35,7 +35,7 @@ export interface Deployment {
   status: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -98,7 +98,7 @@ export function planLines(report: PlanReport): string[] {
   ];
 }
 
-function moduleResources(module: unknown): unknown[] {
+export function moduleResources(module: unknown): unknown[] {
   if (!isRecord(module)) return [];
   const own = Array.isArray(module.resources) ? module.resources : [];
   const children = Array.isArray(module.child_modules)
@@ -122,7 +122,7 @@ export function stateDeployments(state: unknown): Deployment[] {
   });
 }
 
-async function readJson(path: string): Promise<unknown> {
+export async function readJson(path: string): Promise<unknown> {
   try {
     return await Bun.file(path).json();
   } catch {

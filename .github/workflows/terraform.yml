@@ -45,7 +45,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
 
@@ -148,13 +148,18 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    # queue: max, so a job joining late never cancels a pending newer one.
+    # Every queued job runs, and one that has been overtaken skips itself.
     concurrency:
       group: terraform-apply-${{ matrix.workspace }}
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The recorded commit can be newer than the one this run is for.
+          fetch-depth: 0
       - uses: ./.github/actions/setup-dz-tofu
 
       - name: Apply
@@ -174,6 +179,16 @@ jobs:
             if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+          # A dispatch is the deliberate way back to an older commit.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            dz tofu -chdir="$DIRECTORY" show -json > "$work/recorded.json"
+            decision=0
+            bun scripts/ci/terraform-supersede.ts state "$work/recorded.json" "$TF_VAR_commit_sha" \
+              | tee -a "$GITHUB_STEP_SUMMARY" || decision=$?
+            if [[ "$decision" == 3 ]]; then exit 0; fi
+            if [[ "$decision" != 0 ]]; then exit "$decision"; fi
+          fi
+
           # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
           dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=10m \
             -out="$work/tfplan" > /dev/null
@@ -181,6 +196,8 @@ jobs:
           guard=()
           if [[ "$ALLOW_DESTROY" == true ]]; then guard+=(--allow-destroy); fi
           bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" "${guard[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-supersede.ts plan "$work/plan.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
           status=0
