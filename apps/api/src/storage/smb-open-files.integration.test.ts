@@ -1,0 +1,368 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import type { Folder, StorageFile } from "@repo/cloud-core";
+import { files, folders } from "@repo/cloud-core/db/schema";
+import { StorageServiceError } from "@repo/cloud-core/storage";
+import { eq } from "drizzle-orm";
+
+import {
+  API,
+  createSmbHarness,
+  errorCode,
+  filesBelow,
+  type SmbHarness,
+  STORAGE_ORIGIN,
+  type TestAccount,
+} from "./smb.test-support";
+
+/**
+ * Needs a migrated, disposable Postgres whose database name ends in `_test`:
+ * the auth, user and project tables are truncated.
+ */
+const DATABASE_URL = process.env.PLATFORM_TEST_DATABASE_URL;
+const describeDb = DATABASE_URL ? describe : describe.skip;
+
+let harness: SmbHarness;
+let ana: TestAccount;
+let counter = 0;
+
+beforeAll(async () => {
+  if (!DATABASE_URL) return;
+  harness = await createSmbHarness(DATABASE_URL);
+  ana = await harness.createAccount("ana");
+}, 30_000);
+
+afterAll(async () => {
+  if (DATABASE_URL) await harness.close();
+});
+
+beforeEach(() => {
+  if (!DATABASE_URL) return;
+  harness.host.reset();
+});
+
+const onDisk = (path: string) => join(harness.namespaceRoot, path);
+const read = (path: string) => readFile(onDisk(path), "utf8");
+const openOnADrive = (path: string) =>
+  harness.host.openForWriting.add(path.replace(/^\//, ""));
+
+/** A folder of its own in the shared root, so no test sees another's files. */
+async function freshFolder(): Promise<Folder> {
+  counter += 1;
+  const principal = await harness.principalOf(ana);
+  await harness.service.roots(principal);
+  const [shared] = await harness.db
+    .select()
+    .from(folders)
+    .where(eq(folders.path, "/shared"));
+  if (!shared) throw new Error("no shared root");
+  await harness.service.createFolder(principal, {
+    name: `area_${counter}`,
+    parentId: shared.id,
+  });
+  const [folder] = await harness.db
+    .select()
+    .from(folders)
+    .where(eq(folders.path, `/shared/area_${counter}`));
+  if (!folder) throw new Error("the folder was not created");
+  return folder;
+}
+
+async function put(folder: Folder, name: string, contents: string) {
+  return harness.service.putFile(
+    await harness.principalOf(ana),
+    folder,
+    name,
+    new Request(`${API}/put`, {
+      method: "PUT",
+      body: contents,
+      headers: { "Content-Length": String(contents.length) },
+    }),
+  );
+}
+
+async function fileRow(id: string): Promise<StorageFile | undefined> {
+  const [row] = await harness.db.select().from(files).where(eq(files.id, id));
+  return row;
+}
+
+async function refusal(attempt: Promise<unknown>): Promise<{
+  status: number;
+  code: string;
+} | null> {
+  try {
+    await attempt;
+    return null;
+  } catch (error) {
+    if (!(error instanceof StorageServiceError)) throw error;
+    return { status: error.status, code: error.code };
+  }
+}
+
+const FILE_IN_USE = { status: 409, code: "FILE_IN_USE" };
+
+describeDb("a file a drive client has open for writing", () => {
+  it("cannot be deleted", async () => {
+    const folder = await freshFolder();
+    const { file } = await put(folder, "notes.txt", "draft");
+    openOnADrive(file.path);
+
+    const response = await harness.call(
+      "DELETE",
+      `/api/storage/files/${file.id}`,
+      ana,
+    );
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("FILE_IN_USE");
+    expect(await read(file.path)).toBe("draft");
+    expect(await fileRow(file.id)).toEqual(file);
+
+    // Closing it is all it takes.
+    harness.host.openForWriting.clear();
+    expect(
+      (await harness.call("DELETE", `/api/storage/files/${file.id}`, ana))
+        .status,
+    ).toBe(200);
+    expect(existsSync(onDisk(file.path))).toBe(false);
+  });
+
+  it("cannot be overwritten by an upload in its place", async () => {
+    const folder = await freshFolder();
+    const { file } = await put(folder, "notes.txt", "draft");
+    openOnADrive(file.path);
+    expect(await refusal(put(folder, "notes.txt", "replacement"))).toEqual(
+      FILE_IN_USE,
+    );
+    expect(await read(file.path)).toBe("draft");
+    expect(await fileRow(file.id)).toEqual(file);
+    expect(await filesBelow(onDisk(folder.path))).toEqual(["notes.txt"]);
+    expect(await filesBelow(harness.uploadsPath)).toEqual([]);
+  });
+
+  it("cannot be overwritten by a copy", async () => {
+    const folder = await freshFolder();
+    const { file: source } = await put(folder, "source.txt", "source");
+    const { file: target } = await put(folder, "target.txt", "target");
+    openOnADrive(target.path);
+    expect(
+      await refusal(
+        harness.service.copyFile(
+          await harness.principalOf(ana),
+          source,
+          folder,
+          "target.txt",
+        ),
+      ),
+    ).toEqual(FILE_IN_USE);
+    expect(await read(target.path)).toBe("target");
+    expect(await fileRow(target.id)).toEqual(target);
+    expect(await filesBelow(onDisk(folder.path))).toEqual([
+      "source.txt",
+      "target.txt",
+    ]);
+  });
+
+  it("stops the deletion of the folder around it, which stays whole", async () => {
+    const folder = await freshFolder();
+    const { file: closed } = await put(folder, "a_closed.txt", "closed");
+    const { file: open } = await put(folder, "b_open.txt", "open");
+    openOnADrive(open.path);
+    const response = await harness.call(
+      "DELETE",
+      `/api/storage/folders/${folder.id}?recursive=true`,
+      ana,
+    );
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("FILE_IN_USE");
+    expect(await read(open.path)).toBe("open");
+    expect(await read(closed.path)).toBe("closed");
+    expect(await fileRow(open.id)).toEqual(open);
+    expect(await fileRow(closed.id)).toEqual(closed);
+  });
+
+  it("can be renamed", async () => {
+    const folder = await freshFolder();
+    const { file } = await put(folder, "notes.txt", "draft");
+    openOnADrive(file.path);
+    const response = await harness.call(
+      "PATCH",
+      `/api/storage/files/${file.id}`,
+      ana,
+      { filename: "renamed.txt" },
+    );
+    expect(response.status).toBe(200);
+    expect(await read(`${folder.path}/renamed.txt`)).toBe("draft");
+    expect(existsSync(onDisk(file.path))).toBe(false);
+  });
+
+  it("does not hold up the files beside it", async () => {
+    const folder = await freshFolder();
+    const { file: open } = await put(folder, "open.txt", "open");
+    const { file: closed } = await put(folder, "closed.txt", "closed");
+    openOnADrive(open.path);
+    await put(folder, "closed.txt", "newer");
+    expect(await read(closed.path)).toBe("newer");
+    expect(
+      (await harness.call("DELETE", `/api/storage/files/${closed.id}`, ana))
+        .status,
+    ).toBe(200);
+  });
+});
+
+describeDb("a host that cannot say what is open", () => {
+  it("does not block a delete", async () => {
+    const folder = await freshFolder();
+    const { file } = await put(folder, "notes.txt", "draft");
+    openOnADrive(file.path);
+    harness.host.openFilesUnanswerable = true;
+    expect(
+      (await harness.call("DELETE", `/api/storage/files/${file.id}`, ana))
+        .status,
+    ).toBe(200);
+    expect(existsSync(onDisk(file.path))).toBe(false);
+  });
+
+  it("does not block an overwrite", async () => {
+    const folder = await freshFolder();
+    const { file } = await put(folder, "notes.txt", "draft");
+    harness.host.openFilesUnanswerable = true;
+    await put(folder, "notes.txt", "replacement");
+    expect(await read(file.path)).toBe("replacement");
+  });
+});
+
+describeDb("an upload whose destination appears while it runs", () => {
+  const UPLOAD = "uploaded bytes";
+  const INTERLOPER = "written over the drive";
+
+  function tus(
+    method: string,
+    path: string,
+    headers: Record<string, string>,
+    body?: string,
+  ): Promise<Response> {
+    return Promise.resolve(
+      harness.app.request(`${API}${path}`, {
+        method,
+        headers: {
+          Cookie: ana.cookie,
+          Origin: STORAGE_ORIGIN,
+          "Tus-Resumable": "1.0.0",
+          ...headers,
+        },
+        body,
+      }),
+    );
+  }
+
+  async function startUpload(folder: Folder, name: string): Promise<string> {
+    const encode = (value: string) => Buffer.from(value).toString("base64");
+    const response = await tus("POST", "/api/storage/uploads", {
+      "Upload-Length": String(UPLOAD.length),
+      "Upload-Metadata": `filename ${encode(name)},filetype ${encode("text/plain")},targetFolder ${encode(folder.path)}`,
+    });
+    if (response.status !== 201) {
+      throw new Error(
+        `creating the upload answered ${response.status}: ${await response.text()}`,
+      );
+    }
+    const location = response.headers.get("Location");
+    const id = location?.split("/").at(-1);
+    if (!id) throw new Error("the upload has no location");
+    return id;
+  }
+
+  const stagedFor = async (id: string) =>
+    (await filesBelow(harness.uploadsPath)).filter((path) => path.includes(id));
+
+  const send = (id: string) =>
+    tus(
+      "PATCH",
+      `/api/storage/uploads/${id}`,
+      {
+        "Content-Type": "application/offset+octet-stream",
+        "Upload-Offset": "0",
+      },
+      UPLOAD,
+    );
+
+  it("finishes normally when nothing is in the way", async () => {
+    const folder = await freshFolder();
+    const id = await startUpload(folder, "photo.txt");
+    expect(await stagedFor(id)).toHaveLength(1);
+    expect((await send(id)).status).toBe(204);
+    expect(await read(`${folder.path}/photo.txt`)).toBe(UPLOAD);
+    expect(await filesBelow(onDisk(folder.path))).toEqual(["photo.txt"]);
+    expect(await stagedFor(id)).toEqual([]);
+  });
+
+  it("is refused when the file was there before the last byte", async () => {
+    const folder = await freshFolder();
+    const id = await startUpload(folder, "photo.txt");
+    await writeFile(onDisk(`${folder.path}/photo.txt`), INTERLOPER);
+
+    const response = await send(id);
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("FILE_EXISTS");
+    expect(await read(`${folder.path}/photo.txt`)).toBe(INTERLOPER);
+    expect(
+      await harness.db
+        .select()
+        .from(files)
+        .where(eq(files.path, `${folder.path}/photo.txt`)),
+    ).toEqual([]);
+  });
+
+  it("leaves no staging file behind when it is refused", async () => {
+    const folder = await freshFolder();
+    const id = await startUpload(folder, "photo.txt");
+    await writeFile(onDisk(`${folder.path}/photo.txt`), INTERLOPER);
+    expect((await send(id)).status).toBe(409);
+    expect(await filesBelow(onDisk(folder.path))).toEqual(["photo.txt"]);
+    expect(await stagedFor(id)).toEqual([]);
+  });
+
+  it("never loses either side's bytes, whichever gets there first", async () => {
+    const folder = await freshFolder();
+    const outcomes: string[] = [];
+    for (let round = 0; round < 60; round += 1) {
+      const name = `race_${round}.txt`;
+      const destination = onDisk(`${folder.path}/${name}`);
+      const id = await startUpload(folder, name);
+      // The delays walk the drive's write across the whole finalize.
+      const drive = Bun.sleep(round / 5).then(() =>
+        writeFile(destination, INTERLOPER, { flag: "wx" }).then(
+          () => "created",
+          (error: NodeJS.ErrnoException) => error.code ?? "failed",
+        ),
+      );
+      const [response, driveResult] = await Promise.all([send(id), drive]);
+      const contents = await readFile(destination, "utf8");
+      outcomes.push(`${driveResult} ${response.status} ${contents}`);
+    }
+    // `wx` succeeding means the drive's file existed first, so the upload has
+    // to be the one refused; EEXIST means the upload was already published.
+    expect(
+      outcomes.filter(
+        (outcome) =>
+          outcome !== `created 409 ${INTERLOPER}` &&
+          outcome !== `EEXIST 204 ${UPLOAD}`,
+      ),
+    ).toEqual([]);
+    expect(
+      (await filesBelow(onDisk(folder.path))).filter(
+        (path) => !/^race_\d+\.txt$/.test(path),
+      ),
+    ).toEqual([]);
+  }, 30_000);
+});
