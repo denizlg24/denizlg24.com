@@ -29,6 +29,14 @@ const infra = (app: string, fields: Record<string, unknown>): Files => ({
   [`apps/${app}/infra/workspace.json`]: manifest(fields),
 });
 
+const workspaceIn = (
+  directory: string,
+  fields: Record<string, unknown>,
+): Files => ({
+  [`${directory}/main.tf`]: "",
+  [`${directory}/workspace.json`]: manifest(fields),
+});
+
 const root = manifest({
   name: "root",
   workspaces: ["apps/*", "apps/nutrition/frontend", "packages/*"],
@@ -259,6 +267,137 @@ describe("discoverWorkspaces", () => {
       ),
     ).toThrow();
   });
+});
+
+describe("discoverWorkspaces in infra-<suffix>", () => {
+  it("finds infra and infra-<suffix> of one app", () => {
+    const files = {
+      ...workspaceIn("apps/shop/infra-worker", {
+        workspace: "shop-worker",
+        paths: ["docs/worker/**"],
+        migrates: "worker-db",
+      }),
+      ...workspaceIn("apps/shop/infra", { workspace: "shop-prod" }),
+    };
+    expect(discoverWorkspaces(tree(files))).toEqual([
+      {
+        name: "shop-prod",
+        appDirectory: "apps/shop",
+        directory: "apps/shop/infra",
+        paths: [],
+        migrates: null,
+      },
+      {
+        name: "shop-worker",
+        appDirectory: "apps/shop",
+        directory: "apps/shop/infra-worker",
+        paths: ["docs/worker/**"],
+        migrates: "worker-db",
+      },
+    ]);
+  });
+
+  it.each(["infra-worker", "infra-2", "infra-eu-west-1", "infra-x"])(
+    "finds %s in an app without an infra directory",
+    (name) => {
+      const directory = `apps/shop/${name}`;
+      expect(
+        discoverWorkspaces(tree(workspaceIn(directory, { workspace: "shop" }))),
+      ).toEqual([
+        {
+          name: "shop",
+          appDirectory: "apps/shop",
+          directory,
+          paths: [],
+          migrates: null,
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    "apps/shop/infrastructure",
+    "apps/shop/infra_x",
+    "apps/shop/infra-",
+    "apps/shop/infra-Worker",
+    "apps/shop/infra-a_b",
+    "apps/shop/infra-a.b",
+    "apps/shop/my-infra-worker",
+    "apps/shop/server/infra-worker",
+    "apps/shop/infra-worker/modules/site",
+    "apps/shop/infra/infra-worker",
+    "apps/infra-worker",
+    "packages/ui/infra-x",
+    "infra-worker",
+  ])("does not take %s for a workspace", (directory) => {
+    expect(
+      discoverWorkspaces(tree(workspaceIn(directory, { workspace: "shop" }))),
+    ).toEqual([]);
+    // Nor for half of one.
+    expect(discoverWorkspaces(tree({ [`${directory}/main.tf`]: "" }))).toEqual(
+      [],
+    );
+  });
+
+  it("ignores files nested below a workspace directory", () => {
+    const files = {
+      ...workspaceIn("apps/shop/infra-worker", { workspace: "shop-worker" }),
+      ...workspaceIn("apps/shop/infra-worker/modules/site", {
+        workspace: "shop-worker",
+      }),
+    };
+    expect(
+      discoverWorkspaces(tree(files)).map(({ directory }) => directory),
+    ).toEqual(["apps/shop/infra-worker"]);
+  });
+
+  it.each([
+    ["main.tf", "workspace.json"],
+    ["workspace.json", "main.tf"],
+  ])("refuses a %s whose %s is only in the sibling directory", (own, other) => {
+    const shop = workspaceIn("apps/shop/infra", { workspace: "shop-prod" });
+    const text = own === "main.tf" ? "" : manifest({ workspace: "worker" });
+    expect(() =>
+      discoverWorkspaces(
+        tree({ ...shop, [`apps/shop/infra-worker/${own}`]: text }),
+      ),
+    ).toThrow();
+    expect(() =>
+      discoverWorkspaces(
+        tree({
+          [`apps/shop/infra/${own}`]: text,
+          [`apps/shop/infra-worker/${other}`]:
+            other === "main.tf" ? "" : manifest({ workspace: "worker" }),
+        }),
+      ),
+    ).toThrow();
+  });
+
+  it.each([
+    ["an unknown key", { workspace: "worker", path: [] }],
+    ["no workspace", {}],
+    ["a bad name", { workspace: "Worker" }],
+    ["paths that is a string", { workspace: "worker", paths: "docs/**" }],
+    ["migrates that is not a string", { workspace: "worker", migrates: 1 }],
+  ])("refuses a workspace.json with %s", (_, fields) => {
+    expect(() =>
+      discoverWorkspaces(tree(workspaceIn("apps/shop/infra-worker", fields))),
+    ).toThrow();
+  });
+
+  it.each(["apps/shop/infra", "apps/shop/infra-jobs", "apps/blog/infra"])(
+    "refuses the name already used in %s",
+    (directory) => {
+      expect(() =>
+        discoverWorkspaces(
+          tree({
+            ...workspaceIn("apps/shop/infra-worker", { workspace: "same" }),
+            ...workspaceIn(directory, { workspace: "same" }),
+          }),
+        ),
+      ).toThrow();
+    },
+  );
 });
 
 describe("discoverPackages", () => {
@@ -563,6 +702,61 @@ describe("selectWorkspaces", () => {
   });
 });
 
+describe("selectWorkspaces with infra and infra-<suffix>", () => {
+  const files: Files = {
+    ...repo,
+    ...workspaceIn("apps/shop/infra-worker", {
+      workspace: "shop-worker",
+      paths: ["docs/worker/**"],
+    }),
+  };
+  const both = ["shop-prod", "shop-worker"];
+
+  it.each([
+    "apps/shop/server.ts",
+    "apps/shop/infra/main.tf",
+    "apps/shop/infra/workspace.json",
+    "apps/shop/infra-worker/main.tf",
+    "apps/shop/infra-worker/workspace.json",
+    "apps/shop/infra-worker/modules/site/main.tf",
+    "apps/shop/infrastructure/main.tf",
+    "packages/ui/src/button.tsx",
+    "packages/tokens/tokens.css",
+  ])("selects both for a change to %s", (path) => {
+    expect(selected([path], [], files)).toEqual(both);
+  });
+
+  it.each([
+    "apps/shop/README.md",
+    "apps/shop/infra/README.md",
+    "apps/shop/infra-worker/README.md",
+    "apps/shop-mobile/infra-worker.ts",
+    "packages/ui-kit/infra-x/main.tf",
+  ])("selects neither for %s", (path) => {
+    expect(selected([path], [], files)).toEqual([]);
+  });
+
+  it("applies a manifest glob only to the workspace that declares it", () => {
+    expect(selected(["docs/worker/guide.md"], [], files)).toEqual([
+      "shop-worker",
+    ]);
+    expect(selected(["docs/shop/guide.md"], [], files)).toEqual(["shop-prod"]);
+  });
+
+  it("selects both for a lockfile change that reaches the app", () => {
+    expect(selected(["bun.lock"], ["@repo/tokens"], files)).toEqual(both);
+    expect(selected(["bun.lock"], ["blog"], files)).toEqual(["blog-prod"]);
+    expect(selected(["bun.lock"], null, files)).toEqual(["blog-prod", ...both]);
+  });
+
+  it("selects both among everything for a root file", () => {
+    expect(selected(["turbo.json"], [], files)).toEqual([
+      ...everything,
+      "shop-worker",
+    ]);
+  });
+});
+
 const parseLines = (lines: string[]) => {
   const values = new Map(
     lines.map((line) => {
@@ -734,5 +928,30 @@ describe("terraform-select CLI", () => {
     const { exitCode, output } = cli("--workspace", "nope");
     expect(exitCode).not.toBe(0);
     for (const name of everything) expect(output).toContain(name);
+  }, 30_000);
+
+  it("handles an app with infra and infra-<suffix>", () => {
+    git("checkout", "--quiet", "-b", "worker");
+    try {
+      const worker = workspaceIn("apps/shop/infra-worker", {
+        workspace: "shop-worker",
+      });
+      for (const [path, text] of Object.entries(worker)) write(path, text);
+      git("add", ".");
+      git("commit", "--quiet", "-m", "worker");
+      const added = git("rev-parse", "HEAD");
+      write("apps/shop/infra-worker/main.tf", "# changed");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "change the worker");
+
+      expect(names("--base", added)).toEqual(["shop-prod", "shop-worker"]);
+      expect(names()).toEqual([...everything, "shop-worker"]);
+      const { exitCode, stdout } = cli("--workspace", "shop-worker");
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain('"apps/shop/infra-worker"');
+      expect(stdout).not.toContain("shop-prod");
+    } finally {
+      git("checkout", "--quiet", "-");
+    }
   }, 30_000);
 });
