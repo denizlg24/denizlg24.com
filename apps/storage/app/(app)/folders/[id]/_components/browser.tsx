@@ -98,8 +98,13 @@ export function Browser({ folderId }: { folderId: string }) {
     if (home) router.push(`/folders/${home.id}`);
   };
 
+  // With more to load, no rows only means the loaded page was all system files.
   const empty =
-    !state.error && !state.loading && rows.length === 0 && !creating;
+    !state.error &&
+    !state.loading &&
+    !state.hasMore &&
+    rows.length === 0 &&
+    !creating;
   const selecting = browser.selection.size > 0;
 
   return (
