@@ -10,21 +10,27 @@ control plane's image inventory), `docker` (the running deployments) and
 `dpkg-query` (package versions). `restic` is a pass-through to the real binary
 that can run a hook around one subcommand; only the tests of failures other
 than locks answer in restic's place, and they say so.
+
+No two tests share a container, so they run a few at a time (see load_tests).
 """
+import concurrent.futures
 import dataclasses
 import datetime as dt
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import unittest
 
 DR_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).resolve().parent / "backup-host"
 HOST = "forge"
+WORKERS = 4
 PASSWORD_FILE = "/etc/deniz-dr/forge-restic-password"
 UTC = dt.timezone.utc
 # CI must never pass by skipping this file.
@@ -50,12 +56,23 @@ class Seeded:
     seeds: tuple
 
 
+def docker(*argv):
+    result = subprocess.run(["docker", *argv], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"docker {argv[0]} failed:\n{result.stderr}")
+    return result.stdout.strip()
+
+
 @functools.cache
 def image():
-    built = subprocess.run(["docker", "build", "-q", "-t", "deniz-dr-backup-host-test", str(FIXTURE)], capture_output=True, text=True)
-    if built.returncode != 0:
-        raise RuntimeError(f"could not build the backup host image:\n{built.stderr}")
-    return built.stdout.strip()
+    """Tagged by content: a build of a shared tag deletes the image under another run of this file."""
+    digest = hashlib.sha256()
+    for path in sorted(path for path in FIXTURE.rglob("*") if path.is_file()):
+        digest.update(f"{path.relative_to(FIXTURE)}\0".encode() + path.read_bytes() + b"\0")
+    tag = f"deniz-dr-backup-host-test:{digest.hexdigest()[:16]}"
+    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode != 0:
+        docker("build", "-q", "--provenance=false", "-t", tag, str(FIXTURE))
+    return tag
 
 
 class Container:
@@ -63,10 +80,8 @@ class Container:
         volumes = (["--volumes-from", volumes_from] if volumes_from else
                    ["-v", "/var/lib/deniz-dr", "-v", f"{DR_ROOT}:/opt/deniz-cloud/infra/dr:ro"])
         # --init reaps killed restic processes; a zombie would still look alive.
-        self.id = subprocess.run(
-            ["docker", "run", "-d", "--rm", "--init", "--network", "none", "--hostname", hostname, "--cpus", cpus,
-             *volumes, image()],
-            check=True, capture_output=True, text=True).stdout.strip()
+        self.id = docker("run", "-d", "--rm", "--init", "--network", "none", "--hostname", hostname,
+                         "--cpus", cpus, *volumes, image())
         self.sh(f"ln -s /opt/restic/{release} /opt/restic/selected")
 
     def remove(self):
@@ -128,7 +143,7 @@ def seeded():
         repository = Repository(container, generation)
         container.sh(f"install -d -m 0750 $(dirname {repository.path})")
         repository.restic("init")
-        subprocess.run(["docker", "update", "--cpus", "1", container.id], check=True, capture_output=True)
+        docker("update", "--cpus", "1", container.id)
         seeds = []
         for days_ago, hour, kept in ((60, 9, True), (40, 3, False), (40, 9, True), (20, 3, False),
                                      (20, 9, True), (3, 3, True), (3, 9, True)):
@@ -152,6 +167,9 @@ def seeded():
         container.remove()
 
 
+SEEDING = threading.Lock()
+
+
 class LockContract:
     """Run once per restic release by the classes at the end."""
     release = ""
@@ -160,7 +178,8 @@ class LockContract:
         self.fresh_host()
 
     def fresh_host(self):
-        self.seeded = seeded()
+        with SEEDING:
+            self.seeded = seeded()
         self.host = Container(self.release)
         self.addCleanup(self.host.remove)
         self.repository = Repository(self.host, self.seeded.generation)
@@ -259,6 +278,16 @@ class LockContract:
         self.assertEqual(self.deferrals(result), [])
         self.assertEqual(self.repository.locks(), frozenset())
 
+    def test_an_exclusive_lock_left_by_a_killed_process_before_the_run_is_cleared(self):
+        held = self.hold("exclusive")
+        self.end(held["pid"], held["pid"])
+        self.assertEqual(self.repository.locks(), {held["lock"]})
+        result = self.backup()
+        self.assertPublished(result)
+        self.assertRetained()
+        self.assertEqual(self.deferrals(result), [])
+        self.assertEqual(self.repository.locks(), frozenset())
+
     def test_an_exclusive_lock_whose_process_was_killed_is_cleared_and_retention_still_happens(self):
         self.hook("after-backup", f"hold-lock exclusive {self.repository.path}\n"
                                   "pid=$(jq .pid /tmp/held-exclusive.json)\n"
@@ -284,6 +313,19 @@ class LockContract:
         snapshots = json.loads(self.repository.restic("snapshots", "--json", "--no-lock", "--host", "holder"))
         self.assertEqual(len(snapshots), 1, "the other backup could not finish")
         self.assertEqual(self.repository.locks(), frozenset())
+
+    def test_a_live_exclusive_lock_before_the_run_fails_the_backup_and_stays_in_place(self):
+        """No snapshot can be written under it, so there is nothing to publish."""
+        held = self.hold("exclusive")
+        before = self.repository.files("snapshots", "data", "index")
+        snapshots = self.repository.snapshots()
+        result = self.backup()
+        self.assertFailedUnpublished(result)
+        self.assertIn("repository is already locked exclusively", result.stderr)
+        self.assertNothingRemoved(before)
+        self.assertEqual(self.repository.snapshots(), snapshots)
+        self.assertLockUntouched(held)
+        self.assertEqual(self.repository.locks(), {held["lock"]})
 
     def test_an_exclusive_lock_taken_after_the_snapshot_defers_retention(self):
         before = self.repository.files("snapshots", "data", "index")
@@ -404,6 +446,48 @@ class UbuntuResticTest(LockContract, unittest.TestCase):
 @unittest.skipUnless(HAVE_DOCKER, "needs docker")
 class CurrentResticTest(LockContract, unittest.TestCase):
     release = "current"
+
+
+class Recording(unittest.TestResult):
+    """Keeps one test's events so they can be reported from the main thread."""
+
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def replay(self, result):
+        for name, arguments in self.events:
+            if hasattr(result, name):
+                getattr(result, name)(*arguments)
+
+
+def recorder(name):
+    def record(self, *arguments):
+        self.events.append((name, arguments))
+    return record
+
+
+for event in ("startTest", "stopTest", "addSuccess", "addFailure", "addError", "addSkip", "addSubTest",
+              "addExpectedFailure", "addUnexpectedSuccess", "addDuration"):
+    setattr(Recording, event, recorder(event))
+
+
+class ParallelSuite(unittest.TestSuite):
+    def run(self, result, debug=False):
+        def record(test):
+            recording = Recording()
+            test.run(recording)
+            return recording
+
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            for recording in pool.map(record, list(self)):
+                recording.replay(result)
+        return result
+
+
+def load_tests(loader, _standard, _pattern):
+    return ParallelSuite(test for case in (UbuntuResticTest, CurrentResticTest)
+                         for test in loader.loadTestsFromTestCase(case))
 
 
 if __name__ == "__main__":
