@@ -6,11 +6,17 @@ import {
   handleMetadataRequest,
   isSupportedProtocolVersion,
   NamespaceMetadataService,
+  openFileGuard,
   readBranchMarkers,
+  resolveNamespacePath,
+  type SmbHostAgent,
   tokenMatches,
 } from "@repo/cloud-core";
 
+import { SmbAuditTail } from "./audit-tail";
 import { configFromEnv } from "./config";
+import { createSmbAgent, smbScriptPath } from "./smb-agent";
+import { readSmbSessions } from "./smb-sessions";
 import { watchStream } from "./watch-stream";
 import { WatchBroadcaster } from "./watcher";
 
@@ -51,6 +57,24 @@ const service = new NamespaceMetadataService(config.namespaceRoot, xattr);
 const tiering = config.branchRoots
   ? new BranchTieringAgent(config.branchRoots, xattr)
   : undefined;
+
+// Started before the server so a write that arrives with the first request is
+// already attributable. Best-effort by construction: see SmbAuditTail.
+const auditTail = new SmbAuditTail({ namespaceRoot: config.namespaceRoot });
+auditTail.start();
+
+const smb: SmbHostAgent = {
+  ...createSmbAgent(smbScriptPath()),
+  async openForWrite(relativePath) {
+    const { absolutePath, kind } = await resolveNamespacePath(
+      config.namespaceRoot,
+      relativePath,
+    );
+    return kind === "file" && openFileGuard.openForWrite(absolutePath);
+  },
+  sessions: () => readSmbSessions({ auditTail }),
+  writerOf: (relativePath) => auditTail.writerOf(relativePath),
+};
 
 // The health sentinel's probe target: `<name>-health.sock` beside the main one.
 const healthSocketPath = config.socketPath.replace(/\.sock$/, "-health.sock");
@@ -127,6 +151,7 @@ const server = Bun.serve({
       body,
       () => readBranchMarkers(config.branchPaths),
       tiering,
+      smb,
     );
     return Response.json(response, { status: response.ok ? 200 : 409 });
   },
@@ -170,6 +195,7 @@ console.info(
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    auditTail.stop();
     watcher.stop();
     server.stop();
     healthServer.stop();

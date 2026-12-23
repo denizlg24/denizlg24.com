@@ -27,6 +27,7 @@ import {
   S3ReadCache,
   StorageService,
   SyncWorker,
+  smbPrincipalOwner,
   storageConfigFromEnv,
   syncRedisProjectAclUsers,
   ThumbnailService,
@@ -121,6 +122,11 @@ import { resourceManagerRoutes } from "./platform/routes";
 import { createAgentExecRunner } from "./platform/scheduler-exec";
 import { SchedulerHealthPoller } from "./platform/scheduler-health";
 import { projectRoutes } from "./projects/routes";
+import {
+  createSmbAccessSweep,
+  type SmbOptions,
+  smbServerHost,
+} from "./storage/smb";
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
 import { TerminalWebSocketProxy } from "./terminal/proxy";
@@ -823,6 +829,33 @@ export async function createRuntimeApp() {
           console.error("[auth] security notification failed", error),
         );
     };
+    let smb: SmbOptions | undefined;
+    if (metadataClient) {
+      const sessions = () => metadataClient.smbSessions().catch(() => null);
+      const revoke = (principal: string) => metadataClient.revokeSmb(principal);
+      const host = smbServerHost(process.env);
+      smb = {
+        host,
+        provisioner: {
+          provision: (input) => metadataClient.provisionSmb(input),
+          revoke,
+        },
+        reconcile: createSmbAccessSweep(
+          db,
+          { principals: () => metadataClient.smbPrincipals(), revoke },
+          sessions,
+        ),
+        sessions,
+      };
+      if (host) {
+        const sweep = smb.reconcile;
+        void sweep();
+        const smbTimer = setInterval(() => void sweep(), 30_000);
+        smbTimer.unref();
+        cleanupActions.push(() => clearInterval(smbTimer));
+      }
+    }
+
     const scheduler = new OpsScheduler({
       db,
       notifications,
@@ -879,6 +912,7 @@ export async function createRuntimeApp() {
       const namespaceSource = createNamespaceSource(
         metadataClient,
         storageConfig.namespace.rootPath,
+        (principal) => smbPrincipalOwner(db, principal),
       );
       const sync = new NamespaceSyncSupervisor({
         client: metadataClient,
@@ -1048,6 +1082,7 @@ export async function createRuntimeApp() {
       storage: {
         service: storageService,
         s3: s3Config,
+        smb,
       },
       platform: {
         projects: projectRoutes({

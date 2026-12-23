@@ -33,6 +33,9 @@ services:
       # entries.
       STORAGE_METADATA_SOCKET: /run/deniz-cloud/storage-metadata.sock
       STORAGE_METADATA_TOKEN: ${STORAGE_METADATA_TOKEN:?STORAGE_METADATA_TOKEN is required in broker mode}
+      # The name family devices connect to over the tailnet. Unset means the
+      # API offers no network drives.
+      SMB_SERVER_HOST: ${SMB_SERVER_HOST:-}
       TEMP_UPLOAD_PATH: /data/internal/.tus-partial
     volumes: !override
       - /proc:/host/proc:ro
