@@ -5,10 +5,11 @@ import {
   PLATFORM_GROUP,
   type PlatformCaller,
 } from "@repo/schemas/platform";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, lt, sql } from "drizzle-orm";
 
 import { tfStateLocks, tfStateVersions } from "../db/platform-schema";
-import { NotFoundError } from "../errors";
+import { ConflictError, NotFoundError } from "../errors";
+import type { Executor, Transaction } from "./executor";
 import { KmsError } from "./kms";
 import {
   assertVaultUsable,
@@ -85,16 +86,52 @@ export async function readState(
   );
 }
 
-export async function currentLock(
-  context: VaultContext,
+async function heldLock(
+  executor: Executor,
   workspace: string,
 ): Promise<HeldLock | null> {
-  const [row] = await context.db
+  const [row] = await executor
     .select()
     .from(tfStateLocks)
     .where(eq(tfStateLocks.workspace, workspace))
     .limit(1);
   return row ? { lockId: row.lockId, info: row.info } : null;
+}
+
+export function currentLock(
+  context: VaultContext,
+  workspace: string,
+): Promise<HeldLock | null> {
+  return heldLock(context.db, workspace);
+}
+
+/**
+ * Every path that decides on a lock and then acts on that decision runs here,
+ * so the lock cannot change hands between the two.
+ */
+function serialised<T>(
+  context: VaultContext,
+  workspace: string,
+  run: (tx: Transaction) => Promise<T>,
+): Promise<T> {
+  return context.db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`tfstate:${workspace}`}, 0))`,
+    );
+    return run(tx);
+  });
+}
+
+export type LockPredicate = (held: HeldLock) => boolean;
+
+export interface LockClaim {
+  lockId: string | undefined;
+  /** A further condition a held lock must meet for this caller to act under it. */
+  admits?: LockPredicate;
+}
+
+function refuses(held: HeldLock, claim: LockClaim): boolean {
+  return held.lockId !== claim.lockId || claim.admits?.(held) === false;
 }
 
 /** The held lock when it is not the one `lockId` names; null when free or matching. */
@@ -107,19 +144,29 @@ export async function lockedAgainst(
   return lock && lock.lockId !== lockId ? lock : null;
 }
 
-export async function writeState(
-  context: VaultContext,
+async function latestVersion(
+  executor: Executor,
   workspace: string,
-  body: Buffer,
-  caller: PlatformCaller,
 ): Promise<number> {
-  const [latest] = await context.db
+  const [latest] = await executor
     .select({ version: tfStateVersions.version })
     .from(tfStateVersions)
     .where(eq(tfStateVersions.workspace, workspace))
     .orderBy(desc(tfStateVersions.version))
     .limit(1);
-  const version = (latest?.version ?? 0) + 1;
+  return latest?.version ?? 0;
+}
+
+/** Returns the lock that refused the write, or null once it is stored. */
+export async function writeState(
+  context: VaultContext,
+  workspace: string,
+  body: Buffer,
+  caller: PlatformCaller,
+  claim: LockClaim,
+): Promise<HeldLock | null> {
+  const previous = await latestVersion(context.db, workspace);
+  const version = previous + 1;
   const ciphertext = await vaultOrUnavailable(() =>
     sealUnderVault(
       context,
@@ -129,58 +176,102 @@ export async function writeState(
       stateContext(workspace, version),
     ),
   );
-  await context.db
-    .insert(tfStateVersions)
-    .values({ workspace, version, ciphertext, createdBy: caller });
-  await context.db
-    .delete(tfStateVersions)
-    .where(
-      and(
-        eq(tfStateVersions.workspace, workspace),
-        lt(tfStateVersions.version, version - TFSTATE_HISTORY_LIMIT + 1),
-      ),
-    );
-  return version;
+  return serialised(context, workspace, async (tx) => {
+    const held = await heldLock(tx, workspace);
+    if (held && refuses(held, claim)) return held;
+    if ((await latestVersion(tx, workspace)) !== previous) {
+      throw new ConflictError(
+        "The state changed while it was being written",
+        "TFSTATE_CHANGED",
+      );
+    }
+    await tx
+      .insert(tfStateVersions)
+      .values({ workspace, version, ciphertext, createdBy: caller });
+    await tx
+      .delete(tfStateVersions)
+      .where(
+        and(
+          eq(tfStateVersions.workspace, workspace),
+          lt(tfStateVersions.version, version - TFSTATE_HISTORY_LIMIT + 1),
+        ),
+      );
+    return null;
+  });
 }
 
 export async function deleteState(
   context: VaultContext,
   workspace: string,
-): Promise<void> {
+  claim: LockClaim,
+): Promise<HeldLock | null> {
   await assertStateVault(context);
-  await context.db
-    .delete(tfStateVersions)
-    .where(eq(tfStateVersions.workspace, workspace));
+  return serialised(context, workspace, async (tx) => {
+    const held = await heldLock(tx, workspace);
+    if (held && refuses(held, claim)) return held;
+    await tx
+      .delete(tfStateVersions)
+      .where(eq(tfStateVersions.workspace, workspace));
+    return null;
+  });
 }
 
-/** Returns the lock already held when there is one. */
-export async function acquireLock(
+async function deleteLockRow(
+  tx: Transaction,
+  workspace: string,
+  lockId: string,
+): Promise<void> {
+  const deleted = await tx
+    .delete(tfStateLocks)
+    .where(
+      and(
+        eq(tfStateLocks.workspace, workspace),
+        eq(tfStateLocks.lockId, lockId),
+      ),
+    )
+    .returning({ workspace: tfStateLocks.workspace });
+  if (deleted.length === 0) {
+    throw new ConflictError("The lock changed hands", "TFSTATE_LOCK_CHANGED");
+  }
+}
+
+/**
+ * Returns the lock already held when there is one, unless `preempts` says this
+ * caller may take it over.
+ */
+export function acquireLock(
   context: VaultContext,
   workspace: string,
   lockId: string,
   info: LockInfo,
+  preempts?: LockPredicate,
 ): Promise<HeldLock | null> {
-  const inserted = await context.db
-    .insert(tfStateLocks)
-    .values({ workspace, lockId, info })
-    .onConflictDoNothing()
-    .returning({ workspace: tfStateLocks.workspace });
-  if (inserted.length > 0) return null;
-  return currentLock(context, workspace);
+  return serialised(context, workspace, async (tx) => {
+    const held = await heldLock(tx, workspace);
+    if (held) {
+      if (!preempts?.(held)) return held;
+      await deleteLockRow(tx, workspace, held.lockId);
+    }
+    await tx.insert(tfStateLocks).values({ workspace, lockId, info });
+    return null;
+  });
 }
 
-/** A missing `lockId` force-unlocks; a wrong one returns the held lock. */
-export async function releaseLock(
+/**
+ * A missing `lockId` force-unlocks; a wrong one, or a lock `admits` rejects,
+ * returns the held lock. Releasing a free workspace succeeds.
+ */
+export function releaseLock(
   context: VaultContext,
   workspace: string,
-  lockId: string | undefined,
+  claim: LockClaim,
 ): Promise<HeldLock | null> {
-  if (lockId) {
-    const mismatch = await lockedAgainst(context, workspace, lockId);
-    if (mismatch) return mismatch;
-  }
-  await context.db
-    .delete(tfStateLocks)
-    .where(eq(tfStateLocks.workspace, workspace));
-  return null;
+  return serialised(context, workspace, async (tx) => {
+    const held = await heldLock(tx, workspace);
+    if (!held) return null;
+    const lockId = claim.lockId ?? held.lockId;
+    if (refuses(held, { ...claim, lockId })) return held;
+    await deleteLockRow(tx, workspace, lockId);
+    return null;
+  });
 }

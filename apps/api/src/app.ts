@@ -43,9 +43,12 @@ import {
   type PublicSignUpResult,
   publicSignUpInputSchema,
 } from "@repo/schemas/cloud";
-import { PLATFORM_CALLER_HEADER } from "@repo/schemas/platform";
+import {
+  GITHUB_TOKEN_EXCHANGE_PATH,
+  PLATFORM_CALLER_HEADER,
+} from "@repo/schemas/platform";
 import { and, eq, or } from "drizzle-orm";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import pkg from "../package.json";
 import {
@@ -113,6 +116,13 @@ import {
 import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
+import {
+  GITHUB_EXCHANGE_MAX_BYTES,
+  type GithubActionsOptions,
+  githubBodyLimit,
+  githubTokenExchange,
+  githubTokenGuard,
+} from "./platform/github-actions";
 import type { resourceManagerRoutes } from "./platform/routes";
 import {
   isSchedulerExecPath,
@@ -138,6 +148,7 @@ const signInLinkRequestSchema = z
     errorCallbackURL: z.string().optional(),
   })
   .strict();
+const GITHUB_EXCHANGE_MAX_REQUESTS = 120;
 const PREVIEW_AUTH_WINDOW_MS = 60 * 1_000;
 const PREVIEW_AUTH_MAX_REQUESTS = 1_200;
 // Outside production clientIp() collapses to one key, so the whole machine
@@ -241,6 +252,11 @@ export interface CloudApiOptions {
   deploy?: ReturnType<typeof deployRoutes>;
   /** Superuser-only Forge host management and telemetry. */
   forge?: ReturnType<typeof forgeManagementRoutes>;
+  /**
+   * GitHub Actions OIDC exchange and the tokens it issues. Absent, which is
+   * the kill switch, the exchange is closed and every issued token is refused.
+   */
+  githubActions?: GithubActionsOptions;
   /** Superuser-only, read-only Resource Manager (plan 038). */
   resourceManager?: ReturnType<typeof resourceManagerRoutes>;
   /** Caddy's public forward-auth check for preview deployment hostnames. */
@@ -532,14 +548,39 @@ export function createCloudApiApp(options: CloudApiOptions) {
   };
 
   const resolveAccessToken = createAccessTokenResolver(options.db);
-  // `dzp_` tokens are accepted on the Resource Manager only, never on the
+  const githubActions = options.githubActions
+    ? {
+        ...options.githubActions,
+        db: options.db,
+        activity: options.activity?.recorder,
+        rateLimitStore: options.rateLimitStore,
+        clientIp: (context: Context) => clientIp(context, options.isProduction),
+      }
+    : null;
+  const githubGuard = githubActions ? githubTokenGuard(githubActions) : null;
+  // `dzp_` and GitHub Actions tokens are accepted on the Resource Manager only, never on the
   // other superuser surfaces `authenticate` guards.
+  // Routes that authenticate the request themselves: the scheduler's single-use
+  // ticket, and the exchange that reads a GitHub OIDC token from its body.
+  const skipsSessionGuard = (context: Context) =>
+    isSchedulerExecPath(context.req.path) ||
+    (githubActions !== null &&
+      context.req.path === GITHUB_TOKEN_EXCHANGE_PATH &&
+      context.req.method === "POST");
   const guardPlatform = (prefix: string) => {
     for (const path of [prefix, `${prefix}/*`]) {
+      if (githubGuard) {
+        app.use(path, async (context, next) =>
+          context.req.path === GITHUB_TOKEN_EXCHANGE_PATH ||
+          context.get("githubActions")
+            ? next()
+            : githubGuard(context, next),
+        );
+      }
       // The scheduler's exec route carries a single-use ticket, not a session;
       // the route verifies it itself.
       app.use(path, async (context, next) => {
-        if (isSchedulerExecPath(context.req.path)) return next();
+        if (skipsSessionGuard(context)) return next();
         const secret = accessTokenFromHeaders(context.req.raw.headers);
         if (secret === null) return next();
         try {
@@ -583,14 +624,15 @@ export function createCloudApiApp(options: CloudApiOptions) {
         return next();
       });
       app.use(path, async (context, next) =>
-        isSchedulerExecPath(context.req.path) ||
+        skipsSessionGuard(context) ||
+        context.get("githubActions") ||
         accessTokenFromHeaders(context.req.raw.headers) !== null
           ? next()
           : authenticate(context, next),
       );
       for (const guard of [requireSession(), requireRole("superuser")]) {
         app.use(path, async (context, next) =>
-          isSchedulerExecPath(context.req.path) ? next() : guard(context, next),
+          skipsSessionGuard(context) ? next() : guard(context, next),
         );
       }
     }
@@ -1613,6 +1655,20 @@ export function createCloudApiApp(options: CloudApiOptions) {
       );
     }
     guardPlatform("/platform/v1");
+    if (githubActions) {
+      app.post(
+        GITHUB_TOKEN_EXCHANGE_PATH,
+        rateLimit({
+          keyGenerator: (context) =>
+            `github-oidc:${clientIp(context, options.isProduction)}`,
+          max: GITHUB_EXCHANGE_MAX_REQUESTS,
+          store: options.rateLimitStore,
+          windowMs: LOGIN_WINDOW_MS,
+        }),
+        githubBodyLimit(GITHUB_EXCHANGE_MAX_BYTES),
+        githubTokenExchange(githubActions),
+      );
+    }
     app.route("/platform/v1", options.resourceManager);
   }
 
