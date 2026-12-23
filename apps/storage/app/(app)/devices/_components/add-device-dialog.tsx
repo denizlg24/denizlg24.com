@@ -54,7 +54,9 @@ function addFailure(error: unknown): string {
     switch (error.code) {
       case "INVALID_INPUT":
       case "INVALID_DEVICE_NAME":
-        return "That didn't work. Try a simpler name with ordinary letters. If you already have a lot of devices, remove one you don't use first.";
+        return "That name doesn't work. Try a simpler one, with at least one letter from A to Z or a number.";
+      case "DEVICE_LIMIT_REACHED":
+        return "You already have as many devices as you can have. Close this, remove one you no longer use, then add this one.";
       case "SMB_UNAVAILABLE":
         return "Network drives aren't available right now. Try again later, or ask Deniz.";
       case "SMB_PROVISION_FAILED":

@@ -31,6 +31,12 @@ function statusLabel(device: SmbCredential): string {
   return "Not connected yet";
 }
 
+/** Whose device it is, when it isn't the signed-in person's own. */
+function otherOwner(device: SmbCredential, userId: string): string | null {
+  if (device.ownerId === undefined || device.ownerId === userId) return null;
+  return device.ownerUsername ?? "someone else";
+}
+
 function removeFailure(error: unknown): string {
   if (isUnreachable(error)) {
     return "Can't reach Deniz Cloud right now. Check your internet connection and try again.";
@@ -65,6 +71,7 @@ export function DeviceList({
   showOwner: boolean;
 }) {
   const client = useQueryClient();
+  const { user } = useSession();
   // The server drops a device from the list the moment its removal starts, so
   // one that is still being closed has to be remembered here to be mentioned.
   const [finishing, setFinishing] = useState<SmbCredential[]>([]);
@@ -73,23 +80,26 @@ export function DeviceList({
     mutationFn: async (
       device: SmbCredential,
     ): Promise<"done" | "finishing"> => {
+      const other = otherOwner(device, user.id) !== null;
       try {
-        await api.smb.removeDevice(device.id);
+        await api.smb.removeDevice(device.id, other ? "all" : undefined);
       } catch (error) {
         if (!isApiError(error)) throw error;
         if (error.code === "SMB_REVOKE_PENDING") return "finishing";
-        if (error.code !== "NOT_FOUND") throw error;
+        // Already gone. For someone else's device it can also mean the server
+        // refused to look past this account, so that one is not a success.
+        if (error.code !== "NOT_FOUND" || other) throw error;
       }
       return "done";
     },
-    onSuccess: async (result, device) => {
+    onSuccess: (result, device) => {
       if (result === "finishing") {
         setFinishing((current) => [...current, device]);
       } else {
         toast.success(`Removed ${device.deviceName}`);
       }
-      await client.invalidateQueries({ queryKey: keys.devices });
     },
+    onSettled: () => client.invalidateQueries({ queryKey: keys.devices }),
     onError: (error, device) =>
       toast.error(`Couldn't remove ${device.deviceName}`, {
         description: removeFailure(error),
@@ -97,6 +107,9 @@ export function DeviceList({
   });
 
   const finishingIds = new Set(finishing.map((device) => device.id));
+  const finishingShown = finishing.filter(
+    (device) => showOwner || otherOwner(device, user.id) === null,
+  );
   return (
     <ul className="divide-y">
       {devices
@@ -110,10 +123,11 @@ export function DeviceList({
             onRemove={() => remove.mutate(device)}
           />
         ))}
-      {finishing.map((device) => (
+      {finishingShown.map((device) => (
         <li key={device.id} className="py-3 text-sm" role="status">
           <p className="truncate font-medium">{device.deviceName}</p>
           <p className="text-muted-foreground">
+            {showOwner && device.ownerUsername && `${device.ownerUsername} · `}
             Being removed. This finishes by itself in a few minutes, so there's
             nothing you need to do.
           </p>
@@ -136,7 +150,7 @@ function DeviceRow({
 }) {
   const { user } = useSession();
   const info = platformInfo(device.platform);
-  const mine = device.ownerId === undefined || device.ownerId === user.id;
+  const other = otherOwner(device, user.id);
   const live = device.connected && !isExpired(device);
   return (
     <li className="flex items-center gap-3 py-3">
@@ -161,26 +175,32 @@ function DeviceRow({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {user.role === "superuser" && <DeviceDetails device={device} />}
-        {mine && (
-          <ConfirmButton
-            trigger={
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8"
-                aria-label={`Remove ${device.deviceName}`}
-                disabled={removing}
-              >
-                {removing ? "Removing…" : "Remove"}
-              </Button>
-            }
-            title={`Remove ${device.deviceName}?`}
-            description={`It stops working on that device straight away.${live ? " It's connected right now, so save anything you have open from the drive first." : ""} Your files aren't touched, and you can add the device again whenever you like.`}
-            actionLabel="Remove"
-            destructive
-            onConfirm={onRemove}
-          />
-        )}
+        <ConfirmButton
+          trigger={
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8"
+              aria-label={`Remove ${device.deviceName}`}
+              disabled={removing}
+            >
+              {removing ? "Removing…" : "Remove"}
+            </Button>
+          }
+          title={
+            other
+              ? `Remove ${other}'s device “${device.deviceName}”?`
+              : `Remove ${device.deviceName}?`
+          }
+          description={
+            other
+              ? `It belongs to ${other} and stops working straight away.${live ? " It's connected right now, so anything they have open from the drive may not be saved." : ""} Their files aren't touched, but ${other} will have to add the device again to use the drives on it.`
+              : `It stops working on that device straight away.${live ? " It's connected right now, so save anything you have open from the drive first." : ""} Your files aren't touched, and you can add the device again whenever you like.`
+          }
+          actionLabel="Remove"
+          destructive
+          onConfirm={onRemove}
+        />
       </div>
     </li>
   );

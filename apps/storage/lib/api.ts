@@ -401,11 +401,12 @@ export const api = {
         method: "POST",
         body: input,
       }),
-    removeDevice: (id: string): Promise<{ id: string }> =>
+    /** `owner: "all"` is superuser-only and reaches any account's device. */
+    removeDevice: (id: string, owner?: "all"): Promise<{ id: string }> =>
       requestData(
         z.object({ id: z.uuid() }),
         `/api/storage/smb-credentials/${encodeURIComponent(id)}`,
-        { method: "DELETE" },
+        { method: "DELETE", query: { owner } },
       ),
   },
 
