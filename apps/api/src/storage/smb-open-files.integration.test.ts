@@ -96,8 +96,13 @@ async function folderRow(id: string): Promise<Folder | undefined> {
   return row;
 }
 
-async function put(folder: Folder, name: string, contents: string) {
-  return harness.service.putFile(
+async function put(
+  folder: Folder,
+  name: string,
+  contents: string,
+  service = harness.service,
+) {
+  return service.putFile(
     await harness.principalOf(ana),
     folder,
     name,
@@ -403,6 +408,83 @@ describeDb("a host that was reached but could not check", () => {
     const { file } = await put(folder, "fresh.txt", "first");
     expect(await read(file.path)).toBe("first");
   });
+});
+
+// A metadata service from before the drives existed rejects the question. Where
+// no drives are offered there is nobody to protect from the change.
+describeDb("a host too old to be asked what is open", () => {
+  const changes: [
+    string,
+    (
+      file: StorageFile,
+      folder: Folder,
+      service: SmbHarness["service"],
+    ) => Promise<unknown>,
+    string | null,
+  ][] = [
+    [
+      "delete",
+      async (file, _folder, service) =>
+        service.deleteFile(await harness.principalOf(ana), file.id),
+      null,
+    ],
+    [
+      "overwrite",
+      (_file, folder, service) =>
+        put(folder, "notes.txt", "replacement", service),
+      "replacement",
+    ],
+    [
+      "folder delete",
+      async (_file, folder, service) =>
+        service.deleteFolder(await harness.principalOf(ana), folder.id, true),
+      null,
+    ],
+  ];
+
+  for (const [change, attempt, after] of changes) {
+    it(`does not block a ${change} when drives are off`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = "BAD_REQUEST";
+      await attempt(
+        file,
+        folder,
+        harness.serviceWith({ drivesEnabled: false }),
+      );
+      expect(existsSync(onDisk(file.path))).toBe(after !== null);
+      if (after !== null) expect(await read(file.path)).toBe(after);
+    });
+
+    for (const [state, extras] of [
+      ["on", { drivesEnabled: true }],
+      ["not mentioned", {}],
+    ] as const) {
+      it(`blocks a ${change} when drives are ${state}`, async () => {
+        const folder = await freshFolder();
+        const { file } = await put(folder, "notes.txt", "draft");
+        harness.host.openForWriteFailure = "BAD_REQUEST";
+        expect(
+          await refusal(attempt(file, folder, harness.serviceWith(extras))),
+        ).toEqual({ status: 503, code: "STORAGE_METADATA_UNAVAILABLE" });
+        expect(await read(file.path)).toBe("draft");
+        expect(await fileRow(file.id)).toEqual(file);
+        expect(await folderRow(folder.id)).toEqual(folder);
+      });
+    }
+
+    it(`still blocks a ${change} on a failed check with drives off`, async () => {
+      const folder = await freshFolder();
+      const { file } = await put(folder, "notes.txt", "draft");
+      harness.host.openForWriteFailure = "CHECK_FAILED";
+      expect(
+        await refusal(
+          attempt(file, folder, harness.serviceWith({ drivesEnabled: false })),
+        ),
+      ).toEqual({ status: 503, code: "STORAGE_METADATA_UNAVAILABLE" });
+      expect(await read(file.path)).toBe("draft");
+    });
+  }
 });
 
 describeDb("an upload whose destination appears while it runs", () => {

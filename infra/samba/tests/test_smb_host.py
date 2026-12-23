@@ -38,6 +38,7 @@ NAMESPACE = Path("/srv/deniz-cloud/storage")
 STATE = Path("/var/lib/deniz-cloud/smb-host")
 EXPORT = STATE / "accounts"
 SMB_UNIT = "deniz-cloud-storage-smb.service"
+STORAGE_TARGET = "deniz-cloud-storage.target"
 HOT_VOLUME = "/mnt/ssd"
 STORAGE_UID = 1000
 
@@ -88,6 +89,10 @@ def listed():
 def pending():
     entries = json.loads(must(*script("accounts", "pending")))["pending"]
     return sorted(entry["principal"] for entry in entries)
+
+
+def import_accounts():
+    return json.loads(must(*script("accounts", "import")))
 
 
 def provision(principal):
@@ -278,6 +283,8 @@ class SmbHostTest(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
+        must("systemctl", "enable", SMB_UNIT)
+        must("systemctl", "start", STORAGE_TARGET)
         must("systemctl", "stop", SMB_UNIT)
         set_free_space(20)
         forget_devices()
@@ -497,7 +504,7 @@ class RestoredAccountsTest(SmbHostTest):
         must("smbpasswd", "-d", BOB)
         must(*script("accounts", "export"))
         forget_devices()
-        must(*script("accounts", "import"))
+        self.imported = import_accounts()
 
     def test_import_disables_every_account_and_awaits_the_live_ones(self):
         self.assertEqual(known_accounts(), {ALICE: False, BOB: False, CAROL: False})
@@ -523,6 +530,24 @@ class RestoredAccountsTest(SmbHostTest):
         must(*script("accounts", "confirm"))
         self.assertIs(known_accounts()[ALICE], True)
         self.assertIsNot(known_accounts().get(CAROL), True)
+
+    def test_import_counts_every_device_still_waiting(self):
+        self.assertEqual(self.imported["awaitingConfirmation"], 2)
+        # Nothing new to import, and both are still waiting from before.
+        self.assertEqual(import_accounts()["awaitingConfirmation"], 2)
+
+    # As after an import that stopped between marking a device and creating it.
+    def test_import_counts_a_device_it_has_to_create_again_once(self):
+        must("pdbedit", "-x", "-u", CAROL)
+        run("userdel", CAROL)
+        Path("/srv/deniz-cloud/smb-personal", CAROL).unlink(missing_ok=True)
+        self.assertEqual(import_accounts()["awaitingConfirmation"], 2)
+        self.assertEqual(pending(), [ALICE, CAROL])
+
+    def test_import_counts_nobody_once_confirmed(self):
+        must(*script("accounts", "confirm"))
+        self.assertEqual(import_accounts()["awaitingConfirmation"], 0)
+        self.assertEqual(pending(), [])
 
     def test_importing_twice_neither_enables_nor_forgets_anything(self):
         must(*script("accounts", "import"))
@@ -560,32 +585,94 @@ class FreeSpaceTest(SmbHostTest):
         time.sleep(1)
         self.assertTrue(serving())
 
-    def test_guard_stops_smb_below_the_floor_and_restarts_it_with_space(self):
+    def guard(self):
+        """One run of the guard, given time for anything it set going."""
+        must(*script("host", "guard"))
+        time.sleep(2)
+
+    def stopped_by_the_guard(self):
         self.start()
         set_free_space(9)
-        run(*script("host", "guard"))
+        must(*script("host", "guard"))
         self.assertTrue(eventually(lambda: not serving()), "still serving below the floor")
+
+    def assert_comes_back(self):
+        must(*script("host", "guard"))
+        self.assertTrue(eventually(serving), "did not come back")
+
+    def test_guard_stops_smb_below_the_floor_and_restarts_it_with_space(self):
+        self.stopped_by_the_guard()
         # The unit restarts itself after a crash; that must not undo the stop.
         time.sleep(7)
         self.assertFalse(serving())
 
         set_free_space(11)
-        run(*script("host", "guard"))
-        time.sleep(2)
+        self.guard()
         self.assertFalse(serving(), "came back with too little headroom")
 
-        set_free_space(13)
-        must(*script("host", "guard"))
-        self.assertTrue(eventually(serving), "did not come back")
+        set_free_space(12)
+        self.assert_comes_back()
+        self.assertTrue(eventually(listening))
         with tcp_connection() as connection:
             self.assertEqual(names(share(sign_in(connection, ALICE))), set())
+
+    def test_guard_works_again_after_a_full_round(self):
+        for _ in range(2):
+            self.stopped_by_the_guard()
+            set_free_space(13)
+            self.assert_comes_back()
+
+    def test_guard_does_not_start_a_disabled_unit_until_it_is_enabled(self):
+        self.stopped_by_the_guard()
+        must("systemctl", "disable", SMB_UNIT)
+        set_free_space(13)
+        self.guard()
+        self.assertFalse(serving(), "started a disabled unit")
+        must("systemctl", "enable", SMB_UNIT)
+        self.assert_comes_back()
+
+    def test_guard_does_not_start_smb_while_the_storage_target_is_stopped(self):
+        self.stopped_by_the_guard()
+        must("systemctl", "stop", STORAGE_TARGET)
+        set_free_space(13)
+        self.guard()
+        self.assertFalse(serving(), "started without the storage target")
+
+        # Disabled meanwhile, or starting the target would start SMB itself.
+        must("systemctl", "disable", SMB_UNIT)
+        must("systemctl", "start", STORAGE_TARGET)
+        self.guard()
+        self.assertFalse(serving())
+        must("systemctl", "enable", SMB_UNIT)
+        self.assert_comes_back()
 
     def test_guard_does_not_start_smb_the_owner_stopped(self):
         self.start()
         must("systemctl", "stop", SMB_UNIT)
-        must(*script("host", "guard"))
-        time.sleep(2)
+        self.guard()
         self.assertFalse(serving())
+
+    def test_guard_does_not_start_smb_the_owner_stopped_before_space_ran_out(self):
+        self.start()
+        must("systemctl", "stop", SMB_UNIT)
+        set_free_space(9)
+        self.guard()
+        set_free_space(13)
+        self.guard()
+        self.assertFalse(serving())
+
+    def test_an_earlier_stop_by_the_guard_does_not_undo_the_owners_later_one(self):
+        for how in ("the guard", "the owner"):
+            with self.subTest(started_again_by=how):
+                self.stopped_by_the_guard()
+                set_free_space(13)
+                if how == "the guard":
+                    self.assert_comes_back()
+                else:
+                    self.start()
+                must("systemctl", "stop", SMB_UNIT)
+                self.guard()
+                self.assertFalse(serving())
 
 
 if __name__ == "__main__":

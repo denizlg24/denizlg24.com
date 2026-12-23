@@ -41,6 +41,7 @@ import {
   type StorageConfig,
   type StoragePrincipal,
   StorageService,
+  type StorageServiceExtras,
   tokenMatches,
   type XattrBackend,
 } from "@repo/cloud-core/storage";
@@ -332,19 +333,22 @@ export async function createSmbHarness(databaseUrl: string) {
     host,
   );
   const search = startSearchStub();
-  const service = new StorageService(
-    db,
-    createMeiliClient(`http://127.0.0.1:${search.port}`, "test-key"),
-    config,
-    new PromotionQueue(
-      createTieringRepository(db),
-      {
-        ssdStoragePath: config.ssdStoragePath,
-        hddStoragePath: config.hddStoragePath,
-      },
-      false,
-    ),
-  );
+  const serviceWith = (extras?: StorageServiceExtras) =>
+    new StorageService(
+      db,
+      createMeiliClient(`http://127.0.0.1:${search.port}`, "test-key"),
+      config,
+      new PromotionQueue(
+        createTieringRepository(db),
+        {
+          ssdStoragePath: config.ssdStoragePath,
+          hddStoragePath: config.hddStoragePath,
+        },
+        false,
+      ),
+      extras,
+    );
+  const service = serviceWith();
   await service.initialize();
 
   const auth = createCloudAuth({
@@ -375,7 +379,7 @@ export async function createSmbHarness(databaseUrl: string) {
   const readSessions = async () => host.sessions;
   const sweep = createSmbAccessSweep(db, host, readSessions);
 
-  const appWith = (smb: SmbOptions | undefined) =>
+  const appWith = (smb: SmbOptions | undefined, storage = service) =>
     createCloudApiApp({
       auth,
       db,
@@ -385,7 +389,7 @@ export async function createSmbHarness(databaseUrl: string) {
       trustedOrigins: [STORAGE_ORIGIN],
       activity: { recorder },
       storage: {
-        service,
+        service: storage,
         s3: {
           rootPath: config.s3.rootPath,
           tempPath: config.s3.tempPath,
@@ -577,6 +581,7 @@ export async function createSmbHarness(databaseUrl: string) {
     smbOptions,
     host,
     service,
+    serviceWith,
     sweep,
     activity,
     flushActivity: () => recorder.flush(),
@@ -593,6 +598,8 @@ export async function createSmbHarness(databaseUrl: string) {
       await recorder.stop();
       search.stop(true);
       metadataHost.stop(true);
+      // Encrypted under this harness's secret, so no other suite can use them.
+      await db.delete(authJwks);
       await db.$client.end({ timeout: 5 });
       await rm(root, { recursive: true, force: true });
     },

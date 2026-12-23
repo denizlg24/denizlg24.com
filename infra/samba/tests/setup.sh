@@ -31,6 +31,13 @@ ExecStart=/usr/bin/mergerfs -o allow_other,nodev,nosuid,minfreespace=1M,inodecal
 ExecStop=/usr/bin/umount $merged
 UNIT
 
+# The real target also requires the metadata and watchdog services.
+cat > /etc/systemd/system/deniz-cloud-storage.target <<UNIT
+[Unit]
+Description=Stand-in storage boundary
+Requires=deniz-cloud-storage-namespace.service
+UNIT
+
 # Sized by the tests: the guard only looks at how much is free.
 mkdir -p /mnt/ssd /mnt/ext4
 mount -t tmpfs -o size=20g tmpfs /mnt/ssd
@@ -43,7 +50,6 @@ install -d /usr/local/lib/deniz-cloud
 install -m 0755 /repo/infra/scripts/posix-smb-*.sh /usr/local/lib/deniz-cloud/
 install -m 0644 /repo/infra/samba/posix-storage-smb.conf /etc/samba/deniz-cloud-storage.conf
 install -m 0644 /repo/infra/systemd/deniz-cloud-smb.slice \
-  /repo/infra/systemd/deniz-cloud-storage.target \
   /repo/infra/systemd/deniz-cloud-storage-smb.service \
   /repo/infra/systemd/deniz-cloud-storage-smb-firewall.service \
   /repo/infra/systemd/deniz-cloud-storage-smb-guard.service \

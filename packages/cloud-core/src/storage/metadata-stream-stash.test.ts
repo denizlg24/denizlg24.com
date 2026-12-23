@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -62,7 +62,7 @@ afterEach(async () => {
   }
 });
 
-async function fixture(options: { stash?: boolean } = {}) {
+async function fixture(options: { stash?: boolean; limitBytes?: number } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "stream-stash-")));
   roots.push(root);
   const namespace = join(root, "namespace");
@@ -74,12 +74,14 @@ async function fixture(options: { stash?: boolean } = {}) {
   await writeFile(file, "bytes");
   return {
     file,
+    namespace,
     stashDir,
     xattr,
     service: new NamespaceMetadataService(
       namespace,
       xattr,
       options.stash === false ? undefined : stashDir,
+      options.limitBytes,
     ),
     /**
      * What each stash file holds: a stream may be kept as the file's contents
@@ -234,5 +236,184 @@ describe("a file with no room and nothing to move", () => {
       service.recordChecksum("shared/photo.jpg", CHECKSUM),
     ).rejects.toThrow();
     expect(await service.readIdentityId("shared/photo.jpg")).toBe(FILE_ID);
+  });
+});
+
+describe("the record of moved streams", () => {
+  const STREAM = "user.DosStream.com.apple.lastuseddate:$DATA";
+  /** Every stream here is under 4,096 bytes, so each counts for that much. */
+  const BLOCK = 4_096;
+  const GIB = 1024 ** 3;
+
+  interface StashRecord {
+    path: string;
+    stream: string;
+    stashed: string;
+    bytes: number;
+    stashedAt: string | number;
+  }
+
+  const recordsOf = async (stashDir: string): Promise<StashRecord[]> => {
+    const text = await readFile(`${stashDir}.jsonl`, "utf8").catch(() => "");
+    return text
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line): StashRecord => JSON.parse(line));
+  };
+
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+  /** A file whose one stream has to move before it can have an identity. */
+  async function crowd(
+    context: Fixture,
+    index: number,
+    size = 3_900,
+  ): Promise<{ relative: string; path: string; id: string; stream: string }> {
+    const relative = `shared/crowded-${index}.jpg`;
+    const path = join(context.namespace, relative);
+    const stream = String(index).repeat(size);
+    await writeFile(path, "bytes");
+    context.xattr.capacity = Number.POSITIVE_INFINITY;
+    await context.xattr.set(path, STREAM, stream);
+    context.xattr.capacity = size + STREAM.length + 100;
+    const id = `50000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    return { id, path, relative, stream };
+  }
+
+  async function assignCrowded(
+    context: Fixture,
+    index: number,
+    service = context.service,
+  ): Promise<void> {
+    const { id, relative } = await crowd(context, index);
+    await service.assign(relative, { ...METADATA, checksum: CHECKSUM, id });
+  }
+
+  /** The attempt's error and everything it logged. */
+  async function refusedAssign(
+    context: Fixture,
+    index: number,
+    service = context.service,
+  ) {
+    const logged: string[] = [];
+    const spies = (["log", "info", "warn", "error"] as const).map((method) =>
+      spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        logged.push(args.map((arg) => JSON.stringify(arg)).join(" "));
+      }),
+    );
+    const target = await crowd(context, index);
+    try {
+      await service.assign(target.relative, {
+        ...METADATA,
+        checksum: CHECKSUM,
+        id: target.id,
+      });
+    } catch (error) {
+      return { ...target, error, logged: logged.join("\n") };
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    throw new Error("the assignment went through");
+  }
+
+  it("has one line per stream, saying where it came from and went", async () => {
+    const context = await fixture();
+    const startedAt = Date.now();
+    await assignCrowded(context, 1);
+    await assignCrowded(context, 2);
+    const records = await recordsOf(context.stashDir);
+    expect(records).toHaveLength(2);
+    for (const [position, record] of records.entries()) {
+      expect(record.path.endsWith(`shared/crowded-${position + 1}.jpg`)).toBe(
+        true,
+      );
+      expect(record.stream).toContain("com.apple.lastuseddate");
+      expect(record.bytes).toBe(BLOCK);
+      const at = new Date(record.stashedAt).getTime();
+      expect(at).toBeGreaterThanOrEqual(startedAt - 1_000);
+      expect(at).toBeLessThanOrEqual(Date.now() + 1_000);
+    }
+    expect(
+      records.map((record) => record.stashed.split("/").at(-1)).sort(),
+    ).toEqual((await readdir(context.stashDir)).sort());
+  });
+
+  it("counts a larger stream in whole blocks", async () => {
+    const context = await fixture();
+    const { id, relative } = await crowd(context, 1, 5_000);
+    await context.service.assign(relative, {
+      ...METADATA,
+      checksum: CHECKSUM,
+      id,
+    });
+    expect((await recordsOf(context.stashDir))[0]?.bytes).toBe(2 * BLOCK);
+  });
+
+  it("lives beside the stash, which holds the streams and nothing else", async () => {
+    const context = await fixture();
+    await assignCrowded(context, 1);
+    expect(await readdir(context.stashDir)).toHaveLength(1);
+    expect(await context.stashed()).toEqual([["1".repeat(3_900)]]);
+  });
+
+  it("allows exactly the limit and refuses what goes beyond it", async () => {
+    const context = await fixture({ limitBytes: 2 * BLOCK });
+    await assignCrowded(context, 1);
+    await assignCrowded(context, 2);
+    const files = await readdir(context.stashDir);
+    const records = await readFile(`${context.stashDir}.jsonl`, "utf8");
+
+    const refused = await refusedAssign(context, 3);
+    expect(refused.error).toMatchObject({ code: "NO_SPACE" });
+    expect(refused.logged).toContain("client-stream-stash-full");
+    expect(await context.xattr.get(refused.path, STREAM)).toBe(refused.stream);
+    expect(await context.service.readIdentityId(refused.relative)).toBeNull();
+    expect((await readdir(context.stashDir)).sort()).toEqual(files.sort());
+    expect(await readFile(`${context.stashDir}.jsonl`, "utf8")).toBe(records);
+  });
+
+  it("refuses a stream that only partly fits under the limit", async () => {
+    const context = await fixture({ limitBytes: 2 * BLOCK - 1 });
+    await assignCrowded(context, 1);
+    expect((await refusedAssign(context, 2)).error).toMatchObject({
+      code: "NO_SPACE",
+    });
+  });
+
+  it("counts what earlier instances moved", async () => {
+    const context = await fixture({ limitBytes: 2 * BLOCK });
+    await assignCrowded(context, 1);
+    const restarted = () =>
+      new NamespaceMetadataService(
+        context.namespace,
+        context.xattr,
+        context.stashDir,
+        2 * BLOCK,
+      );
+    await assignCrowded(context, 2, restarted());
+    const refused = await refusedAssign(context, 3, restarted());
+    expect(refused.error).toMatchObject({ code: "NO_SPACE" });
+    expect(refused.logged).toContain("client-stream-stash-full");
+  });
+
+  it("stops at 1 GiB when no limit is given", async () => {
+    const context = await fixture();
+    await assignCrowded(context, 1);
+    const index = `${context.stashDir}.jsonl`;
+    const [record] = await recordsOf(context.stashDir);
+    await writeFile(
+      index,
+      `${JSON.stringify({ ...record, bytes: GIB - BLOCK })}\n`,
+    );
+    const restarted = () =>
+      new NamespaceMetadataService(
+        context.namespace,
+        context.xattr,
+        context.stashDir,
+      );
+    await assignCrowded(context, 2, restarted());
+    expect((await refusedAssign(context, 3, restarted())).error).toMatchObject({
+      code: "NO_SPACE",
+    });
   });
 });
