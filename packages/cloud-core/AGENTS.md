@@ -230,7 +230,8 @@ Docker against a mergerfs namespace (`run.sh up new`, `coherence.py`,
 - **Identity beats client streams.** ext4 gives a file about one block of
   xattrs; when a protected attribute does not fit, the largest
   `user.DosStream.*` is moved to `/var/lib/deniz-cloud/smb-host/streams` (one
-  file per stream with a `.json` naming the original path and stream,
+  file per stream, its original path and stream name appended to `streams.jsonl`
+  beside the directory,
   `client-stream-stashed` in the journal; refused with
   `client-stream-stash-full` past 1 GiB, and nothing there is ever deleted). A single stream
   over about 4 KB is still refused with "disk full" (`ea_inode` would fix it

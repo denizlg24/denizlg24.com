@@ -29,11 +29,39 @@ export class XattrError extends Error {
   }
 }
 
-/** getfattr prints `=`, newlines and backslashes in names as octal escapes. */
+/**
+ * attr(1) escapes what it prints and interprets what it is given, unevenly:
+ *
+ * - a `-d` dump writes `=`, line breaks and backslashes in names as octal;
+ * - `setfattr` decodes those sequences in `-n` and `-x`, `getfattr -n` does not;
+ * - `-v` reads a `0x`, `0s` or quoted prefix and backslashes as encodings.
+ *
+ * So values only ever cross encoded, and names are escaped for `setfattr`.
+ */
 function unescapeName(name: string): string {
   return name.replace(/\\([0-7]{3})/g, (_, octal: string) =>
     String.fromCharCode(Number.parseInt(octal, 8)),
   );
+}
+
+const escapeName = (name: string): string => name.replaceAll("\\", "\\134");
+
+/** `0s` with nothing after it sets no attribute at all, hence `0x` for empty. */
+const encodeValue = (value: Buffer): string =>
+  value.length === 0 ? "0x" : `0s${value.toString("base64")}`;
+
+/** Splits a `-e hex` dump into real names and the bytes of their values. */
+function parseDump(dump: string): [string, Buffer][] {
+  return dump.split("\n").flatMap((line): [string, Buffer][] => {
+    const separator = line.indexOf("=");
+    if (line.startsWith("#") || separator === -1) return [];
+    return [
+      [
+        unescapeName(line.slice(0, separator)),
+        Buffer.from(line.slice(separator + 3), "hex"),
+      ],
+    ];
+  });
 }
 
 function classify(stderr: string): XattrError["code"] {
@@ -82,6 +110,8 @@ export class AttrCommandXattrBackend implements XattrBackend {
       "getfattr",
       "-d",
       "-m-",
+      "-e",
+      "hex",
       "--absolute-names",
       "--",
       path,
@@ -92,26 +122,22 @@ export class AttrCommandXattrBackend implements XattrBackend {
         classify(stderr),
       );
     }
-    const values: Record<string, string> = {};
-    for (const line of stdout.split("\n")) {
-      if (!line || line.startsWith("#")) continue;
-      const separator = line.indexOf("=");
-      if (separator === -1) continue;
-      const key = unescapeName(line.slice(0, separator));
-      const raw = line.slice(separator + 1);
-      values[key] =
-        raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-    }
-    return values;
+    return Object.fromEntries(
+      parseDump(stdout).map(([key, value]) => [key, value.toString()]),
+    );
   }
 
   async set(path: string, key: string, value: string): Promise<void> {
+    await this.write(path, key, Buffer.from(value));
+  }
+
+  private async write(path: string, key: string, value: Buffer): Promise<void> {
     const { code, stderr } = await run([
       "setfattr",
       "-n",
-      key,
+      escapeName(key),
       "-v",
-      value,
+      encodeValue(value),
       "--",
       path,
     ]);
@@ -142,16 +168,18 @@ export class AttrCommandXattrBackend implements XattrBackend {
         classify(stderr),
       );
     }
-    // The one line that is not the header; its name may be printed escaped.
-    const line = stdout
-      .split("\n")
-      .find((each) => !each.startsWith("#") && each.includes("="));
-    if (line)
-      await this.set(destination, key, line.slice(line.indexOf("=") + 1));
+    const [entry] = parseDump(stdout);
+    if (entry) await this.write(destination, key, entry[1]);
   }
 
   async remove(path: string, key: string): Promise<void> {
-    const { code, stderr } = await run(["setfattr", "-x", key, "--", path]);
+    const { code, stderr } = await run([
+      "setfattr",
+      "-x",
+      escapeName(key),
+      "--",
+      path,
+    ]);
     if (code === 0) return;
     if (/No such attribute|No data available/i.test(stderr)) return;
     throw new XattrError(

@@ -1,4 +1,10 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  readdir,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ChecksumState,
@@ -83,25 +89,41 @@ const STREAM_STASH_LIMIT_BYTES = 1024 ** 3;
 /** What one block of a stash entry costs on disk. */
 const STASH_BLOCK_BYTES = 4096;
 
-function noteBytes(note: unknown): number {
-  return typeof note === "object" &&
-    note !== null &&
-    "bytes" in note &&
-    typeof note.bytes === "number"
-    ? note.bytes
-    : STASH_BLOCK_BYTES;
+/** Beside the stash rather than in it, which holds streams and nothing else. */
+const stashManifest = (directory: string) => `${directory}.jsonl`;
+
+/** A record that cannot be read still stands for a block on disk. */
+function recordedBytes(line: string): number {
+  try {
+    const record: unknown = JSON.parse(line);
+    return typeof record === "object" &&
+      record !== null &&
+      "bytes" in record &&
+      typeof record.bytes === "number"
+      ? record.bytes
+      : STASH_BLOCK_BYTES;
+  } catch {
+    return STASH_BLOCK_BYTES;
+  }
 }
 
 async function stashSize(directory: string): Promise<number> {
-  let total = 0;
-  for (const name of await readdir(directory)) {
-    if (!name.endsWith(".json")) continue;
-    // A note that cannot be read still stands for a block on disk.
-    total += await readFile(join(directory, name), "utf8")
-      .then((text) => noteBytes(JSON.parse(text)))
-      .catch(() => STASH_BLOCK_BYTES);
-  }
-  return total;
+  const manifest = await readFile(stashManifest(directory), "utf8").catch(
+    (error: unknown) => {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return "";
+      }
+      throw error;
+    },
+  );
+  return manifest
+    .split("\n")
+    .filter((line) => line !== "")
+    .reduce((total, line) => total + recordedBytes(line), 0);
 }
 
 /**
@@ -155,15 +177,15 @@ export class NamespaceMetadataService {
     let largest: { key: string; length: number } | null = null;
     for (const [key, value] of Object.entries(await this.xattr.list(path))) {
       if (!key.startsWith(STREAM_XATTR_PREFIX)) continue;
-      if (!largest || value.length > largest.length) {
-        largest = { key, length: value.length };
+      const length = Buffer.byteLength(value);
+      if (!largest || length > largest.length) {
+        largest = { key, length };
       }
     }
     if (!largest) return false;
     await mkdir(this.streamStash, { mode: 0o700, recursive: true });
-    // The stream's block and its note's.
     const bytes =
-      (Math.ceil(largest.length / STASH_BLOCK_BYTES) + 1) * STASH_BLOCK_BYTES;
+      Math.ceil(largest.length / STASH_BLOCK_BYTES) * STASH_BLOCK_BYTES;
     const held = this.#stashedBytes ?? (await stashSize(this.streamStash));
     this.#stashedBytes = held;
     if (held + bytes > this.streamStashLimit) {
@@ -179,15 +201,16 @@ export class NamespaceMetadataService {
     const stashed = join(this.streamStash, crypto.randomUUID());
     await writeFile(stashed, "", { flag: "wx", mode: 0o600 });
     await this.xattr.copy(path, stashed, largest.key);
-    await writeFile(
-      `${stashed}.json`,
-      JSON.stringify({
+    await appendFile(
+      stashManifest(this.streamStash),
+      `${JSON.stringify({
         bytes,
         path,
         stream: largest.key,
+        stashed,
         stashedAt: new Date().toISOString(),
-      }),
-      { flag: "wx", mode: 0o600 },
+      })}\n`,
+      { mode: 0o600 },
     );
     await this.xattr.remove(path, largest.key);
     this.#stashedBytes = held + bytes;

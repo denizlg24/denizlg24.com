@@ -10,6 +10,10 @@ on:
       - "apps/storage-metadata/**"
       - "infra/samba/**"
       - "infra/scripts/posix-smb*"
+      - "infra/systemd/deniz-cloud-storage-smb*"
+      - "packages/cloud-core/src/storage/xattr.ts"
+      - "packages/cloud-core/src/storage/metadata-service.ts"
+      - "packages/cloud-core/src/storage/smb-audit.ts"
       - "!**/*.md"
   pull_request:
     paths: *paths
