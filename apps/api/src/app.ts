@@ -117,7 +117,9 @@ import type { opsRoutes } from "./ops/routes";
 import type { statusMonitoringRoutes } from "./ops/status-monitoring";
 import { type OpsToolsConfig, toolsProxyRoutes } from "./ops/tools-proxy";
 import {
+  GITHUB_EXCHANGE_MAX_BYTES,
   type GithubActionsOptions,
+  githubBodyLimit,
   githubTokenExchange,
   githubTokenGuard,
 } from "./platform/github-actions";
@@ -551,6 +553,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
         ...options.githubActions,
         db: options.db,
         activity: options.activity?.recorder,
+        rateLimitStore: options.rateLimitStore,
         clientIp: (context: Context) => clientIp(context, options.isProduction),
       }
     : null;
@@ -568,7 +571,6 @@ export function createCloudApiApp(options: CloudApiOptions) {
     for (const path of [prefix, `${prefix}/*`]) {
       if (githubGuard) {
         app.use(path, async (context, next) =>
-          isSchedulerExecPath(context.req.path) ||
           context.req.path === GITHUB_TOKEN_EXCHANGE_PATH ||
           context.get("githubActions")
             ? next()
@@ -1663,6 +1665,7 @@ export function createCloudApiApp(options: CloudApiOptions) {
           store: options.rateLimitStore,
           windowMs: LOGIN_WINDOW_MS,
         }),
+        githubBodyLimit(GITHUB_EXCHANGE_MAX_BYTES),
         githubTokenExchange(githubActions),
       );
     }

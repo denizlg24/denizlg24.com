@@ -278,12 +278,15 @@ GitHub OIDC token for a 15-minute opaque `dzg_` token bound to a profile
 - **Default deny.** `authorize.ts` is the whole list of what such a token may
   call; a new route is closed to them until added there. A response a new
   rule serves must be checked for secrets first.
-- **`policy.ts` pins the repository and owner ids and lists the workspaces**,
-  and which vaults `apply` may newly reference. A new app is added there; its
-  site is created by the owner, not by CI.
+- **`policy.ts` pins the repository and owner ids and lists the workspaces.**
+  A new app is added there; its site is created by the owner, not by CI.
+- **CI never introduces or moves a secret reference**; the owner adds them.
+  Plain values `classifyLiteral` calls secret read as
+  `__deniz_withheld__`, so a site holding one always plans a change until the
+  value moves to a vault.
 - A `plan` lock yields to any other caller and expires with its token.
-- **GitHub setup is part of the control**: the `terraform-apply` environment
-  must be restricted to `main` with required reviewers. Claims cannot
+- **GitHub setup is part of the control**: each `terraform-apply-<workspace>`
+  environment must be restricted to `main` with required reviewers. Claims cannot
   distinguish a fork; GitHub denies fork PRs `id-token: write`.
 
 ## Owner console routes (plan 046)

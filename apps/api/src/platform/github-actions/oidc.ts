@@ -1,9 +1,9 @@
 import {
-  GITHUB_APPLY_ENVIRONMENT,
   GITHUB_OIDC_AUDIENCE,
   GITHUB_OIDC_ISSUER,
   GITHUB_TERRAFORM_WORKFLOW,
   type GithubTokenProfile,
+  githubApplyEnvironment,
 } from "@repo/schemas/platform";
 import {
   createRemoteJWKSet,
@@ -43,7 +43,7 @@ export const githubClaimsSchema = z.object({
   run_id: z.string().regex(/^\d{1,20}$/),
   run_attempt: z.string().regex(/^\d{1,6}$/),
   actor: claim,
-  environment: claim.optional(),
+  environment: z.string().max(512).optional(),
 });
 export type GithubClaims = z.infer<typeof githubClaimsSchema>;
 
@@ -96,6 +96,7 @@ export async function verifyGithubToken(
 export function refusedClaim(
   claims: GithubClaims,
   profile: GithubTokenProfile,
+  workspace: string,
 ): string | null {
   if (claims.repository_id !== TRUSTED_REPOSITORY_ID) return "repository_id";
   if (claims.repository_owner_id !== TRUSTED_REPOSITORY_OWNER_ID) {
@@ -108,7 +109,7 @@ export function refusedClaim(
   if (profile === "apply") {
     if (!APPLY_EVENTS.has(claims.event_name)) return "event_name";
     if (claims.ref !== MAIN_REF) return "ref";
-    return claims.environment === GITHUB_APPLY_ENVIRONMENT
+    return claims.environment === githubApplyEnvironment(workspace)
       ? null
       : "environment";
   }

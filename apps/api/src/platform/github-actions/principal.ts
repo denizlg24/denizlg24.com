@@ -21,5 +21,7 @@ declare module "hono" {
   interface ContextVariableMap {
     /** Set only for a request authenticated by a GitHub Actions token. */
     githubActions: GithubPrincipal | undefined;
+    /** Preconditions the guard imposes on a CI write, over the caller's own. */
+    pinnedWrite: { ifMatch?: string; ifNoneMatch?: string } | undefined;
   }
 }

@@ -7,15 +7,8 @@ export interface GithubWorkspace {
   group: string;
   /** Equal to the workspace: one state per app. */
   site: string;
-  /**
-   * Vaults whose secrets `apply` may newly reference in the site's settings.
-   * References already in the settings are always kept.
-   */
-  vaults: readonly string[];
 }
 
-// The platform group's vault holds the state key and several apps' secrets, so
-// its sites may not add references from CI at all.
 const SITES_BY_GROUP: Record<string, readonly string[]> = {
   platform: ["forge", "cloud", "storage", "auth", "mcp", "status"],
   denizlg24: ["denizlg24", "sandbox", "browser", "email-classifier", "speech"],
@@ -30,12 +23,7 @@ const WORKSPACES: ReadonlyMap<string, GithubWorkspace> = new Map(
   Object.entries(SITES_BY_GROUP).flatMap(([group, sites]) =>
     sites.map((site): [string, GithubWorkspace] => [
       site,
-      {
-        workspace: site,
-        group,
-        site,
-        vaults: group === "platform" ? [] : [`${group}-kv`],
-      },
+      { workspace: site, group, site },
     ]),
   ),
 );

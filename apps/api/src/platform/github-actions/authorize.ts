@@ -4,23 +4,24 @@ import {
   ValidationError,
 } from "@repo/cloud-core";
 import {
+  checkIfMatch,
+  classifyLiteral,
   findResourceRecord,
   getDeploymentFeedItem,
   getOperation,
-  getResource,
+  stableJson,
 } from "@repo/cloud-core/platform";
 import {
-  deploySiteRequestSchema,
+  formatEtag,
   formatResourceId,
+  GITHUB_WITHHELD_VALUE,
   isResourceType,
   type ParsedResourceId,
   PLATFORM_API_PREFIX,
+  parseSettingValue,
   propertiesInputSchema,
   resourcePropertySchemas,
-  type SettingValue,
-  settingReferences,
   settingsProperties,
-  siteProperties,
 } from "@repo/schemas/platform";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -34,7 +35,8 @@ export interface Refusal {
     | "GITHUB_TOKEN_FORBIDDEN"
     | "SETTING_REFERENCE_NOT_ALLOWED"
     | "REPOSITORY_CHANGE_NOT_ALLOWED"
-    | "DEPLOY_REF_NOT_ALLOWED";
+    | "SITE_PROPERTY_NOT_ALLOWED"
+    | "WITHHELD_VALUE_REFUSED";
   message: string;
 }
 
@@ -44,7 +46,8 @@ const FORBIDDEN: Refusal = {
 };
 
 const RESOURCE_NAME = "[a-z][a-z0-9-]{1,62}";
-const HOSTNAME = "[a-z0-9][a-z0-9.-]{0,252}";
+// Dotted, so no bare name is taken for a hostname.
+const HOSTNAME = "(?=[a-z0-9.-]{3,253}$)[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GROUP_READABLE_TYPES = [
   "Deniz.Data/postgresDatabases",
@@ -92,14 +95,6 @@ interface Rule {
   check?: Check;
 }
 
-async function currentSite(db: Database, workspace: GithubWorkspace) {
-  const record = await findResourceRecord(db, siteId(workspace));
-  return {
-    backed: record.row.backingId !== null,
-    properties: siteProperties.parse(record.row.properties),
-  };
-}
-
 const writeBodySchema = z.object({
   properties: propertiesInputSchema.optional(),
   settings: z.unknown().optional(),
@@ -113,93 +108,127 @@ async function writeBody(context: Context) {
   return parsed.data;
 }
 
+/**
+ * Holds the write to the row a check compared against: the pipeline verifies
+ * the etag under a row lock, whether or not the caller sent one. A PATCH
+ * without `If-Match` stays the pipeline's to refuse.
+ */
+function pinToRow(context: Context, row: { etag: number }): void {
+  checkIfMatch(row, context.req.header("if-match"));
+  if (context.req.method === "PUT" || context.req.header("if-match")) {
+    context.set("pinnedWrite", { ifMatch: formatEtag(row.etag) });
+  }
+}
+
+const siteStateSchema = z.looseObject({
+  repository: z.object({
+    owner: z.string(),
+    name: z.string(),
+    productionBranch: z.string(),
+  }),
+  autoDeploy: z.boolean(),
+  previewDeploys: z.boolean(),
+  productionTrigger: z.string().default("push"),
+});
+
 const repositoryPatchSchema = z.object({
   owner: z.string(),
   name: z.string(),
+  productionBranch: z.string(),
 });
 
 const checkSiteWrite: Check = async ({ context, db, workspace }) => {
   // Creating a site picks its project, and with it that project's bindings.
-  const site = await currentSite(db, workspace);
-  if (!site.backed) return FORBIDDEN;
+  const { row } = await findResourceRecord(db, siteId(workspace));
+  if (row.backingId === null) return FORBIDDEN;
   const body = await writeBody(context);
   if (body.settings !== undefined) return FORBIDDEN;
-  const repository = body.properties?.repository;
-  if (repository === undefined) return null;
-  const next = repositoryPatchSchema.safeParse(repository);
-  const current = site.properties.repository;
-  return next.success &&
-    next.data.owner === current.owner &&
-    next.data.name === current.name
+  pinToRow(context, row);
+  const current = siteStateSchema.parse(row.properties);
+  const next = body.properties ?? {};
+
+  if (next.repository !== undefined) {
+    const repository = repositoryPatchSchema.safeParse(next.repository);
+    const unchanged =
+      repository.success &&
+      repository.data.owner === current.repository.owner &&
+      repository.data.name === current.repository.name &&
+      repository.data.productionBranch === current.repository.productionBranch;
+    if (!unchanged) {
+      return {
+        code: "REPOSITORY_CHANGE_NOT_ALLOWED",
+        message: "CI may not change a site's repository or production branch",
+      };
+    }
+  }
+
+  const previews =
+    next.previewDeploys === undefined
+      ? current.previewDeploys
+      : next.previewDeploys !== false;
+  const refused = [
+    next.productionTrigger !== undefined &&
+      next.productionTrigger !== current.productionTrigger &&
+      "productionTrigger",
+    previews && !current.previewDeploys && "previewDeploys",
+    // With previews allowed, resuming automatic builds is what starts them.
+    previews &&
+      !current.autoDeploy &&
+      next.autoDeploy !== undefined &&
+      next.autoDeploy !== false &&
+      "autoDeploy",
+  ].filter((name) => name !== false);
+  return refused.length === 0
     ? null
     : {
-        code: "REPOSITORY_CHANGE_NOT_ALLOWED",
-        message: "CI may not move a site to another repository",
+        code: "SITE_PROPERTY_NOT_ALLOWED",
+        message: `CI may not change ${refused.join(", ")}`,
       };
 };
 
-function vaultReferences(values: Record<string, SettingValue>): string[] {
-  return Object.values(values).flatMap((value) =>
-    settingReferences(value).flatMap((reference) =>
-      reference.kind === "vault"
-        ? [`${reference.vault}/${reference.secret}`]
-        : [],
-    ),
-  );
-}
-
-async function existingReferences(
-  db: Database,
-  workspace: GithubWorkspace,
-): Promise<ReadonlySet<string>> {
+async function currentSettings(db: Database, workspace: GithubWorkspace) {
   try {
-    const settings = await getResource(db, settingsId(workspace));
-    return new Set(
-      vaultReferences(settingsProperties.parse(settings.properties).values),
-    );
+    return await findResourceRecord(db, settingsId(workspace));
   } catch (error) {
-    if (error instanceof NotFoundError) return new Set();
+    if (error instanceof NotFoundError) return null;
     throw error;
   }
 }
 
 const checkSettingsWrite: Check = async ({ context, db, workspace }) => {
   if (context.req.method === "DELETE") return null;
+  const record = await currentSettings(db, workspace);
+  if (record) {
+    pinToRow(context, record.row);
+  } else if (context.req.method === "PUT") {
+    context.set("pinnedWrite", { ifNoneMatch: "*" });
+  }
   const values = (await writeBody(context)).properties?.values;
-  if (values === undefined || values === null) return null;
+  if (values === undefined) return null;
   const parsed = settingsProperties.shape.values.safeParse(values);
   if (!parsed.success) {
     throw new ValidationError("Not a settings document", "INVALID_BODY");
   }
-  const existing = await existingReferences(db, workspace);
-  const added = vaultReferences(parsed.data).filter(
-    (reference) =>
-      !existing.has(reference) &&
-      !workspace.vaults.includes(reference.split("/")[0] ?? ""),
-  );
+  const existing = record
+    ? settingsProperties.parse(record.row.properties).values
+    : {};
+  // Compared as sent: a field the schema would strip, a version say, still
+  // makes it a different reference.
+  const sent = z.record(z.string(), z.unknown()).parse(values);
+  const added = Object.entries(parsed.data)
+    .filter(([key, value]) =>
+      value.kind === "plain"
+        ? // Stored as text, read back by the console and Terraform as a reference.
+          parseSettingValue(value.value).kind !== "plain"
+        : !Object.hasOwn(existing, key) ||
+          stableJson(existing[key]) !== stableJson(sent[key]),
+    )
+    .map(([key]) => key);
   return added.length === 0
     ? null
     : {
         code: "SETTING_REFERENCE_NOT_ALLOWED",
-        message: `CI may not add references to ${added.join(", ")}`,
-      };
-};
-
-const checkDeploy: Check = async ({ context, db, workspace }) => {
-  const parsed = deploySiteRequestSchema.safeParse(
-    await jsonBody(context, true),
-  );
-  if (!parsed.success) {
-    throw new ValidationError("Not a deploy request", "INVALID_BODY");
-  }
-  const { ref } = parsed.data;
-  if (ref === undefined) return null;
-  const site = await currentSite(db, workspace);
-  return ref === site.properties.repository.productionBranch
-    ? null
-    : {
-        code: "DEPLOY_REF_NOT_ALLOWED",
-        message: "CI may only deploy the production branch",
+        message: `CI may not add or move a reference: ${added.join(", ")}`,
       };
 };
 
@@ -262,12 +291,7 @@ function rulesFor(workspace: GithubWorkspace): Rule[] {
       check: checkSettingsWrite,
     },
     { methods: ["PUT", "PATCH", "DELETE"], path: domain, applyOnly: true },
-    {
-      methods: ["POST"],
-      path: exact(`${site}/deploy`),
-      applyOnly: true,
-      check: checkDeploy,
-    },
+    { methods: ["POST"], path: exact(`${site}/deploy`), applyOnly: true },
     {
       methods: ["GET"],
       path: exact("/deployments"),
@@ -289,11 +313,21 @@ function rulesFor(workspace: GithubWorkspace): Rule[] {
   ];
 }
 
+function carriesWithheldValue(body: unknown): boolean {
+  if (typeof body === "string") return body.includes(GITHUB_WITHHELD_VALUE);
+  if (typeof body !== "object" || body === null) return false;
+  return Object.values(body).some(carriesWithheldValue);
+}
+
 /** Default deny: a request no rule names is refused, whatever routes exist. */
 export async function refuseRequest(request: Request): Promise<Refusal | null> {
   const { context, principal, workspace } = request;
   const { path, method } = context.req;
-  if (!path.startsWith(`${PLATFORM_API_PREFIX}/`) || path.includes("%")) {
+  // `path` arrives decoded, so an encoded one is only visible in the URL.
+  if (
+    !path.startsWith(`${PLATFORM_API_PREFIX}/`) ||
+    new URL(context.req.url).pathname.includes("%")
+  ) {
     return FORBIDDEN;
   }
   const below = path.slice(PLATFORM_API_PREFIX.length);
@@ -302,12 +336,50 @@ export async function refuseRequest(request: Request): Promise<Refusal | null> {
     if (!rule.methods.includes(method)) continue;
     const match = rule.path.exec(below);
     if (!match) continue;
+    // State records what was read, marker included; nothing else may carry it.
+    if (
+      context.req.method !== "GET" &&
+      !below.startsWith("/tfstate/") &&
+      carriesWithheldValue(await jsonBody(context, true))
+    ) {
+      return {
+        code: "WITHHELD_VALUE_REFUSED",
+        message: "A withheld value cannot be written back",
+      };
+    }
     return rule.check ? rule.check(request, match[1] ?? "") : null;
   }
   return FORBIDDEN;
 }
 
 const WITHHELD = "Withheld from CI tokens";
+
+// A name that says public is shipped to browsers, whatever else it says.
+const PUBLIC_NAME =
+  /^(NEXT_PUBLIC|EXPO_PUBLIC|VITE|PUBLIC)_|(^|_)PUBLIC_KEY($|_)/i;
+
+function withheld(key: string, value: string): boolean {
+  if (parseSettingValue(value).kind !== "plain") return false;
+  const { reasons } = classifyLiteral(key, value);
+  return reasons.some((reason) => reason !== "key" || !PUBLIC_NAME.test(key));
+}
+
+/** Plain setting values the caller sent in this request, by key. */
+export async function sentPlainValues(
+  context: Context,
+): Promise<ReadonlyMap<string, string>> {
+  if (context.req.method === "GET") return new Map();
+  const body = writeBodySchema.safeParse(await jsonBody(context, true));
+  const values = settingsProperties.shape.values.safeParse(
+    body.success ? body.data.properties?.values : undefined,
+  );
+  if (!values.success) return new Map();
+  return new Map(
+    Object.entries(values.data).flatMap(([key, value]) =>
+      value.kind === "plain" ? [[key, value.value] as const] : [],
+    ),
+  );
+}
 
 const errorSchema = z.looseObject({ message: z.string() });
 const resourceBodySchema = z.looseObject({
@@ -325,13 +397,42 @@ const acceptedBodySchema = z.looseObject({
   resource: resourceBodySchema.nullable(),
 });
 
-function redactResource(resource: z.output<typeof resourceBodySchema>) {
-  const { type, properties, provisioningError } = resource;
+type Sent = ReadonlyMap<string, string>;
+
+function redactProperties(
+  type: string,
+  properties: Record<string, unknown>,
+  sent: Sent,
+): unknown {
+  if (type === "Deniz.Web/sites/settings") {
+    const parsed = settingsProperties.safeParse(properties);
+    if (!parsed.success) return { values: {} };
+    return {
+      values: Object.fromEntries(
+        Object.entries(parsed.data.values).map(([key, value]) => [
+          key,
+          value.kind === "plain" &&
+          sent.get(key) !== value.value &&
+          withheld(key, value.value)
+            ? { kind: "plain", value: GITHUB_WITHHELD_VALUE }
+            : value,
+        ]),
+      ),
+    };
+  }
   const schema = isResourceType(type) ? resourcePropertySchemas[type] : null;
   const known = schema?.safeParse(properties);
+  return known?.success ? known.data : {};
+}
+
+function redactResource(
+  resource: z.output<typeof resourceBodySchema>,
+  sent: Sent,
+) {
+  const { type, properties, provisioningError } = resource;
   return {
     ...resource,
-    properties: known?.success ? known.data : {},
+    properties: redactProperties(type, properties, sent),
     provisioningError: provisioningError && {
       ...provisioningError,
       message: WITHHELD,
@@ -347,21 +448,70 @@ function redactOperation(operation: z.output<typeof operationBodySchema>) {
 
 /**
  * Drops what a resource or operation could carry beyond its declared shape:
- * undeclared properties and free-form error text.
+ * undeclared properties, free-form error text and secret-looking settings.
  */
-export function redactBody(body: unknown): unknown {
+export function redactBody(body: unknown, sent: Sent): unknown {
   const accepted = acceptedBodySchema.safeParse(body);
   if (accepted.success) {
     const { operation, resource } = accepted.data;
     return {
       ...accepted.data,
       operation: redactOperation(operation),
-      resource: resource && redactResource(resource),
+      resource: resource && redactResource(resource, sent),
     };
   }
   const resource = resourceBodySchema.safeParse(body);
-  if (resource.success) return redactResource(resource.data);
+  if (resource.success) return redactResource(resource.data, sent);
   const operation = operationBodySchema.safeParse(body);
   if (operation.success) return redactOperation(operation.data);
   return body;
+}
+
+const stateSchema = z.looseObject({
+  resources: z.array(
+    z.looseObject({
+      type: z.string(),
+      instances: z
+        .array(
+          z.looseObject({
+            attributes: z.record(z.string(), z.unknown()).nullish(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+});
+
+/** The state with secret-looking settings replaced, or null when it has none. */
+export function redactState(state: unknown): unknown {
+  const parsed = stateSchema.safeParse(state);
+  if (!parsed.success) return null;
+  let found = false;
+  const resources = parsed.data.resources.map((resource) => {
+    if (resource.type !== "deniz_site_settings") return resource;
+    return {
+      ...resource,
+      instances: resource.instances?.map((instance) => {
+        const values = z
+          .record(z.string(), z.unknown())
+          .safeParse(instance.attributes?.values);
+        if (!values.success) return instance;
+        const redacted = Object.entries(values.data).map(([key, value]) => {
+          if (typeof value !== "string" || !withheld(key, value)) {
+            return [key, value];
+          }
+          found = true;
+          return [key, GITHUB_WITHHELD_VALUE];
+        });
+        return {
+          ...instance,
+          attributes: {
+            ...instance.attributes,
+            values: Object.fromEntries(redacted),
+          },
+        };
+      }),
+    };
+  });
+  return found ? { ...parsed.data, resources } : null;
 }

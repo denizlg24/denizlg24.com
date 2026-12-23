@@ -5,6 +5,7 @@ import {
   type AuthVariables,
   CloudCoreError,
   type Database,
+  type RateLimitStore,
   toSafeUser,
   users,
 } from "@repo/cloud-core";
@@ -21,10 +22,16 @@ import {
 } from "@repo/schemas/platform";
 import { and, asc, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { JWTVerifyGetKey } from "jose";
 
 import { isActiveSuperuser } from "../../auth/better-auth";
-import { redactBody, refuseRequest } from "./authorize";
+import {
+  redactBody,
+  redactState,
+  refuseRequest,
+  sentPlainValues,
+} from "./authorize";
 import { githubRemoteKeys, refusedClaim, verifyGithubToken } from "./oidc";
 import { githubWorkspace } from "./policy";
 import {
@@ -42,8 +49,27 @@ export interface GithubActionsOptions {
 
 const CI_CALLERS = new Set(["terraform", "cli"]);
 
+const KIB = 1024;
+export const GITHUB_EXCHANGE_MAX_BYTES = 32 * KIB;
+const CI_BODY_MAX_BYTES = 256 * KIB;
+const CI_STATE_MAX_BYTES = 8 * KIB * KIB;
+/** A full apply polling one slow deployment stays well under this. */
+const REQUESTS_PER_TOKEN = 600;
+
+export function githubBodyLimit(maxSize: number) {
+  return bodyLimit({
+    maxSize,
+    onError: (context) =>
+      context.json(
+        failure("BODY_TOO_LARGE", "The request body is too large"),
+        413,
+      ),
+  });
+}
+
 interface Dependencies extends GithubActionsOptions {
   db: Database;
+  rateLimitStore: RateLimitStore;
   activity?: Pick<ActivityRecorder, "record">;
   clientIp(context: Context): string;
 }
@@ -134,7 +160,7 @@ export function githubTokenExchange(
         : refuse(401, "INVALID_OIDC_TOKEN", "Invalid GitHub OIDC token");
     }
     const { claims } = verified;
-    const broken = refusedClaim(claims, profile);
+    const broken = refusedClaim(claims, profile, request.data.workspace);
     if (broken) {
       return refuse(
         403,
@@ -255,8 +281,11 @@ export function githubTokenGuard(
       );
     }
 
+    const isState = context.req.path.startsWith(
+      `${PLATFORM_API_PREFIX}/tfstate/`,
+    );
     const record = (status: number) => {
-      if (context.req.method === "GET" && status < 400) return;
+      if (context.req.method === "GET" && status < 400 && !isState) return;
       activity?.record({
         category: "admin",
         action: "github_actions.request",
@@ -268,6 +297,34 @@ export function githubTokenGuard(
         ip: dependencies.clientIp(context),
       });
     };
+
+    const budget = await dependencies.rateLimitStore.consume(
+      `github-token:${digest(secret)}`,
+      REQUESTS_PER_TOKEN,
+      GITHUB_ACCESS_TOKEN_TTL_SECONDS * 1000,
+    );
+    if (!budget.allowed) {
+      record(429);
+      context.header(
+        "Retry-After",
+        String(Math.ceil(budget.retryAfterMs / 1000)),
+      );
+      return context.json(
+        failure("RATE_LIMITED", "This token has made too many requests"),
+        429,
+      );
+    }
+    // Read before any check looks at the body; `next` is a no-op so that a
+    // refusal below keeps its own response.
+    const tooLarge = await githubBodyLimit(
+      isState && !/\/(un)?lock$/.test(context.req.path)
+        ? CI_STATE_MAX_BYTES
+        : CI_BODY_MAX_BYTES,
+    )(context, async () => {});
+    if (tooLarge) {
+      record(413);
+      return tooLarge;
+    }
 
     const caller = context.req.header(PLATFORM_CALLER_HEADER);
     let refusal: Awaited<ReturnType<typeof refuseRequest>>;
@@ -302,21 +359,21 @@ export function githubTokenGuard(
     await next();
     record(context.res.status);
 
-    const isState = context.req.path.startsWith(
-      `${PLATFORM_API_PREFIX}/tfstate/`,
-    );
     const type = context.res.headers.get("content-type") ?? "";
-    if (!isState && type.includes("application/json")) {
-      const body: unknown = await context.res.clone().json();
-      const headers = new Headers(context.res.headers);
-      headers.delete("content-length");
-      const { status } = context.res;
-      // Cleared first, or Hono copies the old headers back over these.
-      context.res = undefined;
-      context.res = new Response(JSON.stringify(redactBody(body)), {
-        status,
-        headers,
-      });
-    }
+    if (!type.includes("application/json")) return;
+    const readsState = isState && context.req.method === "GET";
+    if (isState && !(readsState && context.res.status === 200)) return;
+    const body: unknown = await context.res.clone().json();
+    // State keeps its bytes unless something in it has to be withheld.
+    const redacted = readsState
+      ? redactState(body)
+      : redactBody(body, await sentPlainValues(context));
+    if (redacted === null) return;
+    const headers = new Headers(context.res.headers);
+    headers.delete("content-length");
+    const { status } = context.res;
+    // Cleared first, or Hono copies the old headers back over these.
+    context.res = undefined;
+    context.res = new Response(JSON.stringify(redacted), { status, headers });
   };
 }

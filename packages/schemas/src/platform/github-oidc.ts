@@ -22,15 +22,27 @@ import { resourceIdSchema } from "./resource-id";
  * `UNAUTHORIZED` when the exchange is switched off. Using a token: 401
  * `INVALID_ACCESS_TOKEN` (expired or revoked; exchange again), 403
  * `GITHUB_TOKEN_FORBIDDEN`, `SETTING_REFERENCE_NOT_ALLOWED`,
- * `REPOSITORY_CHANGE_NOT_ALLOWED` or `DEPLOY_REF_NOT_ALLOWED`.
+ * `REPOSITORY_CHANGE_NOT_ALLOWED`, `SITE_PROPERTY_NOT_ALLOWED`,
+ * `WITHHELD_VALUE_REFUSED` or `DEPLOY_REF_NOT_ALLOWED`; 413 `BODY_TOO_LARGE`;
+ * 429 `RATE_LIMITED`.
  */
 export const GITHUB_TOKEN_EXCHANGE_PATH = "/platform/v1/auth/github";
 export const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 export const GITHUB_OIDC_AUDIENCE = "deniz-cloud:terraform";
 /** The one workflow file, on the caller's own ref, that may exchange. */
 export const GITHUB_TERRAFORM_WORKFLOW = ".github/workflows/terraform.yml";
-/** The protected GitHub environment an `apply` job must declare. */
-export const GITHUB_APPLY_ENVIRONMENT = "terraform-apply";
+/**
+ * The protected GitHub environment an `apply` job must declare: one per
+ * workspace, so approving one app's run approves no other.
+ */
+export function githubApplyEnvironment(workspace: string): string {
+  return `terraform-apply-${workspace}`;
+}
+/**
+ * Stands in for a plain setting value that looks like a secret, in everything a
+ * CI token reads. A write carrying it is refused.
+ */
+export const GITHUB_WITHHELD_VALUE = "__deniz_withheld__";
 export const GITHUB_ACCESS_TOKEN_PREFIX = "dzg_";
 export const GITHUB_ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 
