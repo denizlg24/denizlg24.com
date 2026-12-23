@@ -1,3 +1,4 @@
+import type { SmbAddress } from "./checks/smb";
 import type { MountSpec } from "./checks/storage";
 
 type Env = Record<string, string | undefined>;
@@ -22,6 +23,7 @@ export interface ChecksConfig {
   } | null;
   storage: { metadataSocket: string | null; mounts: MountSpec[] } | null;
   scheduler: { url: string } | null;
+  smb: SmbAddress | null;
   platformTunnelUrl: string | null;
   control: { apiUrl: string; token: SecretRef | null } | null;
   sites: { edgeUrl: string | null } | null;
@@ -102,6 +104,17 @@ export function parseMounts(raw: string): MountSpec[] {
     });
 }
 
+export function parseSmbAddress(raw: string): SmbAddress {
+  const match =
+    /^(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9.-]+))(?::(\d{1,5}))?$/.exec(raw);
+  const host = match?.[1] ?? match?.[2];
+  const port = Number(match?.[3] ?? 445);
+  if (!host || port < 1 || port > 65_535) {
+    throw new Error("SMB_HEALTH_ADDRESS must be host, host:port or [v6]:port");
+  }
+  return { host, port };
+}
+
 /**
  * Every group is opt-in: it exists only when its own settings are present, so
  * a host that runs no Redis or no S3 canary simply leaves them out.
@@ -134,6 +147,7 @@ export function checksConfigFromEnv(env: Env = process.env): ChecksConfig {
   const mongotUrl = httpUrl(env, "MONGOT_READY_URL");
   const meiliUrl = httpUrl(env, "MEILI_HEALTH_URL");
   const schedulerUrl = httpUrl(env, "PICRON_HEALTH_URL");
+  const smbAddress = text(env, "SMB_HEALTH_ADDRESS");
   const stateDir =
     text(env, "FORGE_HEALTH_STATE_DIR") ?? "/var/lib/forge-health";
   if (!stateDir.startsWith("/")) {
@@ -161,6 +175,7 @@ export function checksConfigFromEnv(env: Env = process.env): ChecksConfig {
     storage:
       metadataSocket || mounts.length > 0 ? { metadataSocket, mounts } : null,
     scheduler: schedulerUrl ? { url: schedulerUrl } : null,
+    smb: smbAddress ? parseSmbAddress(smbAddress) : null,
     platformTunnelUrl: httpUrl(env, "TUNNEL_PLATFORM_READY_URL"),
     control: apiUrl ? { apiUrl, token: apiToken } : null,
     sites:

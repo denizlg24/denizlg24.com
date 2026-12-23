@@ -14,6 +14,7 @@ import {
 } from "./checks/engines";
 import { bunS3Canary, S3_BUDGET_MS, s3CanaryProbe } from "./checks/s3";
 import { createSiteSource, siteChecks } from "./checks/sites";
+import { SMB_BUDGET_MS, smbProbe } from "./checks/smb";
 import {
   metadataServiceProbe,
   mountPresenceProbe,
@@ -156,6 +157,12 @@ export function buildGroups(options: BuildGroupsOptions): BuiltGroups {
         budgetMs: STORAGE_BUDGET_MS,
         probe: mountPresenceProbe(mount),
       })),
+    ]);
+  }
+
+  if (config.smb) {
+    add("storage", engineMs, [
+      { name: "smb", budgetMs: SMB_BUDGET_MS, probe: smbProbe(config.smb) },
     ]);
   }
 

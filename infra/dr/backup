@@ -195,6 +195,14 @@ dr_validate_json "${script_dir}/schemas/version-lock.schema.json" "$version_lock
 install -m 0600 "$version_lock" "$stage/meta/versions.lock.json"
 version_lock_sha256="$(dr_sha256 "$stage/meta/versions.lock.json")"
 
+# Device passwords live in Samba's own database. They are exported into the host
+# state directory, which the allowlist below captures.
+export_smb_accounts() {
+  local exporter=/usr/local/lib/deniz-cloud/posix-smb-accounts.sh
+  [[ "$profile" == pi && -f /var/lib/deniz-cloud/smb-host/installed.sha256 ]] || return 0
+  "$exporter" --execute export >/dev/null || dr_die "the SMB accounts could not be exported"
+}
+
 archive_allowlist() {
   local list_file="$stage/meta/config-paths.txt" path required label missing=0
   : > "$list_file"
@@ -793,6 +801,7 @@ PY
 
 dr_phase configuration
 snapshot_picron
+export_smb_accounts
 archive_allowlist
 if [[ "$profile" == pi ]]; then assert_kms_root_key_captured; fi
 archive_recovery_host_credentials

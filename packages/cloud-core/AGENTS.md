@@ -167,6 +167,32 @@ documents, so a removed key is gone.
   unaccepted differences (`settings-source.ts`). It deletes nothing. Writers of
   anything it compares take `lockSiteSettings`.
 
+## SMB drives
+
+Human shares only (`Personal`, `Shared`); the API always reads the tree
+directly. Server config is `infra/samba/posix-storage-smb.conf`, installed by
+`infra/scripts/install-posix-smb-host.sh`; `infra/samba/harness/` runs it in
+Docker against a mergerfs namespace (`run.sh up new`, `coherence.py`,
+`variants.sh`).
+
+- **No leases, oplocks or durable handles.** An API rename or unlink raises
+  nothing Samba can act on, so a client holding a lease would keep serving its
+  cache. macOS measured no faster with them.
+- **The API never rewrites bytes in place** (it publishes new inodes), and
+  refuses to replace or delete a file a client holds open for writing
+  (`FILE_IN_USE`).
+- **The tiering mover swaps under an `F_SETLEASE` write lease**
+  (`storage/file-lease.ts`), so a file open anywhere is deferred.
+- **`streams_xattr` is on**: macOS copies of tagged files need named streams,
+  and without them small-file creation was three times slower. Client streams
+  live in `user.DosStream.*`, apart from the protected `security.*` keys; the
+  mover copies them.
+- **`socket options` must keep `TCP_NODELAY`**; dropping it cost a third of
+  write throughput. UIs hide `._*` and `.DS_Store`.
+- **Device secrets are reveal-once** and live only in Samba's passdb. DR
+  carries them as an export under `/var/lib/deniz-cloud/smb-host/accounts`,
+  imported by the installer.
+
 ## Forge environments and branch rules
 
 A deploy target has three kinds of slot, and `deployments.kind` names which:
