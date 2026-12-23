@@ -99,11 +99,22 @@ async function ancestry(
   );
   const code = await proc.exited;
   if (code === 0) return "ancestor";
-  return code === 1 ? "not-ancestor" : "unknown";
+  // A shallow clone also answers 1 when the history between them is missing.
+  return code === 1 && !(await isShallow()) ? "not-ancestor" : "unknown";
+}
+
+async function isShallow(): Promise<boolean> {
+  const proc = Bun.spawn(["git", "rev-parse", "--is-shallow-repository"], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const output = await new Response(proc.stdout).text();
+  await proc.exited;
+  return output.trim() !== "false";
 }
 
 async function main() {
-  const [command, path, candidate] = process.argv.slice(2);
+  const [command, path, candidate, ...rest] = process.argv.slice(2);
   if (command === "plan" && path && !candidate) {
     const addresses = destroyFirstDeployments(
       evaluatePlan(await readJson(path)).changes,
@@ -114,7 +125,12 @@ async function main() {
     );
     process.exit(1);
   }
-  if (command !== "state" || !path || !COMMIT_SHA.test(candidate ?? "")) {
+  if (
+    command !== "state" ||
+    !path ||
+    rest.length > 0 ||
+    !COMMIT_SHA.test(candidate ?? "")
+  ) {
     console.error(
       "usage: terraform-supersede.ts state <state.json> <commit-sha> | plan <plan.json>",
     );
