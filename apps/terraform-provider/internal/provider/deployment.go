@@ -30,7 +30,10 @@ const (
 	deploymentSuperseded = "superseded"
 )
 
-var commitSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+var (
+	commitSHAPattern    = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	deploymentIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+)
 
 func computedBool(desc string) schema.BoolAttribute {
 	return schema.BoolAttribute{
@@ -232,7 +235,7 @@ func (r *deploymentResource) Delete(context.Context, resource.DeleteRequest, *re
 
 func (r *deploymentResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	parsed, err := parseID(req.ID)
-	if err != nil || parsed.apiType != deploymentType {
+	if err != nil || parsed.apiType != deploymentType || !deploymentIDPattern.MatchString(parsed.names[1]) {
 		resp.Diagnostics.AddError("Invalid import id",
 			fmt.Sprintf("Expected /resourceGroups/<group>/providers/Deniz.Web/sites/<site>/deployments/<id>, got %q.", req.ID))
 		return
