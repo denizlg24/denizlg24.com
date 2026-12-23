@@ -918,6 +918,13 @@ export async function assertResolvable(
   }
 }
 
+function settingsInUse(): ConflictError {
+  return new ConflictError(
+    "This site resolves its environment from these settings; switch it back to legacy first",
+    "SETTINGS_IN_USE",
+  );
+}
+
 /** Documents beside `default` belong to a slot the site has. */
 async function assertSlotExists(
   executor: Executor,
@@ -966,10 +973,7 @@ const settingsHandler: TypeHandler = {
         target.settingsSource === "platform" &&
         lastNameOf(request.id) === SITE_SETTINGS_NAME
       ) {
-        throw new ConflictError(
-          "This site resolves its environment from these settings; switch it back to legacy first",
-          "SETTINGS_IN_USE",
-        );
+        throw settingsInUse();
       }
       return { execution: "sync", confirmation: false, retentionDays: null };
     }
@@ -988,14 +992,30 @@ const settingsHandler: TypeHandler = {
     const { db } = context;
     const { siteRowId, groupId, target } = await siteTarget(db, step.id);
     if (step.action === "delete") {
+      const documentId = step.current?.rowId;
       await db.transaction(async (tx) => {
         await lockSiteSettings(tx, target.id);
+        // Planned in an earlier transaction: the source may have switched since.
+        const [current] = await tx
+          .select({ settingsSource: deployTargets.settingsSource })
+          .from(deployTargets)
+          .where(eq(deployTargets.id, target.id));
+        if (
+          current?.settingsSource === "platform" &&
+          lastNameOf(step.id) === SITE_SETTINGS_NAME
+        ) {
+          throw settingsInUse();
+        }
+        // Removed under the lock, so no switch can compare a document that is
+        // about to disappear.
+        if (documentId !== undefined) {
+          await tx.delete(rmResources).where(eq(rmResources.id, documentId));
+        }
         await syncSettingReferences(
           tx,
           { id: siteRowId, groupId },
           target.id,
           context.caller,
-          step.current?.rowId,
         );
       });
       return { backing: null };

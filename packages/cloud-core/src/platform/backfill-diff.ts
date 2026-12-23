@@ -247,7 +247,10 @@ export function diffRegistry(
   const wantedEdges = new Map(desired.references.map((e) => [edgeKey(e), e]));
   const presentEdges = new Set<string>();
   for (const edge of existing.references) {
-    if (edge.createdBy !== BACKFILL_CALLER) continue;
+    // The vault import writes `setting` edges under the same caller.
+    if (edge.createdBy !== BACKFILL_CALLER || edge.kind !== "connection") {
+      continue;
+    }
     const fromKey = keyById.get(edge.fromResourceId);
     const toKey = keyById.get(edge.toResourceId);
     const id =
@@ -260,12 +263,7 @@ export function diffRegistry(
             scope: edge.scope,
           })
         : null;
-    if (
-      id === null ||
-      edge.kind !== "connection" ||
-      !wantedEdges.has(id) ||
-      presentEdges.has(id)
-    ) {
+    if (id === null || !wantedEdges.has(id) || presentEdges.has(id)) {
       changes.deleteReferences.push({ id: edge.id });
     } else {
       presentEdges.add(id);

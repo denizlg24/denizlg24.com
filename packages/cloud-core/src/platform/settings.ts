@@ -15,6 +15,7 @@ import {
   rmReferences,
   rmResources,
 } from "../db/platform-schema";
+import { deployTargets } from "../db/schema";
 import { NotFoundError } from "../errors";
 import type { Executor, Transaction } from "./executor";
 import { referencedResourceIds } from "./resource-references";
@@ -57,7 +58,7 @@ async function findSiteResource(db: Database, targetId: string) {
   return site ?? null;
 }
 
-async function settingsDocuments(executor: Executor, siteRowId: string) {
+export async function settingsDocuments(executor: Executor, siteRowId: string) {
   const rows = await executor
     .select({
       id: rmResources.id,
@@ -92,21 +93,39 @@ export async function readSiteSettings(
   return documents.find((document) => document.name === name)?.values ?? {};
 }
 
+export interface SlotDocuments {
+  settings: SiteSettings;
+  /** Keys whose value comes from the slot's own document. */
+  ownKeys: ReadonlySet<string>;
+  /** False for an unregistered site too. */
+  hasDefault: boolean;
+}
+
+export async function readSlotDocuments(
+  db: Database,
+  targetId: string,
+  slot: { kind: DeploymentKind; environmentName?: string | null },
+): Promise<SlotDocuments> {
+  const site = await findSiteResource(db, targetId);
+  const documents = site ? await settingsDocuments(db, site.id) : [];
+  const named = (name: string | null) =>
+    documents.find((document) => document.name === name)?.values;
+  const shared = named(SITE_SETTINGS_NAME);
+  const own = named(slotSettingsName(slot));
+  return {
+    settings: { ...shared, ...own },
+    ownKeys: new Set(Object.keys(own ?? {})),
+    hasDefault: shared !== undefined,
+  };
+}
+
 /** What one deployment slot reads: `default` with the slot's document over it. */
 export async function readSlotSettings(
   db: Database,
   targetId: string,
   slot: { kind: DeploymentKind; environmentName?: string | null },
 ): Promise<SiteSettings> {
-  const site = await findSiteResource(db, targetId);
-  if (!site) return {};
-  const documents = await settingsDocuments(db, site.id);
-  const named = (name: string | null) =>
-    documents.find((document) => document.name === name)?.values;
-  return {
-    ...named(SITE_SETTINGS_NAME),
-    ...named(slotSettingsName(slot)),
-  };
+  return (await readSlotDocuments(db, targetId, slot)).settings;
 }
 
 /**
@@ -132,6 +151,22 @@ export async function lockSiteSettings(tx: Transaction, targetId: string) {
 }
 
 /**
+ * `lockSiteSettings` for every site of a project, for writes that change what
+ * all of them resolve. Ordered, so two such writes cannot deadlock.
+ */
+export async function lockProjectSiteSettings(
+  tx: Transaction,
+  projectId: string,
+): Promise<void> {
+  const targets = await tx
+    .select({ id: deployTargets.id })
+    .from(deployTargets)
+    .where(eq(deployTargets.projectId, projectId))
+    .orderBy(asc(deployTargets.id));
+  for (const target of targets) await lockSiteSettings(tx, target.id);
+}
+
+/**
  * Rebuilds the site's `setting` reference edges from every settings document.
  * `@resource(name)` names a data resource in the site's own group, or one
  * connected to its target.
@@ -141,14 +176,12 @@ export async function syncSettingReferences(
   site: { id: string; groupId: string },
   targetId: string,
   caller: PlatformCaller,
-  excludeDocumentId?: string,
 ): Promise<void> {
   const documents = await settingsDocuments(tx, site.id);
   const vaultNames = new Set<string>();
   const wanted = new Set<string>();
   const resourceNames = new Set<string>();
   for (const document of documents) {
-    if (document.id === excludeDocumentId) continue;
     for (const value of Object.values(document.values)) {
       for (const reference of settingReferences(value)) {
         if (reference.kind === "vault") {
@@ -226,7 +259,6 @@ export async function writeSiteSettings(
   caller: PlatformCaller = DEFAULT_PLATFORM_CALLER,
   name: string = SITE_SETTINGS_NAME,
 ): Promise<WriteSiteSettingsResult> {
-  const properties = settingsProperties.parse({ values });
   return db.transaction(async (tx) => {
     const site = await lockSiteSettings(tx, targetId);
     if (!site) {
@@ -235,49 +267,62 @@ export async function writeSiteSettings(
         "SITE_NOT_REGISTERED",
       );
     }
-    const [current] = await tx
-      .select()
-      .from(rmResources)
-      .where(
-        and(
-          eq(rmResources.parentId, site.id),
-          eq(rmResources.type, SETTINGS_TYPE),
-          eq(rmResources.name, name),
-          isNull(rmResources.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    const now = new Date();
-    let changed = true;
-    if (!current) {
-      await tx.insert(rmResources).values({
-        groupId: site.groupId,
-        type: SETTINGS_TYPE,
-        name,
-        parentId: site.id,
-        properties,
-        createdBy: caller,
-        lastModifiedBy: caller,
-      });
-    } else if (
-      JSON.stringify(settingsProperties.parse(current.properties)) ===
-      JSON.stringify(properties)
-    ) {
-      changed = false;
-    } else {
-      await tx
-        .update(rmResources)
-        .set({
-          properties,
-          etag: current.etag + 1,
-          lastModifiedAt: now,
-          lastModifiedBy: caller,
-        })
-        .where(eq(rmResources.id, current.id));
-    }
-
-    await syncSettingReferences(tx, site, targetId, caller);
-    return { created: !current, changed };
+    return writeLockedSettings(tx, site, targetId, values, caller, name);
   });
+}
+
+/** `writeSiteSettings` for a caller already holding `lockSiteSettings`. */
+export async function writeLockedSettings(
+  tx: Transaction,
+  site: { id: string; groupId: string },
+  targetId: string,
+  values: SiteSettings,
+  caller: PlatformCaller,
+  name: string,
+): Promise<WriteSiteSettingsResult> {
+  const properties = settingsProperties.parse({ values });
+  const [current] = await tx
+    .select()
+    .from(rmResources)
+    .where(
+      and(
+        eq(rmResources.parentId, site.id),
+        eq(rmResources.type, SETTINGS_TYPE),
+        eq(rmResources.name, name),
+        isNull(rmResources.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  const now = new Date();
+  let changed = true;
+  if (!current) {
+    await tx.insert(rmResources).values({
+      groupId: site.groupId,
+      type: SETTINGS_TYPE,
+      name,
+      parentId: site.id,
+      properties,
+      createdBy: caller,
+      lastModifiedBy: caller,
+    });
+  } else if (
+    JSON.stringify(settingsProperties.parse(current.properties)) ===
+    JSON.stringify(properties)
+  ) {
+    changed = false;
+  } else {
+    await tx
+      .update(rmResources)
+      .set({
+        properties,
+        etag: current.etag + 1,
+        lastModifiedAt: now,
+        lastModifiedBy: caller,
+      })
+      .where(eq(rmResources.id, current.id));
+  }
+
+  await syncSettingReferences(tx, site, targetId, caller);
+  return { created: !current, changed };
 }

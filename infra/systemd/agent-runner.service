@@ -4,8 +4,8 @@ Description=Sprint agent runner
 # its socket appears once that user's manager is up.
 After=network-online.target user@1001.service
 Wants=network-online.target
-RequiresMountsFor=/mnt/storage/agent-runs
-ConditionPathIsMountPoint=/mnt/storage
+RequiresMountsFor=/mnt/build/agent-runs
+ConditionPathIsMountPoint=/mnt/build
 StartLimitIntervalSec=0
 
 [Service]
@@ -33,7 +33,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes
-ReadWritePaths=/mnt/storage/agent-runs
+ReadWritePaths=/mnt/build/agent-runs
 
 [Install]
 WantedBy=multi-user.target

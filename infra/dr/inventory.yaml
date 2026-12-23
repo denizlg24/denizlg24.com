@@ -100,9 +100,9 @@ hosts:
     derived:
       - {id: forge-builds, paths: [/srv/forge/builds], rebuild: source-checkout}
       - {id: forge-git-mirrors, paths: [/srv/forge/git-mirrors], rebuild: lazy}
-      - {id: forge-buildkit-cache, paths: [/mnt/storage/forge/buildkit], rebuild: image-pull-or-build}
-      - {id: forge-cache, paths: [/mnt/storage/forge/cache], rebuild: lazy}
-      - {id: forge-logs, paths: [/mnt/storage/forge/logs, /srv/forge/access], rebuild: empty}
+      - {id: forge-buildkit-cache, paths: [/mnt/build/buildkit], rebuild: image-pull-or-build}
+      - {id: forge-cache, paths: [/mnt/build/forge/cache], rebuild: lazy}
+      - {id: forge-logs, paths: [/mnt/build/forge/logs, /srv/forge/access], rebuild: empty}
     disposable:
       - {id: docker-runtime, paths: [/var/lib/docker], recreate: registry-pull}
       - {id: forge-agent-staging, paths: [/var/lib/forge-agent/staging], recreate: release}

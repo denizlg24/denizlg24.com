@@ -717,6 +717,39 @@ describe("diffRegistry", () => {
     expect(changes.createReferences).toEqual([]);
   });
 
+  test("never deletes a setting reference, whoever created it, and still deletes a stale connection", () => {
+    const { desired } = basePlan();
+    const existing = materialize(desired);
+    const idOf = (backingId: string) =>
+      existing.resources.find((resource) => resource.backingId === backingId)
+        ?.id ?? "missing";
+    const edge = {
+      fromResourceId: idOf(IDS.acmeWeb),
+      toResourceId: idOf(IDS.acmeDb),
+      envPrefix: "",
+      scope: "both",
+    } as const;
+    for (const createdBy of ["backfill", "portal"])
+      existing.references.push({
+        ...edge,
+        id: `setting-${createdBy}`,
+        kind: "setting",
+        createdBy,
+      });
+    expect(countChanges(diffRegistry(desired, existing))).toBe(0);
+
+    existing.references.push({
+      ...edge,
+      id: "stale-connection",
+      kind: "connection",
+      envPrefix: "STALE",
+      createdBy: "backfill",
+    });
+    const changes = diffRegistry(desired, existing);
+    expect(changes.deleteReferences).toEqual([{ id: "stale-connection" }]);
+    expect(countChanges(changes)).toBe(1);
+  });
+
   test("never modifies a row the backfill did not write, and reports it as skipped", () => {
     const { desired } = basePlan();
     const existing = materialize(desired);

@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 Type=simple
 # Host-local overrides survive agent releases. With no override this retains the
 # original HDD worker; the SSD migration changes only this root-owned env file.
-Environment=BUILDKIT_DATA_ROOT=/mnt/storage/forge/buildkit
+Environment=BUILDKIT_DATA_ROOT=/mnt/build/buildkit
 Environment=BUILDKIT_CONFIG_PATH=/etc/forge/buildkitd.toml
 # Empty keeps BuildKit in the default cgroup. The single-server host sets
 # BUILDKIT_CGROUP_ARGS=--cgroup-parent=forge-build.slice in buildkit-storage.env

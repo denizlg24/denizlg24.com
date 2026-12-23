@@ -32,8 +32,8 @@ and invokes the host's narrowly scoped installer.
 | `CLAIM_POLL_MS` | `3000` | |
 | `HEARTBEAT_MS` | `30000` | Must stay well under the control plane's 15-minute interrupted-run threshold. |
 | `BUILD_ROOT` | `/srv/forge/builds` | Workspaces, on the system SSD; removed after every build, pass or fail. |
-| `LOG_ROOT` | `/srv/forge/logs` | One `<deployment-id>.log` per run. Production sets `/mnt/storage/forge/logs`. |
-| `CACHE_ROOT` | `/srv/forge/cache` | Exported cache fallback. Production sets `/mnt/storage/forge/cache`. |
+| `LOG_ROOT` | `/srv/forge/logs` | One `<deployment-id>.log` per run. Production sets `/mnt/build/forge/logs`. |
+| `CACHE_ROOT` | `/srv/forge/cache` | Exported cache fallback. Production sets `/mnt/build/forge/cache`. |
 | `RUN_ENV_ROOT` | `/run/forge` | tmpfs. Holds a deployment's env file for the length of one `docker run`. |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | |
 | `DOCKER_DATA_ROOT` | `/var/lib/docker` | Runtime images and container layers; kept on SSD and reported separately by `/healthz`. |
@@ -275,7 +275,7 @@ same reason.
 the thing making the next build fast.
 
 BuildKit cache cleanup is sent to the configured named builder, so production
-GC reclaims `/mnt/storage/forge/buildkit`. Image cleanup still talks to the
+GC reclaims `/mnt/build/buildkit`. Image cleanup still talks to the
 normal Docker daemon and reclaims `/var/lib/docker`. The report exposes both
 filesystems separately.
 

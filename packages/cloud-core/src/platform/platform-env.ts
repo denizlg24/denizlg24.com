@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { parseBindingReference } from "@repo/schemas/cloud";
+import {
+  type DeploymentKind,
+  parseBindingReference,
+} from "@repo/schemas/cloud";
 import { type SettingValue, settingReferences } from "@repo/schemas/platform";
 
 import type { Database } from "../db";
@@ -19,6 +22,7 @@ import {
   referenceSiteOf,
   resourceHasProperty,
 } from "./resource-references";
+import { readSlotDocuments, type SlotDocuments } from "./settings";
 
 export type SecretReader = (vault: string, secret: string) => Promise<string>;
 
@@ -28,6 +32,8 @@ export interface ResolvePlatformEnvOptions extends ResolveDeploymentEnvOptions {
   readSecret: SecretReader;
   /** Absent, every resource reference is unresolvable. */
   readResource?: ResourceReader;
+  /** Keys from the slot's own document; absent means none are. */
+  ownKeys?: ReadonlySet<string>;
 }
 
 export class PlatformSettingError extends ValidationError {
@@ -66,11 +72,16 @@ export function isProvidedEnvRow(row: DeployEnvVarRow): boolean {
 async function resolveTemplate(
   template: string,
   readResource: ResourceReader,
+  ownDocument: boolean,
 ): Promise<string | null> {
   let rendered = template;
   for (const reference of settingReferences({ kind: "template", template })) {
     if (reference.kind !== "resource") continue;
-    const value = await readResource(reference.resource, reference.property);
+    const value = await readResource(
+      reference.resource,
+      reference.property,
+      ownDocument,
+    );
     if (value === null) return null;
     const token = `\${@resource(${reference.resource}).${reference.property}}`;
     rendered = rendered.split(token).join(value);
@@ -85,7 +96,7 @@ async function resolveTemplate(
 async function resolveSettings(
   options: Pick<
     ResolvePlatformEnvOptions,
-    "settings" | "readSecret" | "readResource"
+    "settings" | "readSecret" | "readResource" | "ownKeys"
   >,
 ): Promise<Map<string, string>> {
   const readResource = options.readResource ?? (async () => null);
@@ -107,12 +118,13 @@ async function resolveSettings(
         unreadable.push(key);
       }
     } else {
+      const own = options.ownKeys?.has(key) ?? false;
       let value: string | null = null;
       try {
         value =
           setting.kind === "resource"
-            ? await readResource(setting.resource, setting.property)
-            : await resolveTemplate(setting.template, readResource);
+            ? await readResource(setting.resource, setting.property, own)
+            : await resolveTemplate(setting.template, readResource, own);
       } catch {
         value = null;
       }
@@ -138,6 +150,26 @@ async function resolveSettings(
 }
 
 /**
+ * What a deployment of a `platform` site resolves. Refuses a site with no
+ * `default` document rather than starting a container with next to nothing.
+ */
+export async function requireSlotDocuments(
+  db: Database,
+  targetId: string,
+  slot: { kind: DeploymentKind; environmentName?: string | null },
+): Promise<SlotDocuments> {
+  const documents = await readSlotDocuments(db, targetId, slot);
+  if (!documents.hasDefault) {
+    throw new PlatformSettingError(
+      "This site reads its environment from the platform and has no default settings document",
+      "PLATFORM_SETTINGS_MISSING",
+      [],
+    );
+  }
+  return documents;
+}
+
+/**
  * The deploy pre-flight: every resource a slot's settings read is in reach of
  * that slot. No value is read.
  */
@@ -146,6 +178,7 @@ export async function assertSlotReferences(
   targetId: string,
   settings: Readonly<Record<string, SettingValue>>,
   slot: ReferenceSlot,
+  ownKeys: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   const site = await referenceSiteOf(db, targetId);
   const unresolvable: string[] = [];
@@ -155,7 +188,10 @@ export async function assertSlotReferences(
     for (const reference of settingReferences(setting)) {
       if (reference.kind !== "resource") continue;
       const resource = site
-        ? await findReferencedResource(db, site, reference.resource, slot)
+        ? await findReferencedResource(db, site, reference.resource, {
+            ...slot,
+            ownDocument: ownKeys.has(key),
+          })
         : null;
       if (
         !resource ||

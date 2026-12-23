@@ -155,7 +155,7 @@ api resources), `AGENT_RUNNER_FORGE_HEALTH_URL` (the deploy agent's
 `AGENT_RUNNER_GIT_NAME` / `_EMAIL`, `CLAUDE_CODE_OAUTH_TOKEN` and/or
 `AI_GATEWAY_API_KEY`. Defaulted: `AGENT_RUNNER_WEB_URL`, `AGENT_RUNNER_API_URL`
 (and `_RESOURCE`s, `AGENT_RUNNER_OAUTH_ISSUER`) to production,
-`AGENT_RUNNER_MAX_CONCURRENT=2`, `AGENT_RUNNER_ROOT=/mnt/storage/agent-runs`,
+`AGENT_RUNNER_MAX_CONCURRENT=2`, `AGENT_RUNNER_ROOT=/mnt/build/agent-runs`,
 `AGENT_RUNNER_CONTAINER_RUNTIME=runsc`, `AGENT_RUNNER_MIN_MEM_AVAILABLE_GB=10`,
 `AGENT_RUNNER_MIN_FREE_DISK_GB=50`. `AGENT_RUNNER_BLOCKED_ADDRESSES` adds the
 host's public addresses to the drop list. Only the credential a slot chose is
