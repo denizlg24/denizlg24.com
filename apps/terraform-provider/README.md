@@ -82,3 +82,6 @@ make install
 ```
 
 `examples/basic` is a complete configuration.
+
+CI runs gofmt, vet, build, the tests and `apps/api/scripts/platform-terraform-e2e.ts`.
+A workflow that needs `dz` and this provider uses `./.github/actions/setup-dz-tofu`.

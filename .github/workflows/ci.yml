@@ -30,6 +30,7 @@ jobs:
       envoy_cli: ${{ steps.select.outputs.envoy_cli }}
       ssh_server: ${{ steps.select.outputs.ssh_server }}
       picron: ${{ steps.select.outputs.picron }}
+      terraform_provider: ${{ steps.select.outputs.terraform_provider }}
       workflow_lint: ${{ steps.select.outputs.workflow_lint }}
       docker_prune: ${{ steps.select.outputs.docker_prune }}
     steps:
@@ -558,6 +559,57 @@ jobs:
         run: go vet ./...
       - name: Format
         run: test -z "$(gofmt -l .)"
+
+  terraform-provider:
+    name: Terraform provider
+    needs: changes
+    if: needs.changes.outputs.terraform_provider == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/terraform-provider
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/terraform-provider/go.mod
+          cache-dependency-path: apps/terraform-provider/go.sum
+      # The tests drive a real tofu; without one on PATH the testing library
+      # downloads an unpinned Terraform.
+      - name: Install OpenTofu
+        working-directory: .
+        run: |
+          bash .github/actions/setup-dz-tofu/install-tofu.sh "$RUNNER_TEMP/tofu"
+          echo "$RUNNER_TEMP/tofu" >> "$GITHUB_PATH"
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test ./...
+
+  terraform-e2e:
+    name: Terraform provider e2e
+    needs: changes
+    if: needs.changes.outputs.terraform_provider == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dz-tofu
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # Starts and removes its own Postgres, Redis, Mongo and Meilisearch.
+      - name: Adopt a platform group with OpenTofu against a local API
+        working-directory: apps/api
+        run: bun run scripts/platform-terraform-e2e.ts
 
   envoy-cli:
     name: Envoy CLI
