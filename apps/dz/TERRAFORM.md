@@ -344,11 +344,13 @@ locally, since a pipeline cannot. The plan on its pull request fails with
 1. `apply -target=deniz_site_settings.app`.
 2. The site comes with `<project_slug>.denizlg24.com`, so import it:
    `import deniz_site_domain.app /resourceGroups/<g>/providers/Deniz.Web/sites/<s>/domains/<host>`.
-3. It starts on the legacy settings source and would deploy without any setting:
+3. Creating the site deploys it at once, on the legacy settings source and so
+   without any setting. Switch it:
    `dz site settings-source set <site> platform`, accepting each key for
    `production` and `preview`. A preview slot that cannot resolve a resource
    needs a placeholder first (`dz site settings set … --slot preview`), removed after.
-4. `apply`, then approve the waiting pipeline run.
+4. `dz site deploy <site>`: `apply` alone reuses the first deployment of that
+   commit. Then `apply`, and approve the waiting pipeline run.
 
 ### Rolling back
 
