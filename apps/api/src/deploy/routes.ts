@@ -122,12 +122,14 @@ import {
   createResourceReader,
   isProvidedEnvRow,
   KmsError,
+  lockProjectSiteSettings,
   lockSiteSettings,
   previewSettingsSource,
   type RootKeyRing,
   readSecretValue,
-  readSlotSettings,
+  readSlotDocuments,
   referenceSiteOf,
+  requireSlotDocuments,
   resolvePlatformDeploymentEnv,
   type SettingsSourceContext,
   switchSettingsSource,
@@ -725,9 +727,11 @@ export function deployRoutes(options: DeployRouteOptions) {
     return new Map(found.map((row) => [row.id, row]));
   }
 
+  /** `deploying` refuses a site with no default document; comparing does not. */
   async function resolvePlatformEnv(
     input: ResolveDeploymentEnvOptions,
     targetId: string,
+    deploying: boolean,
   ) {
     const { kms } = options;
     if (!kms) {
@@ -737,10 +741,14 @@ export function deployRoutes(options: DeployRouteOptions) {
       );
     }
     const { deployment } = input;
+    const documents = await (deploying
+      ? requireSlotDocuments
+      : readSlotDocuments)(db, targetId, deployment);
     const site = await referenceSiteOf(db, targetId);
     return resolvePlatformDeploymentEnv({
       ...input,
-      settings: await readSlotSettings(db, targetId, deployment),
+      settings: documents.settings,
+      ownKeys: documents.ownKeys,
       readSecret: (vault, secret) =>
         readSecretValue({ db, kms }, vault, secret),
       readResource: site
@@ -843,7 +851,7 @@ export function deployRoutes(options: DeployRouteOptions) {
     );
     const resolved =
       target.settingsSource === "platform"
-        ? await resolvePlatformEnv(input, target.id)
+        ? await resolvePlatformEnv(input, target.id, true)
         : await resolveLegacyEnv(input, target);
     return {
       ...resolved,
@@ -892,7 +900,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           legacy: async () =>
             (await resolveLegacyEnv(await input(), target)).env,
           platform: async () =>
-            (await resolvePlatformEnv(await input(), target.id)).env,
+            (await resolvePlatformEnv(await input(), target.id, false)).env,
         };
       },
     };
@@ -2873,12 +2881,15 @@ export function deployRoutes(options: DeployRouteOptions) {
           input.environmentId,
         );
       }
-      const connection = await connectResource(db, {
-        environmentId: input.environmentId,
-        envPrefix: input.envPrefix,
-        projectId: input.projectId,
-        resourceId: resource.id,
-        scopes: input.scopes,
+      const connection = await db.transaction(async (tx) => {
+        await lockProjectSiteSettings(tx, input.projectId);
+        return connectResource(tx, {
+          environmentId: input.environmentId,
+          envPrefix: input.envPrefix,
+          projectId: input.projectId,
+          resourceId: resource.id,
+          scopes: input.scopes,
+        });
       });
       const names = await connectionEnvironmentNames([connection]);
       return context.json(
@@ -2912,10 +2923,16 @@ export function deployRoutes(options: DeployRouteOptions) {
       const resource = await loadResource(context.req.param("id"));
       const connectionId = context.req.param("connectionId");
       const connections = await resourceConnectionDetails(db, resource.id);
-      if (!connections.some((entry) => entry.connection.id === connectionId)) {
+      const found = connections.find(
+        (entry) => entry.connection.id === connectionId,
+      );
+      if (!found) {
         throw new NotFoundError("Connection not found", "CONNECTION_NOT_FOUND");
       }
-      await disconnectResource(db, connectionId);
+      await db.transaction(async (tx) => {
+        await lockProjectSiteSettings(tx, found.connection.projectId);
+        await disconnectResource(tx, connectionId);
+      });
       return context.json({ data: { id: connectionId } });
     } catch (error) {
       const response = errorResponse(error);
@@ -3082,20 +3099,24 @@ export function deployRoutes(options: DeployRouteOptions) {
       envVarAppliesTo(row, { kind: input.kind, environmentId }),
     );
     if (input.target.settingsSource === "platform") {
-      const settings = await readSlotSettings(db, input.target.id, {
-        kind: input.kind,
-        environmentName: environment?.name,
-      });
+      const { settings, ownKeys } = await requireSlotDocuments(
+        db,
+        input.target.id,
+        { kind: input.kind, environmentName: environment?.name },
+      );
       assertBindingsResolvable(
         applicable.filter(
           (row) => isProvidedEnvRow(row) && !Object.hasOwn(settings, row.key),
         ),
         availability,
       );
-      await assertSlotReferences(db, input.target.id, settings, {
-        deploymentKind: input.kind,
-        environmentId,
-      });
+      await assertSlotReferences(
+        db,
+        input.target.id,
+        settings,
+        { deploymentKind: input.kind, environmentId },
+        ownKeys,
+      );
     } else {
       assertBindingsResolvable(applicable, availability);
     }

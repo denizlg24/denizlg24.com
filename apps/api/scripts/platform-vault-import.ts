@@ -6,6 +6,7 @@ import {
   createDb,
   databaseCredentials,
   decryptS3Secret,
+  deployEnvironments,
   deployEnvVars,
   deployTargets,
   requiredEnv,
@@ -19,10 +20,12 @@ import {
   type EnvLiteralInput,
   type FixedSecretInput,
   loadRootKeyRing,
+  planBindingImport,
   planDesiredRegistry,
   planVaultImport,
   readExistingRegistry,
   readLegacySnapshot,
+  settingsDocumentFor,
 } from "@repo/cloud-core/platform";
 import {
   classificationManifestSchema,
@@ -37,7 +40,10 @@ import { runScript, ScriptError } from "./lib/runner";
 /**
  * Plan 039 P3: decrypt each legacy credential and literal with its old key and
  * encrypt it into the owning group's vault, then point the site's settings at
- * it.
+ * it. A row's scope picks the document (`default`, `production`, `preview` or
+ * the environment), and `database.*` bindings become `@resource` references.
+ * Re-running moves keys an earlier run put in `default`. A site already on the
+ * platform source is left alone.
  *
  *   platform-vault-import [--manifest groups.yaml] [--classification file]   dry run
  *   platform-vault-import ... --execute                                      write
@@ -49,8 +55,8 @@ import { runScript, ScriptError } from "./lib/runner";
  *
  * Idempotent: a secret already in the vault with the same SHA-256 is left
  * alone, and one with a different value is reported as a conflict and not
- * overwritten. Legacy tables are only read. Prints counts and secret names,
- * never values. After writing, every secret is read back through the vault and
+ * overwritten. Legacy tables are only read. Prints counts, key names and secret
+ * names, never values. After writing, every secret is read back through the vault and
  * compared by SHA-256; any mismatch fails the run.
  */
 
@@ -127,6 +133,14 @@ await runScript("platform-vault-import", async (flags, log) => {
       .select()
       .from(deployEnvVars)
       .where(eq(deployEnvVars.source, "literal"));
+    const environmentNames = new Map(
+      (
+        await db
+          .select({ id: deployEnvironments.id, name: deployEnvironments.name })
+          .from(deployEnvironments)
+      ).map((row) => [row.id, row.name]),
+    );
+    const unscoped: string[] = [];
     for (const row of rows) {
       const site = siteByTarget.get(row.targetId);
       if (!site) continue;
@@ -136,7 +150,13 @@ await runScript("platform-vault-import", async (flags, log) => {
         unclassified.push(`${site.site}/${row.key}`);
         continue;
       }
+      const document = settingsDocumentFor(row, environmentNames);
+      if (document === null) {
+        unscoped.push(`${site.site}/${row.key}`);
+        continue;
+      }
       literals.push({
+        document,
         targetId: row.targetId,
         group: site.group,
         site: site.site,
@@ -241,10 +261,16 @@ await runScript("platform-vault-import", async (flags, log) => {
       });
     }
 
+    const imported = sites.flatMap(({ targetId, group, site }) =>
+      targetId === null ? [] : [{ targetId, group, site }],
+    );
+    const bindings = await planBindingImport(db, imported);
     const plan = planVaultImport(literals, fixed);
     const report = await applyVaultImport({ db, kms }, plan, {
       execute: !flags.dryRun,
       caller: "backfill",
+      references: bindings.references,
+      sites: imported,
     });
 
     for (const outcome of report.outcomes) {
@@ -255,6 +281,15 @@ await runScript("platform-vault-import", async (flags, log) => {
     for (const label of unclassified)
       await log.event("unclassified", { label });
     for (const label of unplaced) await log.event("unplaced", { label });
+    for (const label of unscoped) await log.event("unscoped", { label });
+    for (const entry of bindings.unconverted)
+      await log.event("unconverted", { ...entry });
+    for (const change of report.settingsChanges)
+      await log.event("setting", { ...change });
+    for (const entry of report.settingsKept)
+      await log.event("kept", { ...entry });
+    for (const site of report.settingsRefused)
+      await log.event("refused", { site });
 
     const count = (status: string) =>
       report.outcomes.filter((outcome) => outcome.status === status).length;
@@ -275,6 +310,17 @@ await runScript("platform-vault-import", async (flags, log) => {
       settingsWritten: report.settingsWritten,
       settingsUnchanged: report.settingsUnchanged,
       settingsBlocked: report.settingsBlocked,
+      settingsRefused: report.settingsRefused,
+      settingsKept: report.settingsKept.map((entry) => entry.label),
+      referencesPlanned: bindings.references.length,
+      unconverted: bindings.unconverted.map(
+        (entry) => `${entry.label}: ${entry.reason}`,
+      ),
+      unscoped,
+      changed: report.settingsChanges.map(
+        (change) =>
+          `${change.action} ${change.site}/${change.document}/${change.key}`,
+      ),
     };
     if (report.mismatches.length > 0) {
       throw new ScriptError(

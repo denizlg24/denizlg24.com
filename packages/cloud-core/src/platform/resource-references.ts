@@ -26,6 +26,8 @@ export interface ReferenceSite {
 export interface ReferenceSlot {
   deploymentKind: DeploymentKind;
   environmentId: string | null;
+  /** The reference sits in this slot's own settings document. */
+  ownDocument?: boolean;
 }
 
 /** Null for a target the registry does not know. */
@@ -100,7 +102,10 @@ async function connectedDatabases(
  * The database a site may read under `name`: one in its own group, else one
  * connected to its target. A connection's scope still holds, so a resource
  * connected for production only is not handed to a preview by either route.
- * Null when there is none, or when `name` means more than one.
+ * A preview or environment also needs a connection for an in-group database,
+ * unless its own document names it: otherwise disconnecting a production
+ * database would hand it to every slot reading `default`. Null when there is
+ * none, or when `name` means more than one.
  */
 export async function findReferencedResource(
   executor: Executor,
@@ -133,7 +138,11 @@ export async function findReferencedResource(
     const [only, ...others] = grouped;
     if (others.length > 0 || !only?.backingId) return null;
     const id = only.backingId;
-    if (linked.some((row) => row.id === id) && !coveredIds.has(id)) return null;
+    if (!coveredIds.has(id)) {
+      const open =
+        !slot || slot.deploymentKind === "production" || slot.ownDocument;
+      if (!open || linked.some((row) => row.id === id)) return null;
+    }
     const [row] = await executor
       .select()
       .from(resources)
@@ -188,6 +197,7 @@ export function resourceHasProperty(
 export type ResourceReader = (
   resource: string,
   property: ResourceReferenceProperty,
+  ownDocument?: boolean,
 ) => Promise<string | null>;
 
 export interface ResourceReaderOptions extends ReferenceSite, ReferenceSlot {
@@ -199,13 +209,11 @@ export function createResourceReader(
   executor: Executor,
   options: ResourceReaderOptions,
 ): ResourceReader {
-  return async (name, property) => {
-    const resource = await findReferencedResource(
-      executor,
-      options,
-      name,
-      options,
-    );
+  return async (name, property, ownDocument = false) => {
+    const resource = await findReferencedResource(executor, options, name, {
+      ...options,
+      ownDocument,
+    });
     const projectId = await projectOf(executor, options.targetId);
     if (!resource || projectId === null) return null;
     if (!resourceHasProperty(resource.kind, property)) return null;

@@ -27,7 +27,7 @@ import {
   readLegacySnapshot,
   readSecretValue,
   readSiteSettings,
-  readSlotSettings,
+  readSlotDocuments,
   referenceSiteOf,
   type ShadowResolution,
   shadowResolveDeploymentEnv,
@@ -273,7 +273,7 @@ await runScript("platform-parity", async (flags, log) => {
             issueS3CredentialIfMissing: false,
           }),
           decrypt: (row) => decryptDeployEnvValue(row, envKey),
-          settings: await readSlotSettings(db, target.id, { kind }),
+          ...(await readSlotDocuments(db, target.id, { kind })),
           readResource: site
             ? createResourceReader(db, {
                 ...site,
