@@ -1978,7 +1978,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       expect(env).not.toContain("DATABASE_URL");
     });
 
-    test("a settings name other than default is 400 WRITE_NOT_SUPPORTED", async () => {
+    test("a settings name that is neither a slot nor an environment is 400 WRITE_NOT_SUPPORTED", async () => {
       await expectError(
         await call(settingsId(LEGACY, "staging"), {
           method: "PUT",
@@ -2011,20 +2011,22 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       );
     });
 
-    test("a platform-mode site refuses a resource value with 400 SETTING_UNRESOLVABLE", async () => {
+    async function putPlatform(
+      values: Record<string, SettingValue>,
+    ): Promise<Response> {
+      return await call(settingsId(PLATFORM), {
+        method: "PUT",
+        body: { properties: { values } },
+      });
+    }
+
+    test("a platform-mode site refuses a resource value naming no database with 400 SETTING_UNRESOLVABLE", async () => {
       await expectError(
-        await call(settingsId(PLATFORM), {
-          method: "PUT",
-          body: {
-            properties: {
-              values: {
-                DATABASE_URL: {
-                  kind: "resource",
-                  resource: DB_NAME,
-                  property: "connectionString",
-                },
-              },
-            },
+        await putPlatform({
+          DATABASE_URL: {
+            kind: "resource",
+            resource: "no-such-db",
+            property: "connectionString",
           },
         }),
         400,
@@ -2033,23 +2035,38 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
       await expectError(await call(settingsId(PLATFORM)), 404);
     });
 
-    test("a platform-mode site refuses a template value with 400 SETTING_UNRESOLVABLE", async () => {
+    test("a platform-mode site refuses a template naming no database with 400 SETTING_UNRESOLVABLE", async () => {
       await expectError(
-        await call(settingsId(PLATFORM), {
-          method: "PUT",
-          body: {
-            properties: {
-              values: {
-                DATABASE_HOST: {
-                  kind: "template",
-                  template: `\${@resource(${DB_NAME}).host}`,
-                },
-              },
-            },
+        await putPlatform({
+          DATABASE_HOST: {
+            kind: "template",
+            template: `\${@resource(${DB_NAME}).host}/\${@resource(no-such-db).host}`,
           },
         }),
         400,
         "SETTING_UNRESOLVABLE",
+      );
+      await expectError(await call(settingsId(PLATFORM)), 404);
+    });
+
+    test("a platform-mode site stores resource and template values naming a database of its group", async () => {
+      const values: Record<string, SettingValue> = {
+        DATABASE_URL: {
+          kind: "resource",
+          resource: DB_NAME,
+          property: "connectionString",
+        },
+        DATABASE_HOST: {
+          kind: "template",
+          template: `\${@resource(${DB_NAME}).host}`,
+        },
+      };
+      const response = await putPlatform(values);
+      const text = await response.text();
+      expect(`${response.status} ${text}`).toStartWith("201 ");
+      const read = await call(settingsId(PLATFORM));
+      expect(settingsSchema.parse(await read.json()).properties.values).toEqual(
+        values,
       );
     });
 
@@ -2080,7 +2097,7 @@ describeDb("Deniz.Web provider through /platform/v1", () => {
         body: { properties: { values } },
       });
       const text = await response.text();
-      expect(`${response.status} ${text}`).toStartWith("201 ");
+      expect(`${response.status} ${text}`).toStartWith("200 ");
       const read = await call(settingsId(PLATFORM));
       expect(settingsSchema.parse(await read.json()).properties.values).toEqual(
         values,

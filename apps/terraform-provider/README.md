@@ -46,7 +46,8 @@ and refreshes before expiry. Every request carries `x-platform-caller: terraform
 
 `deniz_resource_group`, `deniz_site`, `deniz_site_settings`, `deniz_site_domain`,
 `deniz_postgres_database`, `deniz_mongo_database`, `deniz_redis_cache`, `deniz_bucket`,
-`deniz_meili_index`, `deniz_key_vault`, `deniz_scheduler_job`, `deniz_key_vault_secret`, `deniz_lock`.
+`deniz_meili_index`, `deniz_key_vault`, `deniz_scheduler_job`, `deniz_key_vault_secret`, `deniz_lock`,
+`deniz_site_deployment` (an action rather than a registry resource; see below).
 
 Data sources: `deniz_resource_group`, `deniz_site`, `deniz_key_vault_secret` (metadata only), `deniz_resource` (by id).
 
@@ -62,9 +63,34 @@ A lock imports as `<scope id>/locks/<level>`.
 - Deletes send `?confirm=<name>` and `If-Match`. A delete of `deniz_key_vault` is refused by the API until it registers a Key Vault provider.
 - A nullable property left out of the configuration keeps its current value; it cannot be reset to null.
 
+## Deployments
+
+```hcl
+resource "deniz_site_deployment" "web" {
+  group      = deniz_resource_group.example.name
+  site       = deniz_site.web.name
+  commit_sha = var.commit_sha
+  triggers   = { settings = deniz_site_settings.web.etag }
+
+  timeouts {
+    create = "45m"
+  }
+}
+```
+
+Applying deploys `commit_sha` (40 hex, on the production branch) to production and waits until the run ends.
+Anything but `ready` fails the apply and records nothing, so the next apply deploys again. The default create
+timeout is 90 minutes. Cancelling or timing out stops the wait, not the deployment.
+
+- `group`, `site`, `commit_sha` and `triggers` replace, which deploys again. `commit_sha` is sent lowercased.
+- `force` and `reuse_live` are the API's flags; they are read only when deploying, and changing them alone deploys nothing.
+- Computed: `id` (the deployment id), `status`, `hostname`, `reused`.
+- A refresh updates `status`. A deployment the API no longer has, or one the token may not read (a GitHub Actions `plan` token), keeps its state. Destroy only forgets it.
+- Import id: `/resourceGroups/<g>/providers/Deniz.Web/sites/<site>/deployments/<deployment id>`; only a deployment that became ready.
+
 ## Not built
 
-`deniz_site_slot`, `deniz_managed_identity`, `deniz_service_principal`, `deniz_role_assignment`: the API has no write path for slots, and managed identities, service principals and role assignments are not served by `/platform/v1` yet. Deployments, DNS records, Meilisearch sources and vault keys are read-only or absent.
+`deniz_site_slot`, `deniz_managed_identity`, `deniz_service_principal`, `deniz_role_assignment`: the API has no write path for slots, and managed identities, service principals and role assignments are not served by `/platform/v1` yet. DNS records, Meilisearch sources and vault keys are read-only or absent.
 
 ## Client
 

@@ -139,6 +139,34 @@
   re-minted every new folder and the id the client held answered 404 until a
   refresh.
 
+## Where a site's environment comes from
+
+`deploy_targets.settings_source` picks the resolver for a site's next
+deployment. `legacy`: `deploy_env_vars` and Envoy. `platform`: the settings
+documents, so a removed key is gone.
+
+- **Documents.** `default` is read by every deployment; `production`, `preview`
+  or an environment's name is read by that slot only and wins key by key. A
+  production secret in `default` reaches previews.
+  A `platform` site with no `default` document does not deploy
+  (`PLATFORM_SETTINGS_MISSING`).
+- **What `platform` still takes from legacy rows** (`isProvidedEnvRow`):
+  bindings and templates made only of `deployment.*`, `project.*`, `s3.*` and
+  `search.meilisearch.*`, which no setting can express; a setting of the same
+  key wins. Literals, `database.*` bindings and Envoy are not read. `PORT` and
+  `NODE_ENV` are the agent's, not either source's.
+- **`@resource(name)`** is a database in the site's group, else one connected
+  to its project (`findReferencedResource`). A connection's scope holds: a
+  production-only one does not resolve in a preview, and the deploy fails.
+  Previews and environments also need a connection for an in-group database,
+  unless their own document names it.
+- **`platform-vault-import`** puts each legacy row in the document its scope
+  names and turns `database.*` bindings into references
+  (`binding-import.ts`). Sites already on `platform` are not written.
+- **Switching** compares both sources per slot by key name and refuses
+  unaccepted differences (`settings-source.ts`). It deletes nothing. Writers of
+  anything it compares take `lockSiteSettings`.
+
 ## Forge environments and branch rules
 
 A deploy target has three kinds of slot, and `deployments.kind` names which:

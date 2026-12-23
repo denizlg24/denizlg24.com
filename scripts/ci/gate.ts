@@ -20,7 +20,7 @@ export interface Selection {
   reason: string;
 }
 
-const isDocumentation = (path: string) => path.endsWith(".md");
+export const isDocumentation = (path: string) => path.endsWith(".md");
 
 const matchesAny = (path: string, patterns: string[]) =>
   patterns.some((pattern) => new Glob(pattern).match(path));
@@ -70,7 +70,7 @@ async function run(
   return { ok: (await proc.exited) === 0, stdout };
 }
 
-async function changedFiles(base: string): Promise<string[] | null> {
+export async function changedFiles(base: string): Promise<string[] | null> {
   const known = await run(["git", "cat-file", "-e", `${base}^{commit}`]);
   if (!known.ok) return null;
   const diff = await run([
@@ -92,7 +92,9 @@ async function turboVersion(): Promise<string | null> {
   return lock.match(/"turbo": \["turbo@(\d+\.\d+\.\d+)"/)?.[1] ?? null;
 }
 
-async function affectedPackages(base: string): Promise<Set<string> | null> {
+export async function affectedPackages(
+  base: string,
+): Promise<Set<string> | null> {
   const version = await turboVersion();
   if (!version) return null;
   const result = await run(

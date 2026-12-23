@@ -35,6 +35,7 @@ import {
   users,
 } from "@repo/cloud-core/db/schema";
 import {
+  createDataProvider,
   createProviderRegistry,
   createRootKeyRing,
   createWebProvider,
@@ -77,10 +78,28 @@ const WEBHOOK_SECRET = "fake-github-webhook-secret";
 export const APP_SLUG = "forge-fake";
 export const INSTALLATION = 11;
 
-class IdleProvisioner implements Provisioner {
+const AGENT_TOKEN = "b".repeat(48);
+export const DATABASE_SECRET = "deploy-host-test-database-encryption-secret";
+export const DATABASE_HOSTS = {
+  postgresInternal: "postgres:5432",
+  postgresExternal: "pg.denizlg24.test:5433",
+  mongodbInternal: "mongodb:27017",
+  mongodbExternal: "mongo.denizlg24.test:27018",
+  redisInternal: "redis:6379",
+  redisExternal: "redis.denizlg24.test:6380",
+};
+
+type ProvisionTarget = Parameters<Provisioner["provision"]>[0];
+
+/** An engine that accepts everything and keeps what it was asked to create. */
+class RecordingProvisioner implements Provisioner {
+  readonly provisioned: ProvisionTarget[] = [];
+
   constructor(readonly type: DbType) {}
 
-  async provision(): Promise<void> {}
+  async provision(target: ProvisionTarget): Promise<void> {
+    this.provisioned.push(target);
+  }
 
   async deprovision(): Promise<void> {}
 }
@@ -157,17 +176,33 @@ export function createDeployHost(options: {
     trustedOrigins: [],
   });
   const kms = createRootKeyRing(new Map([["root-1", randomBytes(32)]]));
+  const engines = {
+    postgres: new RecordingProvisioner("postgres"),
+    mongodb: new RecordingProvisioner("mongodb"),
+    redis: new RecordingProvisioner("redis"),
+  };
   const provisioners = createProvisionerRegistry([
-    new IdleProvisioner("postgres"),
-    new IdleProvisioner("mongodb"),
-    new IdleProvisioner("redis"),
+    engines.postgres,
+    engines.mongodb,
+    engines.redis,
   ]);
+  const search = {
+    createKey: async () => ({ key: "unused", uid: crypto.randomUUID() }),
+    deleteKey: async () => ({}),
+  };
+  /** `<method> <path>` of every call the deploy agent received. */
+  const agentCalls: string[] = [];
   const agent = new DeployAgentProxy({
     baseUrl: "http://forge-agent.test:4010",
     token: "a".repeat(48),
-    fetchImplementation: Object.assign(async () => Response.json({}), {
-      preconnect: fetch.preconnect,
-    }),
+    fetchImplementation: Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        agentCalls.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json({});
+      },
+      { preconnect: fetch.preconnect },
+    ),
   });
 
   const pending: (() => Promise<void>)[] = [];
@@ -216,28 +251,18 @@ export function createDeployHost(options: {
       github: surfaces === null ? null : { client: github.client, surfaces },
       githubAppSlug: surfaces === null ? null : APP_SLUG,
       envoyEnv: null,
-      agentToken: "b".repeat(48),
+      agentToken: AGENT_TOKEN,
       envEncryptionKey: "deploy-host-test-env-encryption-key-32-bytes",
       kms,
-      databaseEncryptionSecret: "deploy-host-test-database-encryption-secret",
-      databaseHosts: {
-        postgresInternal: "postgres:5432",
-        postgresExternal: "pg.denizlg24.test:5433",
-        mongodbInternal: "mongodb:27017",
-        mongodbExternal: "mongo.denizlg24.test:27018",
-        redisInternal: "redis:6379",
-        redisExternal: "redis.denizlg24.test:6380",
-      },
+      databaseEncryptionSecret: DATABASE_SECRET,
+      databaseHosts: DATABASE_HOSTS,
       meilisearchUrl: "https://search.denizlg24.test",
       s3Endpoint: "https://api.denizlg24.test",
       s3Region: "eu-west-1",
       s3CredentialEncryptionKey: "deploy-host-test-s3-credential-key-32-bytes",
       storage: { ensureProjectRoot },
       provisioners,
-      meili: {
-        createKey: async () => ({ key: "unused", uid: crypto.randomUUID() }),
-        deleteKey: async () => ({}),
-      },
+      meili: search,
     });
     return createCloudApiApp({
       auth,
@@ -254,6 +279,11 @@ export function createDeployHost(options: {
             sites: deploy.siteOperations,
             domainContext: forge.domainContext,
             republishRoutes: deploy.republishSiteRoutes,
+          }),
+          createDataProvider({
+            registry: provisioners,
+            encryptionSecret: DATABASE_SECRET,
+            search,
           }),
         ]),
         schedule,
@@ -290,6 +320,29 @@ export function createDeployHost(options: {
       headers: all,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+  }
+
+  /** Calls the legacy deploy API as the owner. */
+  async function forge(
+    path: string,
+    { method = "GET", body }: Call = {},
+  ): Promise<Response> {
+    return await app.request(`${API}/api/deploy${path}`, {
+      method,
+      headers:
+        body === undefined
+          ? { cookie }
+          : { cookie, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  /** Fetches a deployment's environment as the deploy agent does. */
+  async function agentEnv(deploymentId: string): Promise<Response> {
+    return await app.request(
+      `${API}/api/deploy/agent/deployments/${deploymentId}/env`,
+      { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
+    );
   }
 
   /** Sends a write, settles its operation when it is one, and checks it worked. */
@@ -505,6 +558,8 @@ export function createDeployHost(options: {
 
   return {
     addEnvironment,
+    agentCalls,
+    agentEnv,
     agentless,
     app,
     call,
@@ -512,6 +567,8 @@ export function createDeployHost(options: {
     db,
     deliver,
     deploymentsOf,
+    engines,
+    forge,
     githubless,
     pending,
     setHistory,

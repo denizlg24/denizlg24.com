@@ -11,6 +11,10 @@ import {
   type ParsedResourceId,
   type PlatformCaller,
   SCHEDULER_JOB_TYPE,
+  type SettingsSource,
+  type SettingsSourcePreview,
+  type SettingsSourceRequest,
+  type SettingsSourceResult,
   type SettingValue,
   settingReferences,
   settingsProperties,
@@ -25,6 +29,7 @@ import {
   type DeployDomainRow,
   type DeployTargetRow,
   deployDomains,
+  deployEnvironments,
   deployTargets,
   kvSecrets,
   kvVaults,
@@ -57,7 +62,17 @@ import type {
   ProviderRequest,
   ProviderState,
 } from "../provider";
-import { SITE_SETTINGS_NAME, writeSiteSettings } from "../settings";
+import {
+  findReferencedResource,
+  type ReferenceSite,
+  resourceHasProperty,
+} from "../resource-references";
+import {
+  lockSiteSettings,
+  SITE_SETTINGS_NAME,
+  syncSettingReferences,
+  writeSiteSettings,
+} from "../settings";
 import { locateResource } from "../writes";
 import {
   changedKeys,
@@ -106,6 +121,20 @@ export interface SiteOperations {
     request: DeploySiteRequest,
     ownerId: string,
   ): Promise<DeploySiteResponse>;
+  /** Compares, then switches, what a site's environment is resolved from. */
+  settingsSource: {
+    preview(
+      id: ParsedResourceId,
+      target: DeployTargetRow,
+      source: SettingsSource,
+    ): Promise<SettingsSourcePreview>;
+    switch(
+      id: ParsedResourceId,
+      target: DeployTargetRow,
+      request: SettingsSourceRequest,
+      caller: PlatformCaller,
+    ): Promise<SettingsSourceResult>;
+  };
 }
 
 export interface WebProviderDeps {
@@ -827,29 +856,40 @@ async function storeCreateSettings(
  * A target resolving its environment from the registry refuses at deploy what
  * it cannot resolve, so the write refuses it first. A legacy target keeps its
  * settings document as a plan only: nothing reads it until the target flips.
+ * Without a `site`, resource references and templates are refused outright.
  */
 export async function assertResolvable(
   executor: Executor,
   values: SettingsValues,
+  site?: ReferenceSite,
 ): Promise<void> {
-  const unsupported: string[] = [];
+  const unresolvable: string[] = [];
   const wanted = new Map<string, string[]>();
   for (const [key, value] of Object.entries(values)) {
-    if (value.kind === "resource" || value.kind === "template") {
-      unsupported.push(key);
-      continue;
-    }
     for (const reference of settingReferences(value)) {
       if (reference.kind === "vault") {
         const secrets = wanted.get(reference.vault) ?? [];
         secrets.push(reference.secret);
         wanted.set(reference.vault, secrets);
+        continue;
+      }
+      const resource = site
+        ? await findReferencedResource(executor, site, reference.resource)
+        : null;
+      if (
+        !resource ||
+        !resourceHasProperty(resource.kind, reference.property)
+      ) {
+        unresolvable.push(key);
+        break;
       }
     }
   }
-  if (unsupported.length > 0) {
+  if (unresolvable.length > 0) {
     throw new ValidationError(
-      `Settings of kind resource or template are not resolvable yet: ${unsupported.join(", ")}`,
+      site
+        ? `Resource references cannot be resolved for: ${unresolvable.join(", ")}`
+        : `Settings of kind resource or template are not resolvable yet: ${unresolvable.join(", ")}`,
       "SETTING_UNRESOLVABLE",
     );
   }
@@ -878,14 +918,40 @@ export async function assertResolvable(
   }
 }
 
+function settingsInUse(): ConflictError {
+  return new ConflictError(
+    "This site resolves its environment from these settings; switch it back to legacy first",
+    "SETTINGS_IN_USE",
+  );
+}
+
+/** Documents beside `default` belong to a slot the site has. */
+async function assertSlotExists(
+  executor: Executor,
+  targetId: string,
+  name: string,
+): Promise<void> {
+  if ([SITE_SETTINGS_NAME, "production", "preview"].includes(name)) return;
+  const [environment] = await executor
+    .select({ id: deployEnvironments.id })
+    .from(deployEnvironments)
+    .where(
+      and(
+        eq(deployEnvironments.targetId, targetId),
+        eq(deployEnvironments.name, name),
+      ),
+    )
+    .limit(1);
+  if (!environment) {
+    throw new ValidationError(
+      `Settings documents are ${SITE_SETTINGS_NAME}, production, preview or an environment of the site`,
+      "WRITE_NOT_SUPPORTED",
+    );
+  }
+}
+
 const settingsHandler: TypeHandler = {
   validate(request: ProviderRequest): ProviderState | null {
-    if (lastNameOf(request.id) !== SITE_SETTINGS_NAME) {
-      throw new ValidationError(
-        `Only the ${SITE_SETTINGS_NAME} settings document exists; slot settings are not supported`,
-        "WRITE_NOT_SUPPORTED",
-      );
-    }
     if (request.verb === "delete" || request.verb === "purge") return null;
     const provided = request.properties ?? {};
     rejectUnknownKeys(provided, ["values"]);
@@ -901,20 +967,22 @@ const settingsHandler: TypeHandler = {
     request: ProviderRequest,
     desired: ProviderState | null,
   ): Promise<ProviderPlan> {
-    const { target } = await siteTarget(executor, request.id);
+    const { target, groupId } = await siteTarget(executor, request.id);
     if (request.verb === "delete" || request.verb === "purge") {
-      if (target.settingsSource === "platform") {
-        throw new ConflictError(
-          "This site resolves its environment from these settings; switch it back to legacy first",
-          "SETTINGS_IN_USE",
-        );
+      if (
+        target.settingsSource === "platform" &&
+        lastNameOf(request.id) === SITE_SETTINGS_NAME
+      ) {
+        throw settingsInUse();
       }
       return { execution: "sync", confirmation: false, retentionDays: null };
     }
+    await assertSlotExists(executor, target.id, lastNameOf(request.id));
     if (target.settingsSource === "platform" && desired) {
       await assertResolvable(
         executor,
         settingsProperties.parse(desired.properties).values,
+        { groupId, targetId: target.id },
       );
     }
     return { execution: "sync", confirmation: false, retentionDays: null };
@@ -922,16 +990,34 @@ const settingsHandler: TypeHandler = {
 
   async apply(context: ProviderContext, step: ApplyStep): Promise<ApplyResult> {
     const { db } = context;
-    const { siteRowId, target } = await siteTarget(db, step.id);
+    const { siteRowId, groupId, target } = await siteTarget(db, step.id);
     if (step.action === "delete") {
-      await db
-        .delete(rmReferences)
-        .where(
-          and(
-            eq(rmReferences.fromResourceId, siteRowId),
-            eq(rmReferences.kind, "setting"),
-          ),
+      const documentId = step.current?.rowId;
+      await db.transaction(async (tx) => {
+        await lockSiteSettings(tx, target.id);
+        // Planned in an earlier transaction: the source may have switched since.
+        const [current] = await tx
+          .select({ settingsSource: deployTargets.settingsSource })
+          .from(deployTargets)
+          .where(eq(deployTargets.id, target.id));
+        if (
+          current?.settingsSource === "platform" &&
+          lastNameOf(step.id) === SITE_SETTINGS_NAME
+        ) {
+          throw settingsInUse();
+        }
+        // Removed under the lock, so no switch can compare a document that is
+        // about to disappear.
+        if (documentId !== undefined) {
+          await tx.delete(rmResources).where(eq(rmResources.id, documentId));
+        }
+        await syncSettingReferences(
+          tx,
+          { id: siteRowId, groupId },
+          target.id,
+          context.caller,
         );
+      });
       return { backing: null };
     }
     if (step.desired) {
@@ -940,6 +1026,7 @@ const settingsHandler: TypeHandler = {
         target.id,
         settingsProperties.parse(step.desired.properties).values,
         context.caller,
+        lastNameOf(step.id),
       );
     }
     return { backing: null };

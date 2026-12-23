@@ -19,6 +19,7 @@ import {
   terraformAttributes,
   terraformTypeFor,
 } from "./mapping";
+import { OVERRIDE_FILE } from "./override";
 
 export const PROVIDER_SOURCE = "registry.denizlg24.com/denizlg24/deniz";
 export const PROVIDER_VERSION_CONSTRAINT = ">= 0.1.0";
@@ -37,7 +38,14 @@ export type TerraformFiles = Record<
   string
 >;
 
-const GITIGNORE = "*.auto.tfvars\n.terraform/\n*.tfstate*\n";
+// The provider is built from this repository, so its lock hash differs per platform.
+const GITIGNORE = `*.auto.tfvars
+.terraform/
+.terraform.lock.hcl
+*.tfstate*
+*.tfplan
+${OVERRIDE_FILE}
+`;
 
 export interface ExportInput {
   group: ResourceGroup;
@@ -46,9 +54,20 @@ export interface ExportInput {
   apiUrl: string;
 }
 
+/**
+ * `deniz_site_settings` manages a site's `default` document only; a slot's
+ * document would export as a second owner of it.
+ */
+function isSlotSettings(resource: Resource): boolean {
+  return (
+    resource.type === "Deniz.Web/sites/settings" && resource.name !== "default"
+  );
+}
+
 /** Generated credentials: their secrets are owned by the resource, not by Terraform. */
 function isExportable(resource: Resource): boolean {
   if (!terraformTypeFor(resource.type)) return false;
+  if (isSlotSettings(resource)) return false;
   return !(
     resource.type === "Deniz.KeyVault/vaults/secrets" && resource.managedBy
   );
@@ -264,9 +283,11 @@ function skippedSummary(resources: Resource[]): string[] {
   const counts = new Map<string, number>();
   for (const resource of resources) {
     if (isExportable(resource)) continue;
-    const reason = terraformTypeFor(resource.type)
-      ? `${resource.type} (generated credential)`
-      : resource.type;
+    const reason = isSlotSettings(resource)
+      ? `${resource.type} (slot document)`
+      : terraformTypeFor(resource.type)
+        ? `${resource.type} (generated credential)`
+        : resource.type;
     counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
   if (counts.size === 0) return [];

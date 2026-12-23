@@ -67,9 +67,10 @@ export function writeOptions(context: Context): RequestWriteOptions {
       "INVALID_CALLER",
     );
   }
+  const pinned = context.get("pinnedWrite");
   return {
     caller: caller.data,
-    ifMatch: context.req.header("if-match"),
-    ifNoneMatch: context.req.header("if-none-match"),
+    ifMatch: pinned?.ifMatch ?? context.req.header("if-match"),
+    ifNoneMatch: pinned?.ifNoneMatch ?? context.req.header("if-none-match"),
   };
 }

@@ -57,6 +57,7 @@ type APIError struct {
 	Code    string
 	Message string
 	Details []ErrorDetail
+	header  http.Header
 }
 
 type ErrorDetail struct {
@@ -161,6 +162,10 @@ func (c *Client) do(ctx context.Context, req request) (*response, error) {
 }
 
 func (c *Client) doURL(ctx context.Context, method, target string, headers map[string]string, body any) (*response, error) {
+	return c.send(ctx, method, target, headers, body, maxAttempts)
+}
+
+func (c *Client) send(ctx context.Context, method, target string, headers map[string]string, body any, attempts int) (*response, error) {
 	var payload []byte
 	if body != nil {
 		var err error
@@ -198,10 +203,10 @@ func (c *Client) doURL(ctx context.Context, method, target string, headers map[s
 		if readErr != nil {
 			return nil, fmt.Errorf("read response: %w", readErr)
 		}
-		resp := &response{status: httpResp.StatusCode, header: httpResp.Header, body: data}
+		resp := &response{status: httpResp.StatusCode, header: httpResp.Header, body: redact(data, token)}
 
 		retryable := resp.status == http.StatusTooManyRequests || resp.status == http.StatusServiceUnavailable
-		if retryable && attempt < maxAttempts {
+		if retryable && attempt < attempts {
 			if err := c.sleep(ctx, retryDelay(resp.header, attempt)); err != nil {
 				return nil, err
 			}
@@ -212,6 +217,15 @@ func (c *Client) doURL(ctx context.Context, method, target string, headers map[s
 		}
 		return resp, nil
 	}
+}
+
+// redact strips the request's bearer token from a response before anything
+// reads it, so API text that quotes it cannot reach a diagnostic.
+func redact(body []byte, token string) []byte {
+	if token == "" {
+		return body
+	}
+	return bytes.ReplaceAll(body, []byte(token), []byte("[redacted]"))
 }
 
 func retryDelay(h http.Header, attempt int) time.Duration {
@@ -233,7 +247,7 @@ func parseError(resp *response) error {
 			Details []ErrorDetail `json:"details"`
 		} `json:"error"`
 	}
-	apiErr := &APIError{Status: resp.status}
+	apiErr := &APIError{Status: resp.status, header: resp.header}
 	if json.Unmarshal(resp.body, &envelope) == nil && envelope.Error.Message != "" {
 		apiErr.Code = envelope.Error.Code
 		apiErr.Message = envelope.Error.Message

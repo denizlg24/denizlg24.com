@@ -1,16 +1,25 @@
 import { createHmac, randomBytes } from "node:crypto";
 
-import type { PlatformCaller, SettingClass } from "@repo/schemas/platform";
+import {
+  formatSettingValue,
+  type PlatformCaller,
+  type SettingClass,
+  type SettingValue,
+} from "@repo/schemas/platform";
 import { eq } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { kvVaults } from "../db/platform-schema";
+import { deployTargets } from "../db/schema";
 import { NotFoundError } from "../errors";
+import type { PlannedReference } from "./binding-import";
 import { sha256Hex } from "./platform-env";
 import {
-  readSiteSettings,
+  lockSiteSettings,
+  SITE_SETTINGS_NAME,
   type SiteSettings,
-  writeSiteSettings,
+  settingsDocuments,
+  writeLockedSettings,
 } from "./settings";
 import {
   putVault,
@@ -33,6 +42,8 @@ export interface EnvLiteralInput {
   key: string;
   value: string;
   class: SettingClass;
+  /** The settings document the row's scope belongs in; `default` when absent. */
+  document?: string;
 }
 
 /** A credential whose secret name is fixed by what it belongs to. */
@@ -66,6 +77,8 @@ export interface PlannedSetting {
   key: string;
   vault: string;
   secret: string;
+  /** Absent means `default`. */
+  document?: string;
 }
 
 export interface SkippedImport {
@@ -106,8 +119,8 @@ function withSuffix(base: string, suffix: string): string {
  * Names and collapses the imports. Equal values inside a group (and class)
  * become one secret, found by an HMAC under a key that exists only for this
  * call, so the plaintext is never compared across the wire or stored. A key
- * with several scoped literal rows on one site is skipped: a setting has one
- * value per key and choosing between scopes is the owner's decision.
+ * with several literal rows goes into one document per scope, and is skipped
+ * only when two of them claim the same document.
  */
 export function planVaultImport(
   literals: readonly EnvLiteralInput[],
@@ -154,21 +167,35 @@ export function planVaultImport(
     });
   }
 
+  const keyOf = (literal: EnvLiteralInput) =>
+    `${literal.targetId}\u0000${literal.key}`;
+  const documentOf = (literal: EnvLiteralInput) =>
+    literal.document ?? SITE_SETTINGS_NAME;
   const rowCount = new Map<string, number>();
+  const claims = new Map<string, number>();
   for (const literal of literals) {
-    const id = `${literal.targetId}\u0000${literal.key}`;
+    const id = keyOf(literal);
     rowCount.set(id, (rowCount.get(id) ?? 0) + 1);
+    const claim = `${id}\u0000${documentOf(literal)}`;
+    claims.set(claim, (claims.get(claim) ?? 0) + 1);
   }
+  // Secret names are handed out in order. Keys with a single row go first so
+  // that each keeps the name an earlier run, which imported only those, gave it.
+  const scoped = (literal: EnvLiteralInput) =>
+    (rowCount.get(keyOf(literal)) ?? 0) > 1 ? 1 : 0;
   const byValue = new Map<string, PlannedSecret>();
   const ordered = [...literals].sort(
     (a, b) =>
+      scoped(a) - scoped(b) ||
       a.group.localeCompare(b.group) ||
       a.site.localeCompare(b.site) ||
-      a.key.localeCompare(b.key),
+      a.key.localeCompare(b.key) ||
+      documentOf(a).localeCompare(documentOf(b)),
   );
   for (const literal of ordered) {
     const label = `${literal.site}/${literal.key}`;
-    if ((rowCount.get(`${literal.targetId}\u0000${literal.key}`) ?? 0) > 1) {
+    const document = documentOf(literal);
+    if ((claims.get(`${keyOf(literal)}\u0000${document}`) ?? 0) > 1) {
       plan.skipped.push({ label, reason: "several scoped rows for one key" });
       continue;
     }
@@ -207,6 +234,7 @@ export function planVaultImport(
       key: literal.key,
       vault: secret.vault,
       secret: secret.name,
+      ...(document === SITE_SETTINGS_NAME ? {} : { document }),
     });
   }
 
@@ -247,6 +275,19 @@ export interface ImportReport {
   settingsWritten: number;
   settingsUnchanged: number;
   settingsBlocked: string[];
+  /** Every key set in or removed from a document, or that would be. */
+  settingsChanges: SettingChange[];
+  /** Sites already resolving from the platform; nothing of theirs is written. */
+  settingsRefused: string[];
+  /** Keys left in `default` because it holds something the import did not. */
+  settingsKept: SkippedImport[];
+}
+
+export interface SettingChange {
+  site: string;
+  document: string;
+  key: string;
+  action: "set" | "remove";
 }
 
 async function vaultExists(db: Database, name: string): Promise<boolean> {
@@ -274,6 +315,10 @@ async function peek(
 export interface ApplyImportOptions {
   execute: boolean;
   caller: PlatformCaller;
+  /** Database bindings turned into settings by `planBindingImport`. */
+  references?: readonly PlannedReference[];
+  /** Sites that get a `default` document even with nothing to put in it. */
+  sites?: readonly { targetId: string; site: string }[];
 }
 
 /**
@@ -296,6 +341,9 @@ export async function applyVaultImport(
     settingsWritten: 0,
     settingsUnchanged: 0,
     settingsBlocked: [],
+    settingsChanges: [],
+    settingsRefused: [],
+    settingsKept: [],
   };
 
   const vaults = new Map<string, string>();
@@ -359,47 +407,186 @@ export async function applyVaultImport(
         report.mismatches.push(`${secret.vault}/${secret.name}`);
       }
     }
-    if (outcome.status === "created" || outcome.status === "unchanged") {
+    // A dry run reports the settings a real one would go on to write.
+    if (outcome.status !== "conflict") {
       usable.add(`${secret.vault}/${secret.name}`);
     }
   }
 
-  const bySite = new Map<string, PlannedSetting[]>();
+  const sites = new Map<string, SiteImport>();
+  const siteImport = (targetId: string, site: string) => {
+    const found = sites.get(targetId) ?? {
+      site,
+      values: new Map<string, SiteSettings>(),
+      planned: new Map<string, Set<string>>(),
+    };
+    sites.set(targetId, found);
+    return found;
+  };
+  const place = (
+    entry: SiteImport,
+    key: string,
+    document: string,
+    value: SettingValue | null,
+  ) => {
+    const documents = entry.planned.get(key) ?? new Set<string>();
+    documents.add(document);
+    entry.planned.set(key, documents);
+    if (value === null) return;
+    entry.values.set(document, {
+      ...entry.values.get(document),
+      [key]: value,
+    });
+  };
   for (const setting of plan.settings) {
-    if (!usable.has(`${setting.vault}/${setting.secret}`)) continue;
-    const list = bySite.get(setting.targetId) ?? [];
-    list.push(setting);
-    bySite.set(setting.targetId, list);
+    place(
+      siteImport(setting.targetId, setting.site),
+      setting.key,
+      setting.document ?? SITE_SETTINGS_NAME,
+      usable.has(`${setting.vault}/${setting.secret}`)
+        ? { kind: "vault", vault: setting.vault, secret: setting.secret }
+        : null,
+    );
   }
-  for (const [targetId, wanted] of bySite) {
-    const first = wanted[0];
-    if (!first) continue;
-    const current = await readSiteSettings(db, targetId);
-    const next: SiteSettings = { ...current };
-    for (const setting of wanted) {
-      next[setting.key] = {
-        kind: "vault",
-        vault: setting.vault,
-        secret: setting.secret,
-      };
-    }
-    if (JSON.stringify(sortKeys(next)) === JSON.stringify(sortKeys(current))) {
-      report.settingsUnchanged += 1;
-      continue;
-    }
-    if (!options.execute) {
-      report.settingsWritten += 1;
-      continue;
-    }
-    try {
-      await writeSiteSettings(db, targetId, next, options.caller);
-      report.settingsWritten += 1;
-    } catch (error) {
-      if (!(error instanceof NotFoundError)) throw error;
-      report.settingsBlocked.push(first.site);
-    }
+  for (const reference of options.references ?? []) {
+    place(
+      siteImport(reference.targetId, reference.site),
+      reference.key,
+      reference.document,
+      reference.value,
+    );
+  }
+  for (const site of options.sites ?? []) siteImport(site.targetId, site.site);
+
+  for (const [targetId, entry] of sites) {
+    await applySiteImport(db, targetId, entry, options, report);
   }
   return report;
+}
+
+interface SiteImport {
+  site: string;
+  /** Document to the keys that can be written there. */
+  values: Map<string, SiteSettings>;
+  /** Key to every document it belongs in, writable or not. */
+  planned: Map<string, Set<string>>;
+}
+
+/**
+ * Writes one site's documents under its lock, so a key moving out of `default`
+ * is never in neither place, and a switch to the platform cannot slip between.
+ */
+async function applySiteImport(
+  db: Database,
+  targetId: string,
+  entry: SiteImport,
+  options: ApplyImportOptions,
+  report: ImportReport,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const site = await lockSiteSettings(tx, targetId);
+    if (!site) {
+      if (entry.values.size > 0) report.settingsBlocked.push(entry.site);
+      return;
+    }
+    // Read under the lock, which a switch takes too.
+    const [locked] = await tx
+      .select({ settingsSource: deployTargets.settingsSource })
+      .from(deployTargets)
+      .where(eq(deployTargets.id, targetId));
+    if (locked?.settingsSource !== "legacy") {
+      report.settingsRefused.push(entry.site);
+      return;
+    }
+
+    const current = new Map(
+      (await settingsDocuments(tx, site.id)).map((document) => [
+        document.name,
+        document.values,
+      ]),
+    );
+    const next = new Map<string, SiteSettings>();
+    const edit = (document: string) => {
+      const values = next.get(document) ?? { ...current.get(document) };
+      next.set(document, values);
+      return values;
+    };
+    const changes: SettingChange[] = [];
+    edit(SITE_SETTINGS_NAME);
+    for (const [document, values] of entry.values) {
+      const target = edit(document);
+      for (const [key, value] of Object.entries(values)) {
+        if (sameValue(target[key], value)) continue;
+        target[key] = value;
+        changes.push({ site: entry.site, document, key, action: "set" });
+      }
+    }
+
+    // An earlier run wrote every literal to `default`; take back the ones
+    // whose rows do not serve every slot, once they are where they belong.
+    const shared = edit(SITE_SETTINGS_NAME);
+    for (const [key, documents] of entry.planned) {
+      const held = shared[key];
+      if (documents.has(SITE_SETTINGS_NAME) || held === undefined) continue;
+      const moved = [...documents].map(
+        (document) => entry.values.get(document)?.[key],
+      );
+      if (
+        moved.every((value) => value !== undefined) &&
+        moved.some((value) => sameValue(held, value))
+      ) {
+        delete shared[key];
+        changes.push({
+          site: entry.site,
+          document: SITE_SETTINGS_NAME,
+          key,
+          action: "remove",
+        });
+      } else {
+        report.settingsKept.push({
+          label: `${entry.site}/${key}`,
+          reason: "default holds a value the import does not move",
+        });
+      }
+    }
+
+    const writes = [...next].filter(([document, values]) => {
+      const before = current.get(document);
+      return (
+        before === undefined ||
+        JSON.stringify(sortKeys(before)) !== JSON.stringify(sortKeys(values))
+      );
+    });
+    report.settingsChanges.push(...changes);
+    if (writes.length === 0) {
+      report.settingsUnchanged += 1;
+      return;
+    }
+    report.settingsWritten += 1;
+    if (!options.execute) return;
+    for (const [document, values] of writes) {
+      await writeLockedSettings(
+        tx,
+        site,
+        targetId,
+        values,
+        options.caller,
+        document,
+      );
+    }
+  });
+}
+
+function sameValue(
+  a: SettingValue | undefined,
+  b: SettingValue | undefined,
+): boolean {
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    formatSettingValue(a) === formatSettingValue(b) &&
+    a.kind === b.kind
+  );
 }
 
 function sortKeys(settings: SiteSettings): [string, SiteSettings[string]][] {

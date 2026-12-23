@@ -97,6 +97,13 @@ import {
   schedulerRunsQuerySchema,
 } from "./scheduler";
 import {
+  settingsSourcePreviewRequestSchema,
+  settingsSourcePreviewSchema,
+  settingsSourceRequestSchema,
+  settingsSourceResultSchema,
+  settingsSourceStateSchema,
+} from "./settings-source";
+import {
   putVaultRequestSchema,
   revealedSecretSchema,
   revealSecretRequestSchema,
@@ -233,6 +240,11 @@ const components: [string, z.ZodType][] = [
   ["ConsoleTicketRequest", consoleTicketRequestSchema],
   ["ConsoleTicket", consoleTicketSchema],
   ["DeploySiteRequest", deploySiteRequestSchema],
+  ["SettingsSourcePreviewRequest", settingsSourcePreviewRequestSchema],
+  ["SettingsSourcePreview", settingsSourcePreviewSchema],
+  ["SettingsSourceRequest", settingsSourceRequestSchema],
+  ["SettingsSourceResult", settingsSourceResultSchema],
+  ["SettingsSourceState", settingsSourceStateSchema],
   ["DeploySiteResponse", deploySiteResponseSchema],
   ["GithubConnection", githubConnectionSchema],
   ["GithubInstallationList", githubInstallationListSchema],
@@ -688,6 +700,45 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
         },
       }),
     },
+    [`${SITE_PATH}/settingsSource`]: {
+      get: operation({
+        operationId: "getSiteSettingsSource",
+        summary: "What the site's environment is resolved from",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        ok: jsonResponse("The source", "SettingsSourceState"),
+      }),
+      put: operation({
+        operationId: "setSiteSettingsSource",
+        summary:
+          "Switch the source; refused unless every difference is accepted",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        requestSchemaId: "SettingsSourceRequest",
+        ok: jsonResponse("The comparison switched on", "SettingsSourceResult"),
+        extraResponses: {
+          "409": jsonResponse(
+            "SETTINGS_SOURCE_DIFFERS, SETTINGS_SOURCE_UNRESOLVABLE, SETTINGS_SOURCE_CHANGED or a lock",
+            "Error",
+          ),
+          "503": jsonResponse("The deploy agent is not configured", "Error"),
+        },
+      }),
+    },
+    [`${SITE_PATH}/settingsSource/preview`]: {
+      post: operation({
+        operationId: "previewSiteSettingsSource",
+        summary:
+          "Compare what each source would give every environment, by key name",
+        tag: RUNTIME_TAG,
+        parameters: siteParameters,
+        requestSchemaId: "SettingsSourcePreviewRequest",
+        ok: jsonResponse("The comparison", "SettingsSourcePreview"),
+        extraResponses: {
+          "503": jsonResponse("The deploy agent is not configured", "Error"),
+        },
+      }),
+    },
     [`${SITE_PATH}/runtimeLogs`]: {
       get: operation({
         operationId: "streamSiteRuntimeLogs",
@@ -1063,7 +1114,7 @@ function writePaths(): PlatformOpenApiDocument["paths"] {
   };
   const writeErrors = {
     "400": jsonResponse(
-      "Invalid body, property, caller or confirmation: INVALID_PROPERTIES, UNKNOWN_PROPERTY, READ_ONLY_PROPERTY, IMMUTABLE_PROPERTY, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH, or WRITE_NOT_SUPPORTED for a type with no writable provider (Deniz.Web slots and deployments, Deniz.Search sources, and any settings document but default)",
+      "Invalid body, property, caller or confirmation: INVALID_PROPERTIES, UNKNOWN_PROPERTY, READ_ONLY_PROPERTY, IMMUTABLE_PROPERTY, CONFIRMATION_REQUIRED, CONFIRMATION_MISMATCH, or WRITE_NOT_SUPPORTED for a type with no writable provider (Deniz.Web slots and deployments, Deniz.Search sources, and a settings document that is not default, production, preview or an environment of the site)",
       "Error",
     ),
     "409": jsonResponse(
