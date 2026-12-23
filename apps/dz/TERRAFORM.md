@@ -158,3 +158,140 @@ settings resource with only references has no variable. `.gitignore` lists
 printed with `# ---- <file> ----` headers; `--no-values` omits
 `settings.auto.tfvars` (a plan then needs the file from a later export).
 `--format json` still contains plain values: treat that manifest as sensitive.
+
+## Per-app deploys (`apps/<app>/infra`)
+
+An app with an `infra/` workspace is deployed by
+`.github/workflows/terraform.yml` instead of by the push webhook. `apps/api`
+and the compose services stay out. The API accepts tokens from that file path
+only.
+
+| Event | Runs |
+|---|---|
+| pull request (same repository, not Dependabot) | `tofu fmt -check` and a `plan` per affected workspace |
+| push to `main` | `apply` per affected workspace, deploying the pushed commit |
+| `workflow_dispatch` (`workspace`, `sha`, `allow_destroy`) | `apply` of one workspace, affected or not |
+
+A workspace is affected by a change under its app directory or under any
+workspace package it depends on (transitively, `devDependencies` included), by a
+`bun.lock` change turbo traces to one of those, by the root `package.json`,
+`turbo.json`, `bunfig.toml`, `.npmrc`, `.dockerignore` or `patches/`, and by the
+manifest's `paths`. Markdown is ignored unless `paths` names it. A change to the
+workflow, `dz` or the provider selects nothing.
+
+The log is public, so `plan` output is dropped; the job summary lists resource
+addresses and actions, the counts and the deployment id. Run the plan locally to
+see attribute diffs. Outputs are printed by `apply`: declare none.
+
+An apply is refused when its plan destroys or replaces anything but
+`deniz_site_deployment`.
+
+### Files
+
+`workspace.json`, beside at least one `*.tf`:
+
+```json
+{
+  "workspace": "macros-admin",
+  "paths": ["apps/macros-mobile/CHANGELOG.md"],
+  "migrates": "Drizzle, by macros-migrations.yml"
+}
+```
+
+`workspace` is the Forge site name. `paths` (optional) are repository-root globs
+for build inputs outside the dependency closure. `migrates` (optional) is a note
+printed in the job summary; nothing acts on it. Other keys are an error.
+
+```hcl
+# versions.tf
+terraform {
+  required_version = ">= 1.11.0"
+
+  required_providers {
+    deniz = {
+      source  = "registry.denizlg24.com/denizlg24/deniz"
+      version = ">= 0.1.0"
+    }
+  }
+}
+
+provider "deniz" {}
+```
+
+```hcl
+# backend.tf: the state is the site's, not the group's
+terraform {
+  backend "http" {
+    address        = "https://api.denizlg24.com/platform/v1/tfstate/macros-admin"
+    lock_address   = "https://api.denizlg24.com/platform/v1/tfstate/macros-admin/lock"
+    unlock_address = "https://api.denizlg24.com/platform/v1/tfstate/macros-admin/unlock"
+    lock_method    = "POST"
+    unlock_method  = "POST"
+  }
+}
+```
+
+```hcl
+# main.tf
+variable "commit_sha" {
+  type = string
+}
+
+import {
+  to = deniz_site.app
+  id = "/resourceGroups/macros/providers/Deniz.Web/sites/macros-admin"
+}
+
+resource "deniz_site" "app" {
+  group              = "macros"
+  name               = "macros-admin"
+  production_trigger = "pipeline"
+  # the rest as `dz group export -g macros --format tf` writes it
+}
+
+resource "deniz_site_deployment" "app" {
+  group      = deniz_site.app.group
+  site       = deniz_site.app.name
+  commit_sha = var.commit_sha
+}
+```
+
+`.gitignore`: `.terraform/`, `.terraform.lock.hcl`, `*.tfstate*`, `*.tfplan`,
+`*.auto.tfvars`, `zzz_dz_override.tf`.
+
+`deniz_site_settings` and `deniz_site_domain` may be added; add
+`triggers = { settings = deniz_site_settings.app.etag }` to the deployment to
+redeploy on a settings change. CI has no `settings.auto.tfvars`, so every value
+is in the committed, public configuration: plain non-secrets or `@vault(..)` /
+`@resource(..)` references. CI cannot add or move a reference, create a site, or
+change its repository or `production_trigger`; apply those locally first.
+
+### Onboarding an app
+
+1. The site exists and is listed in
+   `apps/api/src/platform/github-actions/policy.ts`. The API runs with
+   `GITHUB_OIDC_ENABLED=true`.
+2. Create the GitHub environment `terraform-apply-<workspace>`, restricted to
+   `main`, with required reviewers. Do this first: GitHub creates a missing
+   environment unprotected.
+3. Move secret-looking plain settings into a vault.
+4. Add the files and apply them locally, deploying the commit now live:
+   `dz tofu -chdir=apps/<app>/infra apply -var commit_sha=<sha>`. This imports
+   the site and stops push deploys (`production_trigger = "pipeline"`).
+5. Merge. The push applies the workspace.
+
+### Rolling back
+
+Run the workflow from `main` with `workspace` and the older `sha`. The
+configuration is `main`'s; only the deployed commit is old. The next push that
+affects the workspace deploys the head again, so revert the change too. A `sha`
+that is already recorded deploys nothing; redeploy it with
+`dz site deploy <name> --sha <sha>`.
+
+A failed apply is not retried by later pushes that do not affect the workspace:
+re-run it or dispatch it.
+
+### Back to push deploys
+
+Set `production_trigger = "push"`, apply locally, then delete the app's `infra/`
+directory. The state stays on the platform, and the next push webhook deploys.

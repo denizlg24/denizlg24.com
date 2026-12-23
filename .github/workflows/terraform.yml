@@ -1,0 +1,196 @@
+# Deploys apps that have an infra/ workspace. The API pins this file's path when
+# it exchanges a job's OIDC token, so the jobs cannot move to a reusable
+# workflow. See apps/dz/TERRAFORM.md.
+name: Terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      workspace:
+        description: Forge site name of the workspace to apply
+        required: true
+        type: string
+      sha:
+        description: Commit on main to deploy (blank deploys the head of main)
+        required: false
+        type: string
+      allow_destroy:
+        description: Let the plan destroy or replace more than the deployment
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: Select workspaces
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      any: ${{ steps.select.outputs.any }}
+      matrix: ${{ steps.select.outputs.matrix }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Resolve the commit
+        id: commit
+        env:
+          REQUESTED_SHA: ${{ github.event.pull_request.head.sha || inputs.sha || github.sha }}
+        run: |
+          if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::sha must be a full 40 character lowercase commit id'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo '::error::Apply runs from main only'
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$REQUESTED_SHA" origin/main; then
+              echo '::error::sha is not on main'
+              exit 1
+            fi
+          fi
+          echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Select affected workspaces
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          WORKSPACE: ${{ inputs.workspace }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bun scripts/ci/terraform-select.ts --workspace "$WORKSPACE" >> "$GITHUB_OUTPUT"
+          else
+            bun scripts/ci/terraform-select.ts --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+  plan:
+    name: Plan ${{ matrix.workspace }}
+    needs: select
+    if: github.event_name == 'pull_request' && needs.select.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    concurrency:
+      group: terraform-plan-${{ github.event.pull_request.number }}-${{ matrix.workspace }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dz-tofu
+
+      - name: Check formatting
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+        run: tofu fmt -check -diff -no-color "$DIRECTORY"
+
+      - name: Plan
+        env:
+          DZ_GITHUB_PROFILE: plan
+          DZ_GITHUB_WORKSPACE: ${{ matrix.workspace }}
+          TF_VAR_commit_sha: ${{ needs.select.outputs.sha }}
+          DIRECTORY: ${{ matrix.directory }}
+          MIGRATES: ${{ matrix.migrates }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/plan.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          {
+            echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
+            if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
+          dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=5m \
+            -out="$work/tfplan" > /dev/null
+          dz tofu -chdir="$DIRECTORY" show -json "$work/tfplan" > "$work/plan.json"
+          bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" --report-only \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: Apply ${{ matrix.workspace }}
+    needs: select
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.select.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    # Above the provider's 90 minute deployment timeout, so it reports first.
+    timeout-minutes: 120
+    environment: terraform-apply-${{ matrix.workspace }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    concurrency:
+      group: terraform-apply-${{ matrix.workspace }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dz-tofu
+
+      - name: Apply
+        env:
+          DZ_GITHUB_PROFILE: apply
+          DZ_GITHUB_WORKSPACE: ${{ matrix.workspace }}
+          TF_VAR_commit_sha: ${{ needs.select.outputs.sha }}
+          DIRECTORY: ${{ matrix.directory }}
+          MIGRATES: ${{ matrix.migrates }}
+          ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/apply.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          {
+            echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
+            if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
+          dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=10m \
+            -out="$work/tfplan" > /dev/null
+          dz tofu -chdir="$DIRECTORY" show -json "$work/tfplan" > "$work/plan.json"
+          guard=()
+          if [[ "$ALLOW_DESTROY" == true ]]; then guard+=(--allow-destroy); fi
+          bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" "${guard[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          status=0
+          dz tofu -chdir="$DIRECTORY" apply -input=false -no-color -lock-timeout=10m \
+            "$work/tfplan" || status=$?
+          # A failed deployment records nothing; its id is in the error above.
+          dz tofu -chdir="$DIRECTORY" show -json > "$work/state.json"
+          bun scripts/ci/terraform-plan-guard.ts deployments "$work/state.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" != 0 ]]; then
+            echo "Apply failed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
