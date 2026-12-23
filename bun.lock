@@ -1419,6 +1419,21 @@
         "react-dom": "^19.0.0",
       },
     },
+    "packages/llm-core": {
+      "name": "@repo/llm-core",
+      "version": "0.0.0",
+      "dependencies": {
+        "drizzle-orm": "^0.45.4",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.4.5",
+        "@types/node": "^26",
+        "drizzle-kit": "^0.31.11",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/macros-core": {
       "name": "@repo/macros-core",
       "version": "0.0.0",
@@ -2692,6 +2707,8 @@
     "@repo/expo-ios-targets": ["@repo/expo-ios-targets@workspace:packages/expo-ios-targets"],
 
     "@repo/latex-editor": ["@repo/latex-editor@workspace:packages/latex-editor"],
+
+    "@repo/llm-core": ["@repo/llm-core@workspace:packages/llm-core"],
 
     "@repo/macros-core": ["@repo/macros-core@workspace:packages/macros-core"],
 
