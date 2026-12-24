@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { appOrigins, catalog } from "./catalog";
+import { AUTO_RESOLVE_MINUTES } from "./health";
 import { newAutoIncident, planIncidents } from "./incidents";
 import type { Health, Service } from "./model";
 
@@ -149,4 +150,123 @@ describe("an edge outage while automatic incidents are open", () => {
       );
     },
   );
+});
+
+describe("a recovered incident joined by a related outage", () => {
+  const minutesAgo = (minutes: number) =>
+    new Date(now - minutes * 60_000).toISOString();
+  const plan = (recoveredAt: string | null, services: Service[]) => {
+    const incident = {
+      ...newAutoIncident([service("llm-engine", "down")], minutesAgo(60)),
+      recoveredAt,
+    };
+    const { open, merge, recover, regress, resolve } = planIncidents({
+      services,
+      open: [incident],
+      now,
+    });
+    const named = (entries: { incidentId: string; service: Service }[]) =>
+      entries.map((entry) => [entry.incidentId, entry.service.id]);
+    return {
+      id: incident._id,
+      open,
+      recover,
+      resolve,
+      merge: named(merge),
+      regress: named(regress),
+    };
+  };
+  const engine = service("llm-engine", "operational");
+  const gateway = service("llm-gateway", "down");
+  const orders: [string, Service[]][] = [
+    ["first", [gateway, engine]],
+    ["last", [engine, gateway]],
+  ];
+  const due = minutesAgo(AUTO_RESOLVE_MINUTES + 1);
+
+  test.each(orders)(
+    "regresses instead of resolving with the outage listed %s",
+    (_order, services) => {
+      const { id, ...planned } = plan(due, services);
+      expect(planned).toEqual({
+        open: [],
+        merge: [[id, "llm-gateway"]],
+        recover: [],
+        regress: [[id, "llm-gateway"]],
+        resolve: [],
+      });
+    },
+  );
+
+  test.each(orders)(
+    "is not recovered by its own service with the outage listed %s",
+    (_order, services) => {
+      const { id, ...planned } = plan(null, services);
+      expect(planned).toMatchObject({
+        open: [],
+        merge: [[id, "llm-gateway"]],
+        recover: [],
+        resolve: [],
+      });
+    },
+  );
+
+  test("still resolves when nothing joins it", () => {
+    const { id, ...planned } = plan(due, [
+      engine,
+      service("llm-gateway", "operational"),
+    ]);
+    expect(planned).toEqual({
+      open: [],
+      merge: [],
+      recover: [],
+      regress: [],
+      resolve: [id],
+    });
+  });
+});
+
+describe("services related to an open incident only through one another", () => {
+  const permutations = (ids: string[]): string[][] =>
+    ids.length === 0
+      ? [[]]
+      : ids.flatMap((id) =>
+          permutations(ids.filter((other) => other !== id)).map((rest) => [
+            id,
+            ...rest,
+          ]),
+        );
+  const planFor = (ids: string[]) => {
+    const incident = newAutoIncident(down(["web"]), "2026-12-24T07:50:00.000Z");
+    const { open, merge } = planIncidents({
+      services: down(ids),
+      open: [incident],
+      now,
+    });
+    return {
+      opened: open.map((group) => group.services.map((item) => item.id)),
+      elsewhere: merge.filter((entry) => entry.incidentId !== incident._id),
+      joined: merge.map((entry) => entry.service.id).sort(),
+    };
+  };
+  const joined = ["edge", "envoy", "stream"];
+
+  test.each(permutations(["web", "envoy", "stream", "edge"]))(
+    "all join it when listed as %s, %s, %s, %s",
+    (...order) => {
+      expect(planFor(order)).toEqual({ opened: [], elsewhere: [], joined });
+    },
+  );
+
+  test.each([
+    [["scheduler", "web", "envoy", "stream", "edge"]],
+    [["web", "envoy", "scheduler", "stream", "edge"]],
+    [["web", "envoy", "stream", "edge", "scheduler"]],
+  ])("leave an unrelated outage its own incident in %p", (order) => {
+    expect(planFor(order)).toEqual({
+      opened: [["scheduler"]],
+      elsewhere: [],
+      joined,
+    });
+  });
 });
