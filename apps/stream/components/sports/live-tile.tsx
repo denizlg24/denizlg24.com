@@ -41,6 +41,11 @@ export function LiveTile({ event }: { event: SportsEvent }) {
               <span key={index} className="flex items-center gap-2">
                 {team.badge ? <Badge src={team.badge} /> : null}
                 <span className="truncate leading-[1.2]">{team.name}</span>
+                {team.score !== null && (
+                  <span className="ml-auto pl-2 font-bold font-sans text-sm tabular-nums">
+                    {team.score}
+                  </span>
+                )}
               </span>
             ))
           ) : (

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  LIVE_EMBED_MIME_TYPE,
   liveSourceSchema,
   type SportsMatch,
   type SportsStream,
+  scheduleSchema,
 } from "@repo/schemas/stream/sports";
 
 import { liveSources, playableStreams } from "@/lib/sports/streams";
@@ -162,6 +164,59 @@ describe("playableStreams", () => {
   ])("%p plays as %p", (real_url, mimeType) => {
     const sources = playableStreams(matchWith([stream({ real_url })]));
     expect(sources.map((source) => source.mimeType)).toEqual([mimeType]);
+  });
+
+  test("keeps the provider's embed URL through schedule parsing", () => {
+    const embed_url = "https://player.example.com/watch/54923";
+    const { matches } = scheduleSchema.parse({
+      generated_at: "2026-12-26T14:00:00Z",
+      date: null,
+      count: 1,
+      sports: {},
+      matches: [
+        matchWith([
+          stream({
+            real_url: "https://gooz.aapmains.net/new-stream-embed/54923",
+            stream_id: null,
+            embed_url,
+          }),
+          stream({ id: 2, no: 2, real_url: undefined, embed_url }),
+        ]),
+      ],
+    });
+    expect(playableStreams(matches[0])).toMatchObject([
+      { url: embed_url, mimeType: LIVE_EMBED_MIME_TYPE },
+      { url: embed_url, mimeType: LIVE_EMBED_MIME_TYPE },
+    ]);
+  });
+
+  test("the relay uses real_url and keeps the browser player’s source ID", () => {
+    const real_url = "https://gooz.aapmains.net/new-stream-embed/54923";
+    const embed_url = "https://player.example.com/watch/54923";
+    const rows = [
+      stream({ real_url, embed_url }),
+      stream({ id: 2, no: 2, real_url: undefined, embed_url }),
+    ];
+    const [regular] = liveSources(rows);
+    expect(regular.url).toBe(embed_url);
+    expect(liveSources(rows, "relay")).toEqual([{ ...regular, url: real_url }]);
+  });
+
+  test("a player page with no alternate URL is still an embed", () => {
+    const real_url = "https://gooz.aapmains.net/new-stream-embed/54923";
+    expect(
+      liveSources([stream({ real_url, embed_url: "javascript:alert(1)" })]),
+    ).toMatchObject([{ url: real_url, mimeType: LIVE_EMBED_MIME_TYPE }]);
+  });
+
+  test("keeps direct HLS when an embed page also exists", () => {
+    expect(
+      liveSources([
+        stream({ embed_url: "https://player.example.com/watch/1" }),
+      ]),
+    ).toMatchObject([
+      { url: "https://cdn.example.com/live/index.m3u8", mimeType: HLS },
+    ]);
   });
 
   test("the label carries the stream's name, or its number without one", () => {

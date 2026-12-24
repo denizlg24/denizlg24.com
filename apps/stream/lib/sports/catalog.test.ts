@@ -8,6 +8,8 @@ describe("providerSport", () => {
   test.each([
     ["soccer", "Soccer", "football"],
     ["football", "Football", "football"],
+    ["football", "American Football", "american-football"],
+    ["football", "Soccer", "football"],
     ["american-football", "American Football", "american-football"],
     ["nfl", "NFL", "american-football"],
     ["hockey", "Hockey", "ice-hockey"],
@@ -21,6 +23,13 @@ describe("providerSport", () => {
     ["baseball", "Baseball", "baseball"],
   ])("%p (%p) is %p", (sport, name, expected) => {
     expect(providerSport(sport, name).sport).toBe(expected);
+  });
+
+  test("the soccer tab keeps its existing URL slug", () => {
+    expect(providerSport("football", "Soccer")).toEqual({
+      sport: "football",
+      label: "Soccer",
+    });
   });
 
   test("an unknown sport keeps its own slug and the provider's name", () => {

@@ -1,16 +1,14 @@
 import "server-only";
 
-import type { Schedule } from "@repo/schemas/stream/sports";
-import { scheduleSchema } from "@repo/schemas/stream/sports";
 import { decodePayload } from "./decode-payload";
 
-async function readSchedule(payload: string): Promise<Schedule> {
+async function readSchedule(payload: string): Promise<unknown> {
   const text = await decodePayload(
     payload,
     process.env.STREAM_PAYLOAD_AES_KEY!,
     process.env.STREAM_PAYLOAD_ALPHABET!,
   );
-  return scheduleSchema.parse(JSON.parse(text));
+  return JSON.parse(text);
 }
 
 async function getSchedulePayload(): Promise<string> {
@@ -22,6 +20,6 @@ async function getSchedulePayload(): Promise<string> {
   return payload;
 }
 
-export async function getAvailableStreams(): Promise<Schedule> {
+export async function getAvailableStreams(): Promise<unknown> {
   return await readSchedule(await getSchedulePayload());
 }

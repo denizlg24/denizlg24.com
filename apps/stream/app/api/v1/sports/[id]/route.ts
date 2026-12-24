@@ -1,3 +1,4 @@
+import { LIVE_EMBED_MIME_TYPE } from "@repo/schemas/stream/sports";
 import { NextResponse } from "next/server";
 
 import { fail, requireMember } from "@/lib/api";
@@ -10,5 +11,12 @@ export async function GET(
   const caller = await requireMember(request);
   if (caller instanceof NextResponse) return caller;
   const watch = await sportsWatch((await params).id);
-  return watch ? NextResponse.json(watch) : fail(404, "event_not_found");
+  if (!watch) return fail(404, "event_not_found");
+  // Installed mobile and TV players consume media URLs through expo-video.
+  return NextResponse.json({
+    ...watch,
+    streams: watch.streams.filter(
+      ({ mimeType }) => mimeType !== LIVE_EMBED_MIME_TYPE,
+    ),
+  });
 }

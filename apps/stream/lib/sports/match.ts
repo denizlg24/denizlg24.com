@@ -2,6 +2,7 @@ import type {
   EventState,
   EventTeam,
   SportsMatch,
+  SportsScorecard,
 } from "@repo/schemas/stream/sports";
 
 import { providerSport, sportMinutes, sportRank } from "./catalog";
@@ -38,6 +39,10 @@ export interface SportsEvent {
   home: EventTeam | null;
   away: EventTeam | null;
   match: SportsMatch | null;
+  women?: boolean;
+  scoreState?: EventState;
+  scorecard?: SportsScorecard;
+  nhlGame?: { id: number; reversed: boolean };
 }
 
 const MINUTE = 60_000;
@@ -68,7 +73,10 @@ function matchTeams(
   options?: { dash: boolean },
 ): [string, string] | null {
   if (match.home && match.away) return [match.home.name, match.away.name];
-  return teamsInTitle(match.title, options);
+  const teams = teamsInTitle(match.title, options);
+  return teams && /\s(?:at|@)\s/i.test(match.title)
+    ? [teams[1], teams[0]]
+    : teams;
 }
 
 interface Pairing {
@@ -120,6 +128,7 @@ function fromFixture(
     sportLabel: fixture.sportLabel,
     competition: fixture.competition,
     rank: fixture.rank,
+    women: fixture.women,
     title: fixture.title,
     startsAt: fixture.startsAt,
     venue: fixture.venue,
@@ -205,6 +214,7 @@ export function mergeSchedules(
 
 /** The provider knows; without it, a final score or the clock decides. */
 export function eventState(event: SportsEvent, now: number): EventState {
+  if (event.scoreState) return event.scoreState;
   if (event.match?.finished) return "finished";
   if (event.match?.live) return "live";
   if (event.home?.score != null && event.away?.score != null) return "finished";

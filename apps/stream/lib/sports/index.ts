@@ -17,7 +17,9 @@ import {
   type SportsEvent,
 } from "./match";
 import { providerMatches } from "./provider";
-import { liveSources, playableStreams } from "./streams";
+import { nhlSkaters, scoresBetween } from "./score-feeds";
+import { enrichSportsEvent } from "./scoreboard";
+import { type LiveSourceMode, liveSources, playableStreams } from "./streams";
 
 const DAY = 24 * 60 * 60_000;
 const SCHEDULE_DAYS = 7;
@@ -29,14 +31,17 @@ interface Schedule {
   channels: Channel[];
 }
 
-/** From yesterday, so a match past midnight is still on, to the last day shown. */
-async function readSchedule(): Promise<Schedule> {
+/** Include the whole previous local day and games that cross midnight. */
+async function readSchedule(
+  mode: LiveSourceMode = "player",
+): Promise<Schedule> {
   const now = Date.now();
-  const from = now - DAY;
+  const from = now - 2 * DAY;
   const to = now + (SCHEDULE_DAYS + 1) * DAY;
-  const [fixtures, matches] = await Promise.all([
+  const [fixtures, matches, scores] = await Promise.all([
     fixturesBetween(from, to),
     providerMatches(),
+    mode === "player" ? scoresBetween(from, to, now) : [],
   ]);
   const inWindow = matches.filter((match) => {
     if (isChannel(match)) return false;
@@ -46,7 +51,9 @@ async function readSchedule(): Promise<Schedule> {
   return {
     now,
     timeZone: sportsTimeZone(),
-    events: mergeSchedules(fixtures, inWindow),
+    events: mergeSchedules(fixtures, inWindow).map((event) =>
+      enrichSportsEvent(event, scores),
+    ),
     channels: channelsIn(matches),
   };
 }
@@ -70,6 +77,7 @@ function listed(
     poster: event.poster,
     home: event.home,
     away: event.away,
+    scorecard: event.scorecard,
   };
 }
 
@@ -77,9 +85,18 @@ export async function sportsListing(): Promise<SportsListing> {
   const schedule = await readSchedule();
   const { now, timeZone, channels } = schedule;
   const days = dayKeys(now, SCHEDULE_DAYS, timeZone);
+  const today = days[0] ?? dayKey(now, timeZone);
+  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - DAY)
+    .toISOString()
+    .slice(0, 10);
   const events = schedule.events
     .map((event) => ({ rank: event.rank, event: listed(event, schedule) }))
-    .filter(({ event }) => event.state === "live" || days.includes(event.day))
+    .filter(
+      ({ event }) =>
+        event.state === "live" ||
+        event.day === yesterday ||
+        days.includes(event.day),
+    )
     .sort(
       (a, b) =>
         sportRank(a.event.sport) - sportRank(b.event.sport) ||
@@ -90,7 +107,8 @@ export async function sportsListing(): Promise<SportsListing> {
     )
     .map(({ event }) => event);
   return {
-    days: days.map((id) => ({ id, label: dayLabel(id, days[0] ?? id) })),
+    days: days.map((id) => ({ id, label: dayLabel(id, today) })),
+    yesterday: { id: yesterday, label: "Yesterday" },
     sports: [
       ...new Map(events.map((event) => [event.sport, event.sportLabel])),
     ].map(([id, label]) => ({ id, label })),
@@ -101,8 +119,11 @@ export async function sportsListing(): Promise<SportsListing> {
 }
 
 /** One event or channel with its links, which are read fresh every time. */
-export async function sportsWatch(id: string): Promise<SportsWatch | null> {
-  const schedule = await readSchedule();
+export async function sportsWatch(
+  id: string,
+  mode: LiveSourceMode = "player",
+): Promise<SportsWatch | null> {
+  const schedule = await readSchedule(mode);
   const channel = schedule.channels.find((item) => item.id === id);
   if (channel) {
     return {
@@ -111,7 +132,7 @@ export async function sportsWatch(id: string): Promise<SportsWatch | null> {
       poster: channel.logo,
       event: null,
       dayLabel: null,
-      streams: liveSources(channel.streams),
+      streams: liveSources(channel.streams, mode),
     };
   }
   // A link made before a match was paired with its fixture still opens it.
@@ -122,12 +143,18 @@ export async function sportsWatch(id: string): Promise<SportsWatch | null> {
     );
   if (!found) return null;
   const event = listed(found, schedule);
+  if (found.nhlGame && event.scorecard && event.state !== "upcoming") {
+    event.scorecard = {
+      ...event.scorecard,
+      skaters: await nhlSkaters(found.nhlGame.id, found.nhlGame.reversed),
+    };
+  }
   return {
     title: event.title,
     subtitle: event.competition ?? event.sportLabel,
     poster: event.poster,
     event,
     dayLabel: dayLabel(event.day, dayKey(schedule.now, schedule.timeZone)),
-    streams: playableStreams(found.match),
+    streams: playableStreams(found.match, mode),
   };
 }

@@ -6,7 +6,11 @@ import { Badge } from "@/components/sports/badge";
 
 function Status({ event }: { event: SportsEvent }) {
   if (event.state === "finished") {
-    return <span className="text-sm text-muted">Ended</span>;
+    return (
+      <span className="text-sm text-muted">
+        {event.scorecard?.status ?? "Ended"}
+      </span>
+    );
   }
   if (!event.onStream) return null;
   return event.state === "live" ? (
@@ -25,7 +29,7 @@ function Team({ team, badges }: { team: EventTeam; badges: boolean }) {
       {badges ? <Badge src={team.badge} className="size-5" /> : null}
       <span className="min-w-0 flex-1 truncate">{team.name}</span>
       {team.score === null ? null : (
-        <span className="font-bold">{team.score}</span>
+        <span className="font-bold tabular-nums">{team.score}</span>
       )}
     </span>
   );
@@ -42,9 +46,9 @@ export function EventRow({ event }: { event: SportsEvent }) {
     >
       <span className="self-start">
         {event.state === "live" ? (
-          <span className="flex items-center gap-1.5 font-bold text-ember">
+          <span className="flex items-center gap-1 text-[11px] font-bold text-ember tabular-nums">
             <span aria-hidden className="size-2 rounded-full bg-ember" />
-            Live
+            {event.scorecard?.status ?? "Live"}
           </span>
         ) : (
           <time dateTime={event.startsAt}>{event.time}</time>

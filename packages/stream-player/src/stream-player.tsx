@@ -1,7 +1,11 @@
 "use client";
 
 import type { Episode, Playback, Subtitles } from "@repo/schemas/stream";
-import type { LiveSource } from "@repo/schemas/stream/sports";
+import {
+  LIVE_EMBED_MIME_TYPE,
+  type LiveSource,
+} from "@repo/schemas/stream/sports";
+import { ArrowLeft } from "lucide-react";
 import {
   type ComponentProps,
   type PointerEvent,
@@ -11,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ControlButton } from "./control-button";
 import { BottomBar, type LiveControls, type MenuId, TopBar } from "./controls";
 import { EmbedPlayer } from "./embed-player";
 import { DOUBLE_TAP_MS, resolveTap, type Tap } from "./gestures";
@@ -24,7 +29,7 @@ import {
   SeekFlash,
   Spinner,
 } from "./overlays";
-import { cx } from "./styles";
+import { cx, focusRing, iconSize } from "./styles";
 import { UpNext } from "./up-next";
 import { useAutoHide } from "./use-auto-hide";
 import { moveFocus, useKeyboard } from "./use-keyboard";
@@ -111,6 +116,11 @@ function TrailerPlayer({
 }
 
 const NO_TIMELINE = { textTracks: [], resume: null, next: null };
+// These providers reject cross-site frames regardless of iframe permissions.
+const EXTERNAL_LIVE_PLAYER_HOSTS = new Set([
+  "a16.kora-plus.mov",
+  "gooz.aapmains.net",
+]);
 
 export interface LivePlayerProps {
   /** At least one; the first plays until another is picked. */
@@ -127,6 +137,116 @@ export function LivePlayer({ sources, ...props }: LivePlayerProps) {
   const found = sources.findIndex((source) => source.id === selectedId);
   const index = Math.max(0, found);
   const selected = sources[index];
+  if (selected?.mimeType === LIVE_EMBED_MIME_TYPE) {
+    return (
+      <LiveEmbed
+        {...props}
+        sources={sources}
+        selected={selected}
+        onSelect={setSelectedId}
+      />
+    );
+  }
+  return (
+    <LiveMedia
+      {...props}
+      sources={sources}
+      selected={selected}
+      next={sources[(index + 1) % sources.length]}
+      onSelect={setSelectedId}
+    />
+  );
+}
+
+function LiveEmbed({
+  title,
+  onBack,
+  sources,
+  selected,
+  onSelect,
+}: LivePlayerProps & {
+  selected: LiveSource;
+  onSelect: (id: string) => void;
+}) {
+  const external = EXTERNAL_LIVE_PLAYER_HOSTS.has(
+    new URL(selected.url).hostname,
+  );
+  return (
+    <div className="flex size-full min-h-0 flex-col bg-black text-white">
+      <div className="flex flex-wrap items-center gap-3 p-3 sm:px-6">
+        {onBack && (
+          <ControlButton label="Back" onClick={onBack}>
+            <ArrowLeft className={iconSize} />
+          </ControlButton>
+        )}
+        <h1 className="flex-1 truncate font-semibold">{title}</h1>
+        {sources.length > 1 && (
+          <select
+            aria-label="Stream"
+            className={cx(
+              "max-w-full rounded-md bg-black px-2 py-2",
+              focusRing,
+            )}
+            value={selected.id}
+            onChange={(event) => onSelect(event.target.value)}
+          >
+            {sources.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
+        {!external && (
+          <a
+            className={cx("rounded-md px-2 py-2 text-sm underline", focusRing)}
+            href={selected.url}
+            target="_blank"
+            rel="noopener"
+          >
+            Open provider player
+          </a>
+        )}
+      </div>
+      {external ? (
+        <div className="grid flex-1 place-items-center p-4">
+          <a
+            className={cx(
+              "rounded-full bg-white px-5 py-3 font-semibold text-black",
+              focusRing,
+            )}
+            href={selected.url}
+            target="_blank"
+            rel="noopener"
+          >
+            Open provider player
+          </a>
+        </div>
+      ) : (
+        <iframe
+          key={selected.url}
+          className="min-h-0 w-full flex-1 border-0"
+          src={selected.url}
+          title={`${title} · ${selected.label}`}
+          allow="autoplay; fullscreen; picture-in-picture"
+          allowFullScreen
+        />
+      )}
+    </div>
+  );
+}
+
+function LiveMedia({
+  sources,
+  selected,
+  next,
+  onSelect,
+  ...props
+}: LivePlayerProps & {
+  selected: LiveSource | undefined;
+  next: LiveSource | undefined;
+  onSelect: (id: string) => void;
+}) {
   const playback = {
     ...NO_TIMELINE,
     sources: selected
@@ -147,7 +267,6 @@ export function LivePlayer({ sources, ...props }: LivePlayerProps) {
     autoPlay: true,
     live: true,
   });
-  const next = sources[(index + 1) % sources.length];
   return (
     <PlayerShell
       {...props}
@@ -155,14 +274,14 @@ export function LivePlayer({ sources, ...props }: LivePlayerProps) {
       crossOrigin={null}
       player={player}
       unavailableMessage="This stream isn't available right now"
-      live={{ sources, selected: selected?.id ?? "", onSelect: setSelectedId }}
+      live={{ sources, selected: selected?.id ?? "", onSelect }}
       failure={
         next && next.id !== selected?.id
           ? {
               title: "This stream isn't working",
               action: {
                 label: "Try the next stream",
-                onClick: () => setSelectedId(next.id),
+                onClick: () => onSelect(next.id),
               },
             }
           : {

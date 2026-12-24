@@ -1,6 +1,6 @@
 /** The sports the schedule is divided into, in the order they are shown. */
 export const SPORTS = {
-  football: { label: "Football", minutes: 135 },
+  football: { label: "Soccer", minutes: 135 },
   basketball: { label: "Basketball", minutes: 165 },
   "american-football": { label: "American football", minutes: 210 },
   "ice-hockey": { label: "Ice hockey", minutes: 170 },
@@ -64,7 +64,12 @@ export function providerSport(
   sport: string,
   sportName: string,
 ): { sport: string; label: string } {
-  const known = knownSport(sport) ?? knownSport(sportName);
+  const slugSport = knownSport(sport);
+  const namedSport = knownSport(sportName);
+  // The provider uses the same "football" slug for soccer and gridiron.
+  const known = /^football$/i.test(sport.trim())
+    ? (namedSport ?? slugSport)
+    : (slugSport ?? namedSport);
   if (known) return { sport: known, label: SPORTS[known].label };
   const slug = sport
     .toLowerCase()

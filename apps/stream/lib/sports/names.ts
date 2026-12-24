@@ -104,7 +104,7 @@ export function teamScore(a: TeamKey, b: TeamKey): 0 | 1 | 2 {
   return forward || backward ? 1 : 0;
 }
 
-const VERSUS = /\s+(?:vs?\.?|versus|@)\s+/i;
+const VERSUS = /\s+(?:vs?\.?|versus|at|@)\s+/i;
 /** Also separates things that aren't teams, as in "UFC 330 - Prelims". */
 const DASH = /\s+[-–—]\s+/;
 

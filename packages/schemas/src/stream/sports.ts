@@ -11,7 +11,7 @@ const teamSchema = z.object({
 
 const streamSchema = z.object({
   id: z.union([z.number().int(), z.string()]),
-  stream_id: z.number().int().optional(),
+  stream_id: z.number().int().nullish(),
   no: z.number().int(),
   language: z.string(),
   hd: z.boolean(),
@@ -19,7 +19,8 @@ const streamSchema = z.object({
   custom: z.boolean(),
   provider: z.string(),
   name: z.string().nullable(),
-  real_url: z.string().nullable(),
+  real_url: z.string().nullish(),
+  embed_url: z.string().nullish().catch(undefined),
 });
 export type SportsStream = z.infer<typeof streamSchema>;
 
@@ -70,6 +71,29 @@ const eventTeamSchema = z.object({
 });
 export type EventTeam = z.infer<typeof eventTeamSchema>;
 
+const scoreValueSchema = z.object({
+  label: z.string(),
+  home: z.number(),
+  away: z.number(),
+});
+const skaterSchema = z.object({
+  name: z.string(),
+  goals: z.number(),
+  assists: z.number(),
+  points: z.number(),
+  shots: z.number(),
+});
+const scorecardSchema = z.object({
+  source: z.enum(["NHL", "OpenLigaDB"]),
+  status: z.string().nullable(),
+  periods: z.array(scoreValueSchema),
+  statistics: z.array(scoreValueSchema),
+  skaters: z
+    .object({ home: z.array(skaterSchema), away: z.array(skaterSchema) })
+    .optional(),
+});
+export type SportsScorecard = z.infer<typeof scorecardSchema>;
+
 const labelledSchema = z.object({ id: z.string(), label: z.string() });
 
 export const sportsEventSchema = z.object({
@@ -89,6 +113,7 @@ export const sportsEventSchema = z.object({
   poster: z.string().nullable(),
   home: eventTeamSchema.nullable(),
   away: eventTeamSchema.nullable(),
+  scorecard: scorecardSchema.optional(),
 });
 export type SportsEvent = z.infer<typeof sportsEventSchema>;
 
@@ -105,6 +130,7 @@ export type SportsChannel = z.infer<typeof sportsChannelSchema>;
 export const sportsListingSchema = z.object({
   /** The first is today. */
   days: z.array(labelledSchema),
+  yesterday: labelledSchema.optional(),
   /** Every sport in the listing, in the order to show them. */
   sports: z.array(labelledSchema),
   /** Ordered by sport, competition, then what is still to come first. */
@@ -114,6 +140,8 @@ export const sportsListingSchema = z.object({
   place: z.string(),
 });
 export type SportsListing = z.infer<typeof sportsListingSchema>;
+
+export const LIVE_EMBED_MIME_TYPE = "text/html";
 
 export const liveSourceSchema = z.object({
   id: z.string(),
