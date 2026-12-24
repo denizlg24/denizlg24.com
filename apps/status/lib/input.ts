@@ -59,18 +59,13 @@ export const calendarInput = z
   .regex(/^[A-Za-z0-9*,:/ .+~_-]+$/);
 export const backupCommandInput = z
   .object({
-    profile: z.enum(["pi", "forge", "mac"]),
+    profile: z.enum(["pi", "forge"]),
     job: z.enum(BACKUP_JOBS),
     action: z.enum(["run", "schedule"]),
     schedule: calendarInput.nullable(),
     enabled: z.boolean().nullable(),
   })
   .superRefine((value, context) => {
-    if ((value.profile === "mac") !== (value.job === "icloud"))
-      context.addIssue({
-        code: "custom",
-        message: "Job does not belong to this host",
-      });
     if (
       value.action === "schedule" &&
       (value.schedule === null || value.enabled === null)
@@ -78,15 +73,6 @@ export const backupCommandInput = z
       context.addIssue({
         code: "custom",
         message: "Schedule and enabled state are required",
-      });
-    if (
-      value.action === "schedule" &&
-      value.profile === "mac" &&
-      !/^\d+$/.test(value.schedule ?? "")
-    )
-      context.addIssue({
-        code: "custom",
-        message: "iCloud schedule is an interval in seconds",
       });
   });
 export const incidentEditInput = statusIncidentCreateInputSchema

@@ -33,10 +33,14 @@ export type Service = {
   latencyMs: number | null;
   evidence: Evidence[];
 };
-export const BACKUP_JOBS = ["backup", "offsite", "icloud"] as const;
+export const BACKUP_JOBS = ["backup", "offsite"] as const;
 // Jobs that no longer exist but are still named by stored documents, and by
 // host agents that have not been upgraded yet.
-export const RETIRED_BACKUP_JOBS = ["r2-sync", "r2-retention"] as const;
+export const RETIRED_BACKUP_JOBS = [
+  "r2-sync",
+  "r2-retention",
+  "icloud",
+] as const;
 export type StoredBackupJob =
   | (typeof BACKUP_JOBS)[number]
   | (typeof RETIRED_BACKUP_JOBS)[number];

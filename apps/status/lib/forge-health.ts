@@ -45,6 +45,62 @@ function toHealth(status: ForgeHealthCheckStatus): Health {
       : "operational";
 }
 
+const AREA_SERVICES: Readonly<
+  Record<string, { serviceId: string; label: string }>
+> = {
+  "host/docker": { serviceId: "deploy-agent", label: "Docker" },
+  "host/agent": { serviceId: "deploy-agent", label: "Deploy agent" },
+  "edge/edge": { serviceId: "edge", label: "Proxy" },
+  "edge/tunnel": { serviceId: "tunnel", label: "Apps tunnel" },
+  "edge/tunnel-platform": { serviceId: "tunnel", label: "Platform tunnel" },
+  "mongo/mongo": { serviceId: "mongodb", label: "Ping" },
+  "mongo/mongot": { serviceId: "mongot", label: "Readiness" },
+  "storage/metadata": { serviceId: "posix", label: "Metadata service" },
+  "storage/smb": { serviceId: "smb", label: "SMB" },
+  "control/api": { serviceId: "api", label: "Liveness" },
+  "control/deep": { serviceId: "deep-health", label: "Deep transaction" },
+};
+/** Areas whose check names are configured on the host, not fixed. */
+const AREA_DEFAULTS: Readonly<Record<string, string>> = {
+  postgres: "postgres",
+  redis: "redis",
+  meili: "meilisearch",
+  s3: "objectStorage",
+  storage: "disk",
+  scheduler: "scheduler",
+};
+
+/** The sentinel's own checks; the `sites` area is `siteEvidence`'s. */
+export function areaEvidence(
+  snapshot: ForgeHealthSnapshot,
+  fallbackAt: string,
+): { evidence: SiteEvidence[]; unmapped: string[] } {
+  const evidence: SiteEvidence[] = [];
+  const unmapped: string[] = [];
+  for (const [area, checks] of Object.entries(snapshot.areas)) {
+    if (area === "sites") continue;
+    for (const [name, check] of Object.entries(checks)) {
+      const mapped = AREA_SERVICES[`${area}/${name}`];
+      const serviceId = mapped?.serviceId ?? AREA_DEFAULTS[area];
+      if (!serviceId) {
+        unmapped.push(`${area}/${name}`);
+        continue;
+      }
+      evidence.push({
+        serviceId,
+        evidence: {
+          source: `Host sentinel · ${mapped?.label ?? name}`,
+          status: toHealth(check.status),
+          at: check.sampledAt ?? fallbackAt,
+          latencyMs: check.latencyMs,
+          detail: check.message,
+        },
+      });
+    }
+  }
+  return { evidence, unmapped };
+}
+
 export type SiteEvidence = { serviceId: string; evidence: Evidence };
 
 /**

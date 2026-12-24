@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { appOrigins } from "./catalog";
 import { AUTO_RESOLVE_MINUTES } from "./health";
 import type { Evidence, Health, Incident, Service, Update } from "./model";
 
@@ -26,6 +27,10 @@ export const incidentRelations: Record<string, string[]> = {
   ],
   cloud: ["api", "postgres", "mongodb", "redis"],
   forge: ["api", "deploy-agent"],
+  "llm-gateway": ["llm-engine"],
+  // One proxy and one tunnel carry every app: their outage is one incident.
+  edge: ["tunnel", "deploy-agent", ...Object.keys(appOrigins)],
+  tunnel: ["api", ...Object.keys(appOrigins)],
   storage: ["api", "posix", "objectStorage", "storageProtocol", "search"],
 };
 
@@ -73,44 +78,51 @@ export function planIncidents(input: {
   const openAuto = open.filter(isAutoIncident).map((incident) => ({
     id: incident._id,
     serviceIds: [...incident.serviceIds],
+    recoveredAt: incident.recoveredAt,
   }));
-  const pending: { services: Service[] }[] = [];
+  let pending: { services: Service[] }[] = [];
   for (const service of services) {
     if (service.status !== "down" || covered.has(service.id)) continue;
     covered.add(service.id);
+    // A shared cause can come after its dependents, so it takes their groups.
+    const joins = (entry: { services: Service[] }) =>
+      entry.services.some((member) => related(member.id, service.id));
+    const group = [
+      ...pending.filter(joins).flatMap((entry) => entry.services),
+      service,
+    ];
+    pending = pending.filter((entry) => !joins(entry));
     const existing = openAuto.find((incident) =>
       incident.serviceIds.some((id) => related(id, service.id)),
     );
     if (existing) {
-      existing.serviceIds.push(service.id);
-      plan.merge.push({ incidentId: existing.id, service });
+      for (const member of group) {
+        existing.serviceIds.push(member.id);
+        plan.merge.push({ incidentId: existing.id, service: member });
+      }
       continue;
     }
-    const group = pending.find((entry) =>
-      entry.services.some((member) => related(member.id, service.id)),
-    );
-    if (group) group.services.push(service);
-    else pending.push({ services: [service] });
+    pending.push({ services: group });
   }
   plan.open = pending;
 
   const byId = new Map(services.map((service) => [service.id, service]));
-  for (const incident of open.filter(isAutoIncident)) {
+  for (const incident of openAuto) {
     const members = incident.serviceIds.map((id) => byId.get(id));
     const failing = members.find(
       (service) => service?.status !== "operational",
     );
     if (!failing) {
-      if (!incident.recoveredAt) plan.recover.push(incident._id);
+      if (!incident.recoveredAt) plan.recover.push(incident.id);
       else if (
         now - Date.parse(incident.recoveredAt) >=
         AUTO_RESOLVE_MINUTES * 60_000
       )
-        plan.resolve.push(incident._id);
+        plan.resolve.push(incident.id);
       continue;
     }
     if (incident.recoveredAt && failing)
-      plan.regress.push({ incidentId: incident._id, service: failing });
+      plan.regress.push({ incidentId: incident.id, service: failing });
   }
   return plan;
 }

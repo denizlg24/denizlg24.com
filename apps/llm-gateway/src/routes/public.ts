@@ -6,6 +6,7 @@ import type { Hono, Context as HonoContext } from "hono";
 import { readObject, requireModel } from "../body";
 import { type KeyRow, keyAllows, type ModelRow } from "../config";
 import type { AppEnv, Context } from "../context";
+import { messages } from "../dialects/messages";
 import { GatewayError } from "../errors";
 import { cleanText } from "../json";
 import { LimitError } from "../limits";
@@ -121,11 +122,13 @@ export function publicRoutes(app: Hono<AppEnv>, context: Context): void {
         c.req.raw.signal,
         AbortSignal.timeout(COUNT_TIMEOUT_MS),
       ]);
+      const sent = { ...body, model: model.upstreamModel };
+      messages.prepare?.(sent);
       const response = await postUpstream(
         model,
         options.upstreamKeys,
         "/v1/messages/count_tokens",
-        JSON.stringify({ ...body, model: model.upstreamModel }),
+        JSON.stringify(sent),
         c.req.header("accept") ?? null,
         signal,
       ).catch(() => {

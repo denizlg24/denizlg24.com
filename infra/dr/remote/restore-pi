@@ -436,6 +436,10 @@ jq -e '.verified==true and .mismatches==0 and .entriesChecked>0' <<< "$namespace
     '{manifestSha256:$manifestSha256,writersStarted:false,evidence:$evidence,verifiedAt:(now|todate)}' > "$namespace_checkpoint"
   chmod 0600 "$namespace_checkpoint"
 fi
+# posix-namespace-backup.sh leaves the health canary's object directories out,
+# and the S3 store only creates them with the bucket.
+canary_bucket=/mnt/ssd/deniz-cloud/internal/.s3-v2/platform-health
+[[ ! -d "$canary_bucket" ]] || install -d -m 0755 -o 1000 -g 1000 "$canary_bucket"/{objects,metadata}
 chown 1000:1000 /mnt/ssd/deniz-cloud/internal /mnt/hdd/backups
 chmod 0700 /mnt/ssd/deniz-cloud/internal /mnt/hdd/backups
 [[ -z ${namespace_tmp:-} ]] || rm -rf -- "$namespace_tmp"

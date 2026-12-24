@@ -368,6 +368,7 @@ export class Pipeline {
     const body: JsonObject = { ...execution.body };
     const prompt = await this.prompt(run, body);
     restrictParams(body, dialect);
+    dialect.prepare?.(body);
     body.model = model.upstreamModel;
     applyParams(body, dialect, { ...model.defaultParams, ...prompt?.params });
     const caps = [key?.maxOutputTokens, model.maxOutputTokens].filter(
@@ -389,7 +390,7 @@ export class Pipeline {
       for (const [header, value] of Object.entries(admission.headers)) {
         run.channel.header(header, value);
       }
-      const estimate = estimateTokens(run.input);
+      const estimate = estimateTokens(dialect.inputText(body));
       const bound = Math.min(
         principal.key.maxInputTokens ?? Number.POSITIVE_INFINITY,
         model.contextWindow,

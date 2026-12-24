@@ -50,6 +50,7 @@ export function fromCheck(value: string): Health {
       {
         ok: "operational",
         up: "operational",
+        ready: "operational",
         operational: "operational",
         down: "down",
         unavailable: "down",

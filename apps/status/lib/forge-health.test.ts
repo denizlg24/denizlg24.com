@@ -4,8 +4,9 @@ import type {
   ForgeHealthSnapshotCheck,
 } from "@repo/schemas/cloud";
 
-import { appOrigins } from "./catalog";
+import { appOrigins, catalog } from "./catalog";
 import {
+  areaEvidence,
   fetchForgeHealthSnapshot,
   forgeHealthReaderFromEnv,
   SITE_SERVICE_OVERRIDES,
@@ -111,7 +112,7 @@ describe("serviceIdForSite", () => {
   });
 
   test("gives null for an unknown hostname", () => {
-    expect(serviceIdForSite("stockwatcher.denizlg24.com")).toBeNull();
+    expect(serviceIdForSite("unknown.example.com")).toBeNull();
     expect(serviceIdForSite("example.com")).toBeNull();
   });
 
@@ -274,6 +275,161 @@ describe("siteEvidence", () => {
     expect(
       evidenceFor(result, "web").some((item) => item.source === CONTAINER),
     ).toBe(true);
+  });
+});
+
+describe("areaEvidence", () => {
+  function areas(value: ForgeHealthSnapshot["areas"]): ForgeHealthSnapshot {
+    return { ...snapshot({}), areas: value };
+  }
+
+  const mapping: [area: string, name: string, serviceId: string][] = [
+    ["host", "docker", "deploy-agent"],
+    ["host", "agent", "deploy-agent"],
+    ["edge", "edge", "edge"],
+    ["edge", "tunnel", "tunnel"],
+    ["edge", "tunnel-platform", "tunnel"],
+    ["postgres", "platform", "postgres"],
+    ["postgres", "any-instance", "postgres"],
+    ["mongo", "mongo", "mongodb"],
+    ["mongo", "mongot", "mongot"],
+    ["redis", "platform", "redis"],
+    ["redis", "any-instance", "redis"],
+    ["meili", "platform", "meilisearch"],
+    ["meili", "any-instance", "meilisearch"],
+    ["s3", "platform", "objectStorage"],
+    ["s3", "any-check", "objectStorage"],
+    ["storage", "metadata", "posix"],
+    ["storage", "smb", "smb"],
+    ["storage", "mount:/", "disk"],
+    ["storage", "mount:/mnt/any/path", "disk"],
+    ["scheduler", "picron", "scheduler"],
+    ["scheduler", "any-check", "scheduler"],
+    ["control", "api", "api"],
+    ["control", "deep", "deep-health"],
+  ];
+
+  test.each(mapping)("maps %s/%s to %s", (area, name, serviceId) => {
+    const result = areaEvidence(
+      areas({ [area]: { [name]: check("ok") } }),
+      FALLBACK_AT,
+    );
+    expect(result.evidence.map((item) => item.serviceId)).toEqual([serviceId]);
+    expect(result.unmapped).toEqual([]);
+    expect(catalog.map((service) => service.id)).toContain(serviceId);
+  });
+
+  test.each([
+    ["ok", "operational"],
+    ["slow", "operational"],
+    ["degraded", "degraded"],
+    ["down", "down"],
+  ] as const)("reads a check that is %s as %s", (status, health) => {
+    const result = areaEvidence(
+      areas({ control: { api: check(status) } }),
+      FALLBACK_AT,
+    );
+    expect(result.evidence.map((item) => item.evidence.status)).toEqual([
+      health,
+    ]);
+  });
+
+  test("carries the check's sample time, latency and message", () => {
+    const result = areaEvidence(
+      areas({
+        mongo: {
+          mongo: { ...check("degraded"), latencyMs: 812, message: "Lagging" },
+        },
+      }),
+      FALLBACK_AT,
+    );
+    expect(result.evidence).toHaveLength(1);
+    expect(result.evidence[0]?.evidence).toMatchObject({
+      status: "degraded",
+      at: AT,
+      latencyMs: 812,
+      detail: "Lagging",
+    });
+  });
+
+  test("keeps an absent latency and message null", () => {
+    const result = areaEvidence(
+      areas({
+        control: { api: { ...check("ok"), latencyMs: null, message: null } },
+      }),
+      FALLBACK_AT,
+    );
+    expect(result.evidence[0]?.evidence).toMatchObject({
+      latencyMs: null,
+      detail: null,
+    });
+  });
+
+  test("uses the fallback time for a check never sampled", () => {
+    const result = areaEvidence(
+      areas({ control: { api: check("ok", null) } }),
+      FALLBACK_AT,
+    );
+    expect(result.evidence.map((item) => item.evidence.at)).toEqual([
+      FALLBACK_AT,
+    ]);
+  });
+
+  test("ignores the sites area", () => {
+    expect(
+      areaEvidence(
+        snapshot({
+          "denizlg24.com#container": check("down"),
+          "unknown.example.com#edge": check("down"),
+        }),
+        FALLBACK_AT,
+      ),
+    ).toEqual({ evidence: [], unmapped: [] });
+  });
+
+  test("gives nothing for a snapshot with no areas", () => {
+    expect(areaEvidence(areas({}), FALLBACK_AT)).toEqual({
+      evidence: [],
+      unmapped: [],
+    });
+  });
+
+  test("returns a check in an unknown area as unmapped", () => {
+    expect(
+      areaEvidence(
+        areas({ quantum: { flux: check("down"), core: check("ok") } }),
+        FALLBACK_AT,
+      ),
+    ).toEqual({
+      evidence: [],
+      unmapped: ["quantum/flux", "quantum/core"],
+    });
+  });
+
+  test("gives one item per check across a mixed snapshot", () => {
+    const result = areaEvidence(
+      areas({
+        host: { docker: check("ok"), agent: check("down") },
+        redis: { platform: check("ok"), shortn: check("degraded") },
+        storage: { smb: check("slow"), "mount:/data": check("ok") },
+        quantum: { flux: check("down") },
+        sites: { "denizlg24.com#edge": check("down") },
+      }),
+      FALLBACK_AT,
+    );
+    expect(
+      result.evidence
+        .map((item) => `${item.serviceId} ${item.evidence.status}`)
+        .sort(),
+    ).toEqual([
+      "deploy-agent down",
+      "deploy-agent operational",
+      "disk operational",
+      "redis degraded",
+      "redis operational",
+      "smb operational",
+    ]);
+    expect(result.unmapped).toEqual(["quantum/flux"]);
   });
 });
 

@@ -434,7 +434,6 @@ function Schedule({
   const { run, commit, pending } = useAdminAction();
   const dr = backup.provider === "dr";
   const schedule = scheduleValue(backup.schedule);
-  const mac = backup.profile === "mac";
   const send = (
     schedule: string,
     enabled: boolean,
@@ -461,7 +460,7 @@ function Schedule({
   return (
     <SettingList>
       <SettingRow
-        label={dr ? (mac ? "Interval" : "Calendar") : "Cron"}
+        label={dr ? "Calendar" : "Cron"}
         detail={
           queued ? (
             <span className="text-status-warning">
@@ -469,11 +468,7 @@ function Schedule({
               {queued.enabled === false ? " · paused" : ""}
             </span>
           ) : dr ? (
-            mac ? (
-              "seconds"
-            ) : (
-              "systemd, UTC"
-            )
+            "systemd, UTC"
           ) : (
             "Cloud scheduler"
           )
@@ -484,12 +479,9 @@ function Schedule({
             mono
             label="schedule"
             value={schedule}
-            placeholder={
-              dr ? (mac ? "86400" : "*-*-* 05:17:00 UTC") : "0 3 * * *"
-            }
+            placeholder={dr ? "*-*-* 05:17:00 UTC" : "0 3 * * *"}
             validate={(draft) => {
               if (!draft.trim()) return "Required";
-              if (dr && mac && !/^\d+$/.test(draft.trim())) return "Seconds";
               if (dr && !calendarInput.safeParse(draft).success)
                 return "Invalid characters";
               return draft.length > 100 ? "Too long" : null;
