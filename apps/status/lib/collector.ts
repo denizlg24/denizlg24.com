@@ -15,7 +15,7 @@ import {
   responseTimesSchema,
   textAttribute,
 } from "./better-stack";
-import { appOrigins, catalog } from "./catalog";
+import { appOrigins, catalog, healthPaths, internalOrigins } from "./catalog";
 import {
   bindingTarget,
   type DiscoveredSource,
@@ -27,6 +27,7 @@ import {
 import { monitoringSchema } from "./contracts";
 import { collections, statusConfig } from "./db";
 import {
+  areaEvidence,
   fetchForgeHealthSnapshot,
   forgeHealthReaderFromEnv,
   siteEvidence,
@@ -176,31 +177,41 @@ export async function collectStatus() {
       provider("Better Stack incidents", () =>
         betterList("/api/v3/incidents?per_page=50&resolved=false"),
       ),
-      forgeHealthReader
-        ? provider("Forge health sentinel", async () => {
-            const { evidence, unmapped } = siteEvidence(
-              await fetchForgeHealthSnapshot(forgeHealthReader),
-              stamp(),
+      (async () => {
+        const snapshot = forgeHealthReader
+          ? await provider("Forge health sentinel", () =>
+              fetchForgeHealthSnapshot(forgeHealthReader),
+            )
+          : null;
+        const reports = snapshot
+          ? [
+              areaEvidence(snapshot, stamp()),
+              ...(snapshot.areas.sites
+                ? [siteEvidence(snapshot, stamp())]
+                : []),
+            ]
+          : [];
+        for (const { evidence, unmapped } of reports) {
+          for (const item of evidence) add(item.serviceId, item.evidence);
+          if (unmapped.length > 0)
+            warnings.push(
+              `Forge health sentinel: no service for ${unmapped.join(", ")}`,
             );
-            for (const item of evidence) add(item.serviceId, item.evidence);
-            if (unmapped.length > 0)
-              warnings.push(
-                `Forge health sentinel: no service for ${unmapped.join(", ")}`,
-              );
-            return true;
-          }).then((read) => {
-            if (read) return;
-            for (const id of Object.keys(appOrigins))
-              add(id, {
-                source: "Application runtime",
-                status: "unknown",
-                at: stamp(),
-                latencyMs: null,
-                detail: "The forge-health sentinel could not be read",
-              });
-          })
-        : mapConcurrent(Object.entries(appOrigins), 4, async ([id, origin]) => {
-            const result = await probeApp(id, origin);
+        }
+        const origins = {
+          ...(snapshot?.areas.sites ? {} : appOrigins),
+          ...internalOrigins,
+        };
+        await mapConcurrent(
+          Object.entries(origins),
+          8,
+          async ([id, origin]) => {
+            const result = await probeApp(
+              id,
+              origin,
+              undefined,
+              healthPaths[id],
+            );
             add(id, {
               source: "Application runtime",
               status: result.status,
@@ -208,7 +219,9 @@ export async function collectStatus() {
               latencyMs: result.latencyMs,
               detail: result.detail,
             });
-          }),
+          },
+        );
+      })(),
     ]);
     if (monitoring?.deep)
       for (const [name, check] of Object.entries(monitoring.deep.checks)) {
@@ -473,6 +486,7 @@ export async function collectStatus() {
       cloud: ["api", "postgres", "mongodb", "redis"],
       forge: ["api", "deploy-agent"],
       storage: ["api", "posix", "objectStorage", "storageProtocol", "search"],
+      "llm-gateway": ["llm-engine"],
     };
     const confirmedById = new Map(observed.map((entry) => [entry.id, entry]));
     for (const [id, required] of Object.entries(dependencies)) {

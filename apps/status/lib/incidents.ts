@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { appOrigins } from "./catalog";
 import { AUTO_RESOLVE_MINUTES } from "./health";
 import type { Evidence, Health, Incident, Service, Update } from "./model";
 
@@ -26,6 +27,10 @@ export const incidentRelations: Record<string, string[]> = {
   ],
   cloud: ["api", "postgres", "mongodb", "redis"],
   forge: ["api", "deploy-agent"],
+  "llm-gateway": ["llm-engine"],
+  // One proxy and one tunnel carry every app: their outage is one incident.
+  edge: ["tunnel", "deploy-agent", ...Object.keys(appOrigins)],
+  tunnel: ["api", ...Object.keys(appOrigins)],
   storage: ["api", "posix", "objectStorage", "storageProtocol", "search"],
 };
 
@@ -74,7 +79,7 @@ export function planIncidents(input: {
     id: incident._id,
     serviceIds: [...incident.serviceIds],
   }));
-  const pending: { services: Service[] }[] = [];
+  let pending: { services: Service[] }[] = [];
   for (const service of services) {
     if (service.status !== "down" || covered.has(service.id)) continue;
     covered.add(service.id);
@@ -86,11 +91,18 @@ export function planIncidents(input: {
       plan.merge.push({ incidentId: existing.id, service });
       continue;
     }
-    const group = pending.find((entry) =>
-      entry.services.some((member) => related(member.id, service.id)),
-    );
-    if (group) group.services.push(service);
-    else pending.push({ services: [service] });
+    // A shared cause can come after its dependents, so it joins their groups.
+    const joins = (entry: { services: Service[] }) =>
+      entry.services.some((member) => related(member.id, service.id));
+    pending = [
+      ...pending.filter((entry) => !joins(entry)),
+      {
+        services: [
+          ...pending.filter(joins).flatMap((entry) => entry.services),
+          service,
+        ],
+      },
+    ];
   }
   plan.open = pending;
 

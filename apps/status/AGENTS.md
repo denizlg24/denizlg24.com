@@ -12,24 +12,29 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 - **It runs on Forge, so a Forge outage takes the page down with it.**
   Better Stack is the outside watchdog for that case. The collector is
-  triggered from the Pi (picron), and `/healthz` answers 503 while the latest
+  triggered by picron on the same host, and `/healthz` answers 503 while the latest
   snapshot is older than three minutes, so the container healthcheck probes
   `/robots.txt` instead — a first deploy has no snapshot yet.
 
-`apps/status` collects once a minute (`/api/collect`, picron job `Status - Collect` on the Pi, bearer `STATUS_CRON_SECRET`): its own
+`apps/status` collects once a minute (`/api/collect`, picron job `Status - Collect`, bearer `STATUS_CRON_SECRET`): its own
 probes of every app, the API's `/healthz/status`, Better Stack monitors and
 heartbeats. Design and rollout: `docs/internal/plans/022-status-incident-rules-and-agent.md`;
 operator side: `docs/internal/runbooks/status-incident-agent.md`.
 
 - **`STATUS_FORGE_HEALTH_URL` + `STATUS_FORGE_HEALTH_TOKEN` make the collector
   a reader of the forge-health sentinel.** It fetches `/v1/snapshot` once and
-  takes "Application runtime" evidence (`· container`, `· edge`) for every site
-  from it, skipping the `appOrigins` fan-out; unset keeps the probes. A site
-  maps to a service by its stable name (the primary domain) against `appOrigins` (`lib/forge-health.ts`,
-  overrides in `SITE_SERVICE_OVERRIDES`); services with no site read
-  `unknown`, and a site with no service is a collector warning. An unreadable
-  or unknown-shaped snapshot never throws: app services read `unknown` with a
-  warning. A slow check is operational here. Better Stack stays the outside view.
+  adds a "Host sentinel" item per check (`areaEvidence` in
+  `lib/forge-health.ts` maps area/check to service; a new area with no mapping
+  is a collector warning). `edge`, `scheduler` and `smb` have no other source.
+  The app probes run as well, unless the snapshot has a `sites` area
+  (production sets `FORGE_HEALTH_SITES=off`): then "Application runtime"
+  evidence comes from it, matched by hostname against `appOrigins`. An
+  unreadable snapshot never throws; it is a warning. A slow check is
+  operational here. Better Stack stays the outside view.
+- **A new app is one `catalog.ts` entry plus its `appOrigins` line**
+  (`healthPaths` when the route is not `/healthz`, `internalOrigins` when only
+  Forge's container network reaches it, as with the LLM engine). The probe
+  reads `{ status }`, `{ ok }` and `{ data: { status } }`.
 - **One failed observation is a degradation, three in a row are an outage.**
   `confirmStatus` in `lib/health.ts` derives the status the page shows from
   the raw verdict (`observed`) and the preceding samples' raw verdicts: `down`
@@ -90,6 +95,12 @@ operator side: `docs/internal/runbooks/status-incident-agent.md`.
   status resource, else the cloud cookie) and go through `adminRoute`; every
   write is audited under the actor (`client:<id>` for the MCP server).
   Input contracts are `@repo/schemas/status`.
+- **The `pi` profile is the platform's data on Forge.** The Pi is gone; the
+  name survives in the DR units, tokens and ids, and the page calls it
+  "Databases & files". R2 and iCloud copies are in `RETIRED_BACKUP_JOBS`:
+  stored rows are hidden and late reports acknowledged without being stored.
+- **Two reporters share one host**, so each `/etc/deniz-status/<profile>.json`
+  needs its own `stateDirectory`, or one shows the other's last success.
 - **The recovery drive reports itself.** The Recovery Drive app
   (`apps/recovery-drive`) posts its diagnostics to `POST /api/drive` every
   five minutes (bearer `STATUS_RECOVERY_DRIVE_TOKEN`, row per drive id in

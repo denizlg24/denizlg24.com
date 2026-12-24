@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { fromCheck } from "./health";
 import type { Health } from "./model";
 
@@ -21,17 +22,30 @@ const AMBIGUOUS = new Set([401, 403, 407, 429]);
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 300) : "Probe failed";
 }
-function bodyStatus(
-  text: string,
-): { status?: unknown; service?: unknown } | null {
+const healthBody = z.object({
+  status: z.string().optional().catch(undefined),
+  service: z.string().optional().catch(undefined),
+  ok: z.boolean().optional().catch(undefined),
+  data: z.object({ status: z.string() }).optional().catch(undefined),
+});
+/** The apps answer `{ status }`, `{ ok }` or, in an envelope, `{ data: { status } }`. */
+function readHealth(text: string): {
+  status: string | null;
+  service: string | null;
+} {
+  let json: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === "object"
-      ? (parsed as { status?: unknown; service?: unknown })
-      : null;
+    json = JSON.parse(text);
   } catch {
-    return null;
+    return { status: null, service: null };
   }
+  const { data: body } = healthBody.safeParse(json);
+  const flag =
+    body?.ok === undefined ? undefined : body.ok ? "ok" : "unavailable";
+  return {
+    status: body?.status ?? body?.data?.status ?? flag ?? null,
+    service: body?.service ?? null,
+  };
 }
 /**
  * Liveness for one application origin.
@@ -49,11 +63,12 @@ export async function probeApp(
   id: string,
   origin: string,
   fetcher: Fetcher = (input, init) => fetch(input, init),
+  path = "/healthz",
 ): Promise<ProbeResult> {
   const start = performance.now();
   const since = () => performance.now() - start;
-  const request = (path: string) =>
-    fetcher(new URL(path, origin), {
+  const request = (route: string) =>
+    fetcher(new URL(route, origin), {
       cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
@@ -96,7 +111,7 @@ export async function probeApp(
 
   let response: Awaited<ReturnType<Fetcher>>;
   try {
-    response = await request("/healthz");
+    response = await request(path);
   } catch (error) {
     return fallback(`Health check failed (${errorMessage(error)})`);
   }
@@ -115,8 +130,9 @@ export async function probeApp(
   if (response.status >= 300)
     return fallback(`Health check returned HTTP ${response.status}`);
 
-  const body = bodyStatus(await response.text().catch(() => ""));
-  const reported = typeof body?.status === "string" ? body.status : null;
+  const { status: reported, service } = readHealth(
+    await response.text().catch(() => ""),
+  );
   if (!reported)
     return fallback("Health check did not return a recognised health response");
   const status = fromCheck(reported);
@@ -125,13 +141,18 @@ export async function probeApp(
       `Health check reported an unrecognised state "${reported}"`,
     );
   const mismatch =
-    typeof body?.service === "string" && body.service !== id
-      ? `Health check identified itself as "${body.service}"`
+    service && service !== id
+      ? `Health check identified itself as "${service}"`
       : null;
   return {
     status,
     detail:
-      status === "operational" ? mismatch : `Health check reported ${reported}`,
+      [
+        status === "operational" ? null : `Health check reported ${reported}`,
+        mismatch,
+      ]
+        .filter(Boolean)
+        .join("; ") || null,
     latencyMs: since(),
   };
 }
