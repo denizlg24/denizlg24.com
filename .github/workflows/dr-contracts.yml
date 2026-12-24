@@ -80,6 +80,10 @@ jobs:
           docker pull redis:7-alpine
       - name: Validate scripts, signatures, schemas, and dry-run safety
         run: bun run dr:test
+      # ci.yml has no getfacl, so these cases skip there.
+      - name: Test the namespace backup
+        working-directory: apps/api
+        run: bun test scripts/posix-namespace-backup.test.ts
       - name: Restore a namespace snapshot into disposable filesystems
         run: sudo TMPDIR="$RUNNER_TEMP" ./infra/dr/tests/namespace-roundtrip.sh
       - name: Restore database snapshots into disposable containers

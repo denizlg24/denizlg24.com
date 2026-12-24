@@ -16,6 +16,9 @@ readonly production_object_store="/mnt/ssd/deniz-cloud/internal/.s3-v2"
 # inconsistent, forever. They hold no data, so they are pruned from the
 # inventories, the entry counts and the archive alike.
 readonly synthetic_dir_name=".dr-synthetic"
+# The health sentinel's S3 canary (S3_HEALTH_BUCKET) writes and deletes an
+# object every minute. The bucket itself is kept, so it survives a restore.
+readonly canary_bucket="platform-health"
 readonly production_destination="/mnt/hdd/backups"
 readonly branch_marker_name=".denizcloud-branch.json"
 
@@ -62,11 +65,17 @@ for path in "$ssd_branch" "$hdd_branch" "$object_store" "$destination"; do
   }
 done
 
+pruned=(
+  -name "$synthetic_dir_name"
+  -o -path "${object_store}/${canary_bucket}/objects"
+  -o -path "${object_store}/${canary_bucket}/metadata"
+)
+
 [[ -d "$object_store" && ! -L "$object_store" ]] || {
   echo "Authoritative object store is missing or unsafe: ${object_store}" >&2
   exit 1
 }
-unexpected_entry=$(find "$object_store" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o \( ! -type f ! -type d -print -quit \))
+unexpected_entry=$(find "$object_store" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o \( ! -type f ! -type d -print -quit \))
 [[ -z "$unexpected_entry" ]] || {
   echo "Object store contains an unsupported symlink or special entry: ${unexpected_entry}" >&2
   exit 1
@@ -90,7 +99,7 @@ for branch in "$ssd_branch" "$hdd_branch"; do
     echo "Branch marker is missing, refusing to back up: ${branch}" >&2
     exit 1
   }
-  unexpected_entry=$(find "$branch" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o \( ! -type f ! -type d -print -quit \))
+  unexpected_entry=$(find "$branch" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o \( ! -type f ! -type d -print -quit \))
   [[ -z "$unexpected_entry" ]] || {
     echo "Namespace contains an unsupported symlink or special entry: ${unexpected_entry}" >&2
     exit 1
@@ -103,9 +112,9 @@ tar --help 2>/dev/null | grep -q -- --xattrs || {
   exit 1
 }
 
-ssd_entries=$(( $(find "$ssd_branch" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
-hdd_entries=$(( $(find "$hdd_branch" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
-object_entries=$(( $(find "$object_store" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
+ssd_entries=$(( $(find "$ssd_branch" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
+hdd_entries=$(( $(find "$hdd_branch" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
+object_entries=$(( $(find "$object_store" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o \( -type f -o -type d \) -print | wc -l) + 1 ))
 
 if [[ "$mode" == "--dry-run" ]]; then
   jq -n \
@@ -191,7 +200,7 @@ emit_branch_manifest() {
         id:(if $id=="" then null else $id end),
         protectedXattrHash:$hash,uid:$uid,gid:$gid,mode:$mode,aclHash:$aclHash,
         allocatedBytes:$allocated,sparse:$sparse,mtimeEpoch:$mtime}' >> "$output"
-  done < <(printf '%s\0' "$branch"; find "$branch" -mindepth 1 \( -name "$synthetic_dir_name" -prune \) -o -print0 | sort -z)
+  done < <(printf '%s\0' "$branch"; find "$branch" -mindepth 1 \( \( "${pruned[@]}" \) -prune \) -o -print0 | sort -z)
 }
 
 : > "$manifest"
