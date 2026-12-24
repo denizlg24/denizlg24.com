@@ -133,6 +133,33 @@ empty states. Owner-only detail lives on `/profiles` behind `role = owner`.
   `configured` is false and only Off and Automatic are offered. The web
   player remembers the choice in the `stream-subtitles` cookie so the server
   renders the same frame.
+- **Sports is two schedules merged** (`lib/sports`, `/sports`,
+  `/sports/[id]`). The public one is fixturedownload.com's season feeds plus
+  Jolpica for Formula 1, both free for personal use with the credit at the
+  foot of the page; feeds are named in `catalog.ts` and held in memory for an
+  hour. The provider's (`scheduleSchema` in `@repo/schemas/stream/sports`)
+  adds streams, badges and live state. `match.ts` pairs them on sport, both
+  team names and a start within three hours; spelling differences are aliases
+  in `names.ts`. A provider match no fixture claims is still listed, which is
+  how tennis, boxing and darts appear. `source.ts`
+  `getAvailableStreams` is the only place that knows how the provider is
+  reached, and returns an empty schedule until it is written; `provider.ts`
+  caches it for 30 s, keeps the last good answer for 10 min and drops matches
+  that don't fit the schema one by one. `real_url` reaches only the event
+  page and `/api/v1/sports/:id`, never the list. `STREAM_SPORTS_SAMPLE=1` under `next dev`
+  fakes a provider from the real fixtures.
+- **Channels** (NFL Network, Sky Sports…) come in the same schedule.
+  `channels.ts` `isChannel` tells them apart: no teams, and a station's name
+  or a "24/7" section. They ignore the clock, are never paired with fixtures,
+  and their id is made from the name so a link outlives the provider's id.
+- **Every client reads one listing.** `sportsListing` and `sportsWatch`
+  (`lib/sports/index.ts`) feed the website's pages and `/api/v1/sports` for
+  the phone and TV; grouping and the waiting messages are shared functions in
+  `@repo/schemas/stream/sports`.
+- **`LivePlayer` (`@repo/stream-player`) plays broadcasts.** No seek bar or
+  speed, a stream menu, "Go live" when behind, and the next stream on failure.
+  HLS goes through hls.js, loaded on demand, except in Safari, where AirPlay
+  needs the native player.
 - **TV:** `components/spatial-nav.tsx` moves focus between `[data-nav]` with
   the arrows. An element claims arrows with `data-nav-own` (dials, the map,
   the player). TV mode comes from the user agent or the `stream-tv` cookie

@@ -91,6 +91,13 @@ export default function RootLayout() {
                       <Stack.Screen name="tv/index" />
                       <Stack.Screen name="tv/series" />
                       <Stack.Screen name="tv/films" />
+                      <Stack.Screen name="tv/sports/index" />
+                      <Stack.Screen
+                        name="tv/sports/[id]"
+                        options={{
+                          contentStyle: { backgroundColor: "#000000" },
+                        }}
+                      />
                       <Stack.Screen name="tv/new" />
                       <Stack.Screen name="tv/ask" />
                       <Stack.Screen name="tv/search" />
@@ -154,6 +161,13 @@ function PhoneNavigator({ layout }: { layout: ProfileLayout | null }) {
               statusBarHidden: true,
               navigationBarHidden: true,
               contentStyle: { backgroundColor: "#000000" },
+            }}
+          />
+          <Stack.Screen
+            name="sports/[id]"
+            options={{
+              presentation: "fullScreenModal",
+              animation: "fade",
             }}
           />
           <Stack.Screen name="actor/[name]" />

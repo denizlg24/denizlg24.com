@@ -168,6 +168,8 @@ export function useYoutubePlayer(key: string, autoPlay: boolean) {
     availability: failed || media.ready ? "ready" : "probing",
     hasMedia: media.ready && !failed,
     source: null,
+    src: null,
+    behindLive: false,
     sourceIndex: null,
     qualities: [],
     captionIndex: -1,
@@ -188,6 +190,7 @@ export function useYoutubePlayer(key: string, autoPlay: boolean) {
           p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo(),
         ),
       seekTo,
+      seekToLive: noop,
       seekBy: (delta) => withEngine((p) => seekTo(p.getCurrentTime() + delta)),
       setVolume,
       volumeBy: (delta) =>

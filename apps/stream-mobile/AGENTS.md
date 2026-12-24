@@ -67,7 +67,7 @@ text", and the phone wraps its stack in `TextScaleContext`
 watch together.
 
 `app/_layout.tsx` (`PhoneNavigator`) gates with `Stack.Protected`: `(tabs)`
-(native tabs Home · New & Popular · My Stream), `title/[id]`, `watch/[id]`,
+(native tabs Home · New & Popular · Sports · My Stream), `title/[id]`, `watch/[id]`,
 `actor/[name]`, `browse` (any `GET /titles` query as a three-up grid:
 a row's `more`, a genre, a keyword), `list`, `search`, `ask`, `categories`
 (transparent genre picker) and `account`; `who` and `profile-edit` are
@@ -84,6 +84,11 @@ reachable always. `/` redirects to `/home`.
   sizes come from `metrics.ts`, scaled to the screen width.
 - **New & Popular**: `tab=new` rows as sections of wide cards, a date column
   (`lib/release.ts`) or the Top 10 numeral beside each.
+- **Sports** (`features/sports`): live now, channels, then a day's schedule by
+  sport and competition from `/sports`. `sports/[id]` waits for a stream,
+  asking every 30 s, then plays it. `useLiveSession` is the player for phone
+  and TV: "Go live" reloads the stream, since not every broadcast says how far
+  behind it is. Links expire, so the watch query is never cached.
 - **Search**: debounced (`lib/use-debounced.ts`); empty shows popular
   searches; results are a poster grid with people, genre and keyword chips
   that open `/browse`. "Not sure what to watch?" opens Ask.
@@ -195,6 +200,9 @@ overscan margins are `TV_SAFE`, sizes in `features/tv/layout.ts`.
   The provider's own title strip and control bar are pushed off screen
   (64/96 dp, as on the web). Arrow presses seek through `useSeekBuffer`: one
   seek once they stop.
+- **Sports** (`features/tv/sports-screen.tsx`): the day bar, then a `FocusRow`
+  per competition. The player is `TvPlayerChrome` with `live`, which drops the
+  seek bar and skips; `noticeAction` offers the next stream when one fails.
 - **Subtitles are ours.** The provider's own menu sits in the control bar
   pushed off screen, so Subtitles in the controls opens `TvSubtitleMenu`
   over `/titles/:id/subtitles`. The chosen file goes to the provider as

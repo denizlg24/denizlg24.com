@@ -38,6 +38,11 @@ export interface TvTransport {
   play(): void;
   pause(): void;
   seekTo(seconds: number): void;
+  /**
+   * expo-video registers an Android media session, which acts on the remote's
+   * play/pause key by itself: toggling here too would undo it at once.
+   */
+  hasMediaSession?: boolean;
 }
 
 export interface TvAction {
@@ -73,6 +78,8 @@ export function TvPlayerChrome({
   onStartOver,
   actions = [],
   inactive = false,
+  live = false,
+  noticeAction,
 }: {
   transport: TvTransport;
   title: string;
@@ -92,6 +99,10 @@ export function TvPlayerChrome({
   actions?: TvAction[];
   /** Something is open over the controls and takes the remote and Back. */
   inactive?: boolean;
+  /** A broadcast: nothing to seek along, so only play, pause and actions. */
+  live?: boolean;
+  /** What to do about the notice, offered before going back. */
+  noticeAction?: TvAction | null;
 }) {
   const [visible, setVisible] = useState(true);
   const [focusOn, setFocusOn] = useState<FocusTarget>("play");
@@ -128,7 +139,7 @@ export function TvPlayerChrome({
 
   const show = (target: FocusTarget) => {
     if (!visible) {
-      setFocusOn(target);
+      setFocusOn(live ? "play" : target);
       setFocusKey((value) => value + 1);
       setVisible(true);
     }
@@ -160,7 +171,7 @@ export function TvPlayerChrome({
     if (notice || inactive) return;
     switch (key) {
       case "playPause":
-        transport.toggle();
+        if (!transport.hasMediaSession) transport.toggle();
         show("play");
         return;
       case "play":
@@ -173,7 +184,8 @@ export function TvPlayerChrome({
         return;
       case "fastForward":
       case "rewind":
-        if (transport.ready) seek.nudge(key === "rewind" ? -1 : 1, SKIP_STEP_S);
+        if (transport.ready && !live)
+          seek.nudge(key === "rewind" ? -1 : 1, SKIP_STEP_S);
         show("scrub");
         return;
       case "next":
@@ -192,7 +204,7 @@ export function TvPlayerChrome({
       case "left":
       case "right":
         if (!visible || scrubFocused) {
-          if (transport.ready) seek.nudge(key === "left" ? -1 : 1);
+          if (transport.ready && !live) seek.nudge(key === "left" ? -1 : 1);
           show("scrub");
         } else poke();
         return;
@@ -221,11 +233,30 @@ export function TvPlayerChrome({
   if (notice) {
     return (
       <View style={styles.notice}>
-        <Text variant="hero">{notice.title}</Text>
+        <Text variant="hero" style={styles.noticeTitle}>
+          {notice.title}
+        </Text>
         <Text variant="lede" color="muted" style={styles.noticeText}>
           {notice.message}
         </Text>
-        <Button label="Go back" size="large" preferred onPress={onClose} />
+        <View style={styles.row}>
+          {noticeAction ? (
+            <Button
+              key={noticeAction.label}
+              label={noticeAction.label}
+              size="large"
+              preferred
+              onPress={noticeAction.onPress}
+            />
+          ) : null}
+          <Button
+            label="Go back"
+            size="large"
+            variant={noticeAction ? "secondary" : "primary"}
+            preferred={!noticeAction}
+            onPress={onClose}
+          />
+        </View>
       </View>
     );
   }
@@ -240,7 +271,11 @@ export function TvPlayerChrome({
           // Typed as Apple TV only and deprecated, but Android's view manager
           // still implements it: it requests focus when the prop turns true.
           hasTVPreferredFocus
-          accessibilityLabel="Player. Press OK to play or pause, left or right to seek, down for the controls."
+          accessibilityLabel={
+            live
+              ? "Player. Press OK to play or pause, down for the controls."
+              : "Player. Press OK to play or pause, left or right to seek, down for the controls."
+          }
         />
       ) : null}
 
@@ -310,64 +345,68 @@ export function TvPlayerChrome({
               </View>
             ) : null}
 
-            <Pressable
-              key={`scrub:${focusKey}`}
-              focusable={transport.ready}
-              // See the catcher above: Android honours this.
-              hasTVPreferredFocus={focusOn === "scrub" && !counting}
-              accessibilityRole="adjustable"
-              accessibilityLabel="Seek"
-              onPress={() => transport.toggle()}
-              onFocus={() => setScrubFocused(true)}
-              onBlur={() => setScrubFocused(false)}
-              style={styles.scrub}
-            >
-              <View
-                style={[styles.track, scrubFocused ? styles.trackOn : null]}
+            {live ? null : (
+              <Pressable
+                key={`scrub:${focusKey}`}
+                focusable={transport.ready}
+                // See the catcher above: Android honours this.
+                hasTVPreferredFocus={focusOn === "scrub" && !counting}
+                accessibilityRole="adjustable"
+                accessibilityLabel="Seek"
+                onPress={() => transport.toggle()}
+                onFocus={() => setScrubFocused(true)}
+                onBlur={() => setScrubFocused(false)}
+                style={styles.scrub}
               >
                 <View
-                  style={[
-                    styles.fill,
-                    {
-                      width:
-                        `${Math.round(fraction * 1000) / 10}%` as DimensionValue,
-                    },
-                  ]}
-                />
-                {scrubFocused ? (
+                  style={[styles.track, scrubFocused ? styles.trackOn : null]}
+                >
                   <View
                     style={[
-                      styles.thumb,
+                      styles.fill,
                       {
-                        left: `${Math.round(fraction * 1000) / 10}%` as DimensionValue,
+                        width:
+                          `${Math.round(fraction * 1000) / 10}%` as DimensionValue,
                       },
                     ]}
                   />
-                ) : null}
-              </View>
-              <View style={styles.times}>
-                <Text
-                  variant="callout"
-                  color={seek.target !== null ? "amber" : "paper"}
-                >
-                  {formatClock(shown)}
-                </Text>
-                <Text variant="callout" color="muted">
-                  {transport.duration > 0
-                    ? `-${formatClock(Math.max(0, transport.duration - shown))}`
-                    : ""}
-                </Text>
-              </View>
-            </Pressable>
+                  {scrubFocused ? (
+                    <View
+                      style={[
+                        styles.thumb,
+                        {
+                          left: `${Math.round(fraction * 1000) / 10}%` as DimensionValue,
+                        },
+                      ]}
+                    />
+                  ) : null}
+                </View>
+                <View style={styles.times}>
+                  <Text
+                    variant="callout"
+                    color={seek.target !== null ? "amber" : "paper"}
+                  >
+                    {formatClock(shown)}
+                  </Text>
+                  <Text variant="callout" color="muted">
+                    {transport.duration > 0
+                      ? `-${formatClock(Math.max(0, transport.duration - shown))}`
+                      : ""}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
 
             <View style={styles.row} key={`controls:${focusKey}`}>
-              <IconButton
-                icon={Rewind}
-                label={`Back ${SKIP_STEP_S} seconds`}
-                size={26}
-                disabled={!transport.ready}
-                onPress={() => seek.nudge(-1, SKIP_STEP_S)}
-              />
+              {live ? null : (
+                <IconButton
+                  icon={Rewind}
+                  label={`Back ${SKIP_STEP_S} seconds`}
+                  size={26}
+                  disabled={!transport.ready}
+                  onPress={() => seek.nudge(-1, SKIP_STEP_S)}
+                />
+              )}
               <IconButton
                 icon={transport.playing ? Pause : Play}
                 label={transport.playing ? "Pause" : "Play"}
@@ -380,13 +419,15 @@ export function TvPlayerChrome({
                     : onSelectWhileNotReady?.()
                 }
               />
-              <IconButton
-                icon={FastForward}
-                label={`Forward ${SKIP_STEP_S} seconds`}
-                size={26}
-                disabled={!transport.ready}
-                onPress={() => seek.nudge(1, SKIP_STEP_S)}
-              />
+              {live ? null : (
+                <IconButton
+                  icon={FastForward}
+                  label={`Forward ${SKIP_STEP_S} seconds`}
+                  size={26}
+                  disabled={!transport.ready}
+                  onPress={() => seek.nudge(1, SKIP_STEP_S)}
+                />
+              )}
               <View style={styles.spacer} />
               {resumedAt !== null ? (
                 <Button
@@ -489,5 +530,7 @@ const styles = StyleSheet.create({
     gap: spacing.lg,
     alignItems: "flex-start",
   },
+  // The display face's line height cuts off a "g" on Android.
+  noticeTitle: { lineHeight: 52 },
   noticeText: { maxWidth: 640 },
 });

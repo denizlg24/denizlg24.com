@@ -1,7 +1,7 @@
 import { NativeTabs } from "expo-router/unstable-native-tabs";
 import { colors } from "@/ui";
 
-/** Home · New & Popular · My Stream. `sf` names the iOS glyph, `md` the Material one. */
+/** Home · New & Popular · Sports · My Stream. `sf` names the iOS glyph, `md` the Material one. */
 export default function TabsLayout() {
   return (
     <NativeTabs
@@ -26,6 +26,13 @@ export default function TabsLayout() {
           md="video_library"
         />
         <NativeTabs.Trigger.Label>New & Popular</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="sports">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: "trophy", selected: "trophy.fill" }}
+          md="trophy"
+        />
+        <NativeTabs.Trigger.Label>Sports</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="my">
         <NativeTabs.Trigger.Icon

@@ -11,7 +11,8 @@
     "./markets": "./src/markets.ts",
     "./platform": "./src/platform/index.ts",
     "./status": "./src/status/index.ts",
-    "./stream": "./src/stream/index.ts"
+    "./stream": "./src/stream/index.ts",
+    "./stream/sports": "./src/stream/sports.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
