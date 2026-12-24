@@ -4,6 +4,7 @@ import {
   asObject,
   asString,
   type JsonObject,
+  type JsonValue,
   objects,
   parseJson,
 } from "../json";
@@ -29,11 +30,41 @@ function toolUse(collector: Collector, block: JsonObject): ToolCall {
   );
 }
 
+/**
+ * A tool search answers with references, which the API expands itself. The
+ * caller sends the found tools' definitions in `tools`, so naming them is enough.
+ */
+function withoutReference(part: JsonValue): JsonValue {
+  const reference = asObject(part);
+  return reference?.type === "tool_reference"
+    ? {
+        type: "text",
+        text: `Tool loaded: ${asString(reference.tool_name) ?? "unknown"}`,
+      }
+    : part;
+}
+
+function withoutReferences(block: JsonValue): JsonValue {
+  const result = asObject(block);
+  return result?.type === "tool_result" && Array.isArray(result.content)
+    ? { ...result, content: result.content.map(withoutReference) }
+    : block;
+}
+
 export const messages: Dialect = {
   endpoint: "messages",
   family: "anthropic",
   path: "/v1/messages",
   maxTokenFields: ["max_tokens"],
+  prepare(body) {
+    if (!Array.isArray(body.messages)) return;
+    body.messages = body.messages.map((item) => {
+      const message = asObject(item);
+      return message && Array.isArray(message.content)
+        ? { ...message, content: message.content.map(withoutReferences) }
+        : item;
+    });
+  },
   inputText: (body) =>
     measure(body, [
       { user: false, text: contentText(body.system) },

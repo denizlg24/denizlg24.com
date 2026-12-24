@@ -23,6 +23,8 @@ export interface Dialect {
   path: string;
   /** Fields that bound the output; the first is set when none is given. */
   maxTokenFields: readonly string[];
+  /** Rewrites, in place, what the engine's chat template would refuse. */
+  prepare?(body: JsonObject): void;
   inputText(body: JsonObject): InputText;
   reader(collector: Collector): StreamReader;
   /** A complete, non-streamed response. */

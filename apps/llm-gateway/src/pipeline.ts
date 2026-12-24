@@ -368,6 +368,7 @@ export class Pipeline {
     const body: JsonObject = { ...execution.body };
     const prompt = await this.prompt(run, body);
     restrictParams(body, dialect);
+    dialect.prepare?.(body);
     body.model = model.upstreamModel;
     applyParams(body, dialect, { ...model.defaultParams, ...prompt?.params });
     const caps = [key?.maxOutputTokens, model.maxOutputTokens].filter(
