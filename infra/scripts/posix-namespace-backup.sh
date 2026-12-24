@@ -65,10 +65,12 @@ for path in "$ssd_branch" "$hdd_branch" "$object_store" "$destination"; do
   }
 done
 
+# `find -path` takes a pattern, so the configured path is escaped.
+store_pattern="$(printf '%s' "$object_store" | sed 's/[][\\*?]/\\&/g')"
 pruned=(
   -name "$synthetic_dir_name"
-  -o -path "${object_store}/${canary_bucket}/objects"
-  -o -path "${object_store}/${canary_bucket}/metadata"
+  -o -path "${store_pattern}/${canary_bucket}/objects"
+  -o -path "${store_pattern}/${canary_bucket}/metadata"
 )
 
 [[ -d "$object_store" && ! -L "$object_store" ]] || {

@@ -86,13 +86,14 @@ describe.skipIf(!GNU_TOOLING)("namespace backup dry run", () => {
   async function fixture(
     tree: { ssd?: string[]; hdd?: string[]; store?: string[] },
     parent = "",
+    storeName = "store",
   ) {
     const root = await mkdtemp(join(tmpdir(), "posix-namespace-backup-"));
     roots.push(root);
     const paths = {
       ssd: join(root, parent, "ssd"),
       hdd: join(root, parent, "hdd"),
-      store: join(root, parent, "store"),
+      store: join(root, parent, storeName),
       destination: join(root, parent, "destination"),
     };
     const fill = async (base: string, entries: string[]) => {
@@ -241,6 +242,29 @@ describe.skipIf(!GNU_TOOLING)("namespace backup dry run", () => {
       entries: { ssd: 3, hdd: 3, objectStore: 5 },
     });
   });
+
+  it.each(["store[1]", "store*", "store?", "store\\1", "[a-z]*\\?"])(
+    "takes a store named %s literally",
+    async (name) => {
+      const data = await fixture(
+        {
+          store: [
+            "platform-health/bucket.json",
+            "platform-health/objects/blob",
+            "platform-health/metadata/blob.json",
+            "photos/objects/blob",
+            "nested/platform-health/objects/blob",
+          ],
+        },
+        "",
+        name,
+      );
+      // root 1, platform-health/ and bucket.json 2, photos 3, nested 4
+      expect(dryRun(data)).toMatchObject({
+        entries: { ssd: 2, hdd: 2, objectStore: 10 },
+      });
+    },
+  );
 
   it("leaves out synthetic recovery directories everywhere", async () => {
     const data = await fixture({
