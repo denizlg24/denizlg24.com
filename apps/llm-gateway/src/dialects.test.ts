@@ -447,6 +447,45 @@ suite.each([
     expect(JSON.stringify(stored)).not.toContain("Tool loaded");
   });
 
+  // Each reads "Tool loaded: WebSearch", 22 characters, so 100 are 550 tokens.
+  // As sent, one is 50 characters of JSON: 1250 tokens.
+  const hundred = [
+    userMessage([
+      toolResult(Array.from({ length: 100 }, () => reference("WebSearch"))),
+    ]),
+  ];
+
+  test("are measured as the text the engine reads", async () => {
+    const scene = await world.scene({ key: { maxInputTokens: 650 } });
+    const response = await scene.post("/v1/messages", {
+      model: scene.model.id,
+      max_tokens: 5,
+      stream,
+      messages: hundred,
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(scene.engine.calls.length).toBe(1);
+  });
+
+  test("are refused when their text is over the limit", async () => {
+    const scene = await world.scene({ key: { maxInputTokens: 500 } });
+    const response = await scene.post("/v1/messages", {
+      model: scene.model.id,
+      max_tokens: 5,
+      stream,
+      messages: hundred,
+    });
+    const id = traceIdOf(response);
+    await expectAnthropicError(response, 400);
+    expect(await finalTrace(world.db, id)).toMatchObject({
+      status: "rejected",
+      httpStatus: 400,
+      errorType: "context_length_exceeded",
+    });
+    expect(scene.engine.calls.length).toBe(0);
+  });
+
   test("are not looked for in chat completions", async () => {
     const messages = [userMessage([toolResult([reference("WebSearch")])])];
     const { call } = await relay({ messages }, "/v1/chat/completions");

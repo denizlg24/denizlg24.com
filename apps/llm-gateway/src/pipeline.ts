@@ -390,7 +390,7 @@ export class Pipeline {
       for (const [header, value] of Object.entries(admission.headers)) {
         run.channel.header(header, value);
       }
-      const estimate = estimateTokens(run.input);
+      const estimate = estimateTokens(dialect.inputText(body));
       const bound = Math.min(
         principal.key.maxInputTokens ?? Number.POSITIVE_INFINITY,
         model.contextWindow,
