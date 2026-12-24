@@ -8,6 +8,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Satellite,
   SkipForward,
   X,
 } from "lucide-react-native";
@@ -32,7 +33,17 @@ import {
 import { Scrubber } from "./scrubber";
 import { useAutoHide } from "./use-auto-hide";
 
-type Menu = "captions" | "speed" | null;
+type Menu = "captions" | "speed" | "streams" | null;
+
+/** A broadcast: no timeline or speed, but streams to choose between. */
+export interface LiveOptions {
+  streams: readonly { id: string; label: string }[];
+  selected: string;
+  onSelect: (id: string) => void;
+  /** Playing behind the broadcast, after a pause. */
+  behind: boolean;
+  onGoLive: () => void;
+}
 
 export interface PlayerChromeProps {
   controller: PlayerController;
@@ -46,6 +57,9 @@ export interface PlayerChromeProps {
   onStartOver: () => void;
   /** The calm notice in place of a picture, when there is nothing to play. */
   notice?: { title: string; message: string };
+  /** What to do about the notice, when something can be done here. */
+  noticeAction?: { label: string; onPress: () => void };
+  live?: LiveOptions;
 }
 
 /**
@@ -63,13 +77,15 @@ export function PlayerChrome({
   resumedAt,
   onStartOver,
   notice,
+  noticeAction,
+  live,
 }: PlayerChromeProps) {
   const insets = useSafeAreaInsets();
   const [menu, setMenu] = useState<Menu>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const hide = useAutoHide(c.playing, menu !== null || scrubbing);
   const disabled = !c.available;
-  const visible = hide.visible || disabled;
+  const visible = hide.visible || disabled || notice !== undefined;
   const act = (fn: () => void) => () => {
     fn();
     hide.poke();
@@ -91,7 +107,7 @@ export function PlayerChrome({
 
       {notice ? (
         <View pointerEvents="none" style={styles.notice}>
-          <Text variant="title" style={styles.center}>
+          <Text variant="title" style={styles.noticeTitle}>
             {notice.title}
           </Text>
           <Text variant="body" color="muted" style={styles.center}>
@@ -140,13 +156,25 @@ export function PlayerChrome({
                 setMenu(menu === "captions" ? null : "captions"),
               )}
             />
-            <IconButton
-              icon={Gauge}
-              label={`Playback speed, ${rateLabel(c.rate)}`}
-              color={c.rate !== 1 ? colors.amber : undefined}
-              disabled={disabled}
-              onPress={act(() => setMenu(menu === "speed" ? null : "speed"))}
-            />
+            {live ? (
+              live.streams.length > 1 ? (
+                <IconButton
+                  icon={Satellite}
+                  label="Streams"
+                  onPress={act(() =>
+                    setMenu(menu === "streams" ? null : "streams"),
+                  )}
+                />
+              ) : null
+            ) : (
+              <IconButton
+                icon={Gauge}
+                label={`Playback speed, ${rateLabel(c.rate)}`}
+                color={c.rate !== 1 ? colors.amber : undefined}
+                disabled={disabled}
+                onPress={act(() => setMenu(menu === "speed" ? null : "speed"))}
+              />
+            )}
             <AirPlayButton disabled={disabled} />
             {c.pictureInPicture ? (
               <IconButton
@@ -158,30 +186,38 @@ export function PlayerChrome({
             ) : null}
           </View>
 
-          <View style={styles.middle} pointerEvents="box-none">
-            <IconButton
-              icon={RotateCcw}
-              label={`Back ${SKIP_SECONDS} seconds`}
-              size={30}
-              disabled={disabled}
-              onPress={act(() => c.seekBy(-SKIP_SECONDS))}
-            />
-            <IconButton
-              icon={c.playing ? Pause : Play}
-              label={c.playing ? "Pause" : "Play"}
-              size={44}
-              filled
-              disabled={disabled}
-              onPress={act(c.toggle)}
-            />
-            <IconButton
-              icon={RotateCw}
-              label={`Forward ${SKIP_SECONDS} seconds`}
-              size={30}
-              disabled={disabled}
-              onPress={act(() => c.seekBy(SKIP_SECONDS))}
-            />
-          </View>
+          {notice ? (
+            <View style={styles.middle} pointerEvents="none" />
+          ) : (
+            <View style={styles.middle} pointerEvents="box-none">
+              {live ? null : (
+                <IconButton
+                  icon={RotateCcw}
+                  label={`Back ${SKIP_SECONDS} seconds`}
+                  size={30}
+                  disabled={disabled}
+                  onPress={act(() => c.seekBy(-SKIP_SECONDS))}
+                />
+              )}
+              <IconButton
+                icon={c.playing ? Pause : Play}
+                label={c.playing ? "Pause" : "Play"}
+                size={44}
+                filled
+                disabled={disabled}
+                onPress={act(c.toggle)}
+              />
+              {live ? null : (
+                <IconButton
+                  icon={RotateCw}
+                  label={`Forward ${SKIP_SECONDS} seconds`}
+                  size={30}
+                  disabled={disabled}
+                  onPress={act(() => c.seekBy(SKIP_SECONDS))}
+                />
+              )}
+            </View>
+          )}
 
           <View style={styles.bottom} pointerEvents="box-none">
             {resumedAt !== null && !disabled ? (
@@ -196,26 +232,45 @@ export function PlayerChrome({
                 />
               </View>
             ) : null}
-            <View style={styles.scrubRow}>
-              <View style={styles.grow}>
-                <Scrubber
-                  position={c.position}
-                  duration={c.duration}
-                  disabled={disabled}
-                  onSeek={c.seekTo}
-                  onScrubbing={setScrubbing}
-                />
+            {live ? (
+              disabled || notice ? null : (
+                <View style={styles.live}>
+                  {live.behind ? (
+                    <Button
+                      label="Go live"
+                      variant="secondary"
+                      onPress={act(live.onGoLive)}
+                    />
+                  ) : (
+                    <>
+                      <View style={styles.liveDot} />
+                      <Text variant="callout">Live</Text>
+                    </>
+                  )}
+                </View>
+              )
+            ) : (
+              <View style={styles.scrubRow}>
+                <View style={styles.grow}>
+                  <Scrubber
+                    position={c.position}
+                    duration={c.duration}
+                    disabled={disabled}
+                    onSeek={c.seekTo}
+                    onScrubbing={setScrubbing}
+                  />
+                </View>
+                {next ? (
+                  <Button
+                    label="Next episode"
+                    icon={SkipForward}
+                    variant="secondary"
+                    disabled={disabled}
+                    onPress={onNext}
+                  />
+                ) : null}
               </View>
-              {next ? (
-                <Button
-                  label="Next episode"
-                  icon={SkipForward}
-                  variant="secondary"
-                  disabled={disabled}
-                  onPress={onNext}
-                />
-              ) : null}
-            </View>
+            )}
           </View>
 
           {menu ? (
@@ -226,7 +281,19 @@ export function PlayerChrome({
               ]}
             >
               <ScrollView contentContainerStyle={styles.menuContent}>
-                {menu === "captions" ? (
+                {menu === "streams" ? (
+                  live?.streams.map((stream) => (
+                    <MenuItem
+                      key={stream.id}
+                      label={stream.label}
+                      selected={stream.id === live.selected}
+                      onPress={() => {
+                        live.onSelect(stream.id);
+                        setMenu(null);
+                      }}
+                    />
+                  ))
+                ) : menu === "captions" ? (
                   <>
                     <MenuItem
                       label="Off"
@@ -275,6 +342,12 @@ export function PlayerChrome({
           ) : null}
         </View>
       ) : null}
+
+      {notice && noticeAction && !menu ? (
+        <View pointerEvents="box-none" style={styles.noticeAction}>
+          <Button label={noticeAction.label} onPress={noticeAction.onPress} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -304,6 +377,8 @@ function MenuItem({
 
 const styles = StyleSheet.create({
   center: { textAlign: "center" },
+  // The display face's line height cuts off a "g" on Android.
+  noticeTitle: { textAlign: "center", lineHeight: 31 },
   centerFill: {
     ...StyleSheet.absoluteFill,
     alignItems: "center",
@@ -316,6 +391,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xxxl * 2,
     gap: spacing.sm,
     paddingTop: 120,
+  },
+  noticeAction: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: "14%",
+    alignItems: "center",
+  },
+  live: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  liveDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.live,
   },
   topShade: { position: "absolute", top: 0, left: 0, right: 0, height: 140 },
   bottomShade: {

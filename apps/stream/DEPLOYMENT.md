@@ -21,6 +21,9 @@ local preference ranking remains available if that service is unreachable.
 `STREAM_WYZIE_KEY` (a free key from store.wyzie.io/redeem) enables subtitle
 search; without it the TV and web players offer only Off and Automatic.
 
+`APP_TIMEZONE` (default `Europe/Lisbon`) sets the days and times Sports shows.
+Whatever the sports provider needs is read by `lib/sports/source.ts`.
+
 Screen Share uses the `screen_shares` table for short-lived pairing and
 connection setup. It needs HTTPS on the website for browser screen capture.
 The browser and TV send media directly over WebRTC where the network permits.

@@ -18,10 +18,12 @@ export interface SubtitleOption {
  * focus when it opens; Back closes it without changing anything.
  */
 export function TvSubtitleMenu({
+  heading = "Subtitles",
   options,
   note,
   onClose,
 }: {
+  heading?: string;
   options: SubtitleOption[];
   /** One line under the heading, e.g. why only Off is offered. */
   note?: string | null;
@@ -41,7 +43,7 @@ export function TvSubtitleMenu({
   return (
     <View style={styles.scrim}>
       <View style={styles.panel}>
-        <Text variant="title">Subtitles</Text>
+        <Text variant="title">{heading}</Text>
         {note ? (
           <Text variant="body" color="muted">
             {note}

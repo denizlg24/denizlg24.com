@@ -19,6 +19,7 @@ export const colors = {
   amberGlow: "rgba(242,181,74,0.35)",
   onAmber: "#0c0b0a",
   danger: "#ef7d6d",
+  live: "#e8743b",
 } as const;
 
 export type ColorName = keyof typeof colors;

@@ -9,6 +9,7 @@ import {
   MonitorUp,
   Plus,
   Search,
+  Trophy,
   Tv,
 } from "lucide-react-native";
 import {
@@ -45,6 +46,7 @@ export type TvSection =
   | "home"
   | "series"
   | "films"
+  | "sports"
   | "new"
   | "list"
   | "screen";
@@ -59,6 +61,7 @@ const SECTIONS: {
   { key: "home", label: "Home", icon: House, href: "/tv" },
   { key: "series", label: "Series", icon: Tv, href: "/tv/series" },
   { key: "films", label: "Films", icon: Film, href: "/tv/films" },
+  { key: "sports", label: "Sports", icon: Trophy, href: "/tv/sports" },
   { key: "new", label: "New & Popular", icon: Flame, href: "/tv/new" },
   { key: "list", label: "My List", icon: Plus, href: "/tv/list" },
   { key: "screen", label: "Screen Share", icon: MonitorUp, href: "/tv/screen" },

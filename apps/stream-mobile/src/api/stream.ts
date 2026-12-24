@@ -24,6 +24,10 @@ import {
   type viewingInputSchema,
 } from "@repo/schemas/stream";
 import {
+  sportsListingSchema,
+  sportsWatchSchema,
+} from "@repo/schemas/stream/sports";
+import {
   keepPreviousData,
   useInfiniteQuery,
   useMutation,
@@ -68,6 +72,8 @@ export const keys = {
   search: (audience: string, q: string, type: string | null) =>
     ["search", audience, q, type] as const,
   similar: (id: string, audience: string) => ["similar", id, audience] as const,
+  sports: ["sports"] as const,
+  sportsWatch: (id: string) => ["sports", id] as const,
   assistant: (audience: string, prompt: string) =>
     ["assistant", audience, prompt] as const,
 };
@@ -528,5 +534,34 @@ export function useFinished(profileId: string) {
         signal,
       }),
     select: (data) => data.titles,
+  });
+}
+
+/** The week's sports, refreshed while on screen so "Live" stays true. */
+export function useSports() {
+  return useQuery({
+    queryKey: keys.sports,
+    queryFn: ({ signal }) => api("sports", sportsListingSchema, { signal }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+}
+
+/**
+ * One match or channel with its links. Links can expire, so none is kept
+ * after the screen closes; while there is nothing to play it keeps asking.
+ */
+export function useSportsWatch(id: string) {
+  return useQuery({
+    queryKey: keys.sportsWatch(id),
+    queryFn: ({ signal }) =>
+      api(`sports/${encodeURIComponent(id)}`, sportsWatchSchema, { signal }),
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: ({ state }) =>
+      state.data &&
+      (state.data.streams.length > 0 || state.data.event?.state === "finished")
+        ? false
+        : 30_000,
   });
 }

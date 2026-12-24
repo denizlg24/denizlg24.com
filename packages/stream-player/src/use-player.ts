@@ -1,5 +1,12 @@
 import type { PlaybackSource, Progress, TextTrack } from "@repo/schemas/stream";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  attachHls,
+  canPlayHls,
+  type HlsSession,
+  isHls,
+  needsHlsEngine,
+} from "./hls";
 import { languageName, PLAYBACK_RATES } from "./labels";
 import {
   airPlaySupported,
@@ -21,6 +28,8 @@ import {
 import { clamp, type Range, resumeAt, timeRanges } from "./time";
 
 export const PROGRESS_INTERVAL_MS = 10_000;
+/** Further behind than this, live playback offers a way back to now. */
+const LIVE_LAG_S = 30;
 const VOLUME_KEY = "stream-player:volume";
 
 export type Availability = "none" | "probing" | "unsupported" | "ready";
@@ -48,6 +57,8 @@ export interface UsePlayerOptions {
   textTracks: readonly TextTrack[];
   resume: Progress | null;
   autoPlay: boolean;
+  /** A broadcast: no timeline to seek along, only the live edge. */
+  live?: boolean;
   onProgress?: (positionS: number, durationS: number) => void;
 }
 
@@ -64,6 +75,11 @@ const INITIAL_MEDIA: MediaSnapshot = {
 };
 
 function noop() {}
+
+function liveEdge(video: HTMLVideoElement): number | null {
+  const { seekable } = video;
+  return seekable.length > 0 ? seekable.end(seekable.length - 1) : null;
+}
 
 function readMedia(video: HTMLVideoElement): MediaSnapshot {
   return {
@@ -118,6 +134,7 @@ export function usePlayer({
   textTracks,
   resume,
   autoPlay,
+  live = false,
   onProgress,
 }: UsePlayerOptions) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -138,10 +155,19 @@ export function usePlayer({
   const [canPip, setCanPip] = useState(false);
   const [airPlay, setAirPlay] = useState(false);
   const [remote, setRemote] = useState(false);
+  const [behindLive, setBehindLive] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const hasSources = sources.length > 0;
   const sourceKey = sources.map((source) => source.url).join("\n");
   const trackKey = textTracks.map((track) => track.url).join("\n");
+
+  const source = sourceIndex !== null ? (sources[sourceIndex] ?? null) : null;
+  const hlsUrl =
+    source !== null && needsHlsEngine(source.mimeType) ? source.url : null;
+  const hlsRef = useRef<HlsSession | null>(null);
+  const managedRef = useRef(false);
+  managedRef.current = hlsUrl !== null;
 
   const pendingRef = useRef<{ time: number; play: boolean } | null>(null);
   const startedRef = useRef(false);
@@ -161,9 +187,8 @@ export function usePlayer({
       return;
     }
     const probe = document.createElement("video");
-    const indices = playableSourceIndices(
-      sources,
-      (mimeType) => probe.canPlayType(mimeType) !== "",
+    const indices = playableSourceIndices(sources, (mimeType) =>
+      isHls(mimeType) ? canPlayHls() : probe.canPlayType(mimeType) !== "",
     );
     const target = Math.round(
       Math.min(window.screen.width, window.screen.height) *
@@ -203,7 +228,12 @@ export function usePlayer({
     restoreVolume(video);
 
     let lastReport = performance.now();
-    const sync = () => setMedia(readMedia(video));
+    const sync = () => {
+      setMedia(readMedia(video));
+      if (!live) return;
+      const edge = hlsRef.current?.livePosition() ?? liveEdge(video);
+      setBehindLive(edge !== null && edge - video.currentTime > LIVE_LAG_S);
+    };
     const report = () => {
       const duration = video.duration;
       if (!Number.isFinite(duration) || duration <= 0) return;
@@ -266,6 +296,7 @@ export function usePlayer({
     const onError = () => {
       const code = video.error?.code;
       if (!code || code === MediaError.MEDIA_ERR_ABORTED) return;
+      if (managedRef.current) return;
       setWaiting(false);
       setFailed(true);
     };
@@ -326,7 +357,30 @@ export function usePlayer({
       }
       report();
     };
-  }, [hasSources]);
+  }, [hasSources, live]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || hlsUrl === null) return;
+    let cancelled = false;
+    const fail = () => {
+      if (cancelled) return;
+      setWaiting(false);
+      setFailed(true);
+    };
+    setWaiting(true);
+    attachHls(video, hlsUrl, fail)
+      .then((session) => {
+        if (cancelled) session.destroy();
+        else hlsRef.current = session;
+      })
+      .catch(fail);
+    return () => {
+      cancelled = true;
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+    };
+  }, [hlsUrl, attempt]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -407,6 +461,7 @@ export function usePlayer({
 
   const seekTo = (seconds: number) =>
     withMedia((video) => {
+      if (live) return;
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
       const time = clamp(seconds, 0, duration);
       video.currentTime = time;
@@ -433,6 +488,12 @@ export function usePlayer({
         else video.pause();
       }),
     seekTo,
+    seekToLive: () =>
+      withMedia((video) => {
+        const edge = hlsRef.current?.livePosition() ?? liveEdge(video);
+        if (edge !== null) video.currentTime = Math.max(0, edge - 1);
+        video.play().catch(noop);
+      }),
     seekBy: (delta: number) =>
       withMedia((video) => seekTo(video.currentTime + delta)),
     setVolume,
@@ -481,9 +542,13 @@ export function usePlayer({
     retry: () => {
       const video = videoRef.current;
       if (!video || availability !== "ready") return;
-      pendingRef.current = { time: video.currentTime, play: true };
+      pendingRef.current = live
+        ? null
+        : { time: video.currentTime, play: true };
+      startedRef.current = false;
       setFailed(false);
-      video.load();
+      if (hlsUrl === null) video.load();
+      else setAttempt((current) => current + 1);
     },
     toggleFullscreen: () => {
       const container = containerRef.current;
@@ -529,7 +594,10 @@ export function usePlayer({
     failed,
     availability,
     hasMedia,
-    source: sourceIndex !== null ? (sources[sourceIndex] ?? null) : null,
+    source,
+    /** What the `<video>` loads itself; null when hls.js feeds it. */
+    src: hlsUrl === null ? (source?.url ?? null) : null,
+    behindLive,
     sourceIndex,
     qualities,
     captionIndex,

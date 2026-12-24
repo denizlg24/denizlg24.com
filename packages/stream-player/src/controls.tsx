@@ -1,4 +1,5 @@
 import type { Episode, TextTrack } from "@repo/schemas/stream";
+import type { LiveSource } from "@repo/schemas/stream/sports";
 import {
   Airplay,
   ArrowLeft,
@@ -13,6 +14,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Satellite,
   SkipForward,
 } from "lucide-react";
 import type { ReactNode, Ref } from "react";
@@ -21,12 +23,18 @@ import { SEEK_STEP_S } from "./keyboard";
 import { episodeLabel, languageName, rateLabel } from "./labels";
 import { PlayerMenu } from "./menu";
 import { SeekBar } from "./seek-bar";
-import { cx, iconSize } from "./styles";
+import { cx, focusRing, iconSize } from "./styles";
 import { formatTime } from "./time";
 import type { Player } from "./use-player";
 import { VolumeControl } from "./volume";
 
-export type MenuId = "captions" | "audio" | "speed" | "quality";
+export type MenuId = "captions" | "audio" | "speed" | "quality" | "stream";
+
+export interface LiveControls {
+  sources: readonly LiveSource[];
+  selected: string;
+  onSelect: (id: string) => void;
+}
 
 interface ChromeLayerProps {
   visible: boolean;
@@ -141,6 +149,31 @@ export interface BottomBarProps {
   onScrubChange: (scrubbing: boolean) => void;
   onHover: (hovering: boolean) => void;
   playRef: Ref<HTMLButtonElement>;
+  live?: LiveControls;
+}
+
+function LiveMark({ player }: { player: Player }) {
+  const { behindLive, hasMedia, actions } = player;
+  if (!hasMedia) return null;
+  return behindLive ? (
+    <button
+      type="button"
+      data-player-nav=""
+      data-player-role="control"
+      onClick={actions.seekToLive}
+      className={cx(
+        "rounded-full bg-white/15 px-4 py-1.5 font-bold text-sm text-white hover:bg-white/25 lg:text-lg",
+        focusRing,
+      )}
+    >
+      Go live
+    </button>
+  ) : (
+    <span className="flex items-center gap-2 font-bold text-sm text-white lg:text-lg">
+      <span className="size-2.5 rounded-full bg-red-500" aria-hidden="true" />
+      Live
+    </span>
+  );
 }
 
 export function BottomBar({
@@ -154,6 +187,7 @@ export function BottomBar({
   onScrubChange,
   onHover,
   playRef,
+  live,
 }: BottomBarProps) {
   const { media, hasMedia, actions } = player;
   const playing = hasMedia && !media.paused && !media.ended;
@@ -175,20 +209,22 @@ export function BottomBar({
 
   return (
     <ChromeLayer visible={visible} onHover={onHover} edge="bottom">
-      <div className="flex items-center gap-3 text-sm text-white/80 tabular-nums sm:gap-4 sm:text-base lg:text-xl">
-        <span className="min-w-12 text-right">
-          {formatTime(media.currentTime, media.duration)}
-        </span>
-        <SeekBar
-          currentTime={media.currentTime}
-          duration={media.duration}
-          buffered={media.buffered}
-          disabled={!hasMedia}
-          onSeek={actions.seekTo}
-          onScrubChange={onScrubChange}
-        />
-        <span className="min-w-12">{formatTime(media.duration)}</span>
-      </div>
+      {live ? null : (
+        <div className="flex items-center gap-3 text-sm text-white/80 tabular-nums sm:gap-4 sm:text-base lg:text-xl">
+          <span className="min-w-12 text-right">
+            {formatTime(media.currentTime, media.duration)}
+          </span>
+          <SeekBar
+            currentTime={media.currentTime}
+            duration={media.duration}
+            buffered={media.buffered}
+            disabled={!hasMedia}
+            onSeek={actions.seekTo}
+            onScrubChange={onScrubChange}
+          />
+          <span className="min-w-12">{formatTime(media.duration)}</span>
+        </div>
+      )}
 
       <div className="mt-1 flex items-center justify-between gap-2 lg:mt-3">
         <div className="flex items-center gap-1 sm:gap-2">
@@ -204,20 +240,24 @@ export function BottomBar({
               <Play className={cx(iconSize, "fill-white")} />
             )}
           </ControlButton>
-          <ControlButton
-            label={`Back ${SEEK_STEP_S} seconds`}
-            disabled={!hasMedia}
-            onClick={() => actions.seekBy(-SEEK_STEP_S)}
-          >
-            <SkipIcon direction="back" />
-          </ControlButton>
-          <ControlButton
-            label={`Forward ${SEEK_STEP_S} seconds`}
-            disabled={!hasMedia}
-            onClick={() => actions.seekBy(SEEK_STEP_S)}
-          >
-            <SkipIcon direction="forward" />
-          </ControlButton>
+          {live ? null : (
+            <>
+              <ControlButton
+                label={`Back ${SEEK_STEP_S} seconds`}
+                disabled={!hasMedia}
+                onClick={() => actions.seekBy(-SEEK_STEP_S)}
+              >
+                <SkipIcon direction="back" />
+              </ControlButton>
+              <ControlButton
+                label={`Forward ${SEEK_STEP_S} seconds`}
+                disabled={!hasMedia}
+                onClick={() => actions.seekBy(SEEK_STEP_S)}
+              >
+                <SkipIcon direction="forward" />
+              </ControlButton>
+            </>
+          )}
           <VolumeControl
             volume={media.volume}
             muted={media.muted}
@@ -225,6 +265,7 @@ export function BottomBar({
             onVolume={actions.setVolume}
             onToggleMute={actions.toggleMute}
           />
+          {live ? <LiveMark player={player} /> : null}
         </div>
 
         <div className="flex items-center gap-1 sm:gap-2">
@@ -278,20 +319,35 @@ export function BottomBar({
               onSelect={(value) => actions.setAudioTrack(Number(value))}
             />
           )}
-          <PlayerMenu
-            {...menuProps("speed")}
-            label="Playback speed"
-            triggerLabel={`Playback speed: ${rateLabel(media.rate)}`}
-            trigger={<Gauge className={iconSize} />}
-            disabled={!hasMedia}
-            items={player.rates.map((rate) => ({
-              value: String(rate),
-              label: rateLabel(rate),
-            }))}
-            selected={String(media.rate)}
-            onSelect={(value) => actions.setRate(Number(value))}
-          />
-          {player.qualities.length > 0 && (
+          {live && live.sources.length > 1 && (
+            <PlayerMenu
+              {...menuProps("stream")}
+              label="Streams"
+              trigger={<Satellite className={iconSize} />}
+              items={live.sources.map((source) => ({
+                value: source.id,
+                label: source.label,
+              }))}
+              selected={live.selected}
+              onSelect={live.onSelect}
+            />
+          )}
+          {live ? null : (
+            <PlayerMenu
+              {...menuProps("speed")}
+              label="Playback speed"
+              triggerLabel={`Playback speed: ${rateLabel(media.rate)}`}
+              trigger={<Gauge className={iconSize} />}
+              disabled={!hasMedia}
+              items={player.rates.map((rate) => ({
+                value: String(rate),
+                label: rateLabel(rate),
+              }))}
+              selected={String(media.rate)}
+              onSelect={(value) => actions.setRate(Number(value))}
+            />
+          )}
+          {!live && player.qualities.length > 0 && (
             <PlayerMenu
               {...menuProps("quality")}
               label="Quality"

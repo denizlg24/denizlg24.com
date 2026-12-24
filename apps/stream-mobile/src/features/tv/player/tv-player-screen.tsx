@@ -197,6 +197,7 @@ function fromController(controller: PlayerController): TvTransport {
       if (controller.playing) controller.toggle();
     },
     seekTo: controller.seekTo,
+    hasMediaSession: true,
   };
 }
 

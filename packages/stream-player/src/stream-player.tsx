@@ -1,7 +1,9 @@
 "use client";
 
 import type { Episode, Playback, Subtitles } from "@repo/schemas/stream";
+import type { LiveSource } from "@repo/schemas/stream/sports";
 import {
+  type ComponentProps,
   type PointerEvent,
   type ReactNode,
   useCallback,
@@ -9,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BottomBar, type MenuId, TopBar } from "./controls";
+import { BottomBar, type LiveControls, type MenuId, TopBar } from "./controls";
 import { EmbedPlayer } from "./embed-player";
 import { DOUBLE_TAP_MS, resolveTap, type Tap } from "./gestures";
 import type { PlayerAction } from "./keyboard";
@@ -108,6 +110,70 @@ function TrailerPlayer({
   );
 }
 
+const NO_TIMELINE = { textTracks: [], resume: null, next: null };
+
+export interface LivePlayerProps {
+  /** At least one; the first plays until another is picked. */
+  sources: readonly LiveSource[];
+  title: string;
+  subtitle?: string | null;
+  backdropUrl?: string | null;
+  onBack?: () => void;
+}
+
+/** A broadcast with several interchangeable streams and no timeline. */
+export function LivePlayer({ sources, ...props }: LivePlayerProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const found = sources.findIndex((source) => source.id === selectedId);
+  const index = Math.max(0, found);
+  const selected = sources[index];
+  const playback = {
+    ...NO_TIMELINE,
+    sources: selected
+      ? [
+          {
+            url: selected.url,
+            mimeType: selected.mimeType,
+            label: selected.label,
+            height: null,
+          },
+        ]
+      : [],
+  };
+  const player = usePlayer({
+    sources: playback.sources,
+    textTracks: playback.textTracks,
+    resume: null,
+    autoPlay: true,
+    live: true,
+  });
+  const next = sources[(index + 1) % sources.length];
+  return (
+    <PlayerShell
+      {...props}
+      playback={playback}
+      crossOrigin={null}
+      player={player}
+      unavailableMessage="This stream isn't available right now"
+      live={{ sources, selected: selected?.id ?? "", onSelect: setSelectedId }}
+      failure={
+        next && next.id !== selected?.id
+          ? {
+              title: "This stream isn't working",
+              action: {
+                label: "Try the next stream",
+                onClick: () => setSelectedId(next.id),
+              },
+            }
+          : {
+              title: "This stream isn't working",
+              action: { label: "Try again", onClick: player.actions.retry },
+            }
+      }
+    />
+  );
+}
+
 function PlayerShell({
   playback,
   title,
@@ -122,7 +188,14 @@ function PlayerShell({
   onPlayTitle,
   player,
   surface,
-}: StreamPlayerProps & { player: Player; surface?: ReactNode }) {
+  live,
+  failure,
+}: StreamPlayerProps & {
+  player: Player;
+  surface?: ReactNode;
+  live?: LiveControls;
+  failure?: ComponentProps<typeof Notice>;
+}) {
   const { media, hasMedia, actions, availability } = player;
 
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
@@ -246,7 +319,7 @@ function PlayerShell({
     if (tapTimerRef.current !== null) clearTimeout(tapTimerRef.current);
     tapTimerRef.current = null;
 
-    if (result !== "single" && hasMedia) {
+    if (result !== "single" && hasMedia && !live) {
       const back = result === "seek-back";
       actions.seekBy(back ? -SEEK_STEP_S : SEEK_STEP_S);
       setFlash({ side: back ? "back" : "forward", at: tap.at });
@@ -260,7 +333,8 @@ function PlayerShell({
   };
 
   const showSpinner =
-    availability === "probing" || (hasMedia && player.waiting);
+    availability === "probing" ||
+    (hasMedia && (player.waiting || (live !== undefined && !media.ready)));
   const showPaused =
     hasMedia &&
     media.ready &&
@@ -304,7 +378,7 @@ function PlayerShell({
           // biome-ignore lint/a11y/useMediaCaption: tracks come from playback.textTracks
           <video
             ref={player.videoRef}
-            src={player.source?.url}
+            src={player.src ?? undefined}
             poster={backdropUrl ?? undefined}
             crossOrigin={crossOrigin ?? undefined}
             preload="metadata"
@@ -342,7 +416,8 @@ function PlayerShell({
       {availability === "unsupported" && (
         <Notice title="This video can't play on this device" />
       )}
-      {player.failed && (
+      {player.failed && failure && <Notice {...failure} />}
+      {player.failed && !failure && (
         <Notice
           title={
             playback.trailer
@@ -407,6 +482,7 @@ function PlayerShell({
         onScrubChange={setScrubbing}
         onHover={setHovering}
         playRef={playRef}
+        live={live}
       />
 
       {showUpNext && next && (
