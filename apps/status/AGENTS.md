@@ -77,10 +77,15 @@ operator side: `docs/internal/runbooks/status-incident-agent.md`.
   the last hour. The run's verdict (`transient` / `operational` / `code`) lands
   on the incident through `status_incidents update`; `code` escalates through
   `status_incidents escalate`, which opens the GitHub issue
-  (`STATUS_GITHUB_TOKEN`, labels `incident` + `agent-fix`) and then fires the
-  "Incident fixer" Claude Code routine through its API trigger
-  (`lib/routine.ts`, `STATUS_ROUTINE_FIRE_URL/TOKEN`) with the issue in the
-  payload. Not a GitHub trigger: routines only take pull request and release
+  (`STATUS_GITHUB_TOKEN`, labels `incident` + `agent-fix`) and then starts a
+  fixer (`lib/fix.ts`). By default that is a local-model run on Forge queued
+  through web (`apps/agent-runner/AGENTS.md`, "Incident fixes"), and the
+  "Incident fixer" Claude Code routine when web answers `NOT_CONFIGURED`;
+  `STATUS_FIX_AGENT=local|routine` pins one. A queue request that fails any
+  other way does not fall back, because it may have landed. The collector
+  polls unfinished local fixes and writes how each ended as a private update.
+  The routine is fired through its API trigger (`lib/routine.ts`,
+  `STATUS_ROUTINE_FIRE_URL/TOKEN`) with the issue in the payload. Not a GitHub trigger: routines only take pull request and release
   events, so no issue event can start one. The routine also sweeps daily for
   anything a failed fire missed. Unset credentials skip each step silently:
   the incident still opens.

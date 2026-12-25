@@ -4,8 +4,8 @@ import { Ago } from "@/components/admin/ago";
 import { loadConfig, signedIn } from "@/lib/admin-data";
 import { agentConfig } from "@/lib/agent";
 import { monitorEnvMap } from "@/lib/config";
+import { fixerState } from "@/lib/fix";
 import { githubConfig } from "@/lib/github";
-import { routineConfig } from "@/lib/routine";
 
 export const metadata: Metadata = { title: "Integrations" };
 
@@ -37,6 +37,7 @@ export default async function IntegrationsPage() {
   const config = await loadConfig();
   const github = githubConfig();
   const agent = agentConfig();
+  const fixer = fixerState();
   const mapped = Object.keys(monitorEnvMap()).length;
   return (
     <>
@@ -101,12 +102,7 @@ export default async function IntegrationsPage() {
             },
             {
               label: "Incident fixer",
-              value: (
-                <State
-                  on={!!routineConfig()}
-                  detail="STATUS_ROUTINE_FIRE_URL"
-                />
-              ),
+              value: <State on={fixer.on} detail={fixer.detail} />,
             },
           ]}
         />
