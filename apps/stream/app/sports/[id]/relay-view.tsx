@@ -11,12 +11,14 @@ export function RelayView({
   event,
   title,
   sources,
+  iceServers,
   onBack,
   onFallback,
 }: {
   event: string;
   title: string;
   sources: LiveSource[];
+  iceServers: RTCIceServer[];
   onBack: () => void;
   onFallback: () => void;
 }) {
@@ -52,6 +54,7 @@ export function RelayView({
         key={selected}
         event={event}
         source={selected}
+        iceServers={iceServers}
         onFallback={onFallback}
       />
     </div>
@@ -61,10 +64,12 @@ export function RelayView({
 function RelayVideo({
   event,
   source,
+  iceServers,
   onFallback,
 }: {
   event: string;
   source: string;
+  iceServers: RTCIceServer[];
   onFallback: () => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -84,7 +89,7 @@ function RelayVideo({
       setStatus("failed");
     };
     const connect = async () => {
-      const connection = new RTCPeerConnection();
+      const connection = new RTCPeerConnection({ iceServers });
       peer = connection;
       connection.addTransceiver("video", { direction: "recvonly" });
       connection.addTransceiver("audio", { direction: "recvonly" });
@@ -106,7 +111,7 @@ function RelayVideo({
         const gathered = () => {
           if (connection.iceGatheringState === "complete") complete();
         };
-        const timer = setTimeout(complete, 3_000);
+        const timer = setTimeout(complete, 6_000);
         connection.addEventListener("icegatheringstatechange", gathered);
         gathered();
       });
@@ -129,7 +134,7 @@ function RelayVideo({
     const start = setTimeout(() => void connect().catch(fail), 0);
     const timeout = setTimeout(() => {
       if (peer?.connectionState !== "connected") fail();
-    }, 55_000);
+    }, 70_000);
     return () => {
       const shouldClose = active;
       active = false;
@@ -140,7 +145,7 @@ function RelayVideo({
       if (shouldClose && relayId)
         void closeSportsRelay(relayId).catch(() => undefined);
     };
-  }, [event, source]);
+  }, [event, source, iceServers]);
 
   return (
     <div className="relative min-h-0 flex-1">

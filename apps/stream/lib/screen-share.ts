@@ -1,9 +1,10 @@
 import "server-only";
 
-import { createHmac, randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { and, eq, gt, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { screenShares } from "@/db/schema";
+import { streamIceServers } from "@/lib/ice-servers";
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PAIRING_MS = 5 * 60_000;
@@ -51,22 +52,6 @@ export async function pairScreenShare(code: string) {
   return share?.senderKey ?? null;
 }
 
-function iceServers(): RTCIceServer[] {
-  const servers: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
-  const urls = process.env.STREAM_TURN_URLS?.split(",")
-    .map((url) => url.trim())
-    .filter(Boolean);
-  const secret = process.env.STREAM_TURN_SECRET;
-  if (urls?.length && secret) {
-    const username = `${Math.floor(Date.now() / 1000) + 24 * 60 * 60}:${randomBytes(8).toString("hex")}`;
-    const credential = createHmac("sha1", secret)
-      .update(username)
-      .digest("base64");
-    servers.push({ urls, username, credential });
-  }
-  return servers;
-}
-
 export async function readScreenShare(key: string) {
   const [share] = await db
     .select()
@@ -84,7 +69,7 @@ export async function readScreenShare(key: string) {
 }
 
 export function screenShareIce() {
-  return { iceServers: iceServers() };
+  return { iceServers: streamIceServers() };
 }
 
 export async function publishScreenSignal(
