@@ -11,11 +11,13 @@ import {
   blockName,
   dieBlocks,
   findBlock,
+  outside,
   type PlacedBlock,
   route,
 } from "./layout";
-import { createDieRenderer, type DieRenderer } from "./renderer";
+import { createDieRenderer, type DieRenderer, LEGIBLE } from "./renderer";
 import { projectOf } from "./stops";
+import type { DieTextures, NamePlate } from "./texture";
 import type { TextureRequest } from "./texture.worker";
 
 export interface DieStop {
@@ -49,16 +51,16 @@ const SWEEP_MS = 1_800;
 const SETTLE_MS = 140;
 const SLOW_FRAME_MS = 24;
 
-function loadTexture(size: number): Promise<ImageBitmap | null> {
+function loadTexture(size: number): Promise<DieTextures | null> {
   return new Promise((resolve) => {
     const worker = new Worker(new URL("./texture.worker.ts", import.meta.url), {
       type: "module",
     });
-    const finish = (bitmap: ImageBitmap | null) => {
+    const finish = (textures: DieTextures | null) => {
       worker.terminate();
-      resolve(bitmap);
+      resolve(textures);
     };
-    worker.onmessage = (event: MessageEvent<ImageBitmap | null>) =>
+    worker.onmessage = (event: MessageEvent<DieTextures | null>) =>
       finish(event.data);
     worker.onerror = () => finish(null);
     const request: TextureRequest = {
@@ -84,6 +86,7 @@ export function mountDie(
   const { signal } = abort;
 
   let renderer: DieRenderer | null = null;
+  let plates: readonly NamePlate[] = [];
   let viewport: Viewport = { width: 1, height: 1 };
   let position = 0;
   let wanted = 0;
@@ -230,7 +233,7 @@ export function mountDie(
           return element;
         });
         traces.append(...paths);
-        routes.push({ points: route(from, to), paths });
+        routes.push({ points: route(from, to, plates), paths });
       }
     }
   }
@@ -252,19 +255,34 @@ export function mountDie(
 
   function placeTraces() {
     traces.style.opacity = String(Math.min(1, dim * 1.6));
+    if (routes.length === 0) return;
+    const shown = plates.filter(isLegible);
     for (const { points, paths } of routes) {
-      const projected = points.map(
-        ([u, v]) => pose && projectDie(pose, viewport, u, v),
-      );
-      const d = projected
-        .filter((point) => point !== null && point !== undefined)
-        .map(
-          (point, index) =>
-            `${index === 0 ? "M" : "L"}${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
+      // Traces run under the names.
+      const d = outside(points, shown)
+        .map((stretch) =>
+          stretch
+            .map(([u, v]) => pose && projectDie(pose, viewport, u, v))
+            .filter((point) => point !== null && point !== undefined)
+            .map(
+              (point, index) =>
+                `${index === 0 ? "M" : "L"}${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
+            )
+            .join(""),
         )
         .join("");
       for (const path of paths) path.setAttribute("d", d);
     }
+  }
+
+  /** As the shader decides whether to draw the name. */
+  function isLegible({ x, y, h, fontSize }: NamePlate): boolean {
+    if (!pose) return false;
+    const top = projectDie(pose, viewport, x, y);
+    const bottom = projectDie(pose, viewport, x, y + h);
+    if (!top || !bottom) return false;
+    const scale = Math.hypot(top.x - bottom.x, top.y - bottom.y) / h;
+    return fontSize * scale * (canvas.height / viewport.height) > LEGIBLE;
   }
 
   function placeLabel() {
@@ -403,13 +421,15 @@ export function mountDie(
   const small =
     Math.min(screen.width, screen.height) < 700 &&
     matchMedia("(pointer: coarse)").matches;
-  loadTexture(small ? 2048 : 4096).then((bitmap) => {
-    if (!bitmap) return;
+  loadTexture(small ? 2048 : 4096).then((textures) => {
+    if (!textures) return;
     if (signal.aborted) {
-      bitmap.close();
+      textures.layers.close();
+      textures.labels.close();
       return;
     }
-    renderer = createDieRenderer(canvas, bitmap);
+    plates = textures.plates;
+    renderer = createDieRenderer(canvas, textures);
     if (!renderer) return;
     measure();
     position = wanted;

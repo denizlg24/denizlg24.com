@@ -1,5 +1,5 @@
 import type { PlacedBlock } from "./layout";
-import { renderDie } from "./texture";
+import { type DieTextures, renderDie } from "./texture";
 
 export interface TextureRequest {
   size: number;
@@ -8,13 +8,14 @@ export interface TextureRequest {
 }
 
 const scope = globalThis as typeof globalThis & {
-  postMessage(message: ImageBitmap | null, transfer: Transferable[]): void;
+  postMessage(message: DieTextures | null, transfer: Transferable[]): void;
 };
 
 scope.addEventListener("message", (event: MessageEvent<TextureRequest>) => {
   const { size, blocks, fontUrl } = event.data;
   renderDie(size, blocks, fontUrl).then(
-    (bitmap) => scope.postMessage(bitmap, [bitmap]),
+    (textures) =>
+      scope.postMessage(textures, [textures.layers, textures.labels]),
     () => scope.postMessage(null, []),
   );
 });

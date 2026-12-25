@@ -1,17 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type Area,
   type Block,
   blockAt,
   blockName,
   dieBlocks,
   findBlock,
   neighbours,
+  outside,
   type PlacedBlock,
   placeBlocks,
   route,
 } from "./layout";
 
 const EPSILON = 1e-9;
+
+type Point = [number, number];
 
 function block(path: string, lines: number, uses: string[] = []): Block {
   return { path, lines, uses };
@@ -23,6 +27,60 @@ function placed(
   [x, y, w, h]: [number, number, number, number],
 ): PlacedBlock {
   return { path, lines, uses: [], x, y, w, h };
+}
+
+function area(x: number, y: number, w: number, h: number): Area {
+  return { x, y, w, h };
+}
+
+/** Deterministic, so a failure reproduces. */
+function randomInts(seed: number) {
+  let state = seed;
+  return (below: number) => {
+    state = (state * 48271) % 2147483647;
+    return state % below;
+  };
+}
+
+function legs(points: readonly Point[]): [Point, Point][] {
+  return points.slice(1).map((to, i) => [points[i], to]);
+}
+
+function runLength(points: readonly Point[]) {
+  return legs(points).reduce(
+    (sum, [a, b]) => sum + Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]),
+    0,
+  );
+}
+
+function strictlyInside([px, py]: Point, { x, y, w, h }: Area) {
+  return (
+    px > x + EPSILON &&
+    px < x + w - EPSILON &&
+    py > y + EPSILON &&
+    py < y + h - EPSILON
+  );
+}
+
+/** Length lying strictly inside the union of the areas, piece by piece between their edges. */
+function coveredLength(points: readonly Point[], areas: readonly Area[]) {
+  let total = 0;
+  for (const [a, b] of legs(points)) {
+    const axis = Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? 0 : 1;
+    const low = Math.min(a[axis], b[axis]);
+    const high = Math.max(a[axis], b[axis]);
+    const cuts = areas
+      .flatMap(({ x, y, w, h }) => (axis === 0 ? [x, x + w] : [y, y + h]))
+      .filter((cut) => cut > low && cut < high);
+    const stops = [low, ...cuts, high].toSorted((m, n) => m - n);
+    for (let i = 1; i < stops.length; i++) {
+      const middle = (stops[i - 1] + stops[i]) / 2;
+      const point: Point = axis === 0 ? [middle, a[1]] : [a[0], middle];
+      if (areas.some((one) => strictlyInside(point, one)))
+        total += stops[i] - stops[i - 1];
+    }
+  }
+  return total;
 }
 
 /** Deterministic, so a failure reproduces. */
@@ -99,6 +157,15 @@ function onDie(path: string): PlacedBlock {
   const found = findBlock(path);
   if (!found) throw new Error(`${path} is not on the die`);
   return found;
+}
+
+const diePairs = dieBlocks.flatMap((from) =>
+  dieBlocks.filter((to) => to !== from).map((to) => ({ from, to })),
+);
+
+/** Every 17th pair: each block still starts several traces, and CI stays quick. */
+function samplePairs(offset = 0) {
+  return diePairs.filter((_, index) => index % 17 === offset % 17);
 }
 
 describe("placeBlocks", () => {
@@ -407,28 +474,38 @@ describe("neighbours", () => {
 });
 
 describe("route", () => {
-  function expectRightAngled(from: PlacedBlock, to: PlacedBlock) {
-    const points = route(from, to);
-    const first = points[0];
-    const last = points[points.length - 1];
+  function slanted(points: readonly Point[]) {
+    return legs(points).some(
+      ([a, b]) =>
+        Math.abs(a[0] - b[0]) > EPSILON && Math.abs(a[1] - b[1]) > EPSILON,
+    );
+  }
 
-    expect(first[0]).toBeCloseTo(from.x + from.w / 2, 9);
-    expect(first[1]).toBeCloseTo(from.y + from.h / 2, 9);
-    expect(last[0]).toBeCloseTo(to.x + to.w / 2, 9);
-    expect(last[1]).toBeCloseTo(to.y + to.h / 2, 9);
-    const slanted = points
-      .slice(1)
-      .filter(
-        ([x, y], i) =>
-          Math.abs(x - points[i][0]) > EPSILON &&
-          Math.abs(y - points[i][1]) > EPSILON,
-      );
-    expect(slanted).toEqual([]);
+  function atCentre([x, y]: Point, block: PlacedBlock) {
+    return (
+      Math.abs(x - (block.x + block.w / 2)) < EPSILON / 2 &&
+      Math.abs(y - (block.y + block.h / 2)) < EPSILON / 2
+    );
+  }
+
+  function plainFaults(from: PlacedBlock, to: PlacedBlock) {
+    const points = route(from, to);
+    const faults: string[] = [];
+    if (!atCentre(points[0], from)) faults.push("starts off-centre");
+    if (!atCentre(points[points.length - 1], to))
+      faults.push("ends off-centre");
+    if (slanted(points)) faults.push("slants");
+    return faults.map((fault) => `${from.path} > ${to.path} ${fault}`);
+  }
+
+  function expectRightAngled(from: PlacedBlock, to: PlacedBlock) {
+    expect(plainFaults(from, to)).toEqual([]);
   }
 
   test("runs at right angles between any two centres on the die", () => {
-    for (const from of dieBlocks)
-      for (const to of dieBlocks) if (from !== to) expectRightAngled(from, to);
+    expect(diePairs.flatMap(({ from, to }) => plainFaults(from, to))).toEqual(
+      [],
+    );
   });
 
   test("runs between blocks in the same row or column", () => {
@@ -441,5 +518,469 @@ describe("route", () => {
   test("runs the other way too", () => {
     expectRightAngled(onDie("packages/ui"), onDie("apps/web"));
     expectRightAngled(onDie("apps/web"), onDie("packages/ui"));
+  });
+
+  function within([x, y]: Point, block: PlacedBlock) {
+    return (
+      x > block.x &&
+      x < block.x + block.w &&
+      y > block.y &&
+      y < block.y + block.h
+    );
+  }
+
+  function traceFaults(points: Point[], from: PlacedBlock, to: PlacedBlock) {
+    const faults: string[] = [];
+    if (points.length !== 3) faults.push(`has ${points.length} points`);
+    if (slanted(points)) faults.push("slants");
+    if (!within(points[0], from)) faults.push("starts outside its block");
+    if (!within(points[points.length - 1], to))
+      faults.push("ends outside its block");
+    return faults.map((fault) => `${from.path} > ${to.path} ${fault}`);
+  }
+
+  function expectTrace(from: PlacedBlock, to: PlacedBlock, avoid: Area[]) {
+    const points = route(from, to, avoid);
+    expect(traceFaults(points, from, to)).toEqual([]);
+    return points;
+  }
+
+  const upperLeft = placed("a", 1, [0.125, 0.125, 0.25, 0.25]);
+  const lowerRight = placed("b", 1, [0.625, 0.625, 0.25, 0.25]);
+  const upperRight = placed("c", 1, [0.625, 0.125, 0.25, 0.25]);
+  const lowerLeft = placed("d", 1, [0.125, 0.625, 0.25, 0.25]);
+
+  const pairs: [string, PlacedBlock, PlacedBlock][] = [
+    ["down right", upperLeft, lowerRight],
+    ["up left", lowerRight, upperLeft],
+    ["down left", upperRight, lowerLeft],
+    ["up right", lowerLeft, upperRight],
+  ];
+
+  test.each(pairs)(
+    "turns the other way when its corner is taken: %s",
+    (_, from, to) => {
+      const [, [x, y]] = route(from, to);
+      const onCorner = area(x - 0.125, y - 0.125, 0.25, 0.25);
+
+      const points = expectTrace(from, to, [onCorner]);
+
+      expect(coveredLength(points, [onCorner])).toBeCloseTo(0, 9);
+    },
+  );
+
+  test.each<[string, PlacedBlock, PlacedBlock, Area]>([
+    ["a row", upperLeft, upperRight, area(0.4375, 0.21875, 0.125, 0.0625)],
+    ["a column", upperLeft, lowerLeft, area(0.21875, 0.4375, 0.0625, 0.125)],
+  ])(
+    "leaves off-centre to pass a small area between blocks in %s",
+    (_, a, b, between) => {
+      for (const [from, to] of [
+        [a, b],
+        [b, a],
+      ]) {
+        expect(coveredLength(route(from, to), [between])).toBeCloseTo(0.125, 9);
+
+        const points = expectTrace(from, to, [between]);
+
+        expect(coveredLength(points, [between])).toBeCloseTo(0, 9);
+      }
+    },
+  );
+
+  test.each(pairs)(
+    "starts and ends beside a small plate on each block's centre: %s",
+    (_, from, to) => {
+      const plates = [from, to].map(({ x, y, w, h }) =>
+        area(x + w / 2 - 0.03125, y + h / 2 - 0.015625, 0.0625, 0.03125),
+      );
+
+      const points = expectTrace(from, to, plates);
+
+      expect(coveredLength(points, plates)).toBeCloseTo(0, 9);
+    },
+  );
+
+  test.each<[string, PlacedBlock, PlacedBlock, Area[]]>([
+    [
+      "a row",
+      upperLeft,
+      upperRight,
+      [
+        area(0.4375, 0.25, 0.125, 0.25),
+        area(0.484375, 0.125, 0.03125, 0.09375),
+      ],
+    ],
+    [
+      "a column",
+      upperLeft,
+      lowerLeft,
+      [
+        area(0.25, 0.4375, 0.25, 0.125),
+        area(0.125, 0.484375, 0.09375, 0.03125),
+      ],
+    ],
+  ])(
+    "does not cross a small area to get off the edge of a larger one: %s",
+    (_, a, b, areas) => {
+      for (const [from, to] of [
+        [a, b],
+        [b, a],
+      ])
+        expect(coveredLength(expectTrace(from, to, areas), areas)).toBeCloseTo(
+          0,
+          9,
+        );
+    },
+  );
+
+  test("ignores an area the plain trace does not touch", () => {
+    const clear = [
+      area(0.4375, 0.4375, 0.125, 0.125),
+      area(0.9375, 0.9375, 0.03125, 0.03125),
+    ];
+    for (const [, from, to] of pairs)
+      expect(route(from, to, clear)).toEqual(route(from, to));
+  });
+
+  test("keeps the plain trace between blocks on the die when nothing is on it", () => {
+    const changed: string[] = [];
+    for (const { from, to } of samplePairs()) {
+      const plain = route(from, to);
+      const clear = dieBlocks.filter((b) => coveredLength(plain, [b]) === 0);
+      const kept = clear.map(({ x, y, w, h }) =>
+        area(x + w / 4, y + h / 4, w / 2, h / 2),
+      );
+      if (!Bun.deepEquals(route(from, to, kept), plain))
+        changed.push(`${from.path} > ${to.path}`);
+    }
+
+    expect(changed).toEqual([]);
+  });
+
+  test.each([3, 17, 101])(
+    "never runs over more of the areas than the plain trace: seed %p",
+    (seed) => {
+      const next = randomInts(seed);
+      const worse: string[] = [];
+      for (const { from, to } of samplePairs(seed)) {
+        const plates = dieBlocks
+          .filter(() => next(3) > 0)
+          .map(({ x, y, w, h }) => {
+            const width = (w * (1 + next(9))) / 10;
+            const height = (h * (1 + next(9))) / 10;
+            return area(
+              x + ((w - width) * next(11)) / 10,
+              y + ((h - height) * next(11)) / 10,
+              width,
+              height,
+            );
+          });
+        const plain = coveredLength(route(from, to), plates);
+        const points = route(from, to, plates);
+        const routed = coveredLength(points, plates);
+        worse.push(...traceFaults(points, from, to));
+        if (routed > plain + 1e-7)
+          worse.push(`${from.path} > ${to.path}: ${routed} > ${plain}`);
+      }
+
+      expect(worse).toEqual([]);
+    },
+  );
+});
+
+describe("outside", () => {
+  const across: Point[] = [
+    [0.125, 0.25],
+    [0.625, 0.25],
+  ];
+  const bent: Point[] = [...across, [0.625, 0.75]];
+
+  function expectStretches(actual: Point[][], expected: Point[][]) {
+    const rounded = (stretches: Point[][]) =>
+      stretches.map((points) =>
+        points.map((point) => point.map((value) => Number(value.toFixed(9)))),
+      );
+    expect(rounded(actual)).toEqual(rounded(expected));
+  }
+
+  function backwards(stretches: Point[][]) {
+    return stretches.map((points) => points.toReversed()).toReversed();
+  }
+
+  const cases: [string, Point[], Area[], Point[][]][] = [
+    ["keeps everything when there are no areas", bent, [], [bent]],
+    [
+      "keeps everything, corner included, when the area is elsewhere",
+      bent,
+      [area(0.125, 0.5, 0.25, 0.25)],
+      [bent],
+    ],
+    [
+      "cuts a segment at the area's edges",
+      across,
+      [area(0.25, 0.125, 0.125, 0.25)],
+      [
+        [
+          [0.125, 0.25],
+          [0.25, 0.25],
+        ],
+        [
+          [0.375, 0.25],
+          [0.625, 0.25],
+        ],
+      ],
+    ],
+    [
+      "keeps the corner in the stretch after a cut on the first leg",
+      bent,
+      [area(0.25, 0.125, 0.125, 0.25)],
+      [
+        [
+          [0.125, 0.25],
+          [0.25, 0.25],
+        ],
+        [
+          [0.375, 0.25],
+          [0.625, 0.25],
+          [0.625, 0.75],
+        ],
+      ],
+    ],
+    [
+      "cuts both legs, in order",
+      bent,
+      [area(0.5, 0.5, 0.25, 0.125), area(0.25, 0.125, 0.125, 0.25)],
+      [
+        [
+          [0.125, 0.25],
+          [0.25, 0.25],
+        ],
+        [
+          [0.375, 0.25],
+          [0.625, 0.25],
+          [0.625, 0.5],
+        ],
+        [
+          [0.625, 0.625],
+          [0.625, 0.75],
+        ],
+      ],
+    ],
+    [
+      "leaves nothing of a line covered by one area",
+      bent,
+      [area(0, 0, 1, 1)],
+      [],
+    ],
+    [
+      "leaves nothing of a line covered by several areas together",
+      bent,
+      [area(0, 0.125, 0.75, 0.25), area(0.5, 0.3125, 0.25, 0.5)],
+      [],
+    ],
+    [
+      "trims a covered start",
+      bent,
+      [area(0, 0.125, 0.25, 0.25)],
+      [
+        [
+          [0.25, 0.25],
+          [0.625, 0.25],
+          [0.625, 0.75],
+        ],
+      ],
+    ],
+    [
+      "trims a covered end",
+      bent,
+      [area(0.5, 0.5, 0.25, 0.5)],
+      [
+        [
+          [0.125, 0.25],
+          [0.625, 0.25],
+          [0.625, 0.5],
+        ],
+      ],
+    ],
+    [
+      "leaves one stretch per leg when the corner is covered",
+      bent,
+      [area(0.5, 0.125, 0.25, 0.25)],
+      [
+        [
+          [0.125, 0.25],
+          [0.5, 0.25],
+        ],
+        [
+          [0.625, 0.375],
+          [0.625, 0.75],
+        ],
+      ],
+    ],
+    [
+      "drops only the leg an area covers when the other runs along its edge",
+      bent,
+      [area(0.5, 0.125, 0.125, 0.25)],
+      [
+        [
+          [0.125, 0.25],
+          [0.5, 0.25],
+        ],
+        [
+          [0.625, 0.25],
+          [0.625, 0.75],
+        ],
+      ],
+    ],
+  ];
+
+  test.each(cases)("%s", (_, points, areas, expected) => {
+    expectStretches(outside(points, areas), expected);
+  });
+
+  test.each(cases)("%s, travelling backwards", (_, points, areas, expected) => {
+    expectStretches(outside(points.toReversed(), areas), backwards(expected));
+  });
+
+  test.each<[string, Area[]]>([
+    [
+      "overlapping",
+      [area(0.25, 0.125, 0.125, 0.25), area(0.3125, 0, 0.1875, 0.5)],
+    ],
+    [
+      "nested",
+      [area(0.25, 0.125, 0.25, 0.25), area(0.3125, 0.1875, 0.0625, 0.125)],
+    ],
+    [
+      "adjacent",
+      [area(0.25, 0.125, 0.125, 0.25), area(0.375, 0.125, 0.125, 0.25)],
+    ],
+    [
+      "repeated",
+      [area(0.25, 0.125, 0.25, 0.25), area(0.25, 0.125, 0.25, 0.25)],
+    ],
+    [
+      "chained",
+      [
+        area(0.25, 0.125, 0.125, 0.25),
+        area(0.4375, 0.125, 0.0625, 0.25),
+        area(0.3125, 0.125, 0.15625, 0.25),
+      ],
+    ],
+  ])("treats %s areas as their union, in any order", (_, areas) => {
+    const expected: Point[][] = [
+      [
+        [0.125, 0.25],
+        [0.25, 0.25],
+      ],
+      [
+        [0.5, 0.25],
+        [0.625, 0.25],
+      ],
+    ];
+
+    expectStretches(outside(across, areas), expected);
+    expectStretches(outside(across, areas.toReversed()), expected);
+  });
+
+  test.each<[string, Area]>([
+    ["running along its top", area(0.25, 0.25, 0.125, 0.25)],
+    ["running along its bottom", area(0.25, 0.125, 0.125, 0.125)],
+    ["starting on its edge", area(0, 0.125, 0.125, 0.25)],
+    ["ending on its edge", area(0.625, 0.125, 0.125, 0.25)],
+    ["meeting its corner", area(0.625, 0.25, 0.125, 0.125)],
+  ])("is not covered by an area it only touches: %s", (_, touching) => {
+    expectStretches(outside(across, [touching]), [across]);
+    expectStretches(outside(across.toReversed(), [touching]), [
+      across.toReversed(),
+    ]);
+  });
+
+  function onStretch([x, y]: Point, stretches: Point[][]) {
+    return stretches.some((points) =>
+      legs(points).some(
+        ([a, b]) =>
+          x >= Math.min(a[0], b[0]) - EPSILON &&
+          x <= Math.max(a[0], b[0]) + EPSILON &&
+          y >= Math.min(a[1], b[1]) - EPSILON &&
+          y <= Math.max(a[1], b[1]) + EPSILON,
+      ),
+    );
+  }
+
+  /** Lines sit on odd 64ths and area edges on 32nds, so no line runs along an edge. */
+  function randomCase(next: (below: number) => number) {
+    const points: Point[] = [
+      [(2 * next(32) + 1) / 64, (2 * next(32) + 1) / 64],
+    ];
+    let axis = next(2);
+    for (let count = 1 + next(5); count > 0; count--) {
+      const last = points[points.length - 1];
+      const moved: Point = [last[0], last[1]];
+      moved[axis] = ((last[axis] * 64 + 2 * (1 + next(31))) % 64) / 64;
+      points.push(moved);
+      axis = 1 - axis;
+    }
+    const areas = Array.from({ length: next(7) }, () => {
+      const x = next(31);
+      const y = next(31);
+      return area(
+        x / 32,
+        y / 32,
+        (1 + next(Math.min(16, 32 - x))) / 32,
+        (1 + next(Math.min(16, 32 - y))) / 32,
+      );
+    });
+    return { points, areas };
+  }
+
+  test("keeps exactly the points no area covers on random lines", () => {
+    const next = randomInts(29);
+    const wrong: string[] = [];
+    for (let run = 0; run < 500; run++) {
+      const { points, areas } = randomCase(next);
+      const stretches = outside(points, areas);
+      const name = JSON.stringify({ points, areas, stretches });
+
+      if (stretches.some((stretch) => stretch.length < 2))
+        wrong.push(`short stretch: ${name}`);
+      const kept = stretches.reduce((sum, one) => sum + runLength(one), 0);
+      const expected = runLength(points) - coveredLength(points, areas);
+      if (Math.abs(kept - expected) > EPSILON)
+        wrong.push(`keeps ${kept}, not ${expected}: ${name}`);
+
+      for (const [a, b] of legs(points))
+        for (let step = 0; step < 40; step++) {
+          const t = (step + 0.37) / 40;
+          const point: Point = [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+          ];
+          const covered = areas.some((one) => strictlyInside(point, one));
+          if (onStretch(point, stretches) === covered)
+            wrong.push(`${point} covered=${covered}: ${name}`);
+        }
+    }
+
+    expect(wrong.slice(0, 3)).toEqual([]);
+  });
+
+  test("keeps what the plates leave of traces on the die", () => {
+    const plates = dieBlocks.map(({ x, y, w, h }) =>
+      area(x + w / 4, y + h / 4, w / 2, h / 2),
+    );
+    const wrong: string[] = [];
+    for (const { from, to } of samplePairs()) {
+      const points = route(from, to, plates);
+      const stretches = outside(points, plates);
+      const kept = stretches.reduce((sum, one) => sum + runLength(one), 0);
+      const expected = runLength(points) - coveredLength(points, plates);
+      const over = stretches.some((one) => coveredLength(one, plates) > 1e-7);
+      if (over || Math.abs(kept - expected) > 1e-7)
+        wrong.push(`${from.path} > ${to.path}: ${kept}, not ${expected}`);
+    }
+
+    expect(wrong).toEqual([]);
   });
 });
