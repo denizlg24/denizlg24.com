@@ -1,0 +1,20 @@
+[Unit]
+Description=Stream WebRTC TURN relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=turnserver
+Group=turnserver
+RuntimeDirectory=stream-turn
+ExecStartPre=+/usr/local/sbin/stream-turn-network configure
+ExecStart=/usr/bin/turnserver -c /etc/stream-turn/turnserver.conf --pidfile /run/stream-turn/turnserver.pid
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/etc/stream-turn
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew router forwards for Stream TURN
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/stream-turn-network renew
