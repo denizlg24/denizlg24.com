@@ -1,6 +1,10 @@
 # Deploys apps that have an infra/ or infra-<suffix>/ workspace. The API pins this file's path when
 # it exchanges a job's OIDC token, so the jobs cannot move to a reusable
 # workflow. See apps/dz/TERRAFORM.md.
+#
+# With the repository variable TERRAFORM_RELEASE_GATE set to terraform-production,
+# a push deploys dev, plans production and waits for one approval of all of it.
+# Without it, each workspace waits for its own environment (the apply job).
 name: Terraform
 
 on:
@@ -22,6 +26,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_dev:
+        description: Release without deploying dev first
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -39,6 +48,8 @@ jobs:
     outputs:
       any: ${{ steps.select.outputs.any }}
       matrix: ${{ steps.select.outputs.matrix }}
+      any_dev: ${{ steps.select.outputs.any_dev }}
+      dev_matrix: ${{ steps.select.outputs.dev_matrix }}
       sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
@@ -107,7 +118,17 @@ jobs:
       - name: Check formatting
         env:
           DIRECTORY: ${{ matrix.directory }}
-        run: tofu fmt -check -diff -no-color "$DIRECTORY"
+        run: tofu fmt -check -diff -no-color -recursive "$DIRECTORY"
+
+      # A pull request gets no token for dev, so its configuration is only
+      # validated here.
+      - name: Validate dev
+        if: matrix.dev
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+        run: |
+          tofu -chdir="$DIRECTORY/dev" init -backend=false -input=false -no-color
+          tofu -chdir="$DIRECTORY/dev" validate -no-color
 
       - name: Plan
         env:
@@ -135,6 +156,7 @@ jobs:
     name: Apply ${{ matrix.workspace }}
     needs: select
     if: >-
+      vars.TERRAFORM_RELEASE_GATE != 'terraform-production' &&
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
       needs.select.outputs.any == 'true'
     runs-on: ubuntu-24.04
@@ -198,6 +220,302 @@ jobs:
           bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" "${guard[@]}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           bun scripts/ci/terraform-supersede.ts plan "$work/plan.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          status=0
+          dz tofu -chdir="$DIRECTORY" apply -input=false -no-color -lock-timeout=10m \
+            "$work/tfplan" || status=$?
+          # A failed deployment records nothing; its id is in the error above.
+          dz tofu -chdir="$DIRECTORY" show -json > "$work/state.json"
+          bun scripts/ci/terraform-plan-guard.ts deployments "$work/state.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" != 0 ]]; then
+            echo "Apply failed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+  dev:
+    name: Dev ${{ matrix.workspace }}
+    needs: select
+    if: >-
+      vars.TERRAFORM_RELEASE_GATE == 'terraform-production' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.select.outputs.any_dev == 'true' && !inputs.skip_dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.select.outputs.dev_matrix) }}
+    concurrency:
+      group: terraform-dev-${{ matrix.workspace }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-dz-tofu
+
+      # The apply returns once the deployment has passed its health check.
+      - name: Deploy dev
+        env:
+          DZ_GITHUB_PROFILE: dev
+          DZ_GITHUB_WORKSPACE: ${{ matrix.workspace }}
+          TF_VAR_commit_sha: ${{ needs.select.outputs.sha }}
+          DIRECTORY: ${{ matrix.directory }}/dev
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/dev.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          echo "### $DZ_GITHUB_WORKSPACE dev at $TF_VAR_commit_sha" >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            dz tofu -chdir="$DIRECTORY" show -json > "$work/recorded.json"
+            decision=0
+            bun scripts/ci/terraform-supersede.ts state "$work/recorded.json" "$TF_VAR_commit_sha" \
+              | tee -a "$GITHUB_STEP_SUMMARY" || decision=$?
+            if [[ "$decision" == 3 ]]; then exit 0; fi
+            if [[ "$decision" != 0 ]]; then exit "$decision"; fi
+          fi
+
+          # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
+          dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=10m \
+            -out="$work/tfplan" > /dev/null
+          dz tofu -chdir="$DIRECTORY" show -json "$work/tfplan" > "$work/plan.json"
+          bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-supersede.ts plan "$work/plan.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          status=0
+          dz tofu -chdir="$DIRECTORY" apply -input=false -no-color -lock-timeout=10m \
+            "$work/tfplan" || status=$?
+          dz tofu -chdir="$DIRECTORY" show -json > "$work/state.json"
+          bun scripts/ci/terraform-plan-guard.ts deployments "$work/state.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" != 0 ]]; then
+            echo "Apply failed" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+          bun scripts/ci/terraform-release.ts deployed "$work/state.json" \
+            --workspace "$DZ_GITHUB_WORKSPACE" --commit "$TF_VAR_commit_sha" \
+            --out "$RUNNER_TEMP/release/dev-$DZ_GITHUB_WORKSPACE.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-dev-${{ matrix.workspace }}
+          path: ${{ runner.temp }}/release/dev-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  release-plan:
+    name: Plan release of ${{ matrix.workspace }}
+    needs: select
+    if: >-
+      vars.TERRAFORM_RELEASE_GATE == 'terraform-production' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.select.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-dz-tofu
+
+      - name: Plan
+        env:
+          DZ_GITHUB_PROFILE: plan
+          DZ_GITHUB_WORKSPACE: ${{ matrix.workspace }}
+          TF_VAR_commit_sha: ${{ needs.select.outputs.sha }}
+          DIRECTORY: ${{ matrix.directory }}
+          MIGRATES: ${{ matrix.migrates }}
+          ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/plan.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          {
+            echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
+            if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            dz tofu -chdir="$DIRECTORY" show -json > "$work/recorded.json"
+            decision=0
+            bun scripts/ci/terraform-supersede.ts state "$work/recorded.json" "$TF_VAR_commit_sha" \
+              | tee -a "$GITHUB_STEP_SUMMARY" || decision=$?
+            if [[ "$decision" == 3 ]]; then exit 0; fi
+            if [[ "$decision" != 0 ]]; then exit "$decision"; fi
+          fi
+
+          # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
+          dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=10m \
+            -out="$work/tfplan" > /dev/null
+          dz tofu -chdir="$DIRECTORY" show -json "$work/tfplan" > "$work/plan.json"
+          guard=()
+          if [[ "$ALLOW_DESTROY" == true ]]; then guard+=(--allow-destroy); fi
+          bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" "${guard[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-supersede.ts plan "$work/plan.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-release.ts record "$work/plan.json" \
+            --workspace "$DZ_GITHUB_WORKSPACE" --commit "$TF_VAR_commit_sha" \
+            --out "$RUNNER_TEMP/release/plan-$DZ_GITHUB_WORKSPACE.json"
+
+      # Addresses, actions and a digest. The plan itself never leaves the job.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-plan-${{ matrix.workspace }}
+          path: ${{ runner.temp }}/release/plan-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  release:
+    name: Release summary
+    needs: [select, dev, release-plan]
+    # A workspace that failed to plan or to deploy dev is held back alone.
+    if: >-
+      !cancelled() && vars.TERRAFORM_RELEASE_GATE == 'terraform-production' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.select.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      any: ${{ steps.collect.outputs.any }}
+      matrix: ${{ steps.collect.outputs.matrix }}
+      plans: ${{ steps.collect.outputs.plans }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/release
+
+      - name: Collect what can be released
+        id: collect
+        env:
+          MATRIX: ${{ needs.select.outputs.matrix }}
+          COMMIT_SHA: ${{ needs.select.outputs.sha }}
+          SKIP_DEV: ${{ inputs.skip_dev }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          options=()
+          if [[ "$SKIP_DEV" == true ]]; then options+=(--skip-dev); fi
+          bun scripts/ci/terraform-release.ts collect "$RUNNER_TEMP/release" \
+            --matrix "$MATRIX" --commit "$COMMIT_SHA" \
+            --summary "$GITHUB_STEP_SUMMARY" "${options[@]}" >> "$GITHUB_OUTPUT"
+
+  # The only gated job: a matrix would ask again for each batch of max-parallel.
+  approve:
+    name: Approve the release
+    needs: release
+    if: ${{ !cancelled() && needs.release.outputs.any == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: terraform-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: Record the approval
+        env:
+          PLANS: ${{ needs.release.outputs.plans }}
+        run: bun scripts/ci/terraform-release.ts approve --plans "$PLANS"
+
+  production:
+    name: Release ${{ matrix.workspace }}
+    needs: [select, release, approve]
+    if: ${{ !cancelled() && needs.approve.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # No environment: the API gives this job an apply token only because the
+    # approve job of this run named the workspace.
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.release.outputs.matrix) }}
+    concurrency:
+      group: terraform-apply-${{ matrix.workspace }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-dz-tofu
+
+      - name: Apply
+        env:
+          DZ_GITHUB_PROFILE: apply
+          DZ_GITHUB_WORKSPACE: ${{ matrix.workspace }}
+          TF_VAR_commit_sha: ${{ needs.select.outputs.sha }}
+          DIRECTORY: ${{ matrix.directory }}
+          MIGRATES: ${{ matrix.migrates }}
+          ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+          PLANS: ${{ needs.release.outputs.plans }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/apply.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          {
+            echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
+            if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A dispatch is the deliberate way back to an older commit.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            dz tofu -chdir="$DIRECTORY" show -json > "$work/recorded.json"
+            decision=0
+            bun scripts/ci/terraform-supersede.ts state "$work/recorded.json" "$TF_VAR_commit_sha" \
+              | tee -a "$GITHUB_STEP_SUMMARY" || decision=$?
+            if [[ "$decision" == 3 ]]; then exit 0; fi
+            if [[ "$decision" != 0 ]]; then exit "$decision"; fi
+          fi
+
+          # Only stdout is dropped: errors and dz's ::add-mask:: lines are on stderr.
+          dz tofu -chdir="$DIRECTORY" plan -input=false -no-color -lock-timeout=10m \
+            -out="$work/tfplan" > /dev/null
+          dz tofu -chdir="$DIRECTORY" show -json "$work/tfplan" > "$work/plan.json"
+          guard=()
+          if [[ "$ALLOW_DESTROY" == true ]]; then guard+=(--allow-destroy); fi
+          bun scripts/ci/terraform-plan-guard.ts plan "$work/plan.json" "${guard[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-supersede.ts plan "$work/plan.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci/terraform-release.ts check "$work/plan.json" \
+            --workspace "$DZ_GITHUB_WORKSPACE" --commit "$TF_VAR_commit_sha" --plans "$PLANS" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
           status=0

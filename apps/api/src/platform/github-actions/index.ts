@@ -14,8 +14,14 @@ import {
   formatResourceId,
   GITHUB_ACCESS_TOKEN_PREFIX,
   GITHUB_ACCESS_TOKEN_TTL_SECONDS,
+  GITHUB_RELEASE_APPROVAL_TTL_SECONDS,
   GITHUB_TERRAFORM_WORKFLOW,
+  type GithubApprovedPlan,
+  type GithubReleaseApprovalResponse,
   type GithubTokenResponse,
+  githubApprovedPlanSchema,
+  githubDevState,
+  githubReleaseApprovalRequestSchema,
   githubTokenRequestSchema,
   PLATFORM_API_PREFIX,
   PLATFORM_CALLER_HEADER,
@@ -32,7 +38,12 @@ import {
   refuseRequest,
   sentPlainValues,
 } from "./authorize";
-import { githubRemoteKeys, refusedClaim, verifyGithubToken } from "./oidc";
+import {
+  githubRemoteKeys,
+  refusedApproval,
+  refusedClaim,
+  verifyGithubToken,
+} from "./oidc";
 import { githubWorkspace } from "./policy";
 import {
   GITHUB_SESSION_PREFIX,
@@ -117,6 +128,174 @@ async function platformOwner(db: Database) {
   return owner && (await isActiveSuperuser(db, owner.id)) ? owner : null;
 }
 
+/** Answers a refused exchange or approval, and records it. */
+function refusal(dependencies: Dependencies, context: Context) {
+  return (
+    status: 400 | 401 | 403 | 404 | 409 | 503,
+    code: string,
+    message: string,
+    detail?: Record<string, string>,
+  ) => {
+    dependencies.activity?.record({
+      category: "auth",
+      action: "github_actions.token_refused",
+      severity: "warn",
+      actorType: "anonymous",
+      method: context.req.method,
+      path: context.req.path,
+      statusCode: status,
+      ip: dependencies.clientIp(context),
+      message: code,
+      metadata: detail ?? null,
+    });
+    return context.json(failure(code, message), status);
+  };
+}
+
+const approvalKey = (runId: string, workspace: string) =>
+  `approval:${runId}:${workspace}`;
+
+/** False when the run is already approved for another commit. */
+async function pinRunCommit(
+  tokens: GithubTokenStore,
+  runId: string,
+  commitSha: string,
+): Promise<boolean> {
+  const key = `approved-commit:${runId}`;
+  if (
+    await tokens.setIfAbsent(
+      key,
+      commitSha,
+      GITHUB_RELEASE_APPROVAL_TTL_SECONDS,
+    )
+  ) {
+    return true;
+  }
+  return (await tokens.get(key)) === commitSha;
+}
+
+async function releaseApproval(
+  tokens: GithubTokenStore,
+  runId: string,
+  workspace: string,
+): Promise<GithubApprovedPlan | null> {
+  const stored = await tokens.get(approvalKey(runId, workspace));
+  return stored === null
+    ? null
+    : githubApprovedPlanSchema.parse(JSON.parse(stored));
+}
+
+/**
+ * Records which plans a run may apply. Only the job behind the protected
+ * release environment gets past the claims, so a run no one approved has no
+ * record, and an approved run has one for each workspace its approver saw.
+ */
+export function githubReleaseApproval(
+  dependencies: Dependencies,
+): (context: Context) => Promise<Response> {
+  const { tokens, activity } = dependencies;
+  const keys = dependencies.keys ?? githubRemoteKeys();
+
+  return async (context) => {
+    context.header("Cache-Control", "no-store");
+    const refuse = refusal(dependencies, context);
+    const request = githubReleaseApprovalRequestSchema.safeParse(
+      await context.req.json().catch(() => null),
+    );
+    if (!request.success) {
+      return refuse(400, "INVALID_INPUT", "Invalid approval request");
+    }
+    const { token, plans } = request.data;
+    const verified = await verifyGithubToken(token, keys);
+    if (!verified.ok) {
+      return verified.reason === "keys_unavailable"
+        ? refuse(503, "OIDC_KEYS_UNAVAILABLE", "GitHub's keys are unavailable")
+        : refuse(401, "INVALID_OIDC_TOKEN", "Invalid GitHub OIDC token");
+    }
+    const { claims } = verified;
+    const broken = refusedApproval(claims);
+    if (broken) {
+      return refuse(
+        403,
+        "GITHUB_CLAIMS_REFUSED",
+        "This job may not approve a release",
+        { claim: broken, runId: claims.run_id },
+      );
+    }
+    if (plans.some(({ workspace }) => !githubWorkspace(workspace))) {
+      return refuse(404, "UNKNOWN_WORKSPACE", "No such workspace");
+    }
+    if (new Set(plans.map((plan) => plan.workspace)).size !== plans.length) {
+      return refuse(400, "INVALID_INPUT", "A workspace is named twice");
+    }
+    const unused = await tokens.setIfAbsent(
+      `jti:${digest(claims.jti)}`,
+      "1",
+      verified.expiresInSeconds,
+    );
+    if (!unused) {
+      return refuse(
+        409,
+        "OIDC_TOKEN_REPLAYED",
+        "This OIDC token was already exchanged",
+        { runId: claims.run_id },
+      );
+    }
+    const expiresAt = Date.now() + GITHUB_RELEASE_APPROVAL_TTL_SECONDS * 1000;
+    // A run releases one commit. It is pinned before any plan is recorded, so a
+    // refused request leaves none of its plans approved.
+    const [commitSha, ...others] = new Set(plans.map((plan) => plan.commitSha));
+    if (!commitSha) return refuse(400, "INVALID_INPUT", "No plan was named");
+    const mixed = others.length > 0;
+    if (mixed || !(await pinRunCommit(tokens, claims.run_id, commitSha))) {
+      return refuse(
+        409,
+        "APPROVAL_CONFLICT",
+        mixed
+          ? "A run releases one commit"
+          : "This run was already approved for another commit",
+        { runId: claims.run_id },
+      );
+    }
+    // A re-run approves again under the same run id; what it approved stands.
+    for (const plan of plans) {
+      await tokens.setIfAbsent(
+        approvalKey(claims.run_id, plan.workspace),
+        JSON.stringify(plan),
+        GITHUB_RELEASE_APPROVAL_TTL_SECONDS,
+      );
+    }
+    activity?.record({
+      category: "auth",
+      action: "github_actions.release_approved",
+      severity: "info",
+      actorType: "system",
+      actorId: `github-actions:${claims.run_id}`,
+      actorLabel:
+        `${claims.repository} ${GITHUB_TERRAFORM_WORKFLOW} run ${claims.run_id}`.slice(
+          0,
+          255,
+        ),
+      method: context.req.method,
+      path: context.req.path,
+      statusCode: 200,
+      ip: dependencies.clientIp(context),
+      metadata: {
+        runId: claims.run_id,
+        runAttempt: claims.run_attempt,
+        actor: claims.actor,
+        plans,
+      },
+    });
+    const response: GithubReleaseApprovalResponse = {
+      runId: claims.run_id,
+      workspaces: plans.map(({ workspace }) => workspace),
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
+    return context.json(response, 200);
+  };
+}
+
 export function githubTokenExchange(
   dependencies: Dependencies,
 ): (context: Context) => Promise<Response> {
@@ -125,26 +304,7 @@ export function githubTokenExchange(
 
   return async (context) => {
     context.header("Cache-Control", "no-store");
-    const refuse = (
-      status: 400 | 401 | 403 | 404 | 409 | 503,
-      code: string,
-      message: string,
-      detail?: Record<string, string>,
-    ) => {
-      activity?.record({
-        category: "auth",
-        action: "github_actions.token_refused",
-        severity: "warn",
-        actorType: "anonymous",
-        method: context.req.method,
-        path: context.req.path,
-        statusCode: status,
-        ip: dependencies.clientIp(context),
-        message: code,
-        metadata: detail ?? null,
-      });
-      return context.json(failure(code, message), status);
-    };
+    const refuse = refusal(dependencies, context);
 
     const request = githubTokenRequestSchema.safeParse(
       await context.req.json().catch(() => null),
@@ -160,7 +320,16 @@ export function githubTokenExchange(
         : refuse(401, "INVALID_OIDC_TOKEN", "Invalid GitHub OIDC token");
     }
     const { claims } = verified;
-    const broken = refusedClaim(claims, profile, request.data.workspace);
+    const approval =
+      profile === "apply" && claims.environment === undefined
+        ? await releaseApproval(tokens, claims.run_id, request.data.workspace)
+        : null;
+    const broken = refusedClaim(
+      claims,
+      profile,
+      request.data.workspace,
+      approval !== null,
+    );
     if (broken) {
       return refuse(
         403,
@@ -198,6 +367,7 @@ export function githubTokenExchange(
       actor: claims.actor,
       ref: claims.ref,
       sha: claims.sha,
+      ...(approval ? { approvedCommit: approval.commitSha } : {}),
       expiresAt,
     };
     const accessToken = `${GITHUB_ACCESS_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
@@ -241,7 +411,11 @@ export function githubTokenExchange(
       profile,
       workspace: workspace.workspace,
       site,
-      stateAddress: `${PLATFORM_API_PREFIX}/tfstate/${workspace.workspace}`,
+      stateAddress: `${PLATFORM_API_PREFIX}/tfstate/${
+        profile === "dev"
+          ? githubDevState(workspace.workspace)
+          : workspace.workspace
+      }`,
     };
     return context.json(response, 200);
   };

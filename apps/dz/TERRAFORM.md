@@ -52,7 +52,7 @@ Settings `values` entries are the reference string forms: plain text,
 
 - `deniz_site_deployment` (provider README): it names a commit, which the
   platform's state does not dictate, so it is added by hand.
-- Types with no provider resource yet: slots, keys, identities,
+- Types with no provider resource yet: slot settings, keys, identities,
   DNS records, endpoints, Meili sources. `main.tf` opens with a comment counting
   them.
 - Secrets with `managedBy` set (generated credentials).
@@ -131,7 +131,7 @@ proxy.
 
 ### GitHub Actions
 
-With `DZ_GITHUB_PROFILE=plan|apply` and `DZ_GITHUB_WORKSPACE=<site>`, dz
+With `DZ_GITHUB_PROFILE=plan|apply|dev` and `DZ_GITHUB_WORKSPACE=<site>`, dz
 exchanges the job's OIDC token (`permissions: id-token: write`) for a
 15-minute platform token and exchanges again before it expires. This wins over
 every other source. Both tokens are registered with `::add-mask::` on stderr,
@@ -194,8 +194,35 @@ only.
 | Event | Runs |
 |---|---|
 | pull request (same repository, not Dependabot) | `tofu fmt -check` and a `plan` per affected workspace |
-| push to `main` | `apply` per affected workspace, deploying the pushed commit |
-| `workflow_dispatch` (`workspace`, `sha`, `allow_destroy`) | `apply` of one workspace, affected or not |
+| push to `main` | a release of the affected workspaces, deploying the pushed commit |
+| `workflow_dispatch` (`workspace`, `sha`, `allow_destroy`, `skip_dev`) | a release of one workspace, affected or not |
+
+A release, with the repository variable `TERRAFORM_RELEASE_GATE` set to
+`terraform-production`:
+
+1. `dev`: each workspace with `"dev": true` deploys the commit to its dev
+   environment, ungated, and waits for the health check.
+2. `release-plan`: plans every workspace read-only and records its digest.
+3. `release`: the summary of what one approval would apply. A workspace whose
+   plan or dev failed is held back; the others go on.
+4. `approve`: waits in the GitHub environment `terraform-production`, then
+   tells the API which workspaces and commit this run may apply.
+5. `production`: plans again and refuses unless the digest matches, then
+   applies. A refused one needs a new run.
+
+Without the variable the `apply` job runs instead, with one approval per
+workspace in `terraform-apply-<workspace>`.
+
+- The API gives an `apply` token to a job in `terraform-apply-<workspace>`, or to
+  one without an environment whose run was approved for that workspace. The
+  approval lasts 24 hours and its tokens deploy only the approved commit. It is
+  only as strong as the protection of `terraform-production`: GitHub creates an
+  environment a job names, unprotected.
+- The digest covers addresses, actions and the planned attributes, not the
+  prior state. A sensitive attribute counts only as being there, so a new value
+  behind it does not void an approval.
+- A `dev` token reaches the site's `dev` environment, its deployments and the
+  state `<workspace>--dev`, nothing else.
 
 A workspace is affected by a change under its app directory or under any
 workspace package it depends on (transitively, `devDependencies` included), by a
@@ -224,6 +251,22 @@ see attribute diffs. Outputs are printed by `apply`: declare none.
 An apply is refused when its plan destroys or replaces anything but
 `deniz_site_deployment`.
 
+### Dev environments
+
+`"dev": true` in `workspace.json` goes with a second configuration in
+`infra/dev/` (state `<workspace>--dev`) holding a `deniz_site_environment` named
+`dev` and a `deniz_site_deployment` with `environment = "dev"`. See
+`apps/macros-vision/infra/dev`.
+
+The environment is isolated: it reads neither the `default` settings nor
+variables scoped to every deployment, since those carry production's secrets. An
+app that needs values gets them from a settings document named `dev`
+(`dz site settings set --slot dev`). Never reference a production database there.
+
+It is opt-in per app because a dev container holds its memory all day: the host
+has no way to stop an idle one and wake it on a request. The API caps it at a
+512 MB reservation and a 2 GB limit.
+
 ### Files
 
 `workspace.json`, beside at least one `*.tf`:
@@ -238,7 +281,8 @@ An apply is refused when its plan destroys or replaces anything but
 
 `workspace` is the Forge site name. `paths` (optional) are repository-root globs
 for build inputs outside the dependency closure. `migrates` (optional) is a note
-printed in the job summary; nothing acts on it. Other keys are an error.
+printed in the job summary; nothing acts on it. `dev` (optional) is `true` or
+absent. Other keys are an error.
 
 ```hcl
 # versions.tf

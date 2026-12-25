@@ -266,6 +266,11 @@ unconditionally, then the highest-priority matching branch rule, then a preview.
   never production's — inheriting them would hand staging the live database.
   The same reasoning maps `kind: "environment"` onto the *preview* side of a
   resource connection's scope.
+- **An `isolated` environment reads only what names it**: its own settings
+  document and env rows, never `default`, scope `all` or Envoy, whatever the
+  site's `settings_source`. `PUT .../sites/{name}/environments/{env}` (dz's
+  Terraform provider) creates only these and refuses to change any other; CI's
+  `dev` token can deploy nowhere else.
 - **A custom environment is gated like a preview, not like production.** Only
   production is public; `authorizePreviewRequest` tests `kind === "production"`.
 - **Adding an enum value and using it need two migrations.** Postgres allows

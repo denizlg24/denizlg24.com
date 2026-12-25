@@ -10,12 +10,14 @@ import {
   domainProperties,
   type ParsedResourceId,
   type PlatformCaller,
+  type PutSiteEnvironmentRequest,
   SCHEDULER_JOB_TYPE,
   type SettingsSource,
   type SettingsSourcePreview,
   type SettingsSourceRequest,
   type SettingsSourceResult,
   type SettingValue,
+  type SiteEnvironment,
   settingReferences,
   settingsProperties,
   siteCreateProperties,
@@ -114,7 +116,8 @@ export interface SiteOperations {
   /**
    * Queues a deployment of the head of `ref` (the production branch when
    * omitted) as the Forge routes do, or with `sha` a production deployment of
-   * that commit. Refuses a paused target with `TARGET_PAUSED`.
+   * that commit, or one into `environment`. Refuses a paused target with
+   * `TARGET_PAUSED`.
    */
   deploy(
     target: DeployTargetRow,
@@ -135,6 +138,17 @@ export interface SiteOperations {
       caller: PlatformCaller,
     ): Promise<SettingsSourceResult>;
   };
+}
+
+/** A site's isolated environments; one that is not isolated is refused a write. */
+export interface SiteEnvironmentOperations {
+  get(target: DeployTargetRow, name: string): Promise<SiteEnvironment>;
+  put(
+    target: DeployTargetRow,
+    name: string,
+    request: PutSiteEnvironmentRequest,
+  ): Promise<SiteEnvironment>;
+  remove(target: DeployTargetRow, name: string): Promise<SiteEnvironment>;
 }
 
 export interface WebProviderDeps {

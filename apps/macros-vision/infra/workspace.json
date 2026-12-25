@@ -1,3 +1,4 @@
 {
-  "workspace": "macros-vision"
+  "workspace": "macros-vision",
+  "dev": true
 }

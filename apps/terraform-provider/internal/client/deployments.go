@@ -19,6 +19,8 @@ type DeployRequest struct {
 	SHA       string `json:"sha"`
 	Force     *bool  `json:"force,omitempty"`
 	ReuseLive *bool  `json:"reuseLive,omitempty"`
+	// Environment is empty for production.
+	Environment string `json:"environment,omitempty"`
 }
 
 type DeployResult struct {

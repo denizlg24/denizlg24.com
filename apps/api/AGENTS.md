@@ -270,7 +270,7 @@ Cross-cutting auth (parties, superuser tokens, rollout order) is in the root CLA
 
 `POST /platform/v1/auth/github` (`src/platform/github-actions/`) exchanges a
 GitHub OIDC token for a 15-minute opaque `dzg_` token bound to a profile
-(`plan`, `apply`) and a workspace (= site name). Wire contract in
+(`plan`, `apply`, `dev`) and a workspace (= site name). Wire contract in
 `packages/schemas/src/platform/github-oidc.ts`.
 
 - **Off unless `GITHUB_OIDC_ENABLED=true`**; unsetting it and restarting
@@ -284,9 +284,17 @@ GitHub OIDC token for a 15-minute opaque `dzg_` token bound to a profile
   Plain values `classifyLiteral` calls secret read as
   `__deniz_withheld__`, so a site holding one always plans a change until the
   value moves to a vault.
+- **`apply` needs one of two approvals**: the job runs in
+  `terraform-apply-<workspace>`, or the run's `approve` job, in
+  `terraform-production`, named the workspace at `POST .../auth/github/approve`.
+  The record is keyed by run id, lives 24 h in Redis and pins the commit
+  (`approvedCommit`); its digest is only for the audit log, CI compares it.
+- **`dev` is ungated**, so its rules stay at the isolated `dev` environment, its
+  deployments and the `<workspace>--dev` state.
 - A `plan` lock yields to any other caller and expires with its token.
-- **GitHub setup is part of the control**: each `terraform-apply-<workspace>`
-  environment must be restricted to `main` with required reviewers. Claims cannot
+- **GitHub setup is part of the control**: `terraform-production` and each
+  `terraform-apply-<workspace>` environment must exist before the API accepts
+  them (GitHub creates a missing one unprotected) and be restricted to `main` with required reviewers. Claims cannot
   distinguish a fork; GitHub denies fork PRs `id-token: write`.
 
 ## Owner console routes (plan 046)

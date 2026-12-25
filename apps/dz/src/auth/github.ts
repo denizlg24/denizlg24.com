@@ -126,7 +126,7 @@ export function githubSource(settings: Settings): TokenSource {
   });
   if (!target.success) {
     throw new UsageError(
-      "GitHub Actions sign-in needs DZ_GITHUB_PROFILE=plan|apply and DZ_GITHUB_WORKSPACE=<site>",
+      "GitHub Actions sign-in needs DZ_GITHUB_PROFILE=plan|apply|dev and DZ_GITHUB_WORKSPACE=<site>",
     );
   }
   return cachedSource(() => exchange(settings.apiUrl, target.data));

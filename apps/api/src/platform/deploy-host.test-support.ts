@@ -34,6 +34,7 @@ import {
   rmResources,
   users,
 } from "@repo/cloud-core/db/schema";
+import type { EnvoyEnvSource } from "@repo/cloud-core/deploy";
 import {
   createDataProvider,
   createProviderRegistry,
@@ -169,6 +170,8 @@ export function createDeployHost(options: {
   github: FakeGithub;
   /** Shared with a script the test runs; a throwaway ring otherwise. */
   kms?: RootKeyRing;
+  /** Envoy's values for a linked target; no Envoy otherwise. */
+  envoyEnv?: EnvoyEnvSource;
 }) {
   const { github, group } = options;
   const db = createDb(options.databaseUrl ?? "postgresql://unset/unset_test", {
@@ -257,7 +260,7 @@ export function createDeployHost(options: {
       forge,
       github: surfaces === null ? null : { client: github.client, surfaces },
       githubAppSlug: surfaces === null ? null : APP_SLUG,
-      envoyEnv: null,
+      envoyEnv: options.envoyEnv ?? null,
       agentToken: AGENT_TOKEN,
       envEncryptionKey: ENV_ENCRYPTION_KEY,
       kms,
@@ -350,6 +353,18 @@ export function createDeployHost(options: {
       `${API}/api/deploy/agent/deployments/${deploymentId}/env`,
       { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
     );
+  }
+
+  /** Posts to the deploy agent's side of the API, as the agent. */
+  async function agentPost(path: string, body: object = {}): Promise<Response> {
+    return await app.request(`${API}/api/deploy/agent${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${AGENT_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
   }
 
   /** Sends a write, settles its operation when it is one, and checks it worked. */
@@ -567,6 +582,7 @@ export function createDeployHost(options: {
     addEnvironment,
     agentCalls,
     agentEnv,
+    agentPost,
     agentless,
     app,
     call,

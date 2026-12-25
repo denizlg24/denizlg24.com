@@ -126,6 +126,7 @@ func (p *denizProvider) Resources(context.Context) []func() resource.Resource {
 		newSecretResource,
 		newLockResource,
 		newDeploymentResource,
+		newEnvironmentResource,
 	}
 }
 

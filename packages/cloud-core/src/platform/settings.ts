@@ -101,10 +101,17 @@ export interface SlotDocuments {
   hasDefault: boolean;
 }
 
+export interface SettingsSlotRef {
+  kind: DeploymentKind;
+  environmentName?: string | null;
+  /** Reads its own document alone, never `default`. */
+  isolated?: boolean;
+}
+
 export async function readSlotDocuments(
   db: Database,
   targetId: string,
-  slot: { kind: DeploymentKind; environmentName?: string | null },
+  slot: SettingsSlotRef,
 ): Promise<SlotDocuments> {
   const site = await findSiteResource(db, targetId);
   const documents = site ? await settingsDocuments(db, site.id) : [];
@@ -113,7 +120,7 @@ export async function readSlotDocuments(
   const shared = named(SITE_SETTINGS_NAME);
   const own = named(slotSettingsName(slot));
   return {
-    settings: { ...shared, ...own },
+    settings: slot.isolated ? { ...own } : { ...shared, ...own },
     ownKeys: new Set(Object.keys(own ?? {})),
     hasDefault: shared !== undefined,
   };
@@ -123,7 +130,7 @@ export async function readSlotDocuments(
 export async function readSlotSettings(
   db: Database,
   targetId: string,
-  slot: { kind: DeploymentKind; environmentName?: string | null },
+  slot: SettingsSlotRef,
 ): Promise<SiteSettings> {
   return (await readSlotDocuments(db, targetId, slot)).settings;
 }

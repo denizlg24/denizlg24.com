@@ -131,8 +131,11 @@ import {
   putGroupRequestSchema,
   putLockRequestSchema,
   putResourceRequestSchema,
+  putSiteEnvironmentRequestSchema,
   resourceActivityQuerySchema,
   resourceLockParamsSchema,
+  siteEnvironmentParamsSchema,
+  siteEnvironmentSchema,
   whatIfRequestSchema,
   whatIfResultSchema,
 } from "./writes";
@@ -240,6 +243,8 @@ const components: [string, z.ZodType][] = [
   ["ConsoleTicketRequest", consoleTicketRequestSchema],
   ["ConsoleTicket", consoleTicketSchema],
   ["DeploySiteRequest", deploySiteRequestSchema],
+  ["SiteEnvironment", siteEnvironmentSchema],
+  ["PutSiteEnvironmentRequest", putSiteEnvironmentRequestSchema],
   ["SettingsSourcePreviewRequest", settingsSourcePreviewRequestSchema],
   ["SettingsSourcePreview", settingsSourcePreviewSchema],
   ["SettingsSourceRequest", settingsSourceRequestSchema],
@@ -653,6 +658,10 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
   const siteParameters = parametersOf("path", resourceParamsSchema).filter(
     (parameter) => !["provider", "type"].includes(parameter.name),
   );
+  const siteEnvironmentParameters = parametersOf(
+    "path",
+    siteEnvironmentParamsSchema,
+  ).filter((parameter) => !["provider", "type"].includes(parameter.name));
   const deploymentParameters = parametersOf(
     "path",
     siteDeploymentParamsSchema,
@@ -696,6 +705,42 @@ function consolePaths(): PlatformOpenApiDocument["paths"] {
           ),
           "409": jsonResponse("TARGET_PAUSED", "Error"),
           "502": jsonResponse("GITHUB_ERROR: GitHub refused the ref", "Error"),
+          "503": jsonResponse("The deploy agent is not configured", "Error"),
+        },
+      }),
+    },
+    [`${SITE_PATH}/environments/{environment}`]: {
+      get: operation({
+        operationId: "getSiteEnvironment",
+        summary: "One environment of the site",
+        tag: RUNTIME_TAG,
+        parameters: siteEnvironmentParameters,
+        ok: jsonResponse("The environment", "SiteEnvironment"),
+      }),
+      put: operation({
+        operationId: "putSiteEnvironment",
+        summary:
+          "Create or change an isolated environment: it reads only settings and variables that name it",
+        tag: RUNTIME_TAG,
+        parameters: siteEnvironmentParameters,
+        requestSchemaId: "PutSiteEnvironmentRequest",
+        ok: jsonResponse("The environment", "SiteEnvironment"),
+        extraResponses: {
+          "409": jsonResponse(
+            "ENVIRONMENT_NOT_ISOLATED: one of this name shares the site's settings",
+            "Error",
+          ),
+          "503": jsonResponse("The deploy agent is not configured", "Error"),
+        },
+      }),
+      delete: operation({
+        operationId: "deleteSiteEnvironment",
+        summary: "Stop and delete an isolated environment",
+        tag: RUNTIME_TAG,
+        parameters: siteEnvironmentParameters,
+        ok: jsonResponse("The environment as it was", "SiteEnvironment"),
+        extraResponses: {
+          "409": jsonResponse("ENVIRONMENT_NOT_ISOLATED", "Error"),
           "503": jsonResponse("The deploy agent is not configured", "Error"),
         },
       }),
