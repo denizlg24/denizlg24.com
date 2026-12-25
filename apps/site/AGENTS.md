@@ -20,8 +20,12 @@ group, port 3011 (`just site`).
   quiet response survives 30 minutes. New clients should use
   `https://admin.denizlg24.com`. The token audience stays
   `https://denizlg24.com` on both hosts.
-- **`/admin`, `/auth` and OAuth callbacks redirect** instead: their session
-  and state cookies are host-only on the admin.
+- **`/admin`, `/auth` and browser callbacks redirect** (307, query kept)
+  instead: their session and state cookies are host-only on the admin. The
+  callback URLs registered with Google, Meta, Vercel, Enable Banking and MCP
+  servers stay on `denizlg24.com`, and web keeps sending those as
+  `redirect_uri`; nothing has to be re-registered. A new callback route in web
+  goes into `browserCallbacks` in `next.config.ts`; a test compares the two.
 - **Forms go through `lib/forward.ts`,** which names the visitor's address with
   the shared secret; through the plain rewrite every visitor would share one
   rate limit.
@@ -40,8 +44,8 @@ darkened to 4.5:1; use them on words, a few per page, never on surfaces.
 2. `admin.denizlg24.com`: add the domain to the `denizlg24` site, register
    `https://admin.denizlg24.com/auth/callback` on the web OAuth client, then
    set `WEB_PUBLIC_URL=https://admin.denizlg24.com` on web. Every browser signs
-   in once more. Add the same host to the Google, Instagram and connector
-   redirect lists when convenient; the old ones redirect.
+   in once more. Leave `GOOGLE_CALENDAR_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`
+   and `VERCEL_APP_REDIRECT_URI` alone.
 3. Create the `site` site on Forge without domains, set `REVALIDATE_SECRET`
    to web's value, and deploy it. Check it on its generated host.
 4. Move `denizlg24.com` (and `www`) from the `denizlg24` site to `site`, and set

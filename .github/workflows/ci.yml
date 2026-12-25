@@ -329,6 +329,13 @@ jobs:
             bunx turbo run test
           fi
 
+      # The public site redirects web's callback routes; turbo does not call it
+      # affected when only web gains one.
+      - name: Check the public site covers web's callbacks
+        if: steps.scope.outputs.web == 'true'
+        working-directory: apps/site
+        run: bun test next.config.test.ts
+
       - name: Lint (Biome)
         run: bun run format-and-lint
 

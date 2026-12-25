@@ -4,12 +4,15 @@ import { adminOrigin } from "./lib/admin-origin";
 const admin = adminOrigin();
 
 /**
- * Sign-in flows that finish in a cookie set on the admin host. Proxying them
- * would answer on this host, where that cookie does not exist.
+ * Where third parties send the owner's browser back to. They are registered at
+ * Google, Meta, Vercel, Enable Banking and MCP servers with this host, and need
+ * the admin host's cookies, so they redirect rather than proxy. A test fails
+ * when web gains a callback route missing here.
  */
-const signInCallbacks = [
+const browserCallbacks = [
   "/api/admin/calendar/google/callback",
   "/api/admin/ai-connections/vercel/callback",
+  "/api/admin/finance/callback",
   "/api/callback/instagram",
   "/api/connectors/oauth/callback",
 ];
@@ -40,7 +43,7 @@ const nextConfig: NextConfig = {
       "/admin/:path*",
       "/auth/:path*",
       "/pdf-preview",
-      ...signInCallbacks,
+      ...browserCallbacks,
     ].map((source) => ({
       source,
       destination: `${admin}${source}`,
@@ -49,7 +52,21 @@ const nextConfig: NextConfig = {
   },
   // Every client built against denizlg24.com/api keeps working.
   async rewrites() {
-    return [{ source: "/api/:path*", destination: `${admin}/api/:path*` }];
+    return {
+      beforeFiles: [],
+      afterFiles: [
+        { source: "/api/:path*", destination: `${admin}/api/:path*` },
+      ],
+      // Logos and icons that old emails, feeds and stored records point at.
+      fallback: [
+        "/assets/:path*",
+        "/:icon(icon-.+\\.png)",
+        "/:icon(apple-touch-icon.*\\.png)",
+      ].map((source) => ({
+        source,
+        destination: `${admin}${source.replace(/\(.*\)$/, "")}`,
+      })),
+    };
   },
 };
 
