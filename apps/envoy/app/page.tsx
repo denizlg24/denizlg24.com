@@ -1,61 +1,60 @@
-import { ArrowUpRight, GitFork, LockKeyhole, ShieldCheck } from "lucide-react";
+import { GitFork, KeyRound, ShieldCheck, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ApiStatusComponent } from "./_components/api-status-component";
 import { GettingStartedSection } from "./_components/getting-started-section";
 import { HeroSection } from "./_components/hero-section";
+import { NoiseStrip } from "./_components/noise-strip";
+import { TerminalSection } from "./_components/terminal-section";
 
 const FEATURES = [
   {
-    eyebrow: "one passphrase",
+    eyebrow: "One passphrase",
     title: "A keyring, not a key pile.",
     copy: "Every managed file gets an independent key derived locally from one project passphrase.",
-    icon: LockKeyhole,
+    icon: KeyRound,
   },
   {
-    eyebrow: "per-file access",
+    eyebrow: "Per-file access",
     title: "Share only what belongs.",
     copy: "Grant each collaborator access to the exact encrypted blobs they need. Owners stay in control.",
     icon: ShieldCheck,
   },
   {
-    eyebrow: "git semantics",
+    eyebrow: "Git semantics",
     title: "The workflow you know.",
     copy: "Stage, diff, commit, push, pull, and remove secrets with the same mental model as Git.",
-    icon: ArrowUpRight,
+    icon: Terminal,
   },
 ] as const;
+
+const NAV_LINK =
+  "hidden h-11 items-center px-3 font-medium underline-offset-4 hover:underline sm:inline-flex";
 
 export default function Home() {
   return (
     <main className="overflow-hidden">
-      <header className="relative z-20 mx-auto flex h-20 w-full min-w-0 max-w-7xl items-center justify-between px-5 sm:px-8">
+      <header className="flex h-18 items-center justify-between px-4 sm:px-8 lg:px-14">
         <Link
           href="/"
-          className="font-calistoga text-xl tracking-tight text-foreground"
+          className="text-[1.75rem] font-extrabold tracking-[-0.03em]"
         >
-          envoy<span className="text-accent">.</span>
+          envoy
         </Link>
         <nav
           aria-label="Primary navigation"
-          className="flex items-center gap-1"
+          className="-mr-3 flex items-center gap-1"
         >
-          <Link
-            href="#workflow"
-            className="hidden rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-          >
+          <Link href="#workflow" className={NAV_LINK}>
             Workflow
           </Link>
-          <Link
-            href="#status"
-            className="hidden rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-          >
+          <Link href="#status" className={NAV_LINK}>
             Status
           </Link>
           <Link
             href="https://github.com/denizlg24/denizlg24.com/tree/main/apps/envoy-cli"
             target="_blank"
             rel="noreferrer"
-            className="ml-2 inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm font-medium shadow-xs transition-colors hover:bg-surface"
+            className="inline-flex h-11 items-center gap-2 px-3 font-medium underline-offset-4 hover:underline"
           >
             <GitFork className="size-4" />
             GitHub
@@ -64,41 +63,41 @@ export default function Home() {
       </header>
 
       <HeroSection />
+      <TerminalSection />
 
       <section
         aria-label="Core capabilities"
-        className="relative z-10 mx-auto grid w-full min-w-0 max-w-7xl border-x border-t bg-background md:grid-cols-3"
+        className="grid bg-file text-white md:grid-cols-3"
       >
         {FEATURES.map(({ copy, eyebrow, icon: Icon, title }) => (
           <article
             key={eyebrow}
-            className="group border-b p-7 transition-colors hover:bg-surface/60 md:border-r md:p-9 md:last:border-r-0"
+            className="border-white/30 px-4 py-10 not-last:border-b sm:px-8 md:not-last:border-r md:not-last:border-b-0 lg:px-10 lg:py-16 lg:first:pl-14 lg:last:pr-14"
           >
-            <div className="mb-12 flex items-center justify-between">
-              <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
-                {eyebrow}
-              </span>
-              <Icon className="size-4 text-accent-strong transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 dark:text-accent" />
-            </div>
-            <h2 className="font-calistoga text-2xl text-foreground">{title}</h2>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">
-              {copy}
+            <p className="flex items-center gap-2 font-semibold">
+              <Icon className="size-5" />
+              {eyebrow}
             </p>
+            <h2 className="mt-8 text-balance text-3xl leading-[1.02] font-extrabold tracking-[-0.03em] lg:mt-14 lg:text-[2.75rem]">
+              {title}
+            </h2>
+            <p className="mt-4 max-w-sm text-lg leading-7">{copy}</p>
           </article>
         ))}
       </section>
 
       <GettingStartedSection />
       <ApiStatusComponent />
+      <NoiseStrip />
 
-      <footer className="mx-auto flex w-full max-w-7xl flex-col gap-4 border-x border-t px-6 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-8">
+      <footer className="flex flex-col gap-2 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-14">
         <p>Open source secret versioning by Deniz Lopes Güneş.</p>
-        <div className="flex items-center gap-5">
+        <div className="flex items-center gap-6">
           <Link
             href="https://crates.io/crates/envoy-cli"
             target="_blank"
             rel="noreferrer"
-            className="transition-colors hover:text-foreground"
+            className="inline-flex h-11 items-center font-medium underline-offset-4 hover:underline"
           >
             crates.io
           </Link>
@@ -106,7 +105,7 @@ export default function Home() {
             href="https://github.com/denizlg24/denizlg24.com/tree/main/apps/envoy-cli"
             target="_blank"
             rel="noreferrer"
-            className="transition-colors hover:text-foreground"
+            className="inline-flex h-11 items-center font-medium underline-offset-4 hover:underline"
           >
             Source
           </Link>

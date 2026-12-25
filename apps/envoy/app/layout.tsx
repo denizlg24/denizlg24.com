@@ -1,25 +1,17 @@
 import type { Metadata, Viewport } from "next";
-import { Calistoga, Geist_Mono, Inter } from "next/font/google";
+import { JetBrains_Mono, Rethink_Sans } from "next/font/google";
 import type { ReactNode } from "react";
-import { ThemeProvider } from "./_components/theme-provider";
 import "./globals.css";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
+const rethinkSans = Rethink_Sans({
+  subsets: ["latin", "latin-ext"],
+  variable: "--font-rethink-sans",
   display: "swap",
 });
 
-const calistoga = Calistoga({
+const jetBrainsMono = JetBrains_Mono({
   subsets: ["latin"],
-  variable: "--font-calistoga",
-  display: "swap",
-  weight: "400",
-});
-
-const geistMono = Geist_Mono({
-  subsets: ["latin"],
-  variable: "--font-geist-mono",
+  variable: "--font-jetbrains-mono",
   display: "swap",
 });
 
@@ -87,26 +79,17 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f9f8f6" },
-    { media: "(prefers-color-scheme: dark)", color: "#303630" },
-  ],
+  themeColor: "#ffffff",
+  colorScheme: "light",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en">
       <body
-        className={`${inter.variable} ${calistoga.variable} ${geistMono.variable} min-h-screen bg-background font-inter text-foreground antialiased`}
+        className={`${rethinkSans.variable} ${jetBrainsMono.variable} min-h-screen bg-background font-sans text-foreground antialiased`}
       >
-        <ThemeProvider
-          attribute="class"
-          defaultTheme="system"
-          enableSystem
-          disableTransitionOnChange
-        >
-          {children}
-        </ThemeProvider>
+        {children}
       </body>
     </html>
   );
