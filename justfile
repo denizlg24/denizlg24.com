@@ -11,7 +11,7 @@ default:
 
 # --- Personal site and admin ---------------------------------------------
 
-# Public site + /admin on :3000, with the markets relay sidecar
+# Admin and its API on :3000, with the markets relay sidecar
 web action="up":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -20,6 +20,10 @@ web action="up":
       down) bun scripts/markets-relay-dev.mjs --down ;;
       *) echo "usage: just web [up|down]" >&2; exit 2 ;;
     esac
+
+# Public portfolio (:3011). Its content comes from `just web` when that runs
+site content="sample":
+    SITE_CONTENT="{{ content }}" ADMIN_ORIGIN="${ADMIN_ORIGIN:-http://localhost:3000}" {{ turbo }} --filter=site
 
 # Desktop app (Tauri) against local web, with the markets relay sidecar
 desktop action="up":

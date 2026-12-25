@@ -11,7 +11,14 @@ export interface GithubWorkspace {
 
 const SITES_BY_GROUP: Record<string, readonly string[]> = {
   platform: ["forge", "cloud", "storage", "auth", "mcp", "status"],
-  denizlg24: ["denizlg24", "sandbox", "browser", "email-classifier", "speech"],
+  denizlg24: [
+    "denizlg24",
+    "site",
+    "sandbox",
+    "browser",
+    "email-classifier",
+    "speech",
+  ],
   macros: ["macros", "macros-admin", "macros-vision"],
   nutrition: ["nutrition"],
   stockwatcher: ["stockwatcher", "stockwatcher-worker"],

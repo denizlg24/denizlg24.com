@@ -1,8 +1,8 @@
 import { type ILatexProject, latexProjectSchema } from "@repo/schemas";
-import { revalidatePath } from "next/cache";
 import { type NextRequest, NextResponse } from "next/server";
 import { getCvState, saveCvProject, serializeCv } from "@/lib/cv-project";
 import { connectDB } from "@/lib/mongodb";
+import { revalidateCvContent } from "@/lib/public-content-revalidation";
 import { isCrossOriginCookieRequest } from "@/lib/request-security";
 import { requireAdmin } from "@/lib/require-admin";
 import { deleteFileFromStorage, uploadFileToStorage } from "@/lib/storage-api";
@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    revalidatePath("/");
+    revalidateCvContent();
 
     return NextResponse.json({
       cv,

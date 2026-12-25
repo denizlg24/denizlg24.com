@@ -38,7 +38,7 @@ import { tenantsApi } from "@/lib/tenants-api";
 import { displayName, statusOf } from "@/lib/users";
 
 const SHORTCUTS = [
-  { name: "denizlg24.com", href: "https://denizlg24.com/admin/dashboard" },
+  { name: "Admin", href: "https://admin.denizlg24.com/admin/dashboard" },
   { name: "Forge", href: "https://forge.denizlg24.com" },
   { name: "Cloud", href: "https://cloud.denizlg24.com" },
   { name: "Storage", href: "https://storage.denizlg24.com" },

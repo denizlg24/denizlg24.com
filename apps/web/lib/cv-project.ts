@@ -1,11 +1,11 @@
 import type { ICvFile, ILatexProject } from "@repo/schemas";
-import { revalidatePath } from "next/cache";
 import {
   compileLatexProject,
   type LatexCompileOptions,
   tryAcquireLatexCompileLock,
 } from "@/lib/latex-compiler";
 import { connectDB } from "@/lib/mongodb";
+import { revalidateCvContent } from "@/lib/public-content-revalidation";
 import { deleteFileFromStorage, uploadFileToStorage } from "@/lib/storage-api";
 import {
   AppSettings,
@@ -202,7 +202,7 @@ export async function publishCvDraft() {
     });
   }
 
-  revalidatePath("/");
+  revalidateCvContent();
   return {
     cv: serializeCv(settings.cv),
     draft: null,

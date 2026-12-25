@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { adminSiteUrl } from "./site-origins";
 import { getAppTimeZone } from "./timezone";
 
 const contactFormSchema = z.object({
@@ -15,7 +16,6 @@ type ContactFormData = z.infer<typeof contactFormSchema> & {
 
 export async function sendToSlack(data: ContactFormData) {
   const webhookUrl = process.env.SLACK_WEBHOOK_URL;
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://denizlg24.com";
 
   if (!webhookUrl) {
     return { success: false, message: "Slack webhook URL is not configured" };
@@ -103,7 +103,7 @@ export async function sendToSlack(data: ContactFormData) {
                   text: "View in Admin",
                   emoji: true,
                 },
-                url: `${siteUrl}/admin/dashboard/contacts/${data.ticketId}`,
+                url: `${adminSiteUrl()}/admin/dashboard/contacts/${data.ticketId}`,
               },
             ]
           : []),

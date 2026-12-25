@@ -1,7 +1,9 @@
+import { SITE_SECRET_HEADER } from "@repo/schemas/site";
 import { revalidatePath } from "next/cache";
 
 export const PUBLIC_CONTENT_TARGETS = [
   "blog",
+  "cv",
   "now",
   "projects",
   "timeline",
@@ -16,6 +18,7 @@ type RevalidationDescriptor = {
 
 export const PUBLIC_CONTENT_REVALIDATION_PATHS = {
   blog: [{ path: "/blog" }, { path: "/blog/[slug]", type: "page" }],
+  cv: [{ path: "/" }],
   now: [{ path: "/now" }],
   projects: [
     { path: "/" },
@@ -51,7 +54,28 @@ export function revalidatePublicContent(
     }
   }
 
+  if (normalizedTargets.length > 0) void refreshPublicSite();
   return normalizedTargets;
+}
+
+/** The public site is its own app with its own cache. Its daily expiry covers a miss. */
+async function refreshPublicSite(): Promise<void> {
+  const url = process.env.SITE_REVALIDATE_URL?.trim();
+  const secret = process.env.REVALIDATE_SECRET?.trim();
+  if (!url || !secret) return;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { [SITE_SECRET_HEADER]: secret },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      console.error(`Public site refresh failed: ${response.status}`);
+    }
+  } catch (error) {
+    console.error("Public site refresh failed", error);
+  }
 }
 
 export async function triggerPublicContentRevalidation(
@@ -78,7 +102,7 @@ export async function triggerPublicContentRevalidation(
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-revalidate-secret": revalidateSecret,
+      [SITE_SECRET_HEADER]: revalidateSecret,
     },
     body: JSON.stringify({ targets: normalizedTargets }),
     cache: "no-store",
@@ -96,6 +120,10 @@ export async function triggerPublicContentRevalidation(
 
 export function revalidateBlogContent() {
   return revalidatePublicContent(["blog"]);
+}
+
+export function revalidateCvContent() {
+  return revalidatePublicContent(["cv"]);
 }
 
 export function revalidateNowContent() {
