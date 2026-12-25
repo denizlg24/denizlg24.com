@@ -3,7 +3,7 @@ self-hosted-runner:
     - xcode-27
     - xcode-27-xlarge
 paths:
-  .github/workflows/terraform.yml:
+  # actionlint 1.7.12 predates concurrency queues.
+  .github/workflows/{terraform,release-cloud,release-cloud-terminal,release-deploy-agent,release-forge-health,release-markets-relay}.yml:
     ignore:
-      # actionlint 1.7.12 predates concurrency queues.
       - 'unexpected key "queue" for "concurrency" section'
