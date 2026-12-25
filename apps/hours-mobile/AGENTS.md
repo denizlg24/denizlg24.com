@@ -1,13 +1,12 @@
 # Hours for iPhone
 
-> Superseded by Jarvis (`apps/jarvis-mobile`), which carries Hours, its widgets, Live Activity and intents. Kept building until Jarvis is on the phone; new work goes there.
+> Superseded by Jarvis (`apps/jarvis-mobile`), which carries Hours, its widgets, Live Activity and intents. CI no longer builds it; new work goes there.
 
 The `/admin/hours` PWA as a native app (`com.denizlg24.hours`), for one user.
 Single-user copy rules apply: no explanatory text, terse surfaces. Not
 published: `bun run ios:device` installs a Release build signed with a
 development profile through the Xcode account (automatic provisioning; the
-App Store Connect key is refused by Xcode for this). CI
-(`personal-ios.yml`) only builds it unsigned.
+App Store Connect key is refused by Xcode for this). CI no longer builds it.
 
 ## Stack
 

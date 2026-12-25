@@ -1,5 +1,9 @@
 name: Disaster recovery contracts
 
+# The full contracts take six minutes and read nothing outside the recovery
+# files, so a change to the API or the agent runs only the backup inventory
+# checks. The nightly run covers main whatever changed.
+
 on:
   push:
     branches: [main]
@@ -9,6 +13,7 @@ on:
       - "apps/api/**"
       - "apps/deploy-agent/**"
       - "infra/dr/**"
+      - "infra/flatten/**"
       - "infra/recovery/**"
       - "infra/status/**"
       - "infra/scripts/ddns-update.sh"
@@ -25,6 +30,7 @@ on:
       - "apps/api/**"
       - "apps/deploy-agent/**"
       - "infra/dr/**"
+      - "infra/flatten/**"
       - "infra/recovery/**"
       - "infra/status/**"
       - "infra/scripts/ddns-update.sh"
@@ -36,6 +42,10 @@ on:
       - "package.json"
       - "!**/*.md"
 
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
 permissions:
   contents: read
 
@@ -44,7 +54,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  gate:
+    name: Select contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ids: ${{ steps.gate.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Select contracts
+        id: gate
+        run: bun scripts/ci/gate.ts dr-contracts "$BASE_SHA" >> "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+  inventory:
+    name: Backup inventory
+    needs: gate
+    if: contains(needs.gate.outputs.ids, 'inventory') && !contains(needs.gate.outputs.ids, 'recovery')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the backup guards against changing inventories
+        run: |
+          for suite in test_backup_inventory.py test_deploy_fences.py test_restore_runtime.py; do
+            python3 -m unittest discover -s infra/dr/tests -p "$suite"
+          done
+
   contracts:
+    needs: gate
+    if: contains(needs.gate.outputs.ids, 'recovery')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -98,6 +144,7 @@ jobs:
         run: shellcheck --severity=warning infra/dr/{backup,backfill-forge-images,cutover,external-export,heartbeat,install-forge-registry,install-host,offsite-sync,recover,rehearse,report,rollback,sign-isolation-evidence,status,weekly-alert-test} infra/dr/lib/common.sh infra/dr/macos/{dr-backups.in,dr-sync,install,uninstall} infra/dr/providers/hetzner infra/dr/remote/{bootstrap,coresident-preflight,install-offsite-continuity,resource-sampler,restore-forge,restore-pi} infra/dr/tests/{database-roundtrip,namespace-roundtrip,run}.sh infra/scripts/{ddns-update,posix-namespace-backup,posix-namespace-restore-verify}.sh
 
   secret-history:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

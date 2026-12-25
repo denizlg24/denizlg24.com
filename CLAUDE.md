@@ -130,11 +130,12 @@ Owner-only native apps:
 
 - `apps/jarvis-mobile/` — Expo SDK 58 iPhone app: the realtime voice agent
   (gpt-realtime, semantic VAD, MCP + sandbox + device tools) with the old
-  Dashboard and Hours apps folded in. TestFlight on every push to main
-  (`jarvis-ios.yml`, environment `jarvis-release`).
+  Dashboard and Hours apps folded in. TestFlight nightly when it changed, or
+  from a manual run (`jarvis-ios.yml`, environment `jarvis-release`).
 - `apps/location-mobile/`, and the superseded `apps/hours-mobile/` and
   `apps/voice-mobile/` — Expo SDK 57 iPhone apps, unpublished, installed from
-  the Mac with `bun run ios:device`, built unsigned by `personal-ios.yml`.
+  the Mac with `bun run ios:device`. CI builds only Location, unsigned
+  (`personal-ios.yml`).
 - `apps/tally-macos/` — SwiftUI menu-bar app: Claude seat usage and
   switching, Codex limits, LLM spend. `tally-v*` releases, never "latest".
 - `apps/stream/`, `apps/stream-mobile/`, `apps/stream-desktop/` — the family
