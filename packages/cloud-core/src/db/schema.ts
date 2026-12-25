@@ -18,6 +18,7 @@ import {
   DEPLOYMENT_PHASES,
   DEPLOYMENT_STATUSES,
   type DeployModuleGraph,
+  type DeploymentBuildRecord,
   type DeploymentBuildSpec,
   type DomainVerificationRecords,
   FORGE_HARDWARE_COMPONENT_KINDS,
@@ -1508,6 +1509,17 @@ export const deployments = pgTable(
     ),
   ],
 );
+
+/**
+ * The image a run built and what went into it, for a later promotion. Apart
+ * from the run's row, which is listed and polled everywhere.
+ */
+export const deploymentImages = pgTable("deployment_images", {
+  deploymentId: uuid("deployment_id")
+    .primaryKey()
+    .references(() => deployments.id, { onDelete: "cascade" }),
+  record: jsonb("record").$type<DeploymentBuildRecord>().notNull(),
+});
 
 const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
   dataType: () => "bytea",

@@ -394,6 +394,28 @@ export const deploymentRepositorySchema = z.object({
 });
 export type DeploymentRepository = z.infer<typeof deploymentRepositorySchema>;
 
+const imageDigestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+
+/** Which image a run built, and from what; written by the agent. */
+export const deploymentBuildRecordSchema = z.object({
+  imageId: imageDigestSchema,
+  builder: z.enum(["dockerfile", "nixpacks"]),
+  /** Variables the build could read, by name; null when it could read all. */
+  args: z.array(z.string().max(1_024)).max(1_000).nullable(),
+  /** Keyed digest of the commit, the build settings and those variables. */
+  inputs: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type DeploymentBuildRecord = z.infer<typeof deploymentBuildRecordSchema>;
+
+/** An image another deployment built, to run instead of building one. */
+export const agentPromotionSchema = z.object({
+  deploymentId: z.uuid(),
+  /** The archived image by digest; null when only the host has it. */
+  reference: z.string().max(512).nullable(),
+  record: deploymentBuildRecordSchema,
+});
+export type AgentPromotion = z.infer<typeof agentPromotionSchema>;
+
 export const deploymentBuildSpecSchema = z.object({
   builder: deployBuilderSchema.default("auto"),
   rootDirectory: relativePathSchema.optional(),
@@ -403,6 +425,7 @@ export const deploymentBuildSpecSchema = z.object({
   startCommand: commandSchema.optional(),
   runtime: deployRuntimeSchema.optional(),
   runtimeVersion: deployRuntimeVersionSchema.optional(),
+  promote: agentPromotionSchema.optional(),
 });
 export type DeploymentBuildSpec = z.infer<typeof deploymentBuildSpecSchema>;
 
@@ -538,6 +561,7 @@ export const deploymentStatusUpdateSchema = z.object({
     .regex(/^sha256:[0-9a-f]{64}$/)
     .nullish(),
   resolvedBuilder: z.enum(["dockerfile", "nixpacks"]).nullish(),
+  buildRecord: deploymentBuildRecordSchema.nullish(),
   containerId: z.string().max(64).nullish(),
   imageSizeBytes: z.number().int().min(0).nullish(),
   buildDurationMs: z.number().int().min(0).nullish(),

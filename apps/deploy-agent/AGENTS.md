@@ -83,6 +83,13 @@
   agent.env, run `forge-agent-install` (renders the insecure-registry stanza
   and restarts BuildKit when idle), restart the agent. Verified against a real
   buildx build in a local registry:2 container; not run on the Forge host.
+- **A run can take another deployment's image instead of building**
+  (`build.promote`, `src/promotion.ts`). The run that built it reported a
+  `buildRecord`; the agent recomputes its `inputs` digest with this run's
+  environment and refuses a difference, then uses the local image by id or pulls
+  the archived digest. It never falls back to a build. The digest is keyed with
+  a value derived from the agent token, so rotating the token makes images built
+  before it unpromotable. The run's own recovery push still happens.
 - **`BUILD_ROOT` defaults to `/srv/forge/builds` on the system SSD**, no longer
   the retired HDD's `/mnt/storage/forge/builds`; `forge-agent-env.mjs` writes the new
   default (`--build-root` overrides), the unit no longer requires the builds

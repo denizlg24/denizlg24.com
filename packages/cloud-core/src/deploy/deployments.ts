@@ -1,5 +1,6 @@
 import {
   type AgentDeploymentRequest,
+  type AgentPromotion,
   DEFAULT_HEALTH_TIMEOUT_MS,
   type DeploymentBuildSpec,
   type DeploymentKind,
@@ -11,12 +12,24 @@ import {
   MAX_HEALTH_TIMEOUT_MS,
   MIN_HEALTH_TIMEOUT_MS,
 } from "@repo/schemas/cloud";
-import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import type { Database } from "../db";
 import {
   type DeploymentRow,
   type DeployTargetRow,
+  deploymentImages,
   deployments,
 } from "../db/schema";
 
@@ -273,6 +286,15 @@ export async function recordDeploymentStatusWrite(
       .where(eq(deployments.id, deploymentId))
       .returning();
     if (!row) return null;
+    if (update.buildRecord) {
+      await tx
+        .insert(deploymentImages)
+        .values({ deploymentId, record: update.buildRecord })
+        .onConflictDoUpdate({
+          target: deploymentImages.deploymentId,
+          set: { record: update.buildRecord },
+        });
+    }
     return { row, previousStatus: current.status, applied: true };
   });
 }
@@ -512,4 +534,42 @@ export async function supersedeOlderDeployments(
       ),
     )
     .returning();
+}
+
+/**
+ * The image an environment built from `sha`, or null. It must have passed its
+ * health check; a newer deployment having replaced it since does not matter.
+ */
+export async function findPromotableImage(
+  db: Pick<Database, "select">,
+  input: { targetId: string; environmentId: string; sha: string },
+): Promise<AgentPromotion | null> {
+  const [row] = await db
+    .select({
+      id: deployments.id,
+      imageTag: deployments.imageTag,
+      record: deploymentImages.record,
+    })
+    .from(deployments)
+    .innerJoin(
+      deploymentImages,
+      eq(deploymentImages.deploymentId, deployments.id),
+    )
+    .where(
+      and(
+        eq(deployments.targetId, input.targetId),
+        eq(deployments.environmentId, input.environmentId),
+        eq(deployments.gitSha, input.sha),
+        inArray(deployments.status, ["ready", "superseded"]),
+        isNotNull(deployments.readyAt),
+      ),
+    )
+    .orderBy(desc(deployments.createdAt))
+    .limit(1);
+  if (!row) return null;
+  return {
+    deploymentId: row.id,
+    reference: row.imageTag?.includes("@sha256:") ? row.imageTag : null,
+    record: row.record,
+  };
 }

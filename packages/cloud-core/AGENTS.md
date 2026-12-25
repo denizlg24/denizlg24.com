@@ -271,6 +271,11 @@ unconditionally, then the highest-priority matching branch rule, then a preview.
   site's `settings_source`. `PUT .../sites/{name}/environments/{env}` (dz's
   Terraform provider) creates only these and refuses to change any other; CI's
   `dev` token can deploy nowhere else.
+- **`promoteFrom` on a site deploy runs an isolated environment's image in
+  production** (`findPromotableImage`): same commit, became ready, has a
+  `deployment_images` row. The image is frozen in the new row's `build_spec`; a
+  retry or rollback of that run builds from source. This is not Forge's Promote,
+  which moves the running container with its old environment.
 - **A custom environment is gated like a preview, not like production.** Only
   production is public; `authorizePreviewRequest` tests `kind === "production"`.
 - **Adding an enum value and using it need two migrations.** Postgres allows

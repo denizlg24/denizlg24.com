@@ -11,6 +11,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type AgentDeploymentRequest,
   DEFAULT_BUN_NODE_VERSION,
+  type DeploymentBuildRecord,
   type DeploymentPhase,
 } from "@repo/schemas/cloud";
 
@@ -26,6 +27,7 @@ import {
   handoffTagFlags,
   type ImageHandoffConfig,
 } from "./image-handoff";
+import { buildArguments, buildInputsDigest } from "./promotion";
 
 export type ResolvedBuilder = "dockerfile" | "nixpacks";
 
@@ -69,6 +71,8 @@ export interface BuildOptions {
    * build/run distinction, and a built image carries its secrets.
    */
   env?: Record<string, string>;
+  /** Keys the digest in `BuildOutcome.record`; without one nothing is recorded. */
+  buildInputsKey?: string;
   onPhase?: (phase: DeploymentPhase) => Promise<void>;
   /**
    * The checkout, handed over once it is on disk and before anything is built.
@@ -86,6 +90,8 @@ export interface BuildOutcome {
   contextDirectory: string;
   buildDurationMs: number;
   imageSizeBytes: number | null;
+  /** Null when it could not be read: the image runs, it just is not promotable. */
+  record: DeploymentBuildRecord | null;
 }
 
 export class BuildConfigError extends Error {
@@ -556,7 +562,7 @@ export function shellEnvFile(env: Record<string, string>): string {
     .join("");
 }
 
-async function imageSize(
+export async function imageSize(
   exec: Exec,
   imageTag: string,
   signal: AbortSignal,
@@ -581,6 +587,20 @@ async function imageSize(
     // deploy — the image exists either way, we just built it.
     return null;
   }
+}
+
+async function imageId(
+  exec: Exec,
+  imageTag: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const result = await exec({
+    command: ["docker", "image", "inspect", imageTag, "--format", "{{.Id}}"],
+    signal,
+    timeoutMs: 30_000,
+  });
+  const id = result.stdout.trim();
+  return result.exitCode === 0 && /^sha256:[0-9a-f]{64}$/.test(id) ? id : null;
 }
 
 export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
@@ -741,6 +761,17 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
         `context is the repository root; commands run in ${request.build.rootDirectory}`,
       );
     }
+
+    // Read before the build, which could write to its own context.
+    const args =
+      builder === "dockerfile"
+        ? buildArguments(
+            await readFile(
+              dockerfile ?? join(contextDirectory, "Dockerfile"),
+              "utf8",
+            ),
+          )
+        : null;
 
     if (builder === "dockerfile") {
       const cacheDirectory = options.cacheRoot
@@ -1036,6 +1067,8 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
       `built ${imageTag} in ${Math.round(buildDurationMs / 1_000)}s${imageSizeBytes === null ? "" : ` (${Math.round(imageSizeBytes / 1_048_576)} MB)`}`,
     );
 
+    const key = options.buildInputsKey;
+    const builtId = key ? await imageId(exec, imageTag, signal) : null;
     return {
       imageTag,
       latestTag,
@@ -1043,6 +1076,21 @@ export async function runBuild(options: BuildOptions): Promise<BuildOutcome> {
       contextDirectory,
       buildDurationMs,
       imageSizeBytes,
+      record:
+        key && builtId
+          ? {
+              imageId: builtId,
+              builder,
+              args,
+              inputs: buildInputsDigest({
+                key,
+                request,
+                builder,
+                args,
+                env: buildEnv,
+              }),
+            }
+          : null,
     };
   } finally {
     // The checkout is worth nothing once the image exists, and 140 GB of disk
