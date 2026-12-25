@@ -1,6 +1,7 @@
 import {
   type ClaimedRun,
   RUNNER_CLAIM_INTERVAL_MS,
+  type RunCredential,
   type RunnerMergeCommand,
   type RunnerPrWatch,
 } from "@repo/schemas";
@@ -12,6 +13,7 @@ const PR_WATCH_INTERVAL_MS = 60_000;
 
 export interface RunnerLoopOptions {
   runnerId: string;
+  credentials?: RunCredential[];
   web: Pick<RunnerWebApi, "claim">;
   /** Admission for a host with `live` runs already going. */
   admission: (live: number) => Promise<AdmissionDecision>;
@@ -82,6 +84,9 @@ export class RunnerLoop {
       runnerId: this.options.runnerId,
       capacity: decision.capacity,
       admissible: decision.admissible,
+      ...(this.options.credentials
+        ? { credentials: this.options.credentials }
+        : {}),
     });
     for (const run of response.runs) {
       if (this.#live.has(run.runId)) continue;

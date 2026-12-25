@@ -10,6 +10,9 @@ import type { RunnerConfig } from "../config";
 import customPrompt from "../prompts/custom.md" with { type: "text" };
 import fixReviewPrompt from "../prompts/fix-review.md" with { type: "text" };
 import implementPrompt from "../prompts/implement.md" with { type: "text" };
+import incidentFixPrompt from "../prompts/incident-fix.md" with {
+  type: "text",
+};
 import releasePrompt from "../prompts/release.md" with { type: "text" };
 import reviewPrompt from "../prompts/review.md" with { type: "text" };
 import {
@@ -32,6 +35,7 @@ export const KIND_PREAMBLES: Record<SprintSlotKind, string> = {
   "fix-review": fixReviewPrompt,
   release: releasePrompt,
   custom: customPrompt,
+  "incident-fix": incidentFixPrompt,
 };
 
 const DEFAULT_TASKS: Record<SprintSlotKind, string> = {
@@ -40,6 +44,7 @@ const DEFAULT_TASKS: Record<SprintSlotKind, string> = {
   "fix-review": "Address the latest review's findings.",
   release: "Prepare the release.",
   custom: "",
+  "incident-fix": "Fix the incident.",
 };
 
 export function buildPrompt(launch: HarnessLaunch): string {
@@ -130,6 +135,31 @@ export function buildSystemPrompt(run: ClaimedRun): string {
     : preamble;
 }
 
+/** Claude Code's floor for `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; the engine has 128K. */
+const LOCAL_CONTEXT_TOKENS = "100000";
+
+/**
+ * Claude Code against one slow local model. Every alias names it, or the
+ * background calls ask the gateway for a Claude model and get a 404. The
+ * attribution line changes per request, which would throw away the engine's
+ * prompt cache and cost minutes a turn.
+ */
+function localModelEnv(model: string): Record<string, string> {
+  return {
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    CLAUDE_CODE_SUBAGENT_MODEL: model,
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS: LOCAL_CONTEXT_TOKENS,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: LOCAL_CONTEXT_TOKENS,
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: "8192",
+    CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+    API_TIMEOUT_MS: "1800000",
+    API_FORCE_IDLE_TIMEOUT: "0",
+  };
+}
+
 /**
  * Only the credential the slot chose enters the container. The other one is
  * absent, not empty: Claude Code reads an empty `CLAUDE_CODE_OAUTH_TOKEN` as
@@ -139,6 +169,23 @@ export function credentialEnv(
   run: ClaimedRun,
   credentials: RunnerConfig["credentials"],
 ): Record<string, string> {
+  if (run.slot.kind === "incident-fix" && run.config.credential !== "local") {
+    throw new HarnessConfigError(
+      "An incident fix reads untrusted text and only runs on the local credential",
+    );
+  }
+  if (run.config.credential === "local") {
+    if (!credentials.localKey || !credentials.localBaseUrl) {
+      throw new HarnessConfigError(
+        "This slot uses the local credential and LLM_GATEWAY_API_KEY is not set",
+      );
+    }
+    return {
+      ANTHROPIC_BASE_URL: credentials.localBaseUrl,
+      ANTHROPIC_AUTH_TOKEN: credentials.localKey,
+      ...localModelEnv(run.config.model),
+    };
+  }
   if (run.config.credential === "subscription") {
     if (!credentials.subscriptionToken) {
       throw new HarnessConfigError(

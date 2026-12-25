@@ -20,7 +20,7 @@ import { z } from "zod";
 import { freeBytes } from "./admission";
 import type { RunnerConfig } from "./config";
 import type { ContainerSpec, Docker, Mount } from "./docker";
-import type { CommandRunner } from "./exec";
+import type { CommandRunner, ExecResult } from "./exec";
 import type { Logger } from "./log";
 import { resolvConf } from "./network";
 
@@ -33,6 +33,7 @@ const MAX_RESULT_BYTES = 1024 * 1024;
 export interface RunPaths {
   runId: string;
   mirror: string;
+  packageCache: string;
   worktree: string;
   out: string;
   context: string;
@@ -48,16 +49,27 @@ export interface RunPaths {
  * Worktrees and mirrors are mounted at their host paths: a worktree's `.git`
  * names its gitdir inside the mirror by absolute path, and that path has to
  * resolve in every container that touches it.
+ *
+ * A run can write its mirror's git config and the package cache. An incident
+ * fix acts on text strangers can reach, so it gets its own of both and leaves
+ * nothing behind for an owner's run to execute.
  */
 export function runPaths(
   root: string,
-  run: Pick<ClaimedRun, "runId" | "sprint">,
+  run: Pick<ClaimedRun, "runId" | "sprint" | "slot">,
 ): RunPaths {
+  const isolated = run.slot.kind === "incident-fix";
   const [owner, name] = run.sprint.repo.split("/");
   const out = join(root, "runs", `${run.runId}-out`);
   return {
     runId: run.runId,
-    mirror: join(root, "mirrors", owner ?? "_", `${name ?? "_"}.git`),
+    mirror: join(
+      root,
+      isolated ? "incident-mirrors" : "mirrors",
+      owner ?? "_",
+      `${name ?? "_"}.git`,
+    ),
+    packageCache: join(root, "cache", isolated ? "bun-incident" : "bun"),
     worktree: join(root, "runs", run.runId),
     out,
     context: join(out, "context"),
@@ -131,6 +143,7 @@ export type ResultRead =
 export async function readResult(
   path: string,
   kind: ClaimedRun["slot"]["kind"],
+  redact: (text: string) => string = (text) => text,
 ): Promise<ResultRead> {
   let raw: string;
   try {
@@ -140,7 +153,7 @@ export async function readResult(
     if (info.size > MAX_RESULT_BYTES) {
       return { ok: false, reason: "result.json is larger than 1 MB" };
     }
-    raw = await readFile(path, "utf8");
+    raw = redact(await readFile(path, "utf8"));
   } catch {
     return { ok: false, reason: "The agent wrote no result.json" };
   }
@@ -260,6 +273,32 @@ printf '{"head":"%s","committed":%s,"ahead":%s,"push":"%s"}\\n' "$head" "$commit
 if [ "$push" = rejected ]; then cat /tmp/push.err >&2; fi
 `;
 
+/**
+ * The push of an incident fix, from a repository the run never touched: its
+ * mirror's config could name a filter or helper that runs here, beside the
+ * write token. Only the objects are borrowed. The run held the gateway key,
+ * so commits that carry one are not published.
+ */
+const PUBLISH_SCRIPT = `set -eu
+git init --bare --quiet /tmp/publish.git
+printf '%s\\n' "$MIRROR/objects" > /tmp/publish.git/objects/info/alternates
+cd /tmp/publish.git
+git fetch --quiet --no-tags "$REPO_URL" "+refs/heads/$BASE:refs/heads/base"
+ahead=$(git rev-list --count "refs/heads/base..$HEAD_SHA")
+push=skipped
+if [ "$ahead" -gt 0 ]; then
+  git log --format=%B "refs/heads/base..$HEAD_SHA" > /tmp/publish.txt
+  git log -p -m --text --no-ext-diff --no-textconv --format= "refs/heads/base..$HEAD_SHA" > /tmp/publish.diff
+  grep -a '^+' /tmp/publish.diff >> /tmp/publish.txt || true
+  if grep -aqE 'llms_[A-Za-z0-9_-]{43}' /tmp/publish.txt; then
+    push=rejected; echo 'The commits contain a gateway key; revoke it' > /tmp/push.err
+  elif git push --quiet "$REPO_URL" "$HEAD_SHA:refs/heads/$BRANCH" 2>/tmp/push.err; then push=ok
+  else push=rejected; fi
+fi
+printf '{"head":"%s","committed":false,"ahead":%s,"push":"%s"}\\n' "$HEAD_SHA" "$ahead" "$push"
+if [ "$push" = rejected ]; then cat /tmp/push.err >&2; fi
+`;
+
 const GC_SCRIPT = 'set -eu\nfor target in "$@"; do rm -rf -- "$target"; done\n';
 
 /** Host uid of the container's uid 1000 under the rootless daemon. */
@@ -269,6 +308,28 @@ export function mappedUid(subuid: string, user: string): number | null {
     if (name === user && start) return Number(start) + CONTAINER_UID - 1;
   }
   return null;
+}
+
+function finalizeOutcome(result: ExecResult, what: string): FinalizeOutcome {
+  const line = result.stdout.trim().split("\n").at(-1) ?? "";
+  let parsed: z.infer<typeof finalizeOutputSchema> | null = null;
+  try {
+    parsed = finalizeOutputSchema.parse(JSON.parse(line));
+  } catch {
+    parsed = null;
+  }
+  if (result.exitCode !== 0 || !parsed) {
+    throw new WorkspaceError(
+      `${what} failed: ${result.stderr.trim().slice(-2_000) || `exit ${result.exitCode}`}`,
+    );
+  }
+  return {
+    ...parsed,
+    pushError:
+      parsed.push === "rejected"
+        ? result.stderr.trim().slice(-4_000)
+        : undefined,
+  };
 }
 
 export class Workspaces {
@@ -337,8 +398,12 @@ export class Workspaces {
     const { root } = this.config;
     await mkdir(root, { recursive: true, mode: 0o711 });
     await chmod(root, 0o711);
-    for (const dir of ["runs", "mirrors"]) await this.#shared(join(root, dir));
-    await this.#shared(join(root, "cache", "bun"));
+    for (const dir of ["runs", "mirrors", "incident-mirrors"]) {
+      await this.#shared(join(root, dir));
+    }
+    for (const dir of ["bun", "bun-incident"]) {
+      await this.#shared(join(root, "cache", dir));
+    }
     await mkdir(join(root, "state"), { recursive: true, mode: 0o700 });
     await mkdir(join(root, "creds"), { recursive: true, mode: 0o711 });
     await writeFile(this.resolvConfPath, resolvConf(this.config.dns), {
@@ -500,9 +565,17 @@ export class Workspaces {
     run: ClaimedRun,
     paths: RunPaths,
     credsDir: string,
-    options: { commit: boolean; push: boolean; salvage?: boolean },
+    options: {
+      commit: boolean;
+      push: boolean;
+      salvage?: boolean;
+      /** Holds the token to push with, when the run's own may not. */
+      publishCredsDir?: string;
+    },
   ): Promise<FinalizeOutcome> {
-    return this.#withRepoLock(run.sprint.repo, async () => {
+    const { publishCredsDir } = options;
+    const pushHere = options.push && publishCredsDir === undefined;
+    const finalized = await this.#withRepoLock(run.sprint.repo, async () => {
       const result = await this.docker.runOnce(
         this.#gitSpec(
           paths,
@@ -513,7 +586,7 @@ export class Workspaces {
             BASE: run.sprint.baseBranch,
             SLOT_TITLE: run.slot.title,
             COMMIT: options.commit ? "1" : "0",
-            PUSH: options.push ? "1" : "0",
+            PUSH: pushHere ? "1" : "0",
             SALVAGE: options.salvage ? "1" : "0",
             GIT_AUTHOR_NAME: this.config.git.name,
             GIT_AUTHOR_EMAIL: this.config.git.email,
@@ -524,25 +597,50 @@ export class Workspaces {
         ),
         { timeoutMs: 10 * 60_000 },
       );
-      const line = result.stdout.trim().split("\n").at(-1) ?? "";
-      let parsed: z.infer<typeof finalizeOutputSchema> | null = null;
-      try {
-        parsed = finalizeOutputSchema.parse(JSON.parse(line));
-      } catch {
-        parsed = null;
-      }
-      if (result.exitCode !== 0 || !parsed) {
-        throw new WorkspaceError(
-          `Committing the worktree failed: ${result.stderr.trim().slice(-2_000) || `exit ${result.exitCode}`}`,
-        );
-      }
-      return {
-        ...parsed,
-        pushError:
-          parsed.push === "rejected"
-            ? result.stderr.trim().slice(-4_000)
-            : undefined,
-      };
+      return finalizeOutcome(result, "Committing the worktree");
+    });
+    if (!options.push || publishCredsDir === undefined) return finalized;
+    const published = await this.#publish(
+      run,
+      paths,
+      publishCredsDir,
+      finalized.head,
+    );
+    return { ...published, committed: finalized.committed };
+  }
+
+  /** Pushes `head` with `credsDir`'s token, without running the run's config. */
+  async #publish(
+    run: ClaimedRun,
+    paths: RunPaths,
+    credsDir: string,
+    head: string,
+  ): Promise<FinalizeOutcome> {
+    return this.#withRepoLock(run.sprint.repo, async () => {
+      const result = await this.docker.runOnce(
+        {
+          ...this.#gitSpec(
+            paths,
+            credsDir,
+            {
+              MIRROR: paths.mirror,
+              HEAD_SHA: head,
+              BRANCH: run.sprint.branch,
+              BASE: run.sprint.baseBranch,
+              REPO_URL: `https://github.com/${run.sprint.repo}.git`,
+            },
+            PUBLISH_SCRIPT,
+          ),
+          mounts: [
+            { source: paths.mirror, target: paths.mirror, readOnly: true },
+            { source: credsDir, target: CONTAINER_CREDS, readOnly: true },
+            this.resolvConfMount,
+          ],
+          workdir: "/tmp",
+        },
+        { timeoutMs: 10 * 60_000 },
+      );
+      return finalizeOutcome(result, "Publishing the branch");
     });
   }
 
@@ -610,7 +708,12 @@ export class Workspaces {
   }
 
   async #pruneMirrors(): Promise<void> {
-    const mirrorsDir = join(this.config.root, "mirrors");
+    for (const dir of ["mirrors", "incident-mirrors"]) {
+      await this.#pruneMirrorsIn(join(this.config.root, dir));
+    }
+  }
+
+  async #pruneMirrorsIn(mirrorsDir: string): Promise<void> {
     const owners = await readdir(mirrorsDir).catch(() => [] as string[]);
     for (const owner of owners) {
       const repos = await readdir(join(mirrorsDir, owner)).catch(

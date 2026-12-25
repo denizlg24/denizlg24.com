@@ -9,6 +9,7 @@ import {
   type RunnerCompleteRequestInput,
   type RunnerHeartbeatResponse,
   type RunResult,
+  type SprintSlotKind,
 } from "@repo/schemas";
 import type { RunnerConfig } from "./config";
 import { type ContainerSpec, type Docker, RUN_LABEL } from "./docker";
@@ -18,6 +19,7 @@ import {
   appendRunRow,
   type CiWaitOptions,
   type GitHubClient,
+  incidentPullBody,
   initialPullBody,
   planReview,
   postReview,
@@ -35,6 +37,7 @@ import {
 } from "./harness/types";
 import { sleep as realSleep } from "./http";
 import type { Logger } from "./log";
+import { redactText, StreamRedactor } from "./redact";
 import {
   INITIAL_COLS,
   INITIAL_ROWS,
@@ -48,8 +51,8 @@ import {
   CONTAINER_CREDS,
   CONTAINER_OUT,
   CONTAINER_USER,
-  type FinalizeOutcome,
   type PreparedWorkspace,
+  type ResultRead,
   type RunPaths,
   type RunState,
   readResult,
@@ -122,7 +125,13 @@ export interface RunDeps {
   github: GitHubFactory;
   harness: HarnessAdapter;
   log: Logger;
-  tokenFile?: (run: ClaimedRun, credsDir: string) => RunTokenFile;
+  tokenFile?: (
+    run: ClaimedRun,
+    credsDir: string,
+    kind: SprintSlotKind,
+  ) => RunTokenFile;
+  /** Blanked out of everything a run prints or writes before it leaves here. */
+  secrets?: readonly string[];
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   heartbeatMs?: number;
@@ -249,7 +258,9 @@ function rowFor(run: ClaimedRun, result: RunResult): RunRow {
         ? result.verdict
         : run.slot.kind === "release"
           ? "prepared"
-          : "succeeded",
+          : result.kind === "incident-fix"
+            ? result.outcome
+            : "succeeded",
     summary: result.summary,
   };
 }
@@ -285,12 +296,16 @@ export class RunSupervisor {
     return (this.deps.sleep ?? realSleep)(ms);
   }
 
-  #tokenFile(run: ClaimedRun, credsDir: string): RunTokenFile {
-    if (this.deps.tokenFile) return this.deps.tokenFile(run, credsDir);
+  #tokenFile(
+    run: ClaimedRun,
+    credsDir: string,
+    kind: SprintSlotKind = run.slot.kind,
+  ): RunTokenFile {
+    if (this.deps.tokenFile) return this.deps.tokenFile(run, credsDir, kind);
     return new TokenFile(
       this.deps.runTokens,
       run.sprint.repo,
-      run.slot.kind,
+      kind,
       credsDir,
       (error) =>
         this.deps.log.warn("token refresh failed", {
@@ -298,6 +313,35 @@ export class RunSupervisor {
           error: String(error),
         }),
     );
+  }
+
+  /**
+   * An incident fix's container never holds a token that can write: with one
+   * the agent could merge its own pull request. What pushes and opens the PR
+   * is minted once the container is down, in a directory it never had.
+   */
+  async #withPublishing<T>(
+    run: ClaimedRun,
+    tokenFile: RunTokenFile,
+    work: (publish: {
+      tokenFile: RunTokenFile;
+      options: { publishCredsDir?: string };
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (run.slot.kind !== "incident-fix") {
+      return work({ tokenFile, options: {} });
+    }
+    const publishCredsDir = await this.deps.workspaces.createCredsDir(
+      run.runId,
+    );
+    const writable = this.#tokenFile(run, publishCredsDir, "implement");
+    try {
+      await writable.start();
+      return await work({ tokenFile: writable, options: { publishCredsDir } });
+    } finally {
+      writable.stop();
+      await rm(publishCredsDir, { recursive: true, force: true });
+    }
   }
 
   /** A freshly claimed run, from workspace to completion. Never rejects. */
@@ -460,7 +504,7 @@ export class RunSupervisor {
         { source: paths.mirror, target: paths.mirror },
         { source: paths.out, target: CONTAINER_OUT },
         { source: credsDir, target: CONTAINER_CREDS, readOnly: true },
-        { source: join(config.root, "cache", "bun"), target: "/cache/bun" },
+        { source: paths.packageCache, target: "/cache/bun" },
         workspaces.resolvConfMount,
       ],
       workdir: paths.worktree,
@@ -558,7 +602,7 @@ export class RunSupervisor {
       if (log.stops > seenStops) {
         seenStops = log.stops;
         if (log.last === "stop") {
-          const read = await readResult(paths.result, run.slot.kind);
+          const read = await this.#readResult(paths, run);
           policy.onStop(this.#now(), read.ok);
         }
       }
@@ -589,13 +633,23 @@ export class RunSupervisor {
       const followed = { logs, transcript };
       await writeFile(paths.stream, "");
       const consumeTerminal = (async () => {
-        for await (const chunk of followed.logs.stdout) terminal.add(chunk);
+        const redactor = new StreamRedactor(deps.secrets ?? []);
+        for await (const chunk of followed.logs.stdout) {
+          terminal.add(redactor.push(chunk));
+        }
+        terminal.add(redactor.flush());
       })();
       const consumeTranscript = (async () => {
+        const redactor = new StreamRedactor(deps.secrets ?? []);
+        const take = async (text: string) => {
+          if (!text) return;
+          stream.push(text);
+          await appendFile(paths.stream, text).catch(() => {});
+        };
         for await (const chunk of followed.transcript.stdout) {
-          stream.push(chunk);
-          await appendFile(paths.stream, chunk).catch(() => {});
+          await take(redactor.push(chunk));
         }
+        await take(redactor.flush());
       })();
       void pumpInput({
         runId: run.runId,
@@ -668,7 +722,14 @@ export class RunSupervisor {
         failure: exit.failure,
         usage: usageFrom(outcome, run.config.credential),
         ...(exit.failure.code === "timeout"
-          ? await this.#salvage(state, paths, stream, stopping, control)
+          ? await this.#salvage(
+              state,
+              paths,
+              tokenFile,
+              stream,
+              stopping,
+              control,
+            )
           : {}),
       };
     } else if (exit.kind === "exited") {
@@ -719,6 +780,7 @@ export class RunSupervisor {
   async #salvage(
     state: RunState,
     paths: RunPaths,
+    tokenFile: RunTokenFile,
     stream: HarnessStream,
     stopping: Promise<void> | null,
     control: Control,
@@ -738,11 +800,16 @@ export class RunSupervisor {
       return {};
     }
     try {
-      const finalized = await deps.workspaces.finalize(
+      const finalized = await this.#withPublishing(
         run,
-        paths,
-        state.credsDir,
-        { commit: true, push: true, salvage: true },
+        tokenFile,
+        ({ options }) =>
+          deps.workspaces.finalize(run, paths, state.credsDir, {
+            commit: true,
+            push: true,
+            salvage: true,
+            ...options,
+          }),
       );
       if (finalized.push !== "ok") {
         stream.notice(
@@ -782,7 +849,7 @@ export class RunSupervisor {
     const { deps } = this;
     const { run } = state;
     const usage = usageFrom(harnessOutcome, run.config.credential);
-    const read = await readResult(paths.result, run.slot.kind);
+    const read = await this.#readResult(paths, run);
     if (!read.ok) {
       return {
         status: "failed",
@@ -791,14 +858,13 @@ export class RunSupervisor {
       };
     }
     const result = read.result;
-    const pushes = run.slot.kind !== "review";
-
-    let finalized: FinalizeOutcome;
     try {
-      finalized = await deps.workspaces.finalize(run, paths, state.credsDir, {
-        commit: pushes,
-        push: pushes,
-      });
+      return await this.#withPublishing(run, tokenFile, (publish) =>
+        this.#publishResult(state, paths, publish, stream, control, {
+          result,
+          usage,
+        }),
+      );
     } catch (error) {
       return {
         status: "failed",
@@ -813,6 +879,36 @@ export class RunSupervisor {
         result,
       };
     }
+  }
+
+  #readResult(paths: RunPaths, run: ClaimedRun): Promise<ResultRead> {
+    return readResult(paths.result, run.slot.kind, (text) =>
+      redactText(text, this.deps.secrets ?? []),
+    );
+  }
+
+  async #publishResult(
+    state: RunState,
+    paths: RunPaths,
+    publish: {
+      tokenFile: RunTokenFile;
+      options: { publishCredsDir?: string };
+    },
+    stream: HarnessStream,
+    control: Control,
+    { result, usage }: { result: RunResult; usage: CodingRunUsage | undefined },
+  ): Promise<RunnerCompleteRequestInput> {
+    const { deps } = this;
+    const { run } = state;
+    const { tokenFile } = publish;
+    const pushes = run.slot.kind !== "review";
+
+    const finalized = await deps.workspaces.finalize(
+      run,
+      paths,
+      state.credsDir,
+      { commit: pushes, push: pushes, ...publish.options },
+    );
     if (finalized.committed) {
       stream.notice("info", "Committed what the agent left uncommitted.");
     }
@@ -950,6 +1046,11 @@ export class RunSupervisor {
   ): Promise<{ number: number; url: string } | null> {
     const { run } = state;
     const row = rowFor(run, result);
+    const { incident } = run.sprint;
+    const evidence =
+      result.kind === "incident-fix" && incident
+        ? incidentPullBody(incident.issueNumber, result)
+        : null;
     let number = state.milestones.prNumber ?? run.sprint.prNumber;
     let url = state.milestones.prUrl ?? run.sprint.prUrl;
     if (!number) {
@@ -965,7 +1066,7 @@ export class RunSupervisor {
           title: run.sprint.title,
           head: run.sprint.branch,
           base: run.sprint.baseBranch,
-          body: initialPullBody(run.sprint.goal, row),
+          body: evidence ?? initialPullBody(run.sprint.goal, row),
         });
         state.milestones.prNumber = created.number;
         state.milestones.prUrl = created.html_url;
@@ -983,7 +1084,7 @@ export class RunSupervisor {
         await github.updatePullBody(
           run.sprint.repo,
           number,
-          appendRunRow(pull.body ?? "", row),
+          evidence ?? appendRunRow(pull.body ?? "", row),
         );
         state.milestones.rowAppended = true;
       }

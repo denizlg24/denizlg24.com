@@ -152,8 +152,10 @@ sprint branch, manages the PR, and reports back. Design:
 `AGENT_RUNNER_OAUTH_CLIENT_ID` / `_SECRET` (service client with the web and
 api resources), `AGENT_RUNNER_FORGE_HEALTH_URL` (the deploy agent's
 `/healthz` on its tailnet address), `AGENT_RUNNER_RUNTIME_IMAGE` (digest),
-`AGENT_RUNNER_GIT_NAME` / `_EMAIL`, `CLAUDE_CODE_OAUTH_TOKEN` and/or
-`AI_GATEWAY_API_KEY`. Defaulted: `AGENT_RUNNER_WEB_URL`, `AGENT_RUNNER_API_URL`
+`AGENT_RUNNER_GIT_NAME` / `_EMAIL`, and at least one of
+`CLAUDE_CODE_OAUTH_TOKEN`, `AI_GATEWAY_API_KEY` and `LLM_GATEWAY_API_KEY`
+(incident fixes; an `llms_` key). Defaulted:
+`AGENT_RUNNER_LLM_GATEWAY_URL=https://llms.denizlg24.com`, `AGENT_RUNNER_WEB_URL`, `AGENT_RUNNER_API_URL`
 (and `_RESOURCE`s, `AGENT_RUNNER_OAUTH_ISSUER`) to production,
 `AGENT_RUNNER_MAX_CONCURRENT=2`, `AGENT_RUNNER_ROOT=/mnt/build/agent-runs`,
 `AGENT_RUNNER_CONTAINER_RUNTIME=runsc`, `AGENT_RUNNER_MIN_MEM_AVAILABLE_GB=10`,
@@ -161,6 +163,57 @@ api resources), `AGENT_RUNNER_FORGE_HEALTH_URL` (the deploy agent's
 host's public addresses to the drop list. Only the credential a slot chose is
 passed into its container, through an env file deleted once `docker run`
 returns.
+
+## Incident fixes
+
+A `code` incident escalated by the status page becomes a one-slot sprint of
+kind `incident-fix`: Claude Code on our own model, a draft PR at most, never
+merged. Status queues it (`POST /api/admin/sprints/incident-fixes`,
+`apps/web/lib/sprints/incident-fix.ts`) and polls it for how it ended.
+
+- **Nothing here can merge one.** Web refuses the merge request, the merge
+  command and the merge result for a sprint with `incident`; `handleMerge`
+  refuses any head branch under `incident-fix/` whatever web says; and the
+  container's GitHub token is read-only, because with `contents: write` the
+  agent could merge its own PR. The write token is minted after the container
+  is down, in a directory it never mounted.
+- **The report is untrusted.** It sits in the task between two nonce-marked
+  lines. The run gets its own mirror (`incident-mirrors/`) and package cache
+  (`cache/bun-incident`), since a run can write both and an owner's run would
+  execute what it left. The push (`PUBLISH_SCRIPT`) goes from a fresh
+  repository that borrows only the mirror's objects, so no planted hook,
+  filter or credential helper runs beside the write token.
+- **The gateway key is in the container's environment**, so the agent can read
+  it, and public egress is open. The runner blanks it from terminal,
+  transcript and result, and refuses to push commits that carry an `llms_`
+  key. That stops accidents, not an agent that encodes it: use a key made for
+  this alone, limited to the one model. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`
+  would hide it from Bash but forces the default permission mode, where an
+  unattended run waits forever.
+- **It only starts on an idle runner**: no other run live and no owner slot
+  due. A partial unique index on `coding_runs` keeps it to one. Not started in
+  24 h, it fails as `admission-timeout`. An owner slot that comes due while one
+  is running takes the second place of `AGENT_RUNNER_MAX_CONCURRENT=2`; at 1
+  it would wait for up to 180 minutes.
+- **`credentials` in the claim gates the rollout.** Web hands these runs only
+  to a runner that lists `local`; an older one could not parse the kind and
+  would fail every claim.
+- **The model env is tuned for one slow model**: all aliases name it, the
+  context is capped at 100K (the engine has 128K), and the attribution line is
+  off because it changes per request and would defeat the engine's prompt
+  cache. Names checked against CLI 2.1.358, not yet in the pinned 2.1.317.
+- **`fixed` needs evidence**: the schema wants a command that failed before and
+  passes after. It is still the run's own word, and the PR says so. A run with
+  no commits opens no PR (GitHub refuses an empty one); its outcome is on the
+  run page and the incident.
+
+Rollout, in order: API release (the token kind) → web → the runner release and
+`LLM_GATEWAY_API_KEY` in `/etc/agent-runner/env` (key from
+ai-gateway.denizlg24.com: model `qwen4-35b` only, priority 0, a daily token
+limit) → `INCIDENT_FIX_MODEL=qwen4-35b` on web → status, optionally
+`STATUS_FIX_AGENT`. Pause the "Incident fixer" routine's daily sweep, or it
+takes the same `agent-fix` issues. Turn it off by unsetting
+`INCIDENT_FIX_MODEL`.
 
 ## Sprint model (web side and runner)
 
