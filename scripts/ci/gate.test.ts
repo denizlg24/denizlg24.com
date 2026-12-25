@@ -59,11 +59,20 @@ describe("selectTargets", () => {
     ]);
   });
 
-  it("selects nothing for a stockwatcher-only change", () => {
-    const changed = ["apps/stockwatcher/lib/routines.ts", "bun.lock"];
+  it("selects nothing for a stockwatcher-only source change", () => {
     for (const gate of Object.keys(gates)) {
-      expect(ids(gate, changed, ["stockwatcher"])).toEqual([]);
+      expect(
+        ids(gate, ["apps/stockwatcher/lib/routines.ts"], ["stockwatcher"]),
+      ).toEqual([]);
     }
+  });
+
+  it("selects only DR recovery when a stockwatcher change touches the lockfile", () => {
+    const changed = ["apps/stockwatcher/lib/routines.ts", "bun.lock"];
+    const selected = Object.keys(gates).flatMap((gate) =>
+      ids(gate, changed, ["stockwatcher"]).map((id) => `${gate}/${id}`),
+    );
+    expect(selected).toEqual(["dr-contracts/recovery"]);
   });
 });
 
@@ -169,6 +178,7 @@ describe("jarvis-ios gate", () => {
     "apps/jarvis-mobile/scripts/ios-entitlements.ts",
     "packages/expo-ios-targets/index.js",
     "packages/expo-ios-targets/package.json",
+    "packages/native-ui/fonts.cjs",
     ".github/workflows/jarvis-ios.yml",
   ])("compiles the native app for a change to %s", (path) => {
     expect(ids("jarvis-ios", [path], [])).toEqual(["jarvis-ios"]);
@@ -180,6 +190,8 @@ describe("jarvis-ios gate", () => {
     "packages/utils/src/changelog.ts",
     "packages/schemas/src/jarvis.ts",
     "packages/native-ui/src/button.tsx",
+    "packages/native-ui/src/fonts.ts",
+    "packages/native-ui/package.json",
     "packages/native-auth/src/index.ts",
     "apps/jarvis-mobile/AGENTS.md",
     "apps/jarvis-mobile/modules/jarvis-native/README.md",
@@ -253,19 +265,31 @@ describe("dr-contracts gate", () => {
     ]);
   });
 
-  it.each(["api", "deploy-agent"])(
-    "runs only the inventory for a lockfile change reaching %s",
+  it.each(["api", "deploy-agent", "@repo/cloud-core"])(
+    "runs both targets for a lockfile change reaching %s",
     (name) => {
-      expect(ids("dr-contracts", ["bun.lock"], [name])).toEqual(["inventory"]);
+      expect(ids("dr-contracts", ["bun.lock"], [name]).sort()).toEqual([
+        "inventory",
+        "recovery",
+      ]);
     },
   );
 
-  it("selects nothing for a lockfile change reaching only an unrelated app", () => {
-    expect(ids("dr-contracts", ["bun.lock"], ["location-mobile"])).toEqual([]);
+  it("runs only recovery for a lockfile change reaching only an unrelated app", () => {
+    expect(ids("dr-contracts", ["bun.lock"], ["location-mobile"])).toEqual([
+      "recovery",
+    ]);
   });
 
-  it("runs the inventory when the lockfile cannot be analysed", () => {
-    expect(ids("dr-contracts", ["bun.lock"], null)).toContain("inventory");
+  it("runs only recovery for a lockfile change reaching no package", () => {
+    expect(ids("dr-contracts", ["bun.lock"], [])).toEqual(["recovery"]);
+  });
+
+  it("runs both targets when the lockfile cannot be analysed", () => {
+    expect(ids("dr-contracts", ["bun.lock"], null).sort()).toEqual([
+      "inventory",
+      "recovery",
+    ]);
   });
 
   it("runs both targets when API and recovery files change together", () => {
