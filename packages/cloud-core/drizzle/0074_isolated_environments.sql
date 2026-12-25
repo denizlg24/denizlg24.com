@@ -1,0 +1,1 @@
+ALTER TABLE "deploy_environments" ADD COLUMN "isolated" boolean DEFAULT false NOT NULL;

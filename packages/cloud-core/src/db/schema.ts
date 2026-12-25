@@ -1339,6 +1339,11 @@ export const deployEnvironments = pgTable(
     memoryReservationMb: integer("memory_reservation_mb"),
     memoryLimitMb: integer("memory_limit_mb"),
     autoDeploy: boolean("auto_deploy").notNull().default(true),
+    /**
+     * Reads only settings and variables that name this environment, never the
+     * ones every deployment shares: those can hold production's secrets.
+     */
+    isolated: boolean("isolated").notNull().default(false),
     /** Same semantics as a target's `pausedAt`, scoped to this slot. */
     pausedAt: timestamp("paused_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })

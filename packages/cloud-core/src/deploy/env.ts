@@ -39,6 +39,8 @@ export interface DeploymentIdentity {
    * `deployment.kind`; this is the label an app would branch on.
    */
   environmentName?: string | null;
+  /** The environment reads nothing scoped to every deployment. */
+  isolated?: boolean;
 }
 
 export interface ProjectIdentity {
@@ -223,9 +225,9 @@ export interface ResolvedDeploymentEnv {
  */
 export function envVarAppliesTo(
   row: Pick<DeployEnvVarRow, "scope" | "environmentId">,
-  deployment: Pick<DeploymentIdentity, "kind" | "environmentId">,
+  deployment: Pick<DeploymentIdentity, "kind" | "environmentId" | "isolated">,
 ): boolean {
-  if (row.scope === "all") return true;
+  if (row.scope === "all") return !deployment.isolated;
   if (row.scope !== deployment.kind) return false;
   if (row.scope !== "environment") return true;
   return (

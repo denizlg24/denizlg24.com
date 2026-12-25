@@ -11,7 +11,7 @@ import {
   type SettingsSourcePreview,
   type SettingsSourceResult,
 } from "@repo/schemas/platform";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 
 import type { Database } from "../db";
 import { kvSecrets, rmResources } from "../db/platform-schema";
@@ -66,7 +66,13 @@ async function slotsOf(
   const environments = await db
     .select({ id: deployEnvironments.id, name: deployEnvironments.name })
     .from(deployEnvironments)
-    .where(eq(deployEnvironments.targetId, targetId))
+    .where(
+      and(
+        eq(deployEnvironments.targetId, targetId),
+        // An isolated one resolves the same way whichever source is chosen.
+        eq(deployEnvironments.isolated, false),
+      ),
+    )
     .orderBy(asc(deployEnvironments.name));
   return [
     { label: "production", kind: "production", environmentId: null },
