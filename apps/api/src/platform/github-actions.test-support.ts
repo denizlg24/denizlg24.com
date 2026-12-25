@@ -47,6 +47,7 @@ import {
 } from "@repo/cloud-core/platform";
 import type { DbType } from "@repo/schemas/cloud";
 import {
+  GITHUB_RELEASE_APPROVAL_PATH,
   GITHUB_TOKEN_EXCHANGE_PATH,
   type GithubTokenProfile,
   type GithubTokenResponse,
@@ -161,6 +162,20 @@ export function claimsFor(
 /** A pull request plan, the most common exchange. */
 export function planClaims(overrides: Claims = {}): Claims {
   return claimsFor("pull_request", "refs/pull/12/merge", overrides);
+}
+
+/** A push to main in no GitHub environment, as the ungated jobs send it. */
+export function pushClaims(overrides: Claims = {}): Claims {
+  return claimsFor("push", MAIN, overrides);
+}
+
+/** The gated job that approves a run's plans. */
+export function releaseClaims(runId: string, overrides: Claims = {}): Claims {
+  return pushClaims({
+    environment: "terraform-production",
+    run_id: runId,
+    ...overrides,
+  });
 }
 
 /** A push to main from the workspace's protected environment. */
@@ -584,6 +599,17 @@ export function githubActionsHarness(databaseUrl: string | undefined) {
     );
   }
 
+  async function approve(
+    body: object | string,
+    target: App = app,
+  ): Promise<Response> {
+    return await call(
+      `${API}${GITHUB_RELEASE_APPROVAL_PATH}`,
+      { method: "POST", body, as: { kind: "none" } },
+      target,
+    );
+  }
+
   let nextRun = 9_000_000;
   async function mint(
     profile: GithubTokenProfile,
@@ -592,10 +618,11 @@ export function githubActionsHarness(databaseUrl: string | undefined) {
   ): Promise<Minted> {
     nextRun += 1;
     const runId = String(nextRun);
-    const claims =
-      profile === "plan"
-        ? planClaims({ run_id: runId })
-        : applyClaims(workspace, { run_id: runId });
+    const claims = {
+      plan: planClaims,
+      apply: (overrides: Claims) => applyClaims(workspace, overrides),
+      dev: pushClaims,
+    }[profile]({ run_id: runId });
     const oidcToken = await sign(claims);
     const response = await exchange(
       { token: oidcToken, profile, workspace },
@@ -636,6 +663,7 @@ export function githubActionsHarness(databaseUrl: string | undefined) {
     reset,
     close,
     call,
+    approve,
     exchange,
     mint,
     drain,

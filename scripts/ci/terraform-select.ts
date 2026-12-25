@@ -99,7 +99,9 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
   }
   const devPrefix = `${directory}/${DEV_DIRECTORY}/`;
   const configured = [...tree.keys()].some(
-    (file) => file.startsWith(devPrefix) && file.endsWith(".tf"),
+    (file) =>
+      posix.dirname(file) === `${directory}/${DEV_DIRECTORY}` &&
+      file.endsWith(".tf"),
   );
   if (configured !== (dev === true)) {
     throw new Error(

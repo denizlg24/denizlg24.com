@@ -155,6 +155,25 @@ function refusal(dependencies: Dependencies, context: Context) {
 const approvalKey = (runId: string, workspace: string) =>
   `approval:${runId}:${workspace}`;
 
+/** False when the run is already approved for another commit. */
+async function pinRunCommit(
+  tokens: GithubTokenStore,
+  runId: string,
+  commitSha: string,
+): Promise<boolean> {
+  const key = `approved-commit:${runId}`;
+  if (
+    await tokens.setIfAbsent(
+      key,
+      commitSha,
+      GITHUB_RELEASE_APPROVAL_TTL_SECONDS,
+    )
+  ) {
+    return true;
+  }
+  return (await tokens.get(key)) === commitSha;
+}
+
 async function releaseApproval(
   tokens: GithubTokenStore,
   runId: string,
@@ -223,24 +242,28 @@ export function githubReleaseApproval(
       );
     }
     const expiresAt = Date.now() + GITHUB_RELEASE_APPROVAL_TTL_SECONDS * 1000;
+    // A run releases one commit. It is pinned before any plan is recorded, so a
+    // refused request leaves none of its plans approved.
+    const [commitSha, ...others] = new Set(plans.map((plan) => plan.commitSha));
+    if (!commitSha) return refuse(400, "INVALID_INPUT", "No plan was named");
+    const mixed = others.length > 0;
+    if (mixed || !(await pinRunCommit(tokens, claims.run_id, commitSha))) {
+      return refuse(
+        409,
+        "APPROVAL_CONFLICT",
+        mixed
+          ? "A run releases one commit"
+          : "This run was already approved for another commit",
+        { runId: claims.run_id },
+      );
+    }
+    // A re-run approves again under the same run id; what it approved stands.
     for (const plan of plans) {
-      const stored = await tokens.setIfAbsent(
+      await tokens.setIfAbsent(
         approvalKey(claims.run_id, plan.workspace),
         JSON.stringify(plan),
         GITHUB_RELEASE_APPROVAL_TTL_SECONDS,
       );
-      // A re-run approves again under the same run id.
-      const standing = stored
-        ? plan
-        : await releaseApproval(tokens, claims.run_id, plan.workspace);
-      if (standing?.commitSha !== plan.commitSha) {
-        return refuse(
-          409,
-          "APPROVAL_CONFLICT",
-          "This run was already approved for another commit",
-          { runId: claims.run_id },
-        );
-      }
     }
     activity?.record({
       category: "auth",
