@@ -31,8 +31,8 @@ empty states. Owner-only detail lives on `/profiles` behind `role = owner`.
 - **Profiles belong to the household.** Every admitted member can select and edit
   every profile. `member_subject` records who created it; it is not an access
   boundary. First sign-in creates a profile only if the household has none.
-  Creation/deletion take a transaction lock around the household-wide five-profile
-  limit and the last-profile guard.
+  Profile writes take a transaction lock around first-profile setup and the
+  last-profile guard.
 - **The audience is the sofa.** `stream-sofa` holds the profile ids
   watching. Recommendations are cached per audience (`recommendations.audience`
   = sorted ids), any kids profile makes the whole audience kid-safe, and

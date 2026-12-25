@@ -1,0 +1,72 @@
+name: Stream Relay
+
+on:
+  pull_request:
+    paths:
+      - "apps/stream-relay/**"
+      - "infra/systemd/forge-chromium-seccomp.json"
+      - "bun.lock"
+      - "package.json"
+      - "turbo.json"
+      - ".dockerignore"
+      - ".github/workflows/stream-relay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/stream-relay/**"
+      - "infra/systemd/forge-chromium-seccomp.json"
+      - "bun.lock"
+      - "package.json"
+      - "turbo.json"
+      - ".dockerignore"
+      - ".github/workflows/stream-relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stream-relay-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd apps/stream-relay typecheck
+      - run: bunx biome check apps/stream-relay
+      - name: Build the Forge image
+        run: docker build -f apps/stream-relay/Dockerfile -t stream-relay:ci .
+      - name: Start Chromium with the Forge sandbox settings
+        run: |
+          set -euo pipefail
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          export STREAM_RELAY_TOKEN="$token"
+          docker run --detach --rm --init --name stream-relay-ci \
+            --shm-size=256m --security-opt no-new-privileges \
+            --security-opt "seccomp=$PWD/infra/systemd/forge-chromium-seccomp.json" \
+            --publish 127.0.0.1:3012:3012 --env STREAM_RELAY_TOKEN stream-relay:ci
+          trap 'docker rm -f stream-relay-ci >/dev/null 2>&1 || true' EXIT
+          for _ in {1..20}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:3012/healthz >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error --max-time 3 http://127.0.0.1:3012/healthz >/dev/null
+          anonymous="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -X POST http://127.0.0.1:3012/sessions)"
+          malformed="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            --data '{}' http://127.0.0.1:3012/sessions)"
+          test "$anonymous" = 401
+          test "$malformed" = 400

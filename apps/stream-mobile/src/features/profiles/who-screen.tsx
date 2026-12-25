@@ -1,4 +1,4 @@
-import { MAX_PROFILES, type Profile } from "@repo/schemas/stream";
+import type { Profile } from "@repo/schemas/stream";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Check, Pencil, Plus, Users, X } from "lucide-react-native";
@@ -80,7 +80,6 @@ export function WhoScreen() {
   const seated = selection
     .map((id) => profiles.find((p) => p.id === id))
     .filter((p): p is Profile => p !== undefined);
-  const canAdd = profiles.length < MAX_PROFILES;
 
   return (
     <View style={styles.screen}>
@@ -144,7 +143,7 @@ export function WhoScreen() {
             return (
               <Animated.View
                 key={profile.id}
-                entering={FadeIn.delay(60 * index).duration(300)}
+                entering={FadeIn.delay(60 * Math.min(index, 5)).duration(300)}
                 style={{ width: tile }}
               >
                 <Pressable
@@ -206,7 +205,7 @@ export function WhoScreen() {
               </Animated.View>
             );
           })}
-          {canAdd && mode !== "together" ? (
+          {mode !== "together" ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add a profile"

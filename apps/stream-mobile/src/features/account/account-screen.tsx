@@ -1,4 +1,3 @@
-import { MAX_PROFILES } from "@repo/schemas/stream";
 import Constants from "expo-constants";
 import { router } from "expo-router";
 import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -75,14 +74,12 @@ export function AccountScreen() {
           </Pressable>
         ))}
       </View>
-      {profiles.length < MAX_PROFILES ? (
-        <Button
-          label="Add someone"
-          variant="secondary"
-          block
-          onPress={() => router.push("/profile-edit")}
-        />
-      ) : null}
+      <Button
+        label="Add someone"
+        variant="secondary"
+        block
+        onPress={() => router.push("/profile-edit")}
+      />
       <Button
         label="Change who's watching"
         variant="secondary"

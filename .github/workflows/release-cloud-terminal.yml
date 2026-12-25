@@ -20,13 +20,23 @@ on:
 concurrency:
   group: release-cloud-terminal-pi
   cancel-in-progress: false
+  # A run that ends up skipping must not cancel a release waiting behind another.
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    name: Select release
+    uses: ./.github/workflows/release-select.yml
+    with:
+      workflow: release-cloud-terminal
+
   build:
     name: Build and boot ${{ matrix.arch }} terminal
+    needs: select
+    if: needs.select.outputs.any == 'true'
     strategy:
       fail-fast: true
       matrix:

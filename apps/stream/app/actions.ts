@@ -33,7 +33,6 @@ import {
   findMember,
   LastProfileError,
   ownedProfile,
-  ProfileLimitError,
   updateProfile,
 } from "@/lib/members";
 import { invalidateRecommendations } from "@/lib/recommendations";
@@ -177,15 +176,8 @@ export async function addProfile(input: unknown): Promise<ActionResult> {
   const row = await member();
   const parsed = profileInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Please enter a name." };
-  try {
-    await createProfile(row.subject, parsed.data);
-    return { ok: true };
-  } catch (error) {
-    if (error instanceof ProfileLimitError) {
-      return { ok: false, error: "You can have up to five profiles." };
-    }
-    throw error;
-  }
+  await createProfile(row.subject, parsed.data);
+  return { ok: true };
 }
 
 export async function editProfile(

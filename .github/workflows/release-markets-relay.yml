@@ -30,6 +30,8 @@ on:
 concurrency:
   group: release-markets-relay-pi
   cancel-in-progress: false
+  # A run that ends up skipping must not cancel a release waiting behind another.
+  queue: max
 
 permissions:
   contents: read
@@ -38,8 +40,16 @@ env:
   RELAY_IMAGE: ghcr.io/denizlg24/markets-relay
 
 jobs:
+  select:
+    name: Select release
+    uses: ./.github/workflows/release-select.yml
+    with:
+      workflow: release-markets-relay
+
   build:
     name: Build and verify container image
+    needs: select
+    if: needs.select.outputs.any == 'true'
     uses: ./.github/workflows/build-image.yml
     permissions:
       contents: read
