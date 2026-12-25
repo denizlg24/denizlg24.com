@@ -47,6 +47,11 @@ and packages. `lib/die/` holds it; nothing is a 3D library.
   `bun run die:floorplan` recounts it, then `bun run die:render` redraws the
   posters and `opengraph-image.jpg` (needs Chrome). Commit both together: the
   poster is the first paint and the canvas replaces it, so they must match.
+- The live chip grows from that base: `die.yml` counts every push to `main` and
+  publishes the result on the `die` prerelease; `live.ts` reads it hourly and
+  falls back to the committed file. `growDie` keeps the committed cuts and
+  scales the blocks inside them, so the poster still lines up. A new app
+  appears beside the smallest blocks until the floorplan is recounted.
 - `layout.ts` (treemap), `camera.ts` (poses, picking, projection) and
   `stops.ts` (which project lights which blocks) are pure. `camera.ts` and the
   shader in `renderer.ts` trace the same ray; change both or labels drift.

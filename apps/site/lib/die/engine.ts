@@ -9,7 +9,6 @@ import {
 import {
   blockAt,
   blockName,
-  dieBlocks,
   findBlock,
   outside,
   type PlacedBlock,
@@ -51,7 +50,10 @@ const SWEEP_MS = 1_800;
 const SETTLE_MS = 140;
 const SLOW_FRAME_MS = 24;
 
-function loadTexture(size: number): Promise<DieTextures | null> {
+function loadTexture(
+  size: number,
+  blocks: PlacedBlock[],
+): Promise<DieTextures | null> {
   return new Promise((resolve) => {
     const worker = new Worker(new URL("./texture.worker.ts", import.meta.url), {
       type: "module",
@@ -65,7 +67,7 @@ function loadTexture(size: number): Promise<DieTextures | null> {
     worker.onerror = () => finish(null);
     const request: TextureRequest = {
       size,
-      blocks: dieBlocks,
+      blocks,
       fontUrl: new URL(FONT_URL, location.href).href,
     };
     worker.postMessage(request);
@@ -77,6 +79,7 @@ const approach = (from: number, to: number, elapsed: number, ms: number) =>
 
 export function mountDie(
   elements: DieElements,
+  blocks: PlacedBlock[],
   stops: readonly DieStop[],
   { onReady, onOpen }: DieEvents,
 ): () => void {
@@ -310,7 +313,7 @@ export function mountDie(
     if (block === hovered) return;
     hovered = block;
     canvas.style.cursor = block && projectOf(block.path) ? "pointer" : "";
-    related = block ? [block, ...relatedTo(block)] : [];
+    related = block ? [block, ...relatedTo(block, blocks)] : [];
     if (block) {
       const name = document.createElement("b");
       name.textContent = blockName(block.path);
@@ -328,7 +331,7 @@ export function mountDie(
       event.clientX - box.left,
       event.clientY - box.top,
     );
-    return hit ? (blockAt(dieBlocks, hit.u, hit.v) ?? null) : null;
+    return hit ? (blockAt(blocks, hit.u, hit.v) ?? null) : null;
   }
 
   const limit = (value: number) => Math.max(-1, Math.min(1, value));
@@ -421,7 +424,7 @@ export function mountDie(
   const small =
     Math.min(screen.width, screen.height) < 700 &&
     matchMedia("(pointer: coarse)").matches;
-  loadTexture(small ? 2048 : 4096).then((textures) => {
+  loadTexture(small ? 2048 : 4096, blocks).then((textures) => {
     if (!textures) return;
     if (signal.aborted) {
       textures.layers.close();
@@ -452,9 +455,14 @@ export function mountDie(
 }
 
 /** What the block depends on and what depends on it. */
-function relatedTo(block: PlacedBlock): PlacedBlock[] {
+function relatedTo(
+  block: PlacedBlock,
+  blocks: readonly PlacedBlock[],
+): PlacedBlock[] {
   return [
-    ...block.uses.map(findBlock).filter((other) => other !== undefined),
-    ...dieBlocks.filter((other) => other.uses.includes(block.path)),
+    ...block.uses
+      .map((path) => findBlock(path, blocks))
+      .filter((other) => other !== undefined),
+    ...blocks.filter((other) => other.uses.includes(block.path)),
   ];
 }

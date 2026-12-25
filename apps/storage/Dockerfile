@@ -16,6 +16,8 @@ FROM dependencies AS build
 # that forgot this breaks loudly instead of pointing at production.
 ARG NEXT_PUBLIC_CLOUD_API_URL=http://localhost:3001
 ENV NEXT_PUBLIC_CLOUD_API_URL=$NEXT_PUBLIC_CLOUD_API_URL
+ARG NEXT_PUBLIC_PRINT_APP_URL=
+ENV NEXT_PUBLIC_PRINT_APP_URL=$NEXT_PUBLIC_PRINT_APP_URL
 COPY --from=prune /workspace/out/full/ ./
 RUN --mount=type=secret,id=forge-env,required=false \
   --mount=type=cache,id=forge-next-storage,target=/workspace/apps/storage/.next/cache,sharing=locked \

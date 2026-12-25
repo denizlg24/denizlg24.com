@@ -83,7 +83,7 @@ const SIGN_IN_LINK_RATE_LIMIT = { window: 60, max: 5 };
 const SIGN_IN_LINK_VERIFY_PATH = "/magic-link/verify";
 
 // Dev ports, one per app: 3000 web, 3001 api, 3002 cloud, 3005 storage,
-// 3006 forge, 3007 status, 3008 auth.
+// 3006 forge, 3007 status, 3008 auth, 3015 print.
 // (3003 is the terminal service, 3004 the desktop shell's Next server —
 // neither talks to better-auth from a browser origin.)
 export const CLOUD_AUTH_TRUSTED_ORIGINS = [
@@ -97,6 +97,8 @@ export const CLOUD_AUTH_TRUSTED_ORIGINS = [
   "https://forge-server-*.denizlg24.com",
   "https://storage.denizlg24.com",
   "https://status.denizlg24.com",
+  // Reads the visitor's own drive from the browser.
+  "https://print.denizlg24.com",
   "http://localhost:3000",
   "http://localhost:3001",
   "http://localhost:3002",
@@ -104,6 +106,7 @@ export const CLOUD_AUTH_TRUSTED_ORIGINS = [
   "http://localhost:3006",
   "http://localhost:3007",
   "http://localhost:3008",
+  "http://localhost:3015",
 ] as const;
 
 const FORGE_DEPLOYMENT_ORIGIN =

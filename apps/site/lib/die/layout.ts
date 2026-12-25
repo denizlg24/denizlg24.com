@@ -27,58 +27,106 @@ const snap = (value: number) => Math.round(value * GRID) / GRID;
 
 const weight = (block: Block) => block.lines ** DAMPING;
 
-/** Halves the list by weight, along the longer side, until each block is alone. */
-export function placeBlocks(blocks: Block[]): PlacedBlock[] {
+interface Shaped {
+  block: Block;
+  /** Decides how the die is cut, where `block` decides how much it gets. */
+  shape: number;
+}
+
+interface Extent {
+  w: number;
+  h: number;
+}
+
+/**
+ * Halves the list by weight, along the longer side, until each block is alone.
+ *
+ * `shape` is an earlier count of the same blocks. The cuts are chosen from it
+ * and only placed by the current one, so a block grows where it was instead of
+ * the whole die rearranging; blocks it lacks go beside the smallest ones.
+ */
+export function placeBlocks(
+  blocks: readonly Block[],
+  shape: readonly Block[] = blocks,
+): PlacedBlock[] {
   const placed: PlacedBlock[] = [];
 
-  function split(items: Block[], x: number, y: number, w: number, h: number) {
+  function split(
+    items: Shaped[],
+    x: number,
+    y: number,
+    { w, h }: Extent,
+    planned: Extent,
+  ) {
     const [first] = items;
     if (!first) return;
     if (items.length === 1) {
-      placed.push({ ...first, x, y, w, h });
+      placed.push({ ...first.block, x, y, w, h });
       return;
     }
-    const total = items.reduce((sum, item) => sum + weight(item), 0);
-    let taken = weight(first);
+    const total = items.reduce((sum, item) => sum + item.shape, 0);
+    let taken = first.shape;
     let index = 1;
     for (; index < items.length - 1; index++) {
       const next = items[index];
-      if (!next || taken + weight(next) / 2 >= total / 2) break;
-      taken += weight(next);
+      if (!next || taken + next.shape / 2 >= total / 2) break;
+      taken += next.shape;
     }
-    const share = total > 0 ? taken / total : index / items.length;
     const head = items.slice(0, index);
     const tail = items.slice(index);
-    if (w > h) {
+    const plannedShare = total > 0 ? taken / total : index / items.length;
+    const now = items.reduce((sum, item) => sum + weight(item.block), 0);
+    const grown = head.reduce((sum, item) => sum + weight(item.block), 0);
+    const share = now > 0 ? grown / now : index / items.length;
+    // Blocks new since `shape` have no planned area to take a direction from.
+    const { w: across, h: down } =
+      planned.w * planned.h > 0 ? planned : { w, h };
+    if (across > down) {
       const cut = snap(w * share);
-      split(head, x, y, cut, h);
-      split(tail, x + cut, y, w - cut, h);
+      const plan = across * plannedShare;
+      split(head, x, y, { w: cut, h }, { w: plan, h: down });
+      split(tail, x + cut, y, { w: w - cut, h }, { w: across - plan, h: down });
     } else {
       const cut = snap(h * share);
-      split(head, x, y, w, cut);
-      split(tail, x, y + cut, w, h - cut);
+      const plan = down * plannedShare;
+      split(head, x, y, { w, h: cut }, { w: across, h: plan });
+      split(tail, x, y + cut, { w, h: h - cut }, { w: across, h: down - plan });
     }
   }
 
   const start = snap(FRAME);
   const size = 1 - 2 * start;
-  const sorted = [...blocks].sort(
-    (a, b) => b.lines - a.lines || a.path.localeCompare(b.path),
-  );
-  split(sorted, start, start, size, size);
+  const planned = new Map(shape.map((block) => [block.path, weight(block)]));
+  const sorted = blocks
+    .map((block) => ({ block, shape: planned.get(block.path) ?? 0 }))
+    .sort(
+      (a, b) =>
+        b.shape - a.shape ||
+        // Only new blocks: planned ones that tie must not swap as they grow.
+        (a.shape === 0 ? b.block.lines - a.block.lines : 0) ||
+        a.block.path.localeCompare(b.block.path),
+    );
+  split(sorted, start, start, { w: size, h: size }, { w: size, h: size });
   return placed;
 }
 
+/** The die as last committed; the posters show this one. */
 export const dieBlocks: PlacedBlock[] = placeBlocks(floorplan);
 
-const byPath = new Map(dieBlocks.map((block) => [block.path, block]));
+/** The die for a newer count, laid out like the committed one. */
+export function growDie(counted: readonly Block[]): PlacedBlock[] {
+  return placeBlocks(counted, floorplan);
+}
 
-export function findBlock(path: string): PlacedBlock | undefined {
-  return byPath.get(path);
+export function findBlock(
+  path: string,
+  die: readonly PlacedBlock[] = dieBlocks,
+): PlacedBlock | undefined {
+  return die.find((block) => block.path === path);
 }
 
 export function blockAt(
-  blocks: PlacedBlock[],
+  blocks: readonly PlacedBlock[],
   u: number,
   v: number,
 ): PlacedBlock | undefined {
@@ -97,7 +145,7 @@ export function blockName(path: string): string {
 
 /** Blocks sharing an edge, largest first. */
 export function neighbours(
-  blocks: PlacedBlock[],
+  blocks: readonly PlacedBlock[],
   block: PlacedBlock,
 ): PlacedBlock[] {
   const near = 1e-6;

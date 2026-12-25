@@ -8,6 +8,7 @@ import { Markdown } from "@/components/markdown";
 import { Links, Section } from "@/components/section";
 import { getContent } from "@/lib/content";
 import { blockFacts } from "@/lib/die/facts";
+import { getDie } from "@/lib/die/live";
 import { projectStop } from "@/lib/die/stops";
 import { splitTitle } from "@/lib/format";
 import { pageMetadata } from "@/lib/metadata";
@@ -41,13 +42,18 @@ export default async function ProjectPage({ params }: Props) {
   if (!project) notFound();
   const { name, tagline } = splitTitle(project.title);
 
-  const stop = projectStop(project._id);
+  const { blocks } = await getDie();
+  const stop = projectStop(project._id, blocks);
 
   return (
     <article>
       {stop ? (
-        <DieStage stops={[stop]}>
-          <Caption heading="h1" title={name} facts={blockFacts(stop.lit)}>
+        <DieStage blocks={blocks} stops={[stop]}>
+          <Caption
+            heading="h1"
+            title={name}
+            facts={blockFacts(stop.lit, blocks)}
+          >
             <p>{tagline ?? project.subtitle}</p>
           </Caption>
         </DieStage>

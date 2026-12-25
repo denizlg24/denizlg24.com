@@ -11,6 +11,7 @@ import {
 } from "@repo/ui/dropdown-menu";
 import { ResponsiveDialog } from "@repo/ui/responsive-dialog";
 import { cn } from "@repo/ui/utils";
+import { printableKind } from "@repo/utils/printable";
 import type { LucideIcon } from "lucide-react";
 import {
   Download,
@@ -18,10 +19,12 @@ import {
   Link2,
   MoreHorizontal,
   Pencil,
+  Printer,
   SquareArrowOutUpRight,
   Trash2,
 } from "lucide-react";
 import { Fragment, useState } from "react";
+import { PRINT_APP_URL } from "@/lib/env";
 import { keepClaimedFocus } from "@/lib/focus-claim";
 import { MovePicker } from "./move-picker";
 import type { BrowserRow } from "./rows";
@@ -42,6 +45,8 @@ export interface ItemActionHandlers {
   onOpen: () => void;
   onDownload: () => void;
   onShare: () => void;
+  /** Absent when there is nowhere to print. */
+  onPrint?: () => void;
   onRename: () => void;
   onMove: () => void;
   onDelete: () => void;
@@ -78,6 +83,14 @@ export function itemActions(
       label: "Share",
       onSelect: handlers.onShare,
     });
+    if (handlers.onPrint && row.type === "file" && printableKind(row.name)) {
+      actions.push({
+        icon: Printer,
+        key: "print",
+        label: "Print",
+        onSelect: handlers.onPrint,
+      });
+    }
   }
   actions.push({
     icon: FolderInput,
@@ -105,6 +118,12 @@ export function itemActions(
   return actions;
 }
 
+function openPrint(printApp: string, fileId: string) {
+  const url = new URL("/", printApp);
+  url.searchParams.set("file", fileId);
+  window.open(url, "_blank", "noopener");
+}
+
 type Panel = "share" | "move" | null;
 
 /**
@@ -119,6 +138,7 @@ export function useItemActions(row: BrowserRow, controller: BrowserController) {
   const openPanel = (next: Exclude<Panel, null>) =>
     setTimeout(() => setPanel(next), 0);
 
+  const printApp = PRINT_APP_URL;
   const actions = itemActions(
     row,
     {
@@ -126,6 +146,7 @@ export function useItemActions(row: BrowserRow, controller: BrowserController) {
       onDownload: () => controller.onDownload(scope),
       onMove: () => openPanel("move"),
       onOpen: () => controller.onOpen(row),
+      onPrint: printApp ? () => openPrint(printApp, row.id) : undefined,
       onRename: () => controller.onStartRename(row.id),
       onShare: () => openPanel("share"),
     },

@@ -13,6 +13,7 @@
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/cloud-ui": "workspace:*",
     "@repo/schemas": "workspace:*",
+    "@repo/utils": "workspace:*",
     "@repo/ui": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
     "highlight.js": "^11.12.0",

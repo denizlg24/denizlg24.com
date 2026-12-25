@@ -23,6 +23,7 @@ const SITES_BY_GROUP: Record<string, readonly string[]> = {
   nutrition: ["nutrition"],
   stockwatcher: ["stockwatcher", "stockwatcher-worker"],
   stream: ["stream", "stream-relay"],
+  print: ["print"],
   envoy: ["envoy-web"],
   llms: ["llms", "ai-gateway"],
 };

@@ -1,8 +1,10 @@
 import type { SiteProject } from "@repo/schemas/site";
+import Image from "next/image";
 import Link from "next/link";
 import { About } from "@/components/about";
 import { Attention } from "@/components/attention";
 import { Caption } from "@/components/die/caption";
+import { Growth } from "@/components/die/growth";
 import { DieStage } from "@/components/die/stage";
 import { Key } from "@/components/key";
 import { NextToken } from "@/components/next-token";
@@ -14,10 +16,12 @@ import { WorkList } from "@/components/work-list";
 import { getContent } from "@/lib/content";
 import type { DieStop } from "@/lib/die/engine";
 import { blockFacts } from "@/lib/die/facts";
+import type { PlacedBlock } from "@/lib/die/layout";
+import { getDie } from "@/lib/die/live";
 import {
   HOME_POSE,
   HOME_POSE_PORTRAIT,
-  MODEL_BLOCKS,
+  modelBlocks,
   PLAN_POSE,
   PLAN_POSE_PORTRAIT,
   projectStop,
@@ -40,8 +44,8 @@ const VISITS = [
   "69ea166d4941a23c99a4212e",
 ];
 
-function visit(project: SiteProject) {
-  const stop = projectStop(project._id);
+function visit(project: SiteProject, die: PlacedBlock[]) {
+  const stop = projectStop(project._id, die);
   return stop && { project, stop };
 }
 
@@ -59,14 +63,15 @@ const NOT_TOOLS = new Set([
 ]);
 
 export default async function Home() {
-  const [{ projects, posts, timeline, cvUrl }, contributions] =
-    await Promise.all([getContent(), getContributions()]);
+  const [{ projects, posts, timeline, cvUrl }, contributions, die] =
+    await Promise.all([getContent(), getContributions(), getDie()]);
+  const models = modelBlocks(die.blocks);
   const visits = VISITS.map((id) => projects.find(({ _id }) => _id === id))
-    .map((project) => project && visit(project))
+    .map((project) => project && visit(project, die.blocks))
     .filter((entry) => entry !== null && entry !== undefined);
   const stops: DieStop[] = [
     { pose: HOME_POSE, portrait: HOME_POSE_PORTRAIT, lit: [] },
-    { pose: PLAN_POSE, portrait: PLAN_POSE_PORTRAIT, lit: MODEL_BLOCKS },
+    { pose: PLAN_POSE, portrait: PLAN_POSE_PORTRAIT, lit: models },
     ...visits.map(({ stop }) => stop),
   ];
   const counts = [...tagCounts(projects)]
@@ -79,7 +84,7 @@ export default async function Home() {
 
   return (
     <>
-      <DieStage stops={stops} poster>
+      <DieStage blocks={die.blocks} stops={stops} poster>
         <section className="caption hero">
           <h1>
             Deniz
@@ -89,16 +94,26 @@ export default async function Home() {
             Güneş
           </h1>
           <p>
-            <Key tone="violet">AI Engineer</Key> at Pandora. Studying{" "}
-            <Key tone="teal">chip design</Key> at DTU, Copenhagen. This is
-            everything I have built here, drawn as{" "}
-            <strong className="key">one chip</strong>: the larger the block, the
-            more code in it.
+            <strong>AI Engineer</strong> at{" "}
+            <Image
+              className="wordmark"
+              src="/assets/pandora.webp"
+              alt="Pandora"
+              width={440}
+              height={114}
+              unoptimized
+              priority
+            />
+            . Based in <strong>Copenhagen</strong>. MSc student in Computer
+            Science at DTU, specializing in{" "}
+            <Key tone="teal">Digital Systems and AI</Key>.
           </p>
           <p className="hint">
             Drag to tilt the light
             <br />
             Scroll to descend
+            <br />
+            <Growth die={die} />
           </p>
         </section>
         <Caption
@@ -107,7 +122,7 @@ export default async function Home() {
               Built around <span className="key-magenta">models</span>
             </>
           }
-          facts={blockFacts(MODEL_BLOCKS).filter(
+          facts={blockFacts(models, die.blocks).filter(
             ({ term }) => term !== "Beside it",
           )}
         >
@@ -125,7 +140,7 @@ export default async function Home() {
             <Caption
               key={project._id}
               title={<Link href={`/projects/${project._id}`}>{name}</Link>}
-              facts={blockFacts(stop.lit)}
+              facts={blockFacts(stop.lit, die.blocks)}
             >
               <p>{project.subtitle}</p>
             </Caption>

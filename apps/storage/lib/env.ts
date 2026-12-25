@@ -8,6 +8,9 @@ export const API_BASE_URL =
 export const APP_URL =
   process.env.NEXT_PUBLIC_STORAGE_APP_URL ?? "http://localhost:3005";
 
+/** Set once print.denizlg24.com is up; "Print" stays hidden without it. */
+export const PRINT_APP_URL = process.env.NEXT_PUBLIC_PRINT_APP_URL || null;
+
 export function apiUrl(path: string): string {
   return new URL(path, API_BASE_URL).toString();
 }
