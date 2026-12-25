@@ -131,7 +131,7 @@ export const gates: Record<string, GateTarget[]> = {
         "infra/recovery/**",
         "infra/status/**",
         "infra/scripts/ddns-update.sh",
-        "infra/scripts/posix-namespace-*.sh",
+        "infra/scripts/posix-namespace-*",
         "infra/tailscale/policy.hujson",
         "apps/api/scripts/posix-namespace-backup.test.ts",
       ],
