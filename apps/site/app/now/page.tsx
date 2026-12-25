@@ -1,5 +1,6 @@
 import { Markdown } from "@/components/markdown";
 import { Section } from "@/components/section";
+import { Waveform } from "@/components/waveform";
 import { getContent } from "@/lib/content";
 import { formatDate } from "@/lib/format";
 import { getContributions, getRecentCommits } from "@/lib/github";
@@ -22,13 +23,12 @@ export default async function NowPage() {
     <div className="page">
       <header>
         <h1>Now</h1>
-        {contributions ? (
-          <p className="lede">
-            {contributions.total.toLocaleString("en")} contributions on GitHub
-            in the last year.
-          </p>
-        ) : null}
       </header>
+      {contributions ? (
+        <section className="section wide" aria-label="Contributions">
+          <Waveform days={contributions.days} total={contributions.total} />
+        </section>
+      ) : null}
       {now?.content ? (
         <Section id="note" title={formatDate(now.updatedAt)}>
           <Markdown content={now.content} />
