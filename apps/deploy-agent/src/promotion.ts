@@ -28,17 +28,23 @@ const BUILDKIT_ARGS = ["BUILDKIT_SYNTAX", "SOURCE_DATE_EPOCH"];
 export function buildArguments(dockerfile: string): string[] | null {
   if (/--mount=\S*type=secret/i.test(dockerfile)) return null;
   const names = new Set([...UNDECLARED_ARGS, ...BUILDKIT_ARGS]);
-  const instructions = dockerfile
-    .split("\n")
-    .filter((line) => !/^\s*#/.test(line))
+  const lines = dockerfile.split(/\r?\n/);
+  // Only the comments a Dockerfile opens with can be parser directives.
+  const body = lines.findIndex((line) => !/^\s*#/.test(line));
+  const backtick = lines
+    .slice(0, body === -1 ? lines.length : body)
+    .some((line) => /^\s*#\s*escape\s*=\s*`\s*$/i.test(line));
+  const instructions = lines
+    // Neither comments nor empty lines end a continued instruction.
+    .filter((line) => !/^\s*(#|$)/.test(line))
     .join("\n")
-    .replace(/\\[ \t\r]*\n/g, " ")
+    .replace(backtick ? /`[ \t]*\n/g : /\\[ \t]*\n/g, " ")
     .split("\n");
   for (const instruction of instructions) {
     const declared = /^\s*ARG\s+(.*)$/i.exec(instruction)?.[1];
     if (declared === undefined) continue;
-    // A quoted default can hold spaces; its pieces are harmless extra names.
-    for (const word of declared.trim().split(/\s+/)) {
+    const words = declared.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\S)+/g) ?? [];
+    for (const word of words) {
       const name = word.split("=")[0];
       if (name) names.add(name);
     }
