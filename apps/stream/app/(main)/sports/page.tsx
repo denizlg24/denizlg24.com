@@ -31,7 +31,9 @@ export default async function SportsPage({
   const { days, sports } = listing;
 
   const today = days[0]?.id ?? "";
-  const day = days.find(({ id }) => id === query.day)?.id ?? today;
+
+  const dayOptions = listing.yesterday ? [listing.yesterday, ...days] : days;
+  const day = dayOptions.find(({ id }) => id === query.day)?.id ?? today;
   const sport = sports.find(({ id }) => id === query.sport)?.id ?? null;
   const live = liveEvents(listing, sport);
   const channels = sportsChannels(listing, sport);
@@ -89,7 +91,7 @@ export default async function SportsPage({
             aria-label="Day"
             className="scrollbar-none -mx-[var(--gutter)] flex gap-6 overflow-x-auto px-[var(--gutter)] py-1 md:gap-8"
           >
-            {days.map(({ id: value, label }) => (
+            {dayOptions.map(({ id: value, label }) => (
               <Link
                 key={value}
                 href={hrefFor(value === today ? null : value, sport)}
@@ -162,6 +164,33 @@ export default async function SportsPage({
             className="underline"
           >
             Jolpica
+          </a>
+          . Scores and team badges from{" "}
+          <a
+            href="https://www.nhl.com/scores"
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+          >
+            NHL
+          </a>
+          {", "}
+          <a
+            href="https://www.nfl.com/teams/"
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+          >
+            NFL
+          </a>
+          {" and "}
+          <a
+            href="https://www.openligadb.de/"
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+          >
+            OpenLigaDB
           </a>
           .
         </p>

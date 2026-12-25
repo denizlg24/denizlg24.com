@@ -7,7 +7,9 @@ import { notFound } from "next/navigation";
 import { LiveView } from "@/app/sports/[id]/live-view";
 import { AutoRefresh } from "@/components/sports/auto-refresh";
 import { Badge } from "@/components/sports/badge";
+import { Scorecard } from "@/components/sports/scorecard";
 import { sportsWatch } from "@/lib/sports";
+import { sportsRelayEnabled } from "@/lib/sports/relay";
 import { requireViewer } from "@/lib/viewer";
 
 export const metadata: Metadata = { title: "Sports" };
@@ -23,12 +25,17 @@ export default async function SportsEventPage({
   const { event, title, subtitle } = watch;
   if (watch.streams.length > 0) {
     return (
-      <LiveView
-        title={title}
-        subtitle={subtitle}
-        poster={watch.poster}
-        sources={watch.streams}
-      />
+      <>
+        {event && event.state !== "finished" && <AutoRefresh seconds={30} />}
+        <LiveView
+          title={title}
+          subtitle={subtitle}
+          poster={watch.poster}
+          sources={watch.streams}
+          relayEvent={sportsRelayEnabled() ? id : undefined}
+          event={event}
+        />
+      </>
     );
   }
 
@@ -79,6 +86,14 @@ export default async function SportsEventPage({
         {event?.venue ? (
           <p className="mt-1 text-paper/70">{event.venue}</p>
         ) : null}
+        {event?.scorecard?.status && (
+          <p className="mt-2 text-sm text-paper/70">{event.scorecard.status}</p>
+        )}
+        {event && scored && (
+          <div className="mx-auto mt-8 max-w-xl text-left">
+            <Scorecard event={event} />
+          </div>
+        )}
         <p className="mx-auto mt-8 max-w-md text-paper/80">
           {sportsNotice(watch)}
         </p>

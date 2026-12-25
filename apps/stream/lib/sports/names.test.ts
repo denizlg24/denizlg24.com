@@ -7,6 +7,7 @@ describe("teamsInTitle", () => {
     "Arsenal vs Chelsea",
     "Arsenal v Chelsea",
     "Arsenal @ Chelsea",
+    "Arsenal at Chelsea",
     "Premier League: Arsenal vs Chelsea",
     "Premier League: Arsenal v Chelsea",
   ])("reads both teams, in the title's order, from %p", (title) => {
