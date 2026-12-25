@@ -8,12 +8,13 @@ const title = (path: string) => {
 
 export function blockFacts(
   blocks: readonly PlacedBlock[],
+  die: readonly PlacedBlock[] = dieBlocks,
 ): { term: string; value: string }[] {
   const [main] = blocks;
   if (!main) return [];
   const lines = blocks.reduce((sum, block) => sum + block.lines, 0);
-  const total = dieBlocks.reduce((sum, block) => sum + block.lines, 0);
-  const beside = neighbours(dieBlocks, main).slice(0, 2);
+  const total = die.reduce((sum, block) => sum + block.lines, 0);
+  const beside = neighbours(die, main).slice(0, 2);
   return [
     { term: "Area on the die", value: `${lines.toLocaleString("en")} lines` },
     {

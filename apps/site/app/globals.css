@@ -128,6 +128,14 @@ time,
   color: var(--amber);
 }
 
+/* Its letters are as tall as the capitals beside them, on the same baseline. */
+.wordmark {
+  display: inline-block;
+  width: auto;
+  height: 1.35em;
+  vertical-align: -0.21em;
+}
+
 .skip {
   position: absolute;
   left: var(--gutter);

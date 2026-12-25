@@ -1,6 +1,6 @@
 import type { Pose } from "./camera";
 import type { DieStop } from "./engine";
-import { findBlock, type PlacedBlock } from "./layout";
+import { dieBlocks, findBlock, type PlacedBlock } from "./layout";
 
 export const HOME_POSE: Pose = {
   camera: [0.1, -1.06, 1.24],
@@ -69,13 +69,15 @@ const PROJECT_BLOCKS: Record<string, readonly string[]> = {
   "695f7aeb06e8928f825e5ffd": ["apps/envoy-cli", "apps/envoy"],
 };
 
-export function projectBlocks(id: string): PlacedBlock[] {
-  return placed(PROJECT_BLOCKS[id] ?? []);
+type Die = readonly PlacedBlock[];
+
+export function projectBlocks(id: string, die: Die = dieBlocks): PlacedBlock[] {
+  return placed(PROJECT_BLOCKS[id] ?? [], die);
 }
 
 /** Where the camera goes for a project, if any of it is on the die. */
-export function projectStop(id: string): DieStop | null {
-  const lit = projectBlocks(id);
+export function projectStop(id: string, die: Die = dieBlocks): DieStop | null {
+  const lit = projectBlocks(id, die);
   const [main] = lit;
   if (!main) return null;
   const wide = lit.length > 4;
@@ -93,8 +95,7 @@ export function projectOf(path: string): string | undefined {
   )?.[0];
 }
 
-/** Everything here that runs, serves or talks to a model. */
-export const MODEL_BLOCKS = placed([
+const MODEL_BLOCKS = [
   "apps/llm-gateway",
   "apps/ai-gateway",
   "packages/llm-core",
@@ -105,8 +106,15 @@ export const MODEL_BLOCKS = placed([
   "apps/browser",
   "apps/speech",
   "apps/jarvis-mobile",
-]);
+];
 
-function placed(paths: readonly string[]): PlacedBlock[] {
-  return paths.map(findBlock).filter((block) => block !== undefined);
+/** Everything here that runs, serves or talks to a model. */
+export function modelBlocks(die: Die = dieBlocks): PlacedBlock[] {
+  return placed(MODEL_BLOCKS, die);
+}
+
+function placed(paths: readonly string[], die: Die): PlacedBlock[] {
+  return paths
+    .map((path) => findBlock(path, die))
+    .filter((block) => block !== undefined);
 }

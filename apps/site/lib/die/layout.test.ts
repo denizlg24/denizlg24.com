@@ -6,6 +6,7 @@ import {
   blockName,
   dieBlocks,
   findBlock,
+  growDie,
   neighbours,
   outside,
   type PlacedBlock,
@@ -277,6 +278,357 @@ describe("placeBlocks", () => {
   });
 });
 
+/** What the committed floorplan counted, as a fresh count would list it. */
+function committedCounts(): Block[] {
+  return dieBlocks.map(({ path, lines, uses }) => ({
+    path,
+    lines,
+    uses: [...uses],
+  }));
+}
+
+function recount(change: (lines: number, index: number) => number): Block[] {
+  return committedCounts().map((b, i) => ({
+    ...b,
+    lines: Math.round(change(b.lines, i)),
+  }));
+}
+
+/**
+ * The die's areas follow a power of the lines. The power is read off the
+ * committed chip as a least-squares slope, so grown dies are held to its rule.
+ */
+const areaPower = (() => {
+  const points = dieBlocks.map(({ lines, w, h }) => ({
+    x: Math.log(lines),
+    y: Math.log(w * h),
+  }));
+  const mean = (values: number[]) =>
+    values.reduce((sum, value) => sum + value, 0) / values.length;
+  const mx = mean(points.map(({ x }) => x));
+  const my = mean(points.map(({ y }) => y));
+  return (
+    points.reduce((sum, { x, y }) => sum + (x - mx) * (y - my), 0) /
+    points.reduce((sum, { x }) => sum + (x - mx) ** 2, 0)
+  );
+})();
+
+/** Largest relative error between a block's area and the one its lines call for. */
+function worstAreaError(blocks: readonly PlacedBlock[]) {
+  const total = blocks.reduce((sum, b) => sum + b.lines ** areaPower, 0);
+  const covered = blocks.reduce((sum, { w, h }) => sum + w * h, 0);
+  return Math.max(
+    ...blocks.map(({ lines, w, h }) => {
+      const wanted = (covered * lines ** areaPower) / total;
+      return Math.abs((w * h) / wanted - 1);
+    }),
+  );
+}
+
+function clashes(blocks: readonly PlacedBlock[]) {
+  return blocks.flatMap((a, i) =>
+    blocks
+      .slice(i + 1)
+      .filter((b) => overlaps(a, b))
+      .map((b) => `${a.path} x ${b.path}`),
+  );
+}
+
+/** The sides of `b` that `a` lies wholly on. */
+function sides(a: PlacedBlock, b: PlacedBlock) {
+  return [
+    a.x + a.w <= b.x + EPSILON && "left",
+    b.x + b.w <= a.x + EPSILON && "right",
+    a.y + a.h <= b.y + EPSILON && "above",
+    b.y + b.h <= a.y + EPSILON && "below",
+  ].filter((side) => side !== false);
+}
+
+/**
+ * Pairs that no longer lie on any side of each other they lay on before.
+ * Resizing within one arrangement keeps the cut between every pair, so it
+ * leaves none.
+ */
+function rearranged(
+  before: readonly PlacedBlock[],
+  after: readonly PlacedBlock[],
+) {
+  const now = new Map(after.map((b) => [b.path, b]));
+  return before.flatMap((a, i) =>
+    before.slice(i + 1).flatMap((b) => {
+      const nextA = now.get(a.path);
+      const nextB = now.get(b.path);
+      if (!nextA || !nextB) return [];
+      const kept = sides(nextA, nextB);
+      return sides(a, b).some((side) => kept.includes(side))
+        ? []
+        : [`${a.path} | ${b.path}`];
+    }),
+  );
+}
+
+/** Farthest any edge of any block went, as a fraction of the die. */
+function farthestMove(
+  before: readonly PlacedBlock[],
+  after: readonly PlacedBlock[],
+) {
+  const now = new Map(after.map((b) => [b.path, b]));
+  return Math.max(
+    ...before.map((a) => {
+      const b = now.get(a.path);
+      if (!b) throw new Error(`${a.path} is gone`);
+      return Math.max(
+        Math.abs(a.x - b.x),
+        Math.abs(a.y - b.y),
+        Math.abs(a.x + a.w - b.x - b.w),
+        Math.abs(a.y + a.h - b.y - b.h),
+      );
+    }),
+  );
+}
+
+describe("placeBlocks with a shape", () => {
+  const resized = [
+    block("apps/web", 20, ["packages/ui"]),
+    block("packages/ui", 800),
+    block("packages/schemas", 500),
+    block("apps/api", 90),
+    block("apps/dz", 700),
+  ];
+
+  test("is the plain placement when the shape is the blocks themselves", () => {
+    for (const [, blocks] of layouts) {
+      expect(placeBlocks(blocks, blocks)).toEqual(placeBlocks(blocks));
+    }
+  });
+
+  test("returns the blocks' own data, not the shape's", () => {
+    const data = placeBlocks(resized, mixed).map(({ path, lines, uses }) => ({
+      path,
+      lines,
+      uses,
+    }));
+
+    expect(data).toHaveLength(resized.length);
+    expect(data).toEqual(expect.arrayContaining(resized));
+  });
+
+  test("sizes by the blocks and tiles the same square", () => {
+    const result = placeBlocks(resized, mixed);
+    const { left, top, right, bottom } = extent(result);
+    const plain = extent(placeBlocks(mixed)).left;
+
+    for (const side of [left, top, right, bottom])
+      expect(side).toBeCloseTo(plain, 9);
+    expect(clashes(result)).toEqual([]);
+    expect(result.reduce((sum, { w, h }) => sum + w * h, 0)).toBeCloseTo(
+      (1 - 2 * plain) ** 2,
+      9,
+    );
+    expect(worstAreaError(result)).toBeLessThan(0.001);
+  });
+
+  test("arranges by the shape, however different the sizes", () => {
+    expect(rearranged(placeBlocks(mixed), placeBlocks(resized, mixed))).toEqual(
+      [],
+    );
+  });
+
+  test("changes neither argument", () => {
+    const blocks = structuredClone(resized);
+    const shape = structuredClone(mixed);
+
+    placeBlocks(blocks, shape);
+
+    expect(blocks).toEqual(resized);
+    expect(shape).toEqual(mixed);
+  });
+});
+
+describe("growDie", () => {
+  const random = randomInts(29);
+  const NEW = block("apps/brand-new", 12_000, ["packages/ui"]);
+  const biggest = dieBlocks.toSorted((a, b) => b.lines - a.lines)[0].path;
+
+  const counts: [string, Block[]][] = [
+    ["the committed counts", committedCounts()],
+    ["a few percent more on some", recount((n, i) => (i % 3 ? n : n * 1.04))],
+    ["everything doubled", recount((n) => n * 2)],
+    [
+      "uneven growth",
+      recount((n) => n * (1 + random(300) / 100) + random(500)),
+    ],
+    ["some shrinking", recount((n, i) => (i % 2 ? n * 0.6 : n * 1.1))],
+    ["ranks turned upside down", recount((n) => 20_000_000 / n)],
+    ["a new block", [...committedCounts(), NEW]],
+    ["a new block of one line", [...committedCounts(), { ...NEW, lines: 1 }]],
+    [
+      "a new block larger than any",
+      [...committedCounts(), { ...NEW, lines: 400_000 }],
+    ],
+    [
+      "several new blocks",
+      [
+        NEW,
+        ...committedCounts(),
+        block("packages/a-new", 300),
+        block("packages/z-new", 300),
+      ],
+    ],
+    [
+      "the largest block gone",
+      committedCounts().filter(({ path }) => path !== biggest),
+    ],
+    [
+      "every other block gone and one new",
+      [...committedCounts().filter((_, i) => i % 2), NEW],
+    ],
+    ["only new blocks", [NEW, block("apps/other-new", 4000)]],
+    ["one committed block", committedCounts().slice(3, 4)],
+  ];
+
+  test("gives the committed chip for the committed counts", () => {
+    expect(byPath(growDie(committedCounts()))).toEqual(byPath(dieBlocks));
+  });
+
+  test("places nothing for an empty count", () => {
+    expect(growDie([])).toEqual([]);
+  });
+
+  test.each(counts)("holds exactly what was counted: %s", (_, counted) => {
+    const data = growDie(counted).map(({ path, lines, uses }) => ({
+      path,
+      lines,
+      uses,
+    }));
+
+    expect(data).toHaveLength(counted.length);
+    expect(data).toEqual(expect.arrayContaining(counted));
+  });
+
+  test.each(counts)("overlaps no two blocks: %s", (_, counted) => {
+    expect(clashes(growDie(counted))).toEqual([]);
+  });
+
+  test.each(counts)("fills the committed bounds: %s", (_, counted) => {
+    const grown = growDie(counted);
+    const bounds = extent(grown);
+    const committed = extent(dieBlocks);
+
+    expect(bounds.left).toBeCloseTo(committed.left, 9);
+    expect(bounds.top).toBeCloseTo(committed.top, 9);
+    expect(bounds.right).toBeCloseTo(committed.right, 9);
+    expect(bounds.bottom).toBeCloseTo(committed.bottom, 9);
+    expect(grown.reduce((sum, { w, h }) => sum + w * h, 0)).toBeCloseTo(
+      (1 - 2 * committed.left) ** 2,
+      9,
+    );
+  });
+
+  test("sizes the committed chip by the rule the grown ones are held to", () => {
+    expect(worstAreaError(dieBlocks)).toBeLessThan(0.001);
+  });
+
+  test.each(counts)(
+    "sizes blocks as the committed chip does: %s",
+    (_, counted) => {
+      // A one-line block is a few grid steps wide, so its rounding is coarser.
+      const tolerance = counted.some(({ lines }) => lines < 100) ? 0.02 : 0.001;
+
+      expect(worstAreaError(growDie(counted))).toBeLessThan(tolerance);
+    },
+  );
+
+  test("makes any block that gains lines larger", () => {
+    const stuck = dieBlocks.flatMap((before) => {
+      const grown = growDie(
+        committedCounts().map((b) =>
+          b.path === before.path
+            ? { ...b, lines: Math.ceil(b.lines * 1.05) }
+            : b,
+        ),
+      );
+      const after = findBlock(before.path, grown);
+      return after && after.w * after.h > before.w * before.h
+        ? []
+        : [before.path];
+    });
+
+    expect(stuck).toEqual([]);
+  });
+
+  /*
+   * A group of blocks gaining at most 5% changes its share of the die by less
+   * than that, so within one arrangement no edge has reason to go further.
+   */
+  test.each<[string, Block[]]>([
+    ["every third", recount((n, i) => (i % 3 ? n : n * 1.04))],
+    ["the first half", recount((n, i) => (i < 34 ? n * 1.05 : n))],
+    ["uneven", recount((n) => n * (1 + random(50) / 1000))],
+    [
+      "each smaller block overtaking the next larger",
+      recount((n, i) => (i % 2 ? n * 1.05 : n)),
+    ],
+  ])("keeps every block near its place in modest growth: %s", (_, counted) => {
+    const grown = growDie(counted);
+
+    expect(farthestMove(dieBlocks, grown)).toBeLessThan(0.05);
+    expect(rearranged(dieBlocks, grown)).toEqual([]);
+  });
+
+  /** The committed chip after one block gained lines, for each block in turn. */
+  function eachGrown(gain: (lines: number) => number) {
+    return dieBlocks.map(({ path }) => ({
+      path,
+      grown: growDie(
+        committedCounts().map((b) =>
+          b.path === path ? { ...b, lines: gain(b.lines) } : b,
+        ),
+      ),
+    }));
+  }
+
+  test("keeps every block near its place when any one grows 5%", () => {
+    const moved = eachGrown((n) => Math.ceil(n * 1.05))
+      .filter(({ grown }) => farthestMove(dieBlocks, grown) >= 0.05)
+      .map(({ path }) => path);
+
+    expect(moved).toEqual([]);
+  });
+
+  test.each<[string, (lines: number) => number]>([
+    ["one line", (n) => n + 1],
+    ["5%", (n) => Math.ceil(n * 1.05)],
+  ])("swaps no two blocks when any one gains %s", (_, gain) => {
+    const swapped = eachGrown(gain).flatMap(({ path, grown }) =>
+      rearranged(dieBlocks, grown).map((pair) => `${path} grew: ${pair}`),
+    );
+
+    expect(swapped).toEqual([]);
+  });
+
+  test.each(counts)("ignores the order of the count: %s", (_, counted) => {
+    const expected = byPath(growDie(counted));
+    const half = Math.floor(counted.length / 2);
+
+    expect(byPath(growDie(counted.toReversed()))).toEqual(expected);
+    expect(
+      byPath(growDie([...counted.slice(half), ...counted.slice(0, half)])),
+    ).toEqual(expected);
+  });
+
+  test("changes neither the committed die nor the count", () => {
+    const committed = structuredClone(dieBlocks);
+    const counted = [...recount((n) => n * 3), NEW].slice(5);
+    const original = structuredClone(counted);
+
+    growDie(counted);
+
+    expect(dieBlocks).toEqual(committed);
+    expect(counted).toEqual(original);
+  });
+});
+
 describe("blockAt", () => {
   const blocks = placeBlocks(mixed);
 
@@ -394,6 +746,16 @@ describe("findBlock", () => {
       expect(findBlock(path)).toBeUndefined();
     },
   );
+
+  test("looks in the die it is given", () => {
+    const web = placed("apps/web", 5, [0.1, 0.1, 0.4, 0.8]);
+    const fresh = placed("apps/brand-new", 6, [0.5, 0.1, 0.4, 0.8]);
+
+    expect(findBlock("apps/web", [fresh, web])).toEqual(web);
+    expect(findBlock("apps/brand-new", [fresh, web])).toEqual(fresh);
+    expect(findBlock("apps/api", [fresh, web])).toBeUndefined();
+    expect(findBlock("apps/web", [])).toBeUndefined();
+  });
 });
 
 describe("blockName", () => {

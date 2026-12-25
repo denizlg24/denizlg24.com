@@ -1,4 +1,9 @@
-/** Counts the monorepo's code per app and package: `bun run die:floorplan`. */
+/**
+ * Counts the monorepo's code per app and package: `bun run die:floorplan`.
+ * With `--publish <file>` it writes the count as the live site reads it, naming
+ * the commit it was taken at.
+ */
+import { parseArgs } from "node:util";
 import { $ } from "bun";
 
 const root = `${import.meta.dir}/../../..`;
@@ -47,10 +52,20 @@ const blocks = [...lines]
       .sort(),
   }));
 
-await Bun.write(
-  `${import.meta.dir}/../lib/die/floorplan.json`,
-  `${JSON.stringify(blocks, null, 2)}\n`,
-);
+const { values } = parseArgs({ options: { publish: { type: "string" } } });
+if (values.publish) {
+  const [commit, date] = (
+    await $`git -C ${root} log -1 --format=%H%n%cI`.quiet().text()
+  )
+    .trim()
+    .split("\n");
+  await Bun.write(values.publish, JSON.stringify({ commit, date, blocks }));
+} else {
+  await Bun.write(
+    `${import.meta.dir}/../lib/die/floorplan.json`,
+    `${JSON.stringify(blocks, null, 2)}\n`,
+  );
+}
 console.log(
   `${blocks.length} blocks, ${blocks.reduce((sum, block) => sum + block.lines, 0)} lines`,
 );

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { blockFacts } from "./facts";
-import { dieBlocks, type PlacedBlock } from "./layout";
+import { dieBlocks, growDie, type PlacedBlock } from "./layout";
 
 const EPSILON = 1e-9;
 
@@ -103,6 +103,71 @@ describe("blockFacts", () => {
 
     expect(fact([first, onDie("packages/ui")], "Beside it")).toBe(
       fact([first], "Beside it"),
+    );
+  });
+});
+
+describe("blockFacts on another die", () => {
+  const LINES = "Area on the die";
+  const SHARE = "Share of everything here";
+  const BESIDE = "Beside it";
+
+  function small(
+    path: string,
+    lines: number,
+    [x, y, w, h]: [number, number, number, number],
+  ): PlacedBlock {
+    return { path, lines, uses: [], x, y, w, h };
+  }
+
+  function factOn(
+    die: readonly PlacedBlock[],
+    blocks: readonly PlacedBlock[],
+    term: string,
+  ) {
+    return blockFacts(blocks, die).find((entry) => entry.term === term)?.value;
+  }
+
+  const web = small("apps/web", 2500, [0.1, 0.1, 0.4, 0.8]);
+  const llm = small("apps/llm-gateway", 1500, [0.5, 0.1, 0.4, 0.4]);
+  const ui = small("packages/ui", 1000, [0.5, 0.5, 0.4, 0.4]);
+  const die = [web, llm, ui];
+
+  test("defaults to the committed die", () => {
+    const blocks = [onDie("apps/web"), onDie("packages/ui")];
+
+    expect(blockFacts(blocks)).toEqual(blockFacts(blocks, dieBlocks));
+  });
+
+  test("has nothing to say about no blocks", () => {
+    expect(blockFacts([], die)).toEqual([]);
+  });
+
+  test("reports that die's line count, share and neighbours", () => {
+    expect(factOn(die, [web], LINES)).toBe("2,500 lines");
+    expect(factOn(die, [web], SHARE)).toMatch(/^50\.0 ?%$/);
+    expect(factOn(die, [web], BESIDE)?.toLowerCase()).toBe(
+      "llm gateway and ui",
+    );
+  });
+
+  test("reports the grown line count and share of a grown block", () => {
+    const grown = growDie(
+      dieBlocks.map(({ path, lines, uses }) => ({
+        path,
+        lines: path === "apps/dz" ? lines + 100_000 : lines,
+        uses,
+      })),
+    );
+    const dz = grown.filter(({ path }) => path === "apps/dz");
+    const lines = onDie("apps/dz").lines + 100_000;
+    const total = dieBlocks.reduce((sum, b) => sum + b.lines, 0) + 100_000;
+
+    expect(factOn(grown, dz, LINES)).toBe(
+      `${lines.toLocaleString("en-US")} lines`,
+    );
+    expect(Number.parseFloat(factOn(grown, dz, SHARE) ?? "")).toBe(
+      Number(((100 * lines) / total).toFixed(1)),
     );
   });
 });

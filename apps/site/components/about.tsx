@@ -1,12 +1,21 @@
+import Image from "next/image";
 import { Key } from "./key";
-
 export function About() {
   return (
     <div className="prose-lg">
       <p>
-        I am an <Key tone="violet">AI Engineer</Key> at Pandora, where I
-        architect <Key tone="magenta">agentic systems</Key> that automate and
-        optimise internal workflows.
+        I am an <Key tone="violet">AI Engineer</Key> at{" "}
+        <Image
+          className="wordmark"
+          src="/assets/pandora.webp"
+          alt="Pandora"
+          width={440}
+          height={114}
+          unoptimized
+          priority
+        />
+        , where I architect <Key tone="magenta">agentic systems</Key> that
+        automate and optimise internal workflows.
       </p>
       <p>
         I am also doing an MSc at DTU in Copenhagen, specialising in{" "}

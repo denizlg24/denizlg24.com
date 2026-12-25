@@ -3,12 +3,15 @@
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { DieStop } from "@/lib/die/engine";
+import type { PlacedBlock } from "@/lib/die/layout";
 
 export function DieStage({
+  blocks,
   stops,
   poster = false,
   children,
 }: {
+  blocks: PlacedBlock[];
   stops: DieStop[];
   /** The first stop is the home pose, which has a prerendered image. */
   poster?: boolean;
@@ -42,6 +45,7 @@ export function DieStage({
           traces: traces.current,
           label: label.current,
         },
+        blocks,
         stops,
         {
           onReady: () => setReady(true),
@@ -53,7 +57,7 @@ export function DieStage({
       cancelled = true;
       unmount?.();
     };
-  }, [stops, router]);
+  }, [blocks, stops, router]);
 
   return (
     <div
