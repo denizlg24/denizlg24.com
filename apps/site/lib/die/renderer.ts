@@ -1,7 +1,10 @@
 import { focalScale, HALF_DEPTH, type Pose, type Viewport } from "./camera";
 import type { PlacedBlock } from "./layout";
+import { type DieTextures, LABEL_SCALE, TEXTURE_UNITS } from "./texture";
 
 const MAX_LIT = 40;
+/** Font size in device pixels under which a name is left out. */
+export const LEGIBLE = 8;
 
 const VERTEX = `#version 300 es
 void main() {
@@ -16,7 +19,7 @@ uniform vec3 camera, target;
 uniform float focal, roll, texel, dim, sweep;
 uniform int samples, lit;
 uniform vec4 blocks[${MAX_LIT}];
-uniform sampler2D die;
+uniform sampler2D die, labels;
 out vec4 color;
 
 const vec3 HALF = vec3(.5, .5, ${HALF_DEPTH});
@@ -94,7 +97,17 @@ vec4 shade(vec2 pixel) {
   float luma = dot(col, vec3(.3, .59, .11));
   col = mix(vec3(luma), col, .80 * mix(.35, 1., keep)) * keep;
   col = 1. - exp(-col * 1.9);
-  return vec4(pow(col, vec3(.94)), 1);
+  col = pow(col, vec3(.94));
+
+  vec3 name = texture(labels, uv, -.6).rgb;
+  // Height of the letters in pixels, foreshortened as the face is.
+  float letters = name.b * ${(LABEL_SCALE / TEXTURE_UNITS).toFixed(6)} * focal * size.y / near * max(-ray.z, .0);
+  float legible = smoothstep(${LEGIBLE.toFixed(1)}, ${(LEGIBLE + 0.5).toFixed(1)}, letters);
+  vec3 plate = vec3(.045, .05, .075) + .05 * lobe;
+  vec3 ink = vec3(.90, .92, .95) + .10 * lobe;
+  col = mix(col, plate * mix(.6, 1., keep), name.g * .95 * legible);
+  col = mix(col, ink * mix(.45, 1., keep), smoothstep(.12, .82, name.r) * legible);
+  return vec4(col, 1);
 }
 
 void main() {
@@ -127,7 +140,7 @@ export interface DieRenderer {
 /** Null when this browser cannot draw it; the poster stays then. */
 export function createDieRenderer(
   canvas: HTMLCanvasElement | OffscreenCanvas,
-  texture: ImageBitmap,
+  { layers, labels }: Pick<DieTextures, "layers" | "labels">,
 ): DieRenderer | null {
   const gl = canvas.getContext("webgl2", {
     alpha: true,
@@ -162,25 +175,40 @@ export function createDieRenderer(
   // biome-ignore lint/correctness/useHookAtTopLevel: WebGL, not a hook
   gl.useProgram(program);
 
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texture);
-  const texel = 1 / texture.width;
-  texture.close();
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(
-    gl.TEXTURE_2D,
-    gl.TEXTURE_MIN_FILTER,
-    gl.LINEAR_MIPMAP_LINEAR,
-  );
+  const texel = 1 / layers.width;
   const anisotropy = gl.getExtension("EXT_texture_filter_anisotropic");
-  if (anisotropy) {
-    gl.texParameterf(
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  const upload = (unit: number, bitmap: ImageBitmap, compact: boolean) => {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(
       gl.TEXTURE_2D,
-      anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
-      Math.min(12, gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)),
+      0,
+      compact ? gl.RGB565 : gl.RGBA,
+      compact ? gl.RGB : gl.RGBA,
+      compact ? gl.UNSIGNED_SHORT_5_6_5 : gl.UNSIGNED_BYTE,
+      bitmap,
     );
-  }
+    bitmap.close();
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    if (anisotropy) {
+      gl.texParameterf(
+        gl.TEXTURE_2D,
+        anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
+        Math.min(
+          12,
+          gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT),
+        ),
+      );
+    }
+  };
+  upload(0, layers, false);
+  upload(1, labels, true);
 
   const at = (name: string) => gl.getUniformLocation(program, name);
   const uniforms = {
@@ -198,6 +226,8 @@ export function createDieRenderer(
     lit: at("lit"),
     blocks: at("blocks"),
   };
+  gl.uniform1i(at("die"), 0);
+  gl.uniform1i(at("labels"), 1);
 
   return {
     draw({ pose, light, sweep, lit, dim, fine }, viewport) {

@@ -10,7 +10,7 @@ const send = (path: string, body: Blob | string) =>
 const problems: string[] = [];
 console.error = (...parts) => problems.push(parts.join(" "));
 
-const texture = await renderDie(4096, dieBlocks, "/font.woff2");
+const textures = await renderDie(4096, dieBlocks, "/font.woff2");
 
 async function render(
   pose: Pose,
@@ -19,7 +19,10 @@ async function render(
 ): Promise<OffscreenCanvas> {
   // Twice the size, then halved: the poster has no second pass to sharpen it.
   const canvas = new OffscreenCanvas(width * 2, height * 2);
-  const renderer = createDieRenderer(canvas, await createImageBitmap(texture));
+  const renderer = createDieRenderer(canvas, {
+    layers: await createImageBitmap(textures.layers),
+    labels: await createImageBitmap(textures.labels),
+  });
   if (!renderer) throw new Error(`No WebGL2 ${problems}`);
   renderer.draw(
     { pose, light: [0, 0], sweep: 9, lit: [], dim: 0, fine: true },

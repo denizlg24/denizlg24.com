@@ -53,6 +53,9 @@ and packages. `lib/die/` holds it; nothing is a 3D library.
 - `texture.ts` draws the layers in a worker. Its channels are oxide thickness,
   metal and grating direction, not colour: the shader turns them into
   interference and diffraction. `FINISH` pins the large blocks' colours.
+  Names are a second texture, so the oxide never colours them: `labels.ts`
+  fits each to its block, the shader leaves out those too small to read, and
+  traces run under the plates.
 - `engine.ts` draws only while something moves: one sample per pixel in motion
   (and fewer pixels if frames run late), four once settled.
 - Without WebGL2, the poster and all text stay. Under reduced motion the camera

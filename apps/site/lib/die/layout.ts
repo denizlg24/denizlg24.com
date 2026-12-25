@@ -118,9 +118,149 @@ export function neighbours(
     .sort((a, b) => b.lines - a.lines);
 }
 
-/** A right-angled trace between two block centres, as die coordinates. */
-export function route(from: PlacedBlock, to: PlacedBlock): [number, number][] {
-  const start: [number, number] = [from.x + from.w / 2, from.y + from.h / 2];
-  const end: [number, number] = [to.x + to.w / 2, to.y + to.h / 2];
-  return [start, [end[0], start[1]], end];
+export interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where a trace may leave a block, as shares of its sides; the centre first. */
+const PINS = [0.5, 0.25, 0.75] as const;
+
+function pins(block: PlacedBlock) {
+  return PINS.flatMap((across) =>
+    PINS.map((down) => ({
+      point: [block.x + block.w * across, block.y + block.h * down] as [
+        number,
+        number,
+      ],
+      offset: Math.abs(across - 0.5) + Math.abs(down - 0.5),
+    })),
+  );
+}
+
+/** How much of a horizontal or vertical segment runs over the areas. */
+function covered(
+  from: readonly [number, number],
+  to: readonly [number, number],
+  areas: readonly Area[],
+): number {
+  const length = Math.abs(to[0] - from[0]) + Math.abs(to[1] - from[1]);
+  return areas.reduce((sum, area) => {
+    const span = overlap(from, to, area);
+    return span ? sum + (span[1] - span[0]) * length : sum;
+  }, 0);
+}
+
+/**
+ * A right-angled trace between two blocks, as die coordinates: from centre to
+ * centre, unless leaving elsewhere or turning the other way crosses less of
+ * `avoid`.
+ */
+export function route(
+  from: PlacedBlock,
+  to: PlacedBlock,
+  avoid: readonly Area[] = [],
+): [number, number][] {
+  const near = 1e-6;
+  // A trace stays within the box around its two blocks.
+  const left = Math.min(from.x, to.x);
+  const top = Math.min(from.y, to.y);
+  const right = Math.max(from.x + from.w, to.x + to.w);
+  const bottom = Math.max(from.y + from.h, to.y + to.h);
+  const close = avoid.filter(
+    ({ x, y, w, h }) => x < right && x + w > left && y < bottom && y + h > top,
+  );
+  const ends = pins(to);
+  const pairs = pins(from)
+    .flatMap((start) =>
+      ends.map((end) => ({ start, end, offset: start.offset + end.offset })),
+    )
+    .sort((a, b) => a.offset - b.offset);
+  let best: { points: [number, number][]; over: number } | null = null;
+  for (const { start, end } of pairs) {
+    const corners: [number, number][] = [
+      [end.point[0], start.point[1]],
+      [start.point[0], end.point[1]],
+    ];
+    for (const corner of corners) {
+      const over =
+        covered(start.point, corner, close) + covered(corner, end.point, close);
+      if (!best || over < best.over - near) {
+        best = { points: [start.point, corner, end.point], over };
+      }
+      if (over === 0) return best.points;
+    }
+  }
+  return best?.points ?? [];
+}
+
+/** The stretches of a right-angled trace that no area covers, in order. */
+export function outside(
+  points: readonly [number, number][],
+  areas: readonly Area[],
+): [number, number][][] {
+  const stretches: [number, number][][] = [];
+  let open: [number, number][] = [];
+  const close = () => {
+    if (open.length > 1) stretches.push(open);
+    open = [];
+  };
+  for (let index = 1; index < points.length; index++) {
+    const from = points[index - 1];
+    const to = points[index];
+    if (!from || !to) continue;
+    const at = (t: number): [number, number] => [
+      from[0] + (to[0] - from[0]) * t,
+      from[1] + (to[1] - from[1]) * t,
+    ];
+    const hidden = areas
+      .flatMap((area) => {
+        const span = overlap(from, to, area);
+        return span ? [span] : [];
+      })
+      .sort((a, b) => a[0] - b[0]);
+    let reached = 0;
+    for (const [enter, leave] of hidden) {
+      if (enter > reached) {
+        if (open.length === 0) open.push(at(reached));
+        open.push(at(enter));
+      }
+      if (leave > reached) {
+        close();
+        reached = leave;
+      }
+    }
+    if (reached < 1) {
+      if (open.length === 0) open.push(at(reached));
+      open.push(to);
+    }
+  }
+  close();
+  return stretches;
+}
+
+/** The part of a horizontal or vertical segment inside an area, as shares of its length. */
+function overlap(
+  from: readonly [number, number],
+  to: readonly [number, number],
+  { x, y, w, h }: Area,
+): [number, number] | null {
+  let enter = 0;
+  let leave = 1;
+  for (const [start, end, low, high] of [
+    [from[0], to[0], x, x + w],
+    [from[1], to[1], y, y + h],
+  ] as const) {
+    if (start === end) {
+      if (start <= low || start >= high) return null;
+      continue;
+    }
+    const a = (low - start) / (end - start);
+    const b = (high - start) / (end - start);
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+  }
+  return enter < leave ? [enter, leave] : null;
 }

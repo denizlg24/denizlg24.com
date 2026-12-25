@@ -1,4 +1,5 @@
-import { blockName, type PlacedBlock } from "./layout";
+import { layoutLabel } from "./labels";
+import { type Area, blockName, type PlacedBlock } from "./layout";
 
 /**
  * Draws the die's layers. The channels are not a colour: red is the oxide
@@ -52,6 +53,11 @@ const FINISH: Record<string, readonly [number, number]> = {
   "packages/cloud-ui": [89, 19],
   "apps/macros-admin": [44, 103],
 };
+
+/** Between a block's edge and its neighbour's street. */
+const MARGIN = 11;
+/** Font size, in texture units, that the labels' blue channel tops out at. */
+export const LABEL_SCALE = 160;
 
 type Context = OffscreenCanvasRenderingContext2D;
 
@@ -117,11 +123,10 @@ export function drawDie(
 
   blocks.forEach((block, index) => {
     const next = random(index + 1);
-    const margin = 11;
-    const x = block.x * N + margin;
-    const y = block.y * N + margin;
-    const w = block.w * N - 2 * margin;
-    const h = block.h * N - 2 * margin;
+    const x = block.x * N + MARGIN;
+    const y = block.y * N + MARGIN;
+    const w = block.w * N - 2 * MARGIN;
+    const h = block.h * N - 2 * MARGIN;
     // The golden ratio keeps neighbours in the list apart in colour.
     const [base, grating] = FINISH[block.path] ?? [
       40 + ((index * 0.618 + 0.05) % 1) * 170,
@@ -213,44 +218,101 @@ export function drawDie(
       fill(base + 55, 240, 0);
       rect(x + 90 + i * 190, y, 9, h);
     }
-
-    const label = blockName(block.path).toUpperCase();
-    const fontSize = Math.min(
-      h * 0.24,
-      (w * 0.94) / (label.length * 0.53 + 0.4),
-      132,
-    );
-    if (fontSize > 17) {
-      context.font = `600 ${fontSize}px "${LABEL_FONT}"`;
-      const width = context.measureText(label).width;
-      fill(26, 16, 0);
-      rect(
-        x,
-        y + h - fontSize * 1.12,
-        width + fontSize * 0.46,
-        fontSize * 1.12,
-      );
-      fill(222, 255, 0);
-      context.fillText(label, x + fontSize * 0.22, y + h - fontSize * 0.24);
-    }
     context.restore();
   });
+}
+
+/** Where a name is, as die coordinates. */
+export interface NamePlate extends Area {
+  fontSize: number;
+}
+
+/**
+ * Names go in a layer of their own, or the oxide would colour them: red is the
+ * lettering, green its plate, and blue, over the whole block, the font size, so
+ * the shader can drop a name that is too small to read.
+ */
+export function drawLabels(
+  context: Context,
+  size: number,
+  blocks: PlacedBlock[],
+): NamePlate[] {
+  const plates: NamePlate[] = [];
+  context.scale(size / N, size / N);
+  context.fillStyle = "#000";
+  context.fillRect(0, 0, N, N);
+  const font = (fontSize: number) => `600 ${fontSize}px "${LABEL_FONT}"`;
+  const reference = 100;
+  context.font = font(reference);
+  const metrics = {
+    width: (line: string) => context.measureText(line).width / reference,
+    capHeight: context.measureText("H").actualBoundingBoxAscent / reference,
+  };
+  for (const block of blocks) {
+    const x = block.x * N + MARGIN;
+    const y = block.y * N + MARGIN;
+    const w = block.w * N - 2 * MARGIN;
+    const h = block.h * N - 2 * MARGIN;
+    context.font = font(reference);
+    const label = layoutLabel(
+      blockName(block.path).toUpperCase(),
+      w,
+      h,
+      metrics,
+    );
+    if (!label) continue;
+    const { fontSize, plateWidth, plateHeight, lines } = label;
+    const scale = Math.round((fontSize / LABEL_SCALE) * 255);
+    context.fillStyle = `rgb(0,0,${scale})`;
+    context.fillRect(x - MARGIN, y - MARGIN, w + 2 * MARGIN, h + 2 * MARGIN);
+    context.fillStyle = `rgb(0,255,${scale})`;
+    context.fillRect(x, y + h - plateHeight, plateWidth, plateHeight);
+    plates.push({
+      x: x / N,
+      y: (y + h - plateHeight) / N,
+      w: plateWidth / N,
+      h: plateHeight / N,
+      fontSize: fontSize / N,
+    });
+    context.fillStyle = `rgb(255,255,${scale})`;
+    context.font = font(fontSize);
+    for (const line of lines) {
+      context.fillText(line.text, x + line.x, y + h - line.y);
+    }
+  }
+  return plates;
+}
+
+export interface DieTextures {
+  plates: NamePlate[];
+  layers: ImageBitmap;
+  labels: ImageBitmap;
 }
 
 export async function renderDie(
   size: number,
   blocks: PlacedBlock[],
   fontUrl: string,
-): Promise<ImageBitmap> {
+): Promise<DieTextures> {
   const font = new FontFace(LABEL_FONT, `url(${fontUrl})`, { weight: "600" });
   const fonts =
     typeof document === "undefined"
       ? (globalThis as typeof globalThis & { fonts: FontFaceSet }).fonts
       : document.fonts;
   fonts.add(await font.load());
-  const canvas = new OffscreenCanvas(size, size);
-  const context = canvas.getContext("2d", { alpha: false });
-  if (!context) throw new Error("No 2D context");
-  drawDie(context, size, blocks);
-  return canvas.transferToImageBitmap();
+  const surface = () => {
+    const canvas = new OffscreenCanvas(size, size);
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("No 2D context");
+    return { canvas, context };
+  };
+  const layers = surface();
+  drawDie(layers.context, size, blocks);
+  const labels = surface();
+  const plates = drawLabels(labels.context, size, blocks);
+  return {
+    plates,
+    layers: layers.canvas.transferToImageBitmap(),
+    labels: labels.canvas.transferToImageBitmap(),
+  };
 }
