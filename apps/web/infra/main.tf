@@ -19,7 +19,7 @@ resource "deniz_site" "app" {
   root_directory        = "apps/web"
   framework             = "dockerfile"
   builder               = "auto"
-  health_path           = "/"
+  health_path           = "/healthz"
   health_timeout_ms     = 90000
   memory_reservation_mb = 1024
   cpu_limit             = 10

@@ -38,7 +38,7 @@ export function WebWorkspaceShell({ children }: { children: ReactNode }) {
 
   return (
     <AdminProvider value={value}>
-      <div className="-mt-26 flex h-dvh max-h-screen w-full overflow-hidden">
+      <div className="flex h-dvh max-h-screen w-full overflow-hidden">
         <Suspense>
           <VisitTracker />
         </Suspense>

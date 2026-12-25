@@ -13,7 +13,7 @@ export default async function AdminNotesPdfPreviewPage({
   const content = decodeURIComponent(contentParam || "");
   const title = decodeURIComponent(contentTitle || "");
   return (
-    <div className="w-full flex flex-col items-center -mt-26">
+    <div className="w-full flex flex-col items-center">
       {showHeader && (
         <>
           <div className="w-full max-w-7xl flex flex-row justify-between items-center gap-2 font-calistoga pt-2">

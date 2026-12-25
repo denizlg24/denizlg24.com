@@ -7,11 +7,9 @@ const themeIconSizes = [192, 512, 1024];
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Deniz Lopes Güneş Portfolio",
-    short_name: "Deniz",
-    description:
-      "Software engineer from Portugal building modern web applications and digital experiences.",
-    start_url: "/",
+    name: "denizlg24 admin",
+    short_name: "Admin",
+    start_url: "/admin/dashboard",
     scope: "/",
     display: "standalone",
     background_color: "#f1f3e0",

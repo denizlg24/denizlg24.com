@@ -98,7 +98,6 @@ describe("revalidatePublicContent", () => {
     await settle();
 
     expect(posts).toHaveLength(0);
-    expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
   test.each(["REVALIDATE_SECRET", "SITE_REVALIDATE_URL"] as const)(
@@ -110,11 +109,15 @@ describe("revalidatePublicContent", () => {
       await settle();
 
       expect(posts).toHaveLength(0);
-      expect(revalidatePathMock.mock.calls.map(([path]) => path)).toEqual([
-        "/",
-      ]);
     },
   );
+
+  test("revalidates no path in this app", async () => {
+    revalidatePublicContent(["blog", "cv", "now", "projects", "timeline"]);
+    await settle();
+
+    expect(revalidatePathMock).not.toHaveBeenCalled();
+  });
 
   test("survives a site that cannot be reached", async () => {
     answer = async () => {
@@ -154,11 +157,14 @@ describe("revalidatePublicContent", () => {
 });
 
 describe("revalidateCvContent", () => {
-  test("revalidates the home page and notifies the site", async () => {
+  test("notifies the site without revalidating a path", async () => {
     expect(revalidateCvContent()).toEqual(["cv"]);
     await settle();
 
-    expect(revalidatePathMock.mock.calls.map(([path]) => path)).toEqual(["/"]);
     expect(posts).toHaveLength(1);
+    expect(posts[0]?.method).toBe("POST");
+    expect(posts[0]?.url).toBe(REFRESH_URL);
+    expect(posts[0]?.headers.get(SITE_SECRET_HEADER)).toBe("site-secret");
+    expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 });

@@ -19,7 +19,7 @@ export function HoursShell() {
   return (
     <AdminProvider value={value}>
       {/* The root layout reserves room for the public header, hidden here. */}
-      <div className="-mt-26">
+      <div>
         <HoursApp standalone />
       </div>
     </AdminProvider>
