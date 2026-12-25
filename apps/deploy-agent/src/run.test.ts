@@ -1217,3 +1217,43 @@ describe("container CPU", () => {
     expect(shares[1]).toBeGreaterThan(shares[2] ?? 0);
   });
 });
+
+describe("Stream Relay runtime", () => {
+  const request = deploymentRequest({
+    projectSlug: "stream-relay",
+    kind: "production",
+    repository: {
+      owner: "denizlg24",
+      name: "denizlg24.com",
+      ref: "refs/heads/main",
+      sha: "0".repeat(40),
+    },
+    build: { rootDirectory: "apps/stream-relay" },
+  });
+
+  it("uses a private alias and a Chromium profile for the production relay only", () => {
+    const options = {
+      request,
+      imageTag: "local-relay",
+      port: 24000,
+      containerPort: 3012,
+      network: "forge-apps",
+    };
+    const { command } = containerCreateArgs(options);
+    expect(command).toContain("--network-alias=stream-relay");
+    expect(command).toContain("no-new-privileges");
+    expect(command).toContain("seccomp=/etc/forge/chromium-seccomp.json");
+    for (const other of [
+      { ...request, kind: "preview" as const },
+      {
+        ...request,
+        repository: { ...request.repository, owner: "another-owner" },
+      },
+      { ...request, build: { ...request.build, rootDirectory: "apps/stream" } },
+    ]) {
+      const { command } = containerCreateArgs({ ...options, request: other });
+      expect(command).not.toContain("--network-alias=stream-relay");
+      expect(command).not.toContain("seccomp=/etc/forge/chromium-seccomp.json");
+    }
+  });
+});

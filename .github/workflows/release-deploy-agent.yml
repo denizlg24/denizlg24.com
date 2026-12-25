@@ -12,6 +12,7 @@ on:
       - "infra/systemd/forge-agent-install"
       - "infra/systemd/forge-buildkit.service"
       - "infra/systemd/forge-buildkitd.toml"
+      - "infra/systemd/forge-chromium-seccomp.json"
       # Caddy's unit ships with the agent, not on its own. The agent publishes a
       # config that names the access-log directory and only this unit's
       # ReadWritePaths lets Caddy open it; out of step, Caddy 400s the whole
@@ -230,6 +231,7 @@ jobs:
             infra/systemd/forge-caddy.service \
             infra/systemd/forge-buildkit.service \
             infra/systemd/forge-buildkitd.toml \
+            infra/systemd/forge-chromium-seccomp.json \
             infra/systemd/forge-agent-install \
             infra/systemd/forge-reboot \
             infra/systemd/forge-reboot.path \
@@ -295,7 +297,7 @@ jobs:
         run: |
           ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
             "denizlg24@${FORGE_ADDR}" \
-            "rm -f /var/lib/forge-agent/staging/forge-agent /var/lib/forge-agent/staging/forge-agent.service /var/lib/forge-agent/staging/forge-caddy.service /var/lib/forge-agent/staging/forge-buildkit.service /var/lib/forge-agent/staging/forge-buildkitd.toml /var/lib/forge-agent/staging/forge-agent-install /var/lib/forge-agent/staging/forge-reboot /var/lib/forge-agent/staging/forge-reboot.path /var/lib/forge-agent/staging/forge-reboot.service /var/lib/forge-agent/staging/forge-hardware-collect /var/lib/forge-agent/staging/forge-hardware-collect.service /var/lib/forge-agent/staging/forge-hardware-collect.timer /var/lib/forge-agent/staging/forge-network-collect /var/lib/forge-agent/staging/forge-network-collect.service /var/lib/forge-agent/staging/forge-network-collect.timer /var/lib/forge-agent/staging/forge-watchdog.service /var/lib/forge-agent/staging/forge-watchdog.conf /var/lib/forge-agent/staging/forge-grub.cfg /var/lib/forge-agent/staging/forge-apps.slice /var/lib/forge-agent/staging/forge-build.slice /var/lib/forge-agent/staging/dr-runtime.tgz"
+            "rm -f /var/lib/forge-agent/staging/forge-agent /var/lib/forge-agent/staging/forge-agent.service /var/lib/forge-agent/staging/forge-caddy.service /var/lib/forge-agent/staging/forge-buildkit.service /var/lib/forge-agent/staging/forge-buildkitd.toml /var/lib/forge-agent/staging/forge-chromium-seccomp.json /var/lib/forge-agent/staging/forge-agent-install /var/lib/forge-agent/staging/forge-reboot /var/lib/forge-agent/staging/forge-reboot.path /var/lib/forge-agent/staging/forge-reboot.service /var/lib/forge-agent/staging/forge-hardware-collect /var/lib/forge-agent/staging/forge-hardware-collect.service /var/lib/forge-agent/staging/forge-hardware-collect.timer /var/lib/forge-agent/staging/forge-network-collect /var/lib/forge-agent/staging/forge-network-collect.service /var/lib/forge-agent/staging/forge-network-collect.timer /var/lib/forge-agent/staging/forge-watchdog.service /var/lib/forge-agent/staging/forge-watchdog.conf /var/lib/forge-agent/staging/forge-grub.cfg /var/lib/forge-agent/staging/forge-apps.slice /var/lib/forge-agent/staging/forge-build.slice /var/lib/forge-agent/staging/dr-runtime.tgz"
           {
             echo "### Validate-only run"
             echo

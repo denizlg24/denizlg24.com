@@ -403,6 +403,11 @@ if [ -f "$STAGING_DIR/forge-buildkitd.toml" ]; then
     "$STAGING_DIR/forge-buildkitd.toml" /etc/forge/buildkitd.toml
   rm -f "$STAGING_DIR/forge-buildkitd.toml"
 fi
+if [ -f "$STAGING_DIR/forge-chromium-seccomp.json" ]; then
+  install -m 0644 -o root -g root \
+    "$STAGING_DIR/forge-chromium-seccomp.json" /etc/forge/chromium-seccomp.json
+  rm -f "$STAGING_DIR/forge-chromium-seccomp.json"
+fi
 if [ -f "$STAGING_DIR/forge-agent-install" ]; then
   install -m 0755 -o root -g root \
     "$STAGING_DIR/forge-agent-install" /usr/local/sbin/forge-agent-install
