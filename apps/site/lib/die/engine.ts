@@ -118,6 +118,8 @@ export function mountDie(
   function readScroll() {
     const step = track.clientHeight / stops.length;
     const scrolled = -track.getBoundingClientRect().top;
+    // No height yet, as before layout: NaN here would stick in the easing.
+    if (step === 0) return;
     wanted = Math.min(stops.length - 1, Math.max(0, scrolled / step));
   }
 
@@ -139,6 +141,7 @@ export function mountDie(
   function tick(now: number) {
     frame = 0;
     if (!renderer || !visible || signal.aborted) return;
+    if (viewport.width === 0 || viewport.height === 0) return;
     const elapsed = last === 0 ? 16 : Math.min(64, now - last);
     if (last !== 0 && density > 0.6) {
       slow = now - last > SLOW_FRAME_MS ? slow + 1 : Math.max(0, slow - 1);
