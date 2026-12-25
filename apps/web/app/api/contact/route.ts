@@ -4,7 +4,7 @@ import { createContact } from "@/lib/contacts";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendContactConfirmation } from "@/lib/resend";
 import { sendToSlack } from "@/lib/send-contact-to-slack";
-import { hasSiteSecret, visitorAddress } from "@/lib/site-request";
+import { visitorAddress } from "@/lib/site-request";
 
 export async function POST(request: NextRequest) {
   try {
@@ -45,17 +45,14 @@ export async function POST(request: NextRequest) {
       userAgent,
     });
 
-    // The old contact page notifies from the browser itself.
-    if (hasSiteSecret(request.headers)) {
-      await sendToSlack({
-        name,
-        email,
-        message,
-        ticketId: contact.ticketId,
-      }).catch((error) => {
-        console.error("Failed to notify Slack of a contact message:", error);
-      });
-    }
+    await sendToSlack({
+      name,
+      email,
+      message,
+      ticketId: contact.ticketId,
+    }).catch((error) => {
+      console.error("Failed to notify Slack of a contact message:", error);
+    });
 
     const emailResult = await sendContactConfirmation({
       to: email,

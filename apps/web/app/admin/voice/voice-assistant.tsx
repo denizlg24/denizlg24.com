@@ -565,7 +565,7 @@ export function VoiceAssistant() {
   useEffect(() => releaseMedia, [releaseMedia]);
 
   return (
-    <main className="-mt-26 flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-background px-5">
+    <main className="flex h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-background px-5">
       <VoiceOrb
         state={state}
         level={level}

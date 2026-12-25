@@ -1,5 +1,4 @@
 import { SITE_SECRET_HEADER } from "@repo/schemas/site";
-import { revalidatePath } from "next/cache";
 
 export const PUBLIC_CONTENT_TARGETS = [
   "blog",
@@ -11,26 +10,6 @@ export const PUBLIC_CONTENT_TARGETS = [
 
 export type PublicContentTarget = (typeof PUBLIC_CONTENT_TARGETS)[number];
 
-type RevalidationDescriptor = {
-  path: string;
-  type?: "layout" | "page";
-};
-
-export const PUBLIC_CONTENT_REVALIDATION_PATHS = {
-  blog: [{ path: "/blog" }, { path: "/blog/[slug]", type: "page" }],
-  cv: [{ path: "/" }],
-  now: [{ path: "/now" }],
-  projects: [
-    { path: "/" },
-    { path: "/projects" },
-    { path: "/projects/[id]", type: "page" },
-  ],
-  timeline: [{ path: "/" }],
-} as const satisfies Record<
-  PublicContentTarget,
-  readonly RevalidationDescriptor[]
->;
-
 export function normalizePublicContentTargets(
   targets: PublicContentTarget[],
 ): PublicContentTarget[] {
@@ -41,19 +20,6 @@ export function revalidatePublicContent(
   targets: PublicContentTarget[],
 ): PublicContentTarget[] {
   const normalizedTargets = normalizePublicContentTargets(targets);
-  const invalidatedPaths = new Set<string>();
-
-  for (const target of normalizedTargets) {
-    for (const descriptor of PUBLIC_CONTENT_REVALIDATION_PATHS[target]) {
-      const descriptorType = "type" in descriptor ? descriptor.type : undefined;
-      const key = `${descriptor.path}:${descriptorType ?? "default"}`;
-      if (invalidatedPaths.has(key)) continue;
-
-      invalidatedPaths.add(key);
-      revalidatePath(descriptor.path, descriptorType);
-    }
-  }
-
   if (normalizedTargets.length > 0) void refreshPublicSite();
   return normalizedTargets;
 }

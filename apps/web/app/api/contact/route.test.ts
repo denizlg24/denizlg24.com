@@ -167,46 +167,57 @@ describe("POST /api/contact", () => {
     expect(createContactMock.mock.calls[0]?.[0].ipAddress).toBe("unknown");
   });
 
-  test("notifies Slack about a message sent through the site", async () => {
-    await POST(
-      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
-    );
-
-    expect(sendToSlackMock).toHaveBeenCalledTimes(1);
-    expect(sendToSlackMock).toHaveBeenCalledWith({
-      name: "Jane Doe",
-      email: "jane@example.com",
-      message: "This is a sufficiently long contact message.",
-      ticketId: "TICKET-123",
-    });
-  });
-
-  test.each([
+  test.each<[string, Record<string, string>]>([
+    ["the site secret", { [SITE_SECRET_HEADER]: "site-secret" }],
     ["no secret", {}],
     ["a wrong secret", { [SITE_SECRET_HEADER]: "guess" }],
-  ])("does not notify Slack with %s", async (_case, headers) => {
-    const response = await POST(buildRequest(validBody, headers));
+  ])(
+    "notifies Slack once about a message sent with %s",
+    async (_case, headers) => {
+      const response = await POST(buildRequest(validBody, headers));
+
+      expect(response.status).toBe(201);
+      expect(sendToSlackMock).toHaveBeenCalledTimes(1);
+      expect(sendToSlackMock).toHaveBeenCalledWith({
+        name: "Jane Doe",
+        email: "jane@example.com",
+        message: "This is a sufficiently long contact message.",
+        ticketId: "TICKET-123",
+      });
+    },
+  );
+
+  test("notifies Slack when the site has no secret configured", async () => {
+    delete process.env.REVALIDATE_SECRET;
+
+    const response = await POST(buildRequest(validBody));
 
     expect(response.status).toBe(201);
-    expect(sendToSlackMock).not.toHaveBeenCalled();
+    expect(sendToSlackMock).toHaveBeenCalledTimes(1);
   });
 
   test("does not notify Slack about a rate limited message", async () => {
     checkRateLimitMock.mockResolvedValue({ allowed: false, resetMs: 1000 });
 
-    await POST(
-      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
+    const response = await POST(buildRequest(validBody));
+
+    expect(response.status).toBe(429);
+    expect(sendToSlackMock).not.toHaveBeenCalled();
+  });
+
+  test("does not notify Slack about an invalid message", async () => {
+    const response = await POST(
+      buildRequest({ name: "Jane Doe", message: "too short" }),
     );
 
+    expect(response.status).toBe(400);
     expect(sendToSlackMock).not.toHaveBeenCalled();
   });
 
   test("still accepts the message when the Slack call rejects", async () => {
     sendToSlackMock.mockRejectedValue(new Error("slack down"));
 
-    const response = await POST(
-      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
-    );
+    const response = await POST(buildRequest(validBody));
 
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({
@@ -219,10 +230,13 @@ describe("POST /api/contact", () => {
   test("still accepts the message when Slack reports a failure", async () => {
     sendToSlackMock.mockResolvedValue({ success: false });
 
-    const response = await POST(
-      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
-    );
+    const response = await POST(buildRequest(validBody));
 
     expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      ticketId: "TICKET-123",
+      emailSent: true,
+    });
   });
 });
