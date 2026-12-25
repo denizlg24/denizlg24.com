@@ -12,11 +12,13 @@ RUN --mount=type=cache,id=forge-bun-install,target=/root/.bun/install/cache,shar
 
 FROM dependencies AS build
 COPY --from=prune /workspace/out/full/ ./
+# The kept build cache would also hold the content the last build fetched.
 # The pages are rendered from the admin's /api/public/site, so the admin has to
 # be up. A build that cannot reach it fails and the running site stays.
 RUN --mount=type=secret,id=forge-env,required=false \
   --mount=type=cache,id=forge-next-site,target=/workspace/apps/site/.next/cache,sharing=locked \
   if [ -f /run/secrets/forge-env ]; then set -a; . /run/secrets/forge-env; set +a; fi; \
+  rm -rf apps/site/.next/cache/fetch-cache; \
   bun run --cwd apps/site build
 
 FROM node:24-alpine AS runtime
