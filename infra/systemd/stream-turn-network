@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode="${1:-}"
+[[ "$mode" == configure || "$mode" == renew ]]
+exec 9>/run/lock/stream-turn-network.lock
+flock 9
+
+config_dir=/etc/stream-turn
+secret="$(<"$config_dir/secret")"
+[[ "$secret" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid TURN secret" >&2; exit 1; }
+
+inventory="$(upnpc -l)"
+gateway="$(awk '/^Found valid IGD/ { split($5, parts, "/"); print parts[1] "//" parts[3]; exit }' <<<"$inventory")"
+# Reuse the detected gateway's description URL to avoid discovery for each port.
+discovery="$(awk -v gateway="$gateway" '
+  /desc:/ { sub(/^.*desc:[[:space:]]*/, ""); if (index($0, gateway "/") == 1) { print; exit } }
+' <<<"$inventory")"
+lan_ip="$(awk '/^Local LAN ip address/ { print $NF; exit }' <<<"$inventory")"
+public_ip="$(awk '/^ExternalIPAddress/ { print $NF; exit }' <<<"$inventory")"
+[[ "$discovery" == http://* && "$lan_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && "$public_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+  echo "Router discovery did not return IPv4 addresses and an IGD description" >&2
+  exit 1
+}
+
+min_port=49160
+max_port=49175
+map_port() {
+  local port="$1" protocol="$2" result
+  result="$(upnpc -u "$discovery" -e stream-turn -a "$lan_ip" "$port" "$port" "$protocol" 7200)"
+  if ! grep -Fq 'is redirected to' <<<"$result"; then
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+}
+map_port 3478 UDP
+map_port 3478 TCP
+for ((port=min_port; port<=max_port; port++)); do
+  map_port "$port" UDP
+done
+
+umask 077
+config="$(mktemp "$config_dir/turnserver.conf.XXXXXX")"
+trap 'rm -f -- "$config"' EXIT
+cat >"$config" <<CONFIG
+listening-ip=$lan_ip
+listening-port=3478
+relay-ip=$lan_ip
+external-ip=$public_ip/$lan_ip
+min-port=$min_port
+max-port=$max_port
+realm=turn.denizlg24.com
+fingerprint
+use-auth-secret
+static-auth-secret=$secret
+stale-nonce=600
+user-quota=4
+total-quota=16
+no-cli
+no-tls
+no-dtls
+no-tcp-relay
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+simple-log
+log-file=stdout
+CONFIG
+if ! cmp -s "$config" "$config_dir/turnserver.conf"; then
+  chgrp turnserver "$config"
+  chmod 640 "$config"
+  mv -f "$config" "$config_dir/turnserver.conf"
+  if [[ "$mode" == renew ]]; then
+    systemctl --no-block try-restart stream-turn.service
+  fi
+fi
+printf 'Renewed Stream TURN listener and UDP relay forwards\n'
