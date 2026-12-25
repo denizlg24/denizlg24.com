@@ -170,9 +170,9 @@ export function tfStateRoutes(options: TfStateRouteOptions) {
       lockId,
       admits: ciLockAdmits(
         context,
-        principal?.profile === "apply"
-          ? [PLAN_HOLDER, APPLY_HOLDER]
-          : [PLAN_HOLDER],
+        principal?.profile === "plan"
+          ? [PLAN_HOLDER]
+          : [PLAN_HOLDER, APPLY_HOLDER],
       ),
     });
     if (held) return context.json(held.info, 423);

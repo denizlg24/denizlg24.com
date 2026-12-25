@@ -13,6 +13,8 @@ export const githubPrincipalSchema = z.object({
   actor: z.string(),
   ref: z.string(),
   sha: z.string(),
+  /** Set when a release approval, not a per-workspace environment, let it apply. */
+  approvedCommit: z.string().optional(),
   expiresAt: z.number(),
 });
 export type GithubPrincipal = z.infer<typeof githubPrincipalSchema>;

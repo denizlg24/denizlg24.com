@@ -14,12 +14,18 @@ import {
 import {
   formatEtag,
   formatResourceId,
+  GITHUB_DEV_ENVIRONMENT,
+  GITHUB_DEV_MAX_LIMIT_MB,
+  GITHUB_DEV_MAX_RESERVATION_MB,
   GITHUB_WITHHELD_VALUE,
+  type GithubTokenProfile,
+  githubDevState,
   isResourceType,
   type ParsedResourceId,
   PLATFORM_API_PREFIX,
   parseSettingValue,
   propertiesInputSchema,
+  putSiteEnvironmentRequestSchema,
   resourcePropertySchemas,
   settingsProperties,
 } from "@repo/schemas/platform";
@@ -87,11 +93,17 @@ interface Request {
 
 type Check = (request: Request, match: string) => Promise<Refusal | null>;
 
+const READERS: readonly GithubTokenProfile[] = ["plan", "apply"];
+const APPLY: readonly GithubTokenProfile[] = ["apply"];
+const DEPLOYERS: readonly GithubTokenProfile[] = ["apply", "dev"];
+const DEV: readonly GithubTokenProfile[] = ["dev"];
+
 interface Rule {
   methods: readonly string[];
   /** Matched against the whole path below `/platform/v1`. */
   path: RegExp;
-  applyOnly?: boolean;
+  /** Absent admits `plan` and `apply`; `dev` is only ever named. */
+  profiles?: readonly GithubTokenProfile[];
   check?: Check;
 }
 
@@ -232,6 +244,25 @@ const checkSettingsWrite: Check = async ({ context, db, workspace }) => {
       };
 };
 
+/** Dev is ungated, so a merge must not be able to fill the host through it. */
+const checkDevEnvironmentWrite: Check = async ({ context }) => {
+  const body = putSiteEnvironmentRequestSchema.safeParse(
+    await jsonBody(context, true),
+  );
+  if (!body.success) {
+    throw new ValidationError("Not an environment", "INVALID_BODY");
+  }
+  const { memoryReservationMb, memoryLimitMb } = body.data;
+  return memoryReservationMb !== null &&
+    memoryReservationMb <= GITHUB_DEV_MAX_RESERVATION_MB &&
+    (memoryLimitMb ?? 0) <= GITHUB_DEV_MAX_LIMIT_MB
+    ? null
+    : {
+        code: "SITE_PROPERTY_NOT_ALLOWED",
+        message: `The ${GITHUB_DEV_ENVIRONMENT} environment sets a reservation of at most ${GITHUB_DEV_MAX_RESERVATION_MB} MB and a limit of at most ${GITHUB_DEV_MAX_LIMIT_MB} MB`,
+      };
+};
+
 const checkDeploymentList: Check = async ({ context, workspace }) =>
   context.req.query("group") === workspace.group &&
   context.req.query("site") === workspace.site
@@ -257,8 +288,10 @@ function rulesFor(workspace: GithubWorkspace): Rule[] {
   const group = `/resourceGroups/${workspace.group}`;
   const site = `${group}/providers/Deniz.Web/sites/${workspace.site}`;
   const state = `/tfstate/${workspace.workspace}`;
+  const devState = `/tfstate/${githubDevState(workspace.workspace)}`;
   const exact = (path: string) => new RegExp(`^${escaped(path)}$`);
   const settings = exact(`${site}/settings/default`);
+  const environment = exact(`${site}/environments/${GITHUB_DEV_ENVIRONMENT}`);
   const domain = new RegExp(`^${escaped(site)}/domains/${HOSTNAME}$`);
   const readable = GROUP_READABLE_TYPES.map(escaped).join("|");
 
@@ -277,37 +310,63 @@ function rulesFor(workspace: GithubWorkspace): Rule[] {
     { methods: ["POST", "PUT"], path: exact(`${state}/lock`) },
     { methods: ["POST", "PUT"], path: exact(`${state}/unlock`) },
 
-    { methods: ["POST"], path: exact(state), applyOnly: true },
+    { methods: ["POST"], path: exact(state), profiles: APPLY },
     {
       methods: ["PUT", "PATCH"],
       path: exact(site),
-      applyOnly: true,
+      profiles: APPLY,
       check: checkSiteWrite,
     },
     {
       methods: ["PUT", "PATCH", "DELETE"],
       path: settings,
-      applyOnly: true,
+      profiles: APPLY,
       check: checkSettingsWrite,
     },
-    { methods: ["PUT", "PATCH", "DELETE"], path: domain, applyOnly: true },
-    { methods: ["POST"], path: exact(`${site}/deploy`), applyOnly: true },
+    { methods: ["PUT", "PATCH", "DELETE"], path: domain, profiles: APPLY },
+    {
+      methods: ["POST"],
+      path: exact(`${site}/deploy`),
+      profiles: DEPLOYERS,
+    },
+    { methods: ["GET"], path: environment, profiles: DEV },
+    {
+      methods: ["PUT"],
+      path: environment,
+      profiles: DEV,
+      check: checkDevEnvironmentWrite,
+    },
+    {
+      methods: ["GET", "POST", "LOCK", "UNLOCK"],
+      path: exact(devState),
+      profiles: DEV,
+    },
+    {
+      methods: ["POST", "PUT"],
+      path: exact(`${devState}/lock`),
+      profiles: DEV,
+    },
+    {
+      methods: ["POST", "PUT"],
+      path: exact(`${devState}/unlock`),
+      profiles: DEV,
+    },
     {
       methods: ["GET"],
       path: exact("/deployments"),
-      applyOnly: true,
+      profiles: APPLY,
       check: checkDeploymentList,
     },
     {
       methods: ["GET"],
       path: new RegExp(`^/deployments/(${UUID})$`),
-      applyOnly: true,
+      profiles: DEPLOYERS,
       check: checkDeployment,
     },
     {
       methods: ["GET"],
       path: new RegExp(`^/operations/(${UUID})$`),
-      applyOnly: true,
+      profiles: APPLY,
       check: checkOperation,
     },
   ];
@@ -332,7 +391,7 @@ export async function refuseRequest(request: Request): Promise<Refusal | null> {
   }
   const below = path.slice(PLATFORM_API_PREFIX.length);
   for (const rule of rulesFor(workspace)) {
-    if (rule.applyOnly && principal.profile !== "apply") continue;
+    if (!(rule.profiles ?? READERS).includes(principal.profile)) continue;
     if (!rule.methods.includes(method)) continue;
     const match = rule.path.exec(below);
     if (!match) continue;
