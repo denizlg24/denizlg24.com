@@ -137,6 +137,7 @@ jobs:
       NUTRITION_API_KEY: "ci-nutrition-api-key"
       RESEND_API_KEY: "re_ci_placeholder"
       REVALIDATE_SECRET: "ci-revalidate-secret"
+      SITE_CONTENT: "sample"
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: "denizlg24"
       TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
@@ -327,6 +328,13 @@ jobs:
           else
             bunx turbo run test
           fi
+
+      # The public site redirects web's callback routes; turbo does not call it
+      # affected when only web gains one.
+      - name: Check the public site covers web's callbacks
+        if: steps.scope.outputs.web == 'true'
+        working-directory: apps/site
+        run: bun test next.config.test.ts
 
       - name: Lint (Biome)
         run: bun run format-and-lint

@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -6,27 +5,14 @@ import {
   revalidatePublicContent,
 } from "@/lib/public-content-revalidation";
 import { requireAdmin } from "@/lib/require-admin";
+import { hasSiteSecret } from "@/lib/site-request";
 
 const revalidationRequestSchema = z.object({
   targets: z.array(z.enum(PUBLIC_CONTENT_TARGETS)),
 });
 
-function hasValidRevalidationSecret(request: NextRequest): boolean {
-  const expectedSecret = process.env.REVALIDATE_SECRET?.trim();
-  const providedSecret = request.headers.get("x-revalidate-secret")?.trim();
-
-  if (!expectedSecret || !providedSecret) return false;
-
-  const expectedBuffer = Buffer.from(expectedSecret);
-  const providedBuffer = Buffer.from(providedSecret);
-
-  if (expectedBuffer.length !== providedBuffer.length) return false;
-
-  return crypto.timingSafeEqual(expectedBuffer, providedBuffer);
-}
-
 async function authorizeRequest(request: NextRequest) {
-  if (hasValidRevalidationSecret(request)) return null;
+  if (hasSiteSecret(request.headers)) return null;
 
   try {
     const authError = await requireAdmin(request);

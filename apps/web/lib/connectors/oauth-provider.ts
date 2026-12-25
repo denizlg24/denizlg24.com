@@ -17,10 +17,12 @@ import {
 
 const STATE_TTL_MS = 10 * 60_000;
 
+/**
+ * On the site's identifier rather than the admin's host: authorization servers
+ * hold the registered URL, and the public site redirects it to the admin.
+ */
 export function connectorOAuthRedirectUrl(): string {
-  const site = (
-    process.env.WEB_PUBLIC_URL ?? siteResourceConfig().resource
-  ).replace(/\/$/, "");
+  const site = siteResourceConfig().resource.replace(/\/$/, "");
   return `${site}/api/connectors/oauth/callback`;
 }
 

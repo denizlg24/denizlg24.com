@@ -9,6 +9,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { publicSiteUrl } from "./site-origins";
 
 export type StorageBucket = "image" | "file" | "spreadsheet" | "voice";
 
@@ -189,19 +190,12 @@ function buildObjectKey(bucket: StorageBucket, filename: string): string {
   return `${getBucketPrefix(bucket)}/${slugifyBase(base)}-${crypto.randomUUID()}${extension}`;
 }
 
-function siteBaseUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ||
-    "https://denizlg24.com"
-  );
-}
-
 function buildPublicUrl(key: string): string {
   const encoded = key
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-  return `${siteBaseUrl()}/api/file/${encoded}`;
+  return `${publicSiteUrl()}/api/file/${encoded}`;
 }
 
 /**

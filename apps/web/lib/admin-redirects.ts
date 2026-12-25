@@ -1,5 +1,6 @@
 import type { NextResponse } from "next/server";
 import { cookieOptions } from "./admin-session";
+import { adminSiteUrl } from "./site-origins";
 
 export const DEFAULT_ADMIN_DESTINATION = "/admin/dashboard";
 
@@ -14,8 +15,7 @@ export function safeDestination(callbackUrl: string | null | undefined) {
     const parsed = new URL(callbackUrl, "http://internal.invalid");
     if (parsed.origin !== "http://internal.invalid") {
       // Absolute URL: only keep it when it targets the configured site origin.
-      const site = process.env.NEXT_PUBLIC_SITE_URL;
-      if (!site || new URL(site).origin !== parsed.origin) {
+      if (new URL(adminSiteUrl()).origin !== parsed.origin) {
         return DEFAULT_ADMIN_DESTINATION;
       }
     }

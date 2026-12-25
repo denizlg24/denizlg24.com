@@ -1,4 +1,3 @@
-import { ipAddress } from "@vercel/functions";
 import { type NextRequest, NextResponse } from "next/server";
 import {
   getAllBlogViews,
@@ -6,6 +5,7 @@ import {
   incrementBlogViewCount,
 } from "@/lib/blog";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { visitorAddress } from "@/lib/site-request";
 
 export async function GET(request: NextRequest) {
   try {
@@ -31,8 +31,8 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const _ipAddress = ipAddress(request) || "unknown";
-    const { allowed, resetMs } = await checkRateLimit(`view:${_ipAddress}`, {
+    const visitor = visitorAddress(request.headers);
+    const { allowed, resetMs } = await checkRateLimit(`view:${visitor}`, {
       maxRequests: 10,
       windowMs: 60_000,
     });

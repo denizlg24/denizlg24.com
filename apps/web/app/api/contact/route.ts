@@ -1,16 +1,17 @@
 import { contactInputSchema } from "@repo/schemas";
-import { ipAddress } from "@vercel/functions";
 import { type NextRequest, NextResponse } from "next/server";
 import { createContact } from "@/lib/contacts";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendContactConfirmation } from "@/lib/resend";
+import { sendToSlack } from "@/lib/send-contact-to-slack";
+import { hasSiteSecret, visitorAddress } from "@/lib/site-request";
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    const _ipAddress = ipAddress(request) || "unknown";
-    const { allowed, resetMs } = await checkRateLimit(`contact:${_ipAddress}`, {
+    const visitor = visitorAddress(request.headers);
+    const { allowed, resetMs } = await checkRateLimit(`contact:${visitor}`, {
       maxRequests: 5,
       windowMs: 3_600_000,
     });
@@ -40,9 +41,21 @@ export async function POST(request: NextRequest) {
       name,
       email,
       message,
-      ipAddress: _ipAddress,
+      ipAddress: visitor,
       userAgent,
     });
+
+    // The old contact page notifies from the browser itself.
+    if (hasSiteSecret(request.headers)) {
+      await sendToSlack({
+        name,
+        email,
+        message,
+        ticketId: contact.ticketId,
+      }).catch((error) => {
+        console.error("Failed to notify Slack of a contact message:", error);
+      });
+    }
 
     const emailResult = await sendContactConfirmation({
       to: email,

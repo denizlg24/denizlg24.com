@@ -5,6 +5,8 @@
     "signature": true
   },
   "globalPassThroughEnv": [
+    "ADMIN_ORIGIN",
+    "SITE_CONTENT",
     "ADMINER_URL",
     "ADMIN_SECRET",
     "AGENT_MEMORY_JOB_BEARER_TOKEN",
@@ -137,6 +139,7 @@
     "SEC_EDGAR_USER_AGENT",
     "SEMANTIC_SCHOLAR_API_KEY",
     "SESSION_IDLE_HOURS",
+    "SITE_REVALIDATE_URL",
     "SLACK_COMMENTS_WEBHOOK_URL",
     "SLACK_WEBHOOK_URL",
     "SSD_DEVICE",
@@ -177,6 +180,7 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$"],
       "env": [
+        "ADMIN_ORIGIN",
         "NEXT_PUBLIC_APP_URL",
         "NEXT_PUBLIC_AUTH_APP_URL",
         "NEXT_PUBLIC_CLOUD_API_URL",
@@ -186,7 +190,8 @@
         "NEXT_PUBLIC_MARKETS_RELAY_URL",
         "NEXT_PUBLIC_SITE_URL",
         "NEXT_PUBLIC_STORAGE_APP_URL",
-        "NEXT_PUBLIC_TURNSTILE_SITE_KEY"
+        "NEXT_PUBLIC_TURNSTILE_SITE_KEY",
+        "SITE_CONTENT"
       ],
       "outputs": [
         ".next/**",

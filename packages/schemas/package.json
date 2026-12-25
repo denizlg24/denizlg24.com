@@ -10,6 +10,7 @@
     "./macros": "./src/macros/index.ts",
     "./markets": "./src/markets.ts",
     "./platform": "./src/platform/index.ts",
+    "./site": "./src/site.ts",
     "./status": "./src/status/index.ts",
     "./stream": "./src/stream/index.ts",
     "./stream/sports": "./src/stream/sports.ts"

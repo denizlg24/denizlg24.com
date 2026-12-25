@@ -1,6 +1,7 @@
 import { Blog } from "@/models/Blog";
 import { BlogComment, type ILeanBlogComment } from "@/models/BlogComment";
 import { connectDB } from "./mongodb";
+import { adminSiteUrl, publicSiteUrl } from "./site-origins";
 import { getAppTimeZone } from "./timezone";
 
 export async function sendToSlack({
@@ -13,7 +14,6 @@ export async function sendToSlack({
   blogSlug?: string;
 }) {
   const webhookUrl = process.env.SLACK_COMMENTS_WEBHOOK_URL;
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://denizlg24.com";
 
   if (!webhookUrl) {
     return { success: false, message: "Slack webhook URL is not configured" };
@@ -93,7 +93,7 @@ export async function sendToSlack({
                   text: "View Blog Post",
                   emoji: true,
                 },
-                url: `${siteUrl}/blog/${blogSlug}`,
+                url: `${publicSiteUrl()}/blog/${blogSlug}`,
               },
             ]
           : []),
@@ -104,7 +104,7 @@ export async function sendToSlack({
             text: "Moderate in Admin",
             emoji: true,
           },
-          url: `${siteUrl}/admin/dashboard/comments`,
+          url: `${adminSiteUrl()}/admin/dashboard/comments`,
           style: "primary" as const,
         },
       ],

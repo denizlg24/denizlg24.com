@@ -1,25 +1,48 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
+import { SITE_CLIENT_IP_HEADER, SITE_SECRET_HEADER } from "@repo/schemas/site";
+import { NextRequest } from "next/server";
 
-const checkRateLimitMock = mock(async () => ({ allowed: true, resetMs: 0 }));
-const createContactMock = mock(async () => ({ ticketId: "TICKET-123" }));
+const checkRateLimitMock = mock(async (_key: string) => ({
+  allowed: true,
+  resetMs: 0,
+}));
+const createContactMock = mock(async (_data: { ipAddress: string }) => ({
+  ticketId: "TICKET-123",
+}));
 const sendContactConfirmationMock = mock(async () => ({ success: true }));
-const ipAddressMock = mock(() => "1.2.3.4");
+const sendToSlackMock = mock(async () => ({ success: true }));
 
-mock.module("@vercel/functions", () => ({ ipAddress: ipAddressMock }));
 mock.module("@/lib/rate-limit", () => ({ checkRateLimit: checkRateLimitMock }));
 mock.module("@/lib/contacts", () => ({ createContact: createContactMock }));
 mock.module("@/lib/resend", () => ({
   sendContactConfirmation: sendContactConfirmationMock,
 }));
+mock.module("@/lib/send-contact-to-slack", () => ({
+  sendToSlack: sendToSlackMock,
+}));
 
 const { POST } = await import("./route");
 
-function buildRequest(body: unknown): Parameters<typeof POST>[0] {
-  return new Request("http://localhost/api/contact", {
+const originalSecret = process.env.REVALIDATE_SECRET;
+
+function buildRequest(
+  body: unknown,
+  headers: Record<string, string> = {},
+): NextRequest {
+  return new NextRequest("http://localhost/api/contact", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
-  }) as Parameters<typeof POST>[0];
+    headers: { "content-type": "application/json", ...headers },
+  });
 }
 
 const validBody = {
@@ -35,8 +58,17 @@ beforeEach(() => {
   createContactMock.mockResolvedValue({ ticketId: "TICKET-123" });
   sendContactConfirmationMock.mockReset();
   sendContactConfirmationMock.mockResolvedValue({ success: true });
-  ipAddressMock.mockReset();
-  ipAddressMock.mockReturnValue("1.2.3.4");
+  sendToSlackMock.mockReset();
+  sendToSlackMock.mockResolvedValue({ success: true });
+  process.env.REVALIDATE_SECRET = "site-secret";
+  spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => mock.restore());
+
+afterAll(() => {
+  if (originalSecret === undefined) delete process.env.REVALIDATE_SECRET;
+  else process.env.REVALIDATE_SECRET = originalSecret;
 });
 
 describe("POST /api/contact", () => {
@@ -93,5 +125,104 @@ describe("POST /api/contact", () => {
       success: true,
       emailSent: false,
     });
+  });
+
+  test("limits and records the visitor the site vouches for", async () => {
+    const response = await POST(
+      buildRequest(validBody, {
+        [SITE_CLIENT_IP_HEADER]: "203.0.113.1",
+        [SITE_SECRET_HEADER]: "site-secret",
+        "cf-connecting-ip": "203.0.113.2",
+      }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(checkRateLimitMock.mock.calls.map(([key]) => key)).toEqual([
+      "contact:203.0.113.1",
+    ]);
+    expect(createContactMock.mock.calls[0]?.[0].ipAddress).toBe("203.0.113.1");
+  });
+
+  test("limits and records the connecting address when the secret is wrong", async () => {
+    await POST(
+      buildRequest(validBody, {
+        [SITE_CLIENT_IP_HEADER]: "203.0.113.1",
+        [SITE_SECRET_HEADER]: "guess",
+        "cf-connecting-ip": "203.0.113.2",
+      }),
+    );
+
+    expect(checkRateLimitMock.mock.calls.map(([key]) => key)).toEqual([
+      "contact:203.0.113.2",
+    ]);
+    expect(createContactMock.mock.calls[0]?.[0].ipAddress).toBe("203.0.113.2");
+  });
+
+  test("limits and records an unknown address without address headers", async () => {
+    await POST(buildRequest(validBody));
+
+    expect(checkRateLimitMock.mock.calls.map(([key]) => key)).toEqual([
+      "contact:unknown",
+    ]);
+    expect(createContactMock.mock.calls[0]?.[0].ipAddress).toBe("unknown");
+  });
+
+  test("notifies Slack about a message sent through the site", async () => {
+    await POST(
+      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
+    );
+
+    expect(sendToSlackMock).toHaveBeenCalledTimes(1);
+    expect(sendToSlackMock).toHaveBeenCalledWith({
+      name: "Jane Doe",
+      email: "jane@example.com",
+      message: "This is a sufficiently long contact message.",
+      ticketId: "TICKET-123",
+    });
+  });
+
+  test.each([
+    ["no secret", {}],
+    ["a wrong secret", { [SITE_SECRET_HEADER]: "guess" }],
+  ])("does not notify Slack with %s", async (_case, headers) => {
+    const response = await POST(buildRequest(validBody, headers));
+
+    expect(response.status).toBe(201);
+    expect(sendToSlackMock).not.toHaveBeenCalled();
+  });
+
+  test("does not notify Slack about a rate limited message", async () => {
+    checkRateLimitMock.mockResolvedValue({ allowed: false, resetMs: 1000 });
+
+    await POST(
+      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
+    );
+
+    expect(sendToSlackMock).not.toHaveBeenCalled();
+  });
+
+  test("still accepts the message when the Slack call rejects", async () => {
+    sendToSlackMock.mockRejectedValue(new Error("slack down"));
+
+    const response = await POST(
+      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      ticketId: "TICKET-123",
+      emailSent: true,
+    });
+  });
+
+  test("still accepts the message when Slack reports a failure", async () => {
+    sendToSlackMock.mockResolvedValue({ success: false });
+
+    const response = await POST(
+      buildRequest(validBody, { [SITE_SECRET_HEADER]: "site-secret" }),
+    );
+
+    expect(response.status).toBe(201);
   });
 });

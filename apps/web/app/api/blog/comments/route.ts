@@ -1,9 +1,9 @@
-import { ipAddress } from "@vercel/functions";
 import { type NextRequest, NextResponse } from "next/server";
 import { sendToSlack } from "@/lib/comments";
 import { scheduleDashboardPush } from "@/lib/mobile-push";
 import { connectDB } from "@/lib/mongodb";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { visitorAddress } from "@/lib/site-request";
 import { Blog } from "@/models/Blog";
 import { BlogComment } from "@/models/BlogComment";
 
@@ -98,8 +98,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    const _ipAddress = ipAddress(request) || "unknown";
-    const { allowed, resetMs } = await checkRateLimit(`comment:${_ipAddress}`, {
+    const visitor = visitorAddress(request.headers);
+    const { allowed, resetMs } = await checkRateLimit(`comment:${visitor}`, {
       maxRequests: 10,
       windowMs: 60_000,
     });

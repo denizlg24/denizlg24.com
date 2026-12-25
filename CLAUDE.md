@@ -51,8 +51,11 @@ the end of this file maps areas to them.
 
 Web, desktop and the cloud:
 
-- `apps/web/` — Next.js: the public site, the `/admin` dashboard and the API
-  every other client consumes (Forge, MongoDB).
+- `apps/site/` — Next.js: the public portfolio and blog at `denizlg24.com`
+  (Forge). No database: it renders what the admin publishes and passes
+  `/api/*` through to it.
+- `apps/web/` — Next.js: the `/admin` dashboard and the API every other client
+  consumes, at `admin.denizlg24.com` (Forge, MongoDB).
 - `apps/desktop/` — Tauri + Next.js static export; route shims over
   `packages/admin`, signed in as an OAuth public client.
 - `apps/api/` — Hono + Bun API for the self-hosted cloud. Runs on the Forge host in
@@ -212,7 +215,8 @@ directory archived to the Pi's `BACKUP_DIR` as `decommission-*/deniz-cloud-repo.
 | Surface | Host |
 |---|---|
 | `api.denizlg24.com` | Forge host, `apps/api` in the `deniz-cloud` compose project (not a Forge deployment) behind a Cloudflare tunnel. Serves `/api/*`, `/v2` (S3), `/healthz` |
-| `denizlg24.com` | Forge, `apps/web` — the public site, the `/admin` dashboard and the API both other apps consume |
+| `denizlg24.com` | Forge, `apps/site` — the public site; `/api/*` is proxied to the admin, `/admin` and `/auth` redirect there |
+| `admin.denizlg24.com` | Forge, `apps/web` — the `/admin` dashboard and the API the other apps consume |
 | `cloud.denizlg24.com` | Forge, `apps/cloud` |
 | `forge.denizlg24.com` | Forge, `apps/forge` — it hosts itself |
 | `storage.denizlg24.com` | Forge, `apps/storage` |
@@ -433,6 +437,7 @@ you are touching before changing it:
 
 | Area | File |
 |---|---|
+| Public site, its proxy to the admin, the cutover | `apps/site/AGENTS.md` |
 | Pi API operations, cutover scripts, auth internals (tenants, realms, remember-me, passkeys, trust device, sign-in links, device codes) | `apps/api/AGENTS.md` |
 | Storage, tiering, thumbnails, S3, file serving, Forge environments/branch rules | `packages/cloud-core/AGENTS.md` |
 | Forge host: DR backups, reboots, watchdog, CPU weights, stateful host units | `apps/deploy-agent/AGENTS.md` |
