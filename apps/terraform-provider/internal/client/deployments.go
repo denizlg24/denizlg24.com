@@ -21,6 +21,8 @@ type DeployRequest struct {
 	ReuseLive *bool  `json:"reuseLive,omitempty"`
 	// Environment is empty for production.
 	Environment string `json:"environment,omitempty"`
+	// PromoteFrom names the environment whose image runs instead of a new build.
+	PromoteFrom string `json:"promoteFrom,omitempty"`
 }
 
 type DeployResult struct {

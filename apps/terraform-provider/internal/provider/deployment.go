@@ -52,6 +52,7 @@ type deploymentModel struct {
 	Group       types.String   `tfsdk:"group"`
 	Site        types.String   `tfsdk:"site"`
 	Environment types.String   `tfsdk:"environment"`
+	PromoteFrom types.String   `tfsdk:"promote_from"`
 	CommitSHA   types.String   `tfsdk:"commit_sha"`
 	Triggers    types.Map      `tfsdk:"triggers"`
 	Force       types.Bool     `tfsdk:"force"`
@@ -99,6 +100,14 @@ func (r *deploymentResource) Schema(ctx context.Context, _ resource.SchemaReques
 				Optional:      true,
 				Validators:    []validator.String{stringvalidator.RegexMatches(environmentNamePattern, "must be the name of an environment")},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
+			"promote_from": schema.StringAttribute{
+				Description: "Isolated environment whose image of this commit runs in production instead of a new build. Fails when there is none or its build inputs differ. Read only when deploying.",
+				Optional:    true,
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(environmentNamePattern, "must be the name of an environment"),
+					stringvalidator.ConflictsWith(path.MatchRoot("environment")),
+				},
 			},
 			"commit_sha": schema.StringAttribute{
 				Description: "Full 40 character commit id on the production branch.",
@@ -156,6 +165,7 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 		Force:       plan.Force.ValueBoolPointer(),
 		ReuseLive:   plan.ReuseLive.ValueBoolPointer(),
 		Environment: plan.Environment.ValueString(),
+		PromoteFrom: plan.PromoteFrom.ValueString(),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -232,6 +242,7 @@ func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	state.CommitSHA = plan.CommitSHA
+	state.PromoteFrom = plan.PromoteFrom
 	state.Force = plan.Force
 	state.ReuseLive = plan.ReuseLive
 	state.Timeouts = plan.Timeouts

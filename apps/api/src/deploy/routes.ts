@@ -80,6 +80,7 @@ import {
   findDeploymentForSha,
   findEnvironment,
   findEnvironmentByName,
+  findPromotableImage,
   GithubApiError,
   type GithubAppClient,
   type GithubCommit,
@@ -136,6 +137,7 @@ import {
 } from "@repo/cloud-core/platform";
 import {
   type AgentApplyEnvResult,
+  type AgentPromotion,
   type AgentRecoveryResult,
   agentDeploymentKindsRequestSchema,
   agentModuleGraphReportSchema,
@@ -3127,6 +3129,7 @@ export function deployRoutes(options: DeployRouteOptions) {
     triggeredBy: "manual" | "rollback" | "api" | "git";
     createdBy: string | null;
     prNumber?: number | null;
+    promotion?: AgentPromotion;
     /** Asked again under the capacity lock; a row it returns stands in. */
     reuse?: (tx: Pick<Database, "select">) => Promise<DeploymentRow | null>;
   }) {
@@ -3254,7 +3257,9 @@ export function deployRoutes(options: DeployRouteOptions) {
           triggeredBy: input.triggeredBy,
           createdBy: input.createdBy,
           prNumber: input.prNumber ?? null,
-          buildSpec,
+          buildSpec: input.promotion
+            ? { ...buildSpec, promote: input.promotion }
+            : buildSpec,
           memoryReservationMb: memory.reservationMb,
           memoryCeilingMb: memory.ceilingMb,
         })
@@ -3438,6 +3443,27 @@ export function deployRoutes(options: DeployRouteOptions) {
     return live?.gitSha === input.sha ? live : null;
   }
 
+  async function promotableImage(
+    target: DeployTargetRow,
+    name: string,
+    sha: string,
+  ): Promise<AgentPromotion> {
+    const environment = await siteEnvironment(target, name);
+    assertIsolated(environment);
+    const promotion = await findPromotableImage(db, {
+      targetId: target.id,
+      environmentId: environment.id,
+      sha,
+    });
+    if (!promotion) {
+      throw new ConflictError(
+        `The ${name} environment has no image of ${sha} that became ready; deploy without promoting it`,
+        "NO_PROMOTABLE_IMAGE",
+      );
+    }
+    return promotion;
+  }
+
   /**
    * A commit of the production branch, to production or into `environment`.
    * Only an isolated environment: this is what a pipeline deploys unattended.
@@ -3445,6 +3471,7 @@ export function deployRoutes(options: DeployRouteOptions) {
   async function deploySha(input: {
     target: DeployTargetRow;
     environment: string | null;
+    promoteFrom: string | null;
     sha: string;
     force: boolean;
     reuseLive: boolean;
@@ -3481,11 +3508,17 @@ export function deployRoutes(options: DeployRouteOptions) {
       if (found) return { deploymentId: found.id, reused: true };
     }
 
+    const promotion =
+      input.promoteFrom === null
+        ? null
+        : await promotableImage(target, input.promoteFrom, commit.sha);
+
     const created = await enqueueDeployment({
       target,
       projectSlug: project.slug,
       ref: target.productionBranch,
       sha: commit.sha,
+      ...(promotion ? { promotion } : {}),
       message: commit.message,
       kind: environment ? "environment" : "production",
       environmentId: environment?.id ?? null,
@@ -3879,6 +3912,26 @@ export function deployRoutes(options: DeployRouteOptions) {
             error: {
               code: "NOT_READY",
               message: "Only a ready deployment can be promoted",
+            },
+          },
+          409,
+        );
+      }
+
+      const environment = row.environmentId
+        ? await db.query.deployEnvironments.findFirst({
+            columns: { isolated: true },
+            where: eq(deployEnvironments.id, row.environmentId),
+          })
+        : undefined;
+      if (environment?.isolated) {
+        // Its container was started without any of production's settings.
+        return context.json(
+          {
+            error: {
+              code: "ENVIRONMENT_ISOLATED",
+              message:
+                "An isolated environment's container cannot serve production. Release the commit to production instead.",
             },
           },
           409,
@@ -5683,6 +5736,7 @@ export function deployRoutes(options: DeployRouteOptions) {
           return deploySha({
             target,
             environment: request.environment ?? null,
+            promoteFrom: request.promoteFrom ?? null,
             sha: request.sha,
             force: request.force ?? false,
             reuseLive: request.reuseLive ?? false,

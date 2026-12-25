@@ -18,7 +18,7 @@ import { lockfilePackages } from "./terraform-lockfile";
 
 const LOCKFILE = "bun.lock";
 const MANIFEST = "workspace.json";
-const MANIFEST_KEYS = ["workspace", "paths", "migrates", "dev"];
+const MANIFEST_KEYS = ["workspace", "paths", "migrates", "dev", "promotable"];
 /** The dev environment's own configuration, inside the workspace's directory. */
 const DEV_DIRECTORY = "dev";
 const WORKSPACE_NAME = /^[a-z][a-z0-9-]{1,62}$/;
@@ -43,6 +43,8 @@ export interface TerraformWorkspace {
   migrates: string | null;
   /** Set when every merge deploys the app's dev environment. */
   dev?: true;
+  /** Set when production runs the image dev built instead of another build. */
+  promotable?: true;
 }
 
 export interface WorkspacePackage {
@@ -84,7 +86,7 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
     (key) => !MANIFEST_KEYS.includes(key),
   );
   if (unknownKey) throw new Error(`${path} has an unknown key "${unknownKey}"`);
-  const { workspace, paths = [], migrates = null, dev } = manifest;
+  const { workspace, paths = [], migrates = null, dev, promotable } = manifest;
   if (typeof workspace !== "string" || !WORKSPACE_NAME.test(workspace)) {
     throw new Error(`${path} needs "workspace": the Forge site name`);
   }
@@ -96,6 +98,9 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
   }
   if (dev !== undefined && dev !== true) {
     throw new Error(`${path}: "dev" is true or absent`);
+  }
+  if (promotable !== undefined && (promotable !== true || dev !== true)) {
+    throw new Error(`${path}: "promotable" is true, beside "dev": true`);
   }
   const devPrefix = `${directory}/${DEV_DIRECTORY}/`;
   const configured = [...tree.keys()].some(
@@ -115,6 +120,7 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
     paths,
     migrates,
     ...(dev ? { dev } : {}),
+    ...(promotable ? { promotable } : {}),
   };
 }
 
@@ -259,12 +265,15 @@ export function selectWorkspaces(
 
 function matrix(workspaces: TerraformWorkspace[]): string {
   return JSON.stringify({
-    include: workspaces.map(({ name, directory, migrates, dev }) => ({
-      workspace: name,
-      directory,
-      migrates: migrates ?? "",
-      ...(dev ? { dev } : {}),
-    })),
+    include: workspaces.map(
+      ({ name, directory, migrates, dev, promotable }) => ({
+        workspace: name,
+        directory,
+        migrates: migrates ?? "",
+        ...(dev ? { dev } : {}),
+        ...(promotable ? { promotable } : {}),
+      }),
+    ),
   });
 }
 

@@ -1,16 +1,18 @@
 import type {
   AgentDeploymentRequest,
+  AgentPromotion,
   DeployModuleGraph,
   DeploymentStatusUpdate,
 } from "@repo/schemas/cloud";
 
-import { imageTagFor, runBuild } from "./build";
-import type { BuildLogStore } from "./build-log";
+import { type BuildOutcome, imageSize, imageTagFor, runBuild } from "./build";
+import type { BuildLog, BuildLogStore } from "./build-log";
 import type { Exec } from "./exec";
 import type { GitMirror } from "./git-mirror";
 import type { ImageHandoffConfig } from "./image-handoff";
 import { resolveCheckoutModuleGraph } from "./module-graph";
 import type { PortAllocator } from "./ports";
+import { PromotionError, promoteImage } from "./promotion";
 import type { DeploymentRunner } from "./queue";
 import type { RecoveryPushJob } from "./recovery-push";
 import {
@@ -66,6 +68,8 @@ export interface PipelineOptions {
   serializeBunInstalls?: boolean;
   scopeInstallCopy?: boolean;
   gitMirror?: GitMirror | null;
+  /** See `buildInputsKey`; without one images are neither recorded nor promoted. */
+  buildInputsKey?: string;
   imageHandoff?: ImageHandoffConfig;
   network: string;
   buildMemoryLimit: string;
@@ -100,6 +104,42 @@ export function createDeploymentRunner(
   options: PipelineOptions,
 ): DeploymentRunner {
   const secrets = options.secrets ?? noSecrets;
+  const now = options.now ?? Date.now;
+
+  const runPromotion = async (
+    request: AgentDeploymentRequest,
+    promotion: AgentPromotion,
+    env: Record<string, string>,
+    run: { log: BuildLog; signal: AbortSignal },
+  ): Promise<
+    Pick<
+      BuildOutcome,
+      "imageTag" | "builder" | "buildDurationMs" | "imageSizeBytes" | "record"
+    >
+  > => {
+    if (!options.buildInputsKey) {
+      throw new PromotionError("this agent cannot promote images");
+    }
+    for (const value of Object.values(env)) run.log.protect(value);
+    const started = now();
+    const imageTag = imageTagFor(request);
+    await promoteImage({
+      promotion,
+      request,
+      env,
+      key: options.buildInputsKey,
+      imageTag,
+      exec: options.exec,
+      ...run,
+    });
+    return {
+      imageTag,
+      builder: promotion.record.builder,
+      buildDurationMs: now() - started,
+      imageSizeBytes: await imageSize(options.exec, imageTag, run.signal),
+      record: promotion.record,
+    };
+  };
 
   return async (request, context) => {
     const log = await options.logs.open(request.deploymentId);
@@ -145,38 +185,44 @@ export function createDeploymentRunner(
       });
       const resolved = await secrets(request, context.signal);
 
-      const build = await runBuild({
-        request,
-        log,
-        signal: context.signal,
-        exec: options.exec,
-        buildRoot: options.buildRoot,
-        cacheRoot: options.cacheRoot,
-        buildxBuilder: options.buildxBuilder,
-        buildkitEndpoint: options.buildkitEndpoint,
-        serializeBunInstalls: options.serializeBunInstalls,
-        scopeInstallCopy: options.scopeInstallCopy,
-        gitMirror: options.gitMirror,
-        handoff: options.imageHandoff,
-        buildMemoryLimit: request.buildMemoryMb
-          ? `${request.buildMemoryMb}m`
-          : options.buildMemoryLimit,
-        cloneToken: resolved.cloneToken,
-        env: resolved.env,
-        onPhase: (phase) => context.report({ status: "building", phase }),
-        onCheckout: options.moduleGraph
-          ? async (source) => {
-              const graph = await resolveCheckoutModuleGraph({
-                source,
-                rootDirectory: request.build.rootDirectory ?? "",
-                sha: request.repository.sha,
-                log,
-              });
-              if (graph) await options.moduleGraph?.(request, graph);
-            }
-          : undefined,
-        now: options.now,
-      });
+      const build = request.build.promote
+        ? await runPromotion(request, request.build.promote, resolved.env, {
+            log,
+            signal: context.signal,
+          })
+        : await runBuild({
+            request,
+            log,
+            signal: context.signal,
+            exec: options.exec,
+            buildRoot: options.buildRoot,
+            cacheRoot: options.cacheRoot,
+            buildxBuilder: options.buildxBuilder,
+            buildkitEndpoint: options.buildkitEndpoint,
+            serializeBunInstalls: options.serializeBunInstalls,
+            scopeInstallCopy: options.scopeInstallCopy,
+            gitMirror: options.gitMirror,
+            handoff: options.imageHandoff,
+            buildMemoryLimit: request.buildMemoryMb
+              ? `${request.buildMemoryMb}m`
+              : options.buildMemoryLimit,
+            cloneToken: resolved.cloneToken,
+            env: resolved.env,
+            buildInputsKey: options.buildInputsKey,
+            onPhase: (phase) => context.report({ status: "building", phase }),
+            onCheckout: options.moduleGraph
+              ? async (source) => {
+                  const graph = await resolveCheckoutModuleGraph({
+                    source,
+                    rootDirectory: request.build.rootDirectory ?? "",
+                    sha: request.repository.sha,
+                    log,
+                  });
+                  if (graph) await options.moduleGraph?.(request, graph);
+                }
+              : undefined,
+            now: options.now,
+          });
 
       // The image exists; nothing below this line touches the build disk or the
       // builder. Handing the slot back here is what lets the next build start
@@ -191,6 +237,7 @@ export function createDeploymentRunner(
         port,
         imageTag: build.imageTag,
         resolvedBuilder: build.builder,
+        ...(build.record ? { buildRecord: build.record } : {}),
         imageSizeBytes: build.imageSizeBytes,
         buildDurationMs: build.buildDurationMs,
       };

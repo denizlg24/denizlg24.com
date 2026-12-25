@@ -267,6 +267,31 @@ It is opt-in per app because a dev container holds its memory all day: the host
 has no way to stop an idle one and wake it on a request. The API caps it at a
 512 MB reservation and a 2 GB limit.
 
+### Build once
+
+`"promotable": true` (with `"dev": true`) makes production run the image dev
+built and checked instead of building again: the workflow sets
+`promote_from = "dev"` on the `deniz_site_deployment` through a `promote_from`
+variable, which the configuration must declare with a `null` default.
+
+Only declare it for an app whose image does not depend on its environment. The
+agent records a keyed digest of the commit, the build settings and the values of
+every variable the Dockerfile declares as `ARG` (all of them if it mounts the
+`forge-env` secret, or for nixpacks). It recomputes that with production's
+environment and fails the deployment when it differs: an app baking
+`NEXT_PUBLIC_*` or reading data at build time is refused, not rebuilt. It cannot
+see data a build fetches from an address written in its source.
+
+`skip_dev` on a dispatch builds production from source. Use it after
+`NO_PROMOTABLE_IMAGE` (dev reused a deployment from before images were
+recorded) or a refused promotion.
+
+`macros-vision` is the first: no `ARG`, no secret mount, its models are fixed at
+build, and it reads no environment. `mcp`, `sandbox`, `browser`, `speech`,
+`llm-gateway` and `nutrition` also build without one, but need a `dev` settings
+document to start. `auth`, `cloud`, `forge`, `storage`, `status`,
+`macros-admin`, `ai-gateway`, `envoy` and `web` bake values and must rebuild.
+
 ### Files
 
 `workspace.json`, beside at least one `*.tf`:
@@ -281,8 +306,8 @@ has no way to stop an idle one and wake it on a request. The API caps it at a
 
 `workspace` is the Forge site name. `paths` (optional) are repository-root globs
 for build inputs outside the dependency closure. `migrates` (optional) is a note
-printed in the job summary; nothing acts on it. `dev` (optional) is `true` or
-absent. Other keys are an error.
+printed in the job summary; nothing acts on it. `dev` and `promotable`
+(optional) are `true` or absent. Other keys are an error.
 
 ```hcl
 # versions.tf

@@ -88,6 +88,11 @@ export const deploySiteRequestSchema = z
     reuseLive: z.boolean().optional(),
     /** Deploys into this environment of the site; production when absent. */
     environment: environmentNameSchema.optional(),
+    /**
+     * Runs the image this isolated environment built from `sha` in production
+     * instead of building it again. Fails rather than build when it cannot.
+     */
+    promoteFrom: environmentNameSchema.optional(),
   })
   .refine((body) => body.ref === undefined || body.sha === undefined, {
     message: "Send ref or sha, not both",
@@ -96,7 +101,16 @@ export const deploySiteRequestSchema = z
   .refine((body) => body.environment === undefined || body.sha !== undefined, {
     message: "Deploying into an environment needs a sha",
     path: ["environment"],
-  });
+  })
+  .refine(
+    (body) =>
+      body.promoteFrom === undefined ||
+      (body.sha !== undefined && body.environment === undefined),
+    {
+      message: "Promoting needs a sha and goes to production",
+      path: ["promoteFrom"],
+    },
+  );
 export type DeploySiteRequest = z.infer<typeof deploySiteRequestSchema>;
 
 export const siteEnvironmentParamsSchema = resourceParamsSchema.extend({

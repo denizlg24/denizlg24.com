@@ -2,6 +2,11 @@ variable "commit_sha" {
   type = string
 }
 
+variable "promote_from" {
+  type    = string
+  default = null
+}
+
 import {
   to = deniz_site.app
   id = "/resourceGroups/macros/providers/Deniz.Web/sites/macros-vision"
@@ -33,9 +38,10 @@ resource "deniz_site" "app" {
 }
 
 resource "deniz_site_deployment" "app" {
-  group      = deniz_site.app.group
-  site       = deniz_site.app.name
-  commit_sha = var.commit_sha
+  group        = deniz_site.app.group
+  site         = deniz_site.app.name
+  commit_sha   = var.commit_sha
+  promote_from = var.promote_from
 
   lifecycle {
     create_before_destroy = true

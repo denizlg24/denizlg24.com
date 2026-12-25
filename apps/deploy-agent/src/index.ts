@@ -17,6 +17,7 @@ import { HostMutationLock } from "./host-mutation-lock";
 import { collectRegistryGarbage } from "./image-handoff";
 import { createDeploymentRunner } from "./pipeline";
 import { PortAllocator } from "./ports";
+import { buildInputsKey } from "./promotion";
 import { DeploymentQueue, type QueueLogger } from "./queue";
 import {
   assertRecoveryEnvironmentHmac,
@@ -140,6 +141,7 @@ const queue = new DeploymentQueue({
     serializeBunInstalls: config.serializeBunInstalls,
     scopeInstallCopy: config.scopeInstallCopy,
     gitMirror,
+    buildInputsKey: buildInputsKey(config.token),
     imageHandoff: config.imageHandoff,
     network: config.dockerNetwork,
     buildMemoryLimit: `${config.buildMemoryLimitMb}m`,
