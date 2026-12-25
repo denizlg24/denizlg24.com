@@ -37,6 +37,7 @@ resource "deniz_site_settings" "app" {
     PRINT_DATABASE_URL       = "@resource(print-db).connectionString"
     PRINT_TENANT_ID          = "@vault(print-kv/tenant-id)"
     PRINT_OWNER_SUBJECT      = "@vault(print-kv/owner-subject)"
+    PRINT_RESOURCE           = "https://print.invalid/api"
     PRINT_NETWORK            = "192.168.1.0/24"
     DENIZ_AUTH_CLIENT_ID     = "@vault(print-kv/auth-client-id)"
     DENIZ_AUTH_CLIENT_SECRET = "@vault(print-kv/auth-client-secret)"

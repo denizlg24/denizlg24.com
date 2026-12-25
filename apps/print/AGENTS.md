@@ -50,8 +50,9 @@ Debian, not alpine: LibreOffice and its fonts. `converters` is the shared stage,
 ## Rollout (once)
 
 1. On auth.denizlg24.com make the app: Apps → New app, name Print, audience
-   Family. In it add the API `https://print.denizlg24.com`, then a web client
-   with redirect `https://print.denizlg24.com/auth/callback`. Its tenant id,
+   Family. In it add the API `https://print.invalid/api` (the issuer refuses
+   its own domain here; this is only a label in the token, and
+   `PRINT_RESOURCE` repeats it), then a web client with redirect `https://print.denizlg24.com/auth/callback`. Its tenant id,
    client id and secret go in `print-kv`. Only a person in a browser can do
    this; the API refuses every token.
 2. Merge, then release the API: it carries the drive's trusted origin and the
