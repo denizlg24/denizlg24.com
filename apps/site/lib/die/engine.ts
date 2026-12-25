@@ -95,7 +95,12 @@ export function mountDie(
   let lit: readonly PlacedBlock[] = [];
   let hovered: PlacedBlock | null = null;
   let related: readonly PlacedBlock[] = [];
-  let drag: { x: number; y: number; light: [number, number] } | null = null;
+  let drag: {
+    x: number;
+    y: number;
+    light: [number, number];
+    moved: boolean;
+  } | null = null;
   let frame = 0;
   let settle: ReturnType<typeof setTimeout> | undefined;
   let last = 0;
@@ -314,7 +319,7 @@ export function mountDie(
     "pointerdown",
     (event) => {
       if (event.button !== 0) return;
-      drag = { x: event.clientX, y: event.clientY, light: held };
+      drag = { x: event.clientX, y: event.clientY, light: held, moved: false };
       canvas.setPointerCapture(event.pointerId);
       canvas.dataset.dragging = "";
       if (event.pointerType !== "mouse") hover(pickAt(event));
@@ -325,6 +330,9 @@ export function mountDie(
     "pointermove",
     (event) => {
       if (drag) {
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) {
+          drag.moved = true;
+        }
         held = [
           limit(
             drag.light[0] + ((event.clientX - drag.x) / viewport.width) * 2.4,
@@ -349,9 +357,7 @@ export function mountDie(
   canvas.addEventListener(
     "pointerup",
     (event) => {
-      const still =
-        drag && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5;
-      const block = still ? pickAt(event) : null;
+      const block = drag && !drag.moved ? pickAt(event) : null;
       const project = block && projectOf(block.path);
       // A tap only names the block: touch has no hover to do it.
       if (project && event.pointerType === "mouse") onOpen(project);
