@@ -12,11 +12,12 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type ClaimedRun, DEFAULT_RUN_CONFIG } from "@repo/schemas";
 import type { ContainerSpec } from "./docker";
 import { runCommand } from "./exec";
@@ -350,6 +351,170 @@ describe("a gateway key in the work", () => {
     expect((await publish()).push).toBe("ok");
     expect(await remoteBranches()).toEqual(["incident-fix/7", "main"]);
   });
+});
+
+describe("a change under .github", () => {
+  const WORKFLOW = ".github/workflows/ci.yml";
+
+  async function put(directory: string, path: string, text: string) {
+    await mkdir(dirname(join(directory, path)), { recursive: true });
+    await writeFile(join(directory, path), text);
+  }
+
+  /** GitHub's main already has a workflow when the run is prepared. */
+  async function preparedWithWorkflow() {
+    const seed = join(root, "seed");
+    await put(seed, WORKFLOW, "name: CI\non: push\njobs: {}\n");
+    await git(seed, "add", ".");
+    await git(seed, "commit", "--quiet", "-m", "add ci");
+    await git(seed, "push", "--quiet", remote, "main");
+    return prepared();
+  }
+
+  const cases: [string, (paths: RunPaths) => Promise<void>][] = [
+    [
+      "an edited workflow",
+      async (paths) => {
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+        await commit(paths, "edit ci");
+      },
+    ],
+    [
+      "a new file outside workflows",
+      async (paths) => {
+        await put(paths.worktree, ".github/CODEOWNERS", "* @x\n");
+        await commit(paths, "add owners");
+      },
+    ],
+    [
+      "a file whose name git quotes",
+      async (paths) => {
+        await put(paths.worktree, ".github/workflows/é.yml", "name: X\n");
+        await commit(paths, "add workflow");
+      },
+    ],
+    [
+      "a change the runner commits for it",
+      async (paths) => {
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+      },
+    ],
+    [
+      "a change beside a real fix",
+      async (paths) => {
+        await put(paths.worktree, "src/fix.ts", "export {};\n");
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+        await commit(paths, "fix");
+      },
+    ],
+    [
+      "a change a later commit reverts",
+      async (paths) => {
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+        await commit(paths, "edit ci");
+        await git(paths.worktree, "revert", "--no-edit", "HEAD");
+        await put(paths.worktree, "fix.txt", "fixed\n");
+        await commit(paths, "fix");
+      },
+    ],
+    [
+      "a deletion",
+      async (paths) => {
+        await rm(join(paths.worktree, WORKFLOW));
+        await commit(paths, "drop ci");
+      },
+    ],
+    [
+      "a rename out of it",
+      async (paths) => {
+        await rename(
+          join(paths.worktree, WORKFLOW),
+          join(paths.worktree, "ci.yml"),
+        );
+        await commit(paths, "move ci out");
+      },
+    ],
+    [
+      "a rename into it",
+      async (paths) => {
+        await rename(
+          join(paths.worktree, "README.md"),
+          join(paths.worktree, ".github/README.md"),
+        );
+        await commit(paths, "move the readme in");
+      },
+    ],
+    [
+      "a merged side branch",
+      async (paths) => {
+        const start = await git(paths.worktree, "rev-parse", "HEAD");
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+        await commit(paths, "side");
+        const side = await git(paths.worktree, "rev-parse", "HEAD");
+        await git(paths.worktree, "reset", "--quiet", "--hard", start);
+        await put(paths.worktree, "fix.txt", "fixed\n");
+        await commit(paths, "fix");
+        await git(
+          paths.worktree,
+          "merge",
+          "--quiet",
+          "--strategy=ours",
+          "-m",
+          "merge",
+          side,
+        );
+      },
+    ],
+    [
+      "a merge commit's own edit",
+      async (paths) => {
+        const start = await git(paths.worktree, "rev-parse", "HEAD");
+        await put(paths.worktree, "side.txt", "side\n");
+        await commit(paths, "side");
+        const side = await git(paths.worktree, "rev-parse", "HEAD");
+        await git(paths.worktree, "reset", "--quiet", "--hard", start);
+        await put(paths.worktree, "fix.txt", "fixed\n");
+        await commit(paths, "fix");
+        await git(paths.worktree, "merge", "--quiet", "--no-commit", side);
+        await put(paths.worktree, WORKFLOW, "name: Changed\n");
+        await commit(paths, "merge");
+      },
+    ],
+  ];
+
+  test.each(cases)("in %s is not pushed", async (_name, change) => {
+    const { paths, publish } = await preparedWithWorkflow();
+    await change(paths);
+    const outcome = await publish();
+    expect(await remoteBranches()).toEqual(["main"]);
+    expect(outcome.push).toBe("rejected");
+    expect(outcome.pushError).toContain(".github");
+  });
+
+  test("in another casing is not pushed", async () => {
+    const { paths, publish } = await prepared();
+    await put(paths.worktree, ".GitHub/workflows/ci.yml", "name: CI\n");
+    await commit(paths, "add ci");
+    expect(
+      await git(paths.worktree, "ls-tree", "-r", "--name-only", "HEAD"),
+    ).toContain(".GitHub/workflows/ci.yml");
+    const outcome = await publish();
+    expect(await remoteBranches()).toEqual(["main"]);
+    expect(outcome.push).toBe("rejected");
+    expect(outcome.pushError).toMatch(/\.github/i);
+  });
+
+  test.each(["docs/.github/x", "src/github/x", ".githubx"])(
+    "is not what %s is, so it is pushed",
+    async (path) => {
+      const { paths, publish } = await preparedWithWorkflow();
+      await put(paths.worktree, path, "fixed\n");
+      await commit(paths, "fix");
+      expect(await publish()).toMatchObject({ push: "ok", ahead: 1 });
+      expect(await remoteBranches()).toEqual(["incident-fix/7", "main"]);
+      expect(await git(remote, "show", `incident-fix/7:${path}`)).toBe("fixed");
+    },
+  );
 });
 
 describe("what a run plants in its repository", () => {

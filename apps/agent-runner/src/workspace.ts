@@ -292,6 +292,8 @@ if [ "$ahead" -gt 0 ]; then
   grep -a '^+' /tmp/publish.diff >> /tmp/publish.txt || true
   if grep -aqE 'llms_[A-Za-z0-9_-]{43}' /tmp/publish.txt; then
     push=rejected; echo 'The commits contain a gateway key; revoke it' > /tmp/push.err
+  elif git log -m --no-renames --name-only --format= "refs/heads/base..$HEAD_SHA" | grep -aqiE '^"?\\.github/'; then
+    push=rejected; echo 'The commits change .github, where a pull request could reach the repository secrets' > /tmp/push.err
   elif git push --quiet "$REPO_URL" "$HEAD_SHA:refs/heads/$BRANCH" 2>/tmp/push.err; then push=ok
   else push=rejected; fi
 fi

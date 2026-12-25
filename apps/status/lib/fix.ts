@@ -71,6 +71,8 @@ async function queueLocalFix(
   if (response.ok) {
     return incidentFixResponseSchema.parse(await response.json()).fix;
   }
+  // A web without the route: nothing was queued, so the routine may take it.
+  if (response.status === 404 || response.status === 405) return null;
   const error = errorSchema.safeParse(await response.json().catch(() => null));
   if (error.success && error.data.code === "NOT_CONFIGURED") return null;
   throw new Error(`denizlg24.com refused the fix (HTTP ${response.status})`);
