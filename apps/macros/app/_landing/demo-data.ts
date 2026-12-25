@@ -97,38 +97,51 @@ export const todaysHours: ReadonlyArray<{
     .map(([label, entries]) => ({ label, entries }));
 })();
 
+const greekYogurt: DemoFood = {
+  id: "greek-yogurt",
+  name: "Greek yogurt, 0%",
+  amount: "170 g",
+  iconKey: "dairy-and-eggs-021",
+  calories: 100,
+  protein: 17,
+  carbs: 6,
+  fat: 1,
+};
+
+const poke: DemoFood = {
+  id: "poke",
+  name: "Salmon poke bowl",
+  amount: "1 bowl",
+  iconKey: "other-099",
+  calories: 540,
+  protein: 32,
+  carbs: 58,
+  fat: 18,
+};
+
+const blueberries: DemoFood = {
+  id: "blueberries",
+  name: "Blueberries",
+  amount: "100 g",
+  iconKey: "fruit-007",
+  calories: 57,
+  protein: 1,
+  carbs: 14,
+  fat: 0,
+};
+
 export const suggestedFoods: DemoFood[] = [
   justLogged,
-  {
-    id: "greek-yogurt",
-    name: "Greek yogurt, 0%",
-    amount: "170 g",
-    iconKey: "dairy-and-eggs-021",
-    calories: 100,
-    protein: 17,
-    carbs: 6,
-    fat: 1,
-  },
-  {
-    id: "poke",
-    name: "Salmon poke bowl",
-    amount: "1 bowl",
-    iconKey: "other-099",
-    calories: 540,
-    protein: 32,
-    carbs: 58,
-    fat: 18,
-  },
-  {
-    id: "blueberries",
-    name: "Blueberries",
-    amount: "100 g",
-    iconKey: "fruit-007",
-    calories: 57,
-    protein: 1,
-    carbs: 14,
-    fat: 0,
-  },
+  greekYogurt,
+  poke,
+  blueberries,
+];
+
+/** The rest of the day after the status-bar clock, for the plate's full turn. */
+export const laterEntries: DemoEntry[] = [
+  { ...greekYogurt, time: "16:00" },
+  { ...blueberries, time: "16:00" },
+  { ...poke, time: "19:30" },
 ];
 
 export const savedMeal: DemoFood = {
