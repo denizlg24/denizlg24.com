@@ -346,6 +346,19 @@ async function captureContainerLogs(
   options.log.write(output.length > 0 ? `${output}\n` : "(no output)\n");
 }
 
+const FORGE_CHROMIUM_SECCOMP = "/etc/forge/chromium-seccomp.json";
+
+/** Private service on the managed app network. Its sandbox needs user namespaces. */
+export function isStreamRelay(request: AgentDeploymentRequest): boolean {
+  return (
+    request.kind === "production" &&
+    request.projectSlug === "stream-relay" &&
+    request.repository.owner === "denizlg24" &&
+    request.repository.name === "denizlg24.com" &&
+    request.build.rootDirectory === "apps/stream-relay"
+  );
+}
+
 /**
  * Every flag `docker run` needs, as one array.
  *
@@ -372,6 +385,7 @@ export function containerCreateArgs(options: {
 }): { command: string[]; env: Record<string, string> } {
   const { request } = options;
   const memory = `${request.runtime.memoryLimitMb}m`;
+  const streamRelay = isStreamRelay(request);
   const rendered = renderEnvArgs({ ...RUN_DEFAULT_ENV, ...options.env });
   const command = [
     "docker",
@@ -381,6 +395,15 @@ export function containerCreateArgs(options: {
     options.name ?? containerNameFor(request.deploymentId),
     "--network",
     options.network,
+    ...(streamRelay
+      ? [
+          "--init",
+          "--shm-size=256m",
+          "--network-alias=stream-relay",
+          "--security-opt",
+          `seccomp=${FORGE_CHROMIUM_SECCOMP}`,
+        ]
+      : []),
     "--restart",
     "unless-stopped",
     // The hard ceiling. Equal to --memory-swap so swap stays off: on this
@@ -709,7 +732,6 @@ export async function reapSuperseded(
       }
     });
   } catch (error) {
-    if (!routes) throw error;
     // Past the first stop the new container is the only one left to serve, so
     // the run has to finish rather than take it down.
     if (stoppedIds.length > 0) {
@@ -732,7 +754,7 @@ export async function reapSuperseded(
     await (options.restoreLock ?? lock)(async () => {
       locked = true;
       await handover?.revert();
-      await routes.withdraw(options.keepDeploymentId);
+      await routes?.withdraw(options.keepDeploymentId);
       await removeContainer(
         options.exec,
         containerNameFor(options.keepDeploymentId),
@@ -1168,6 +1190,10 @@ export async function runDeployment(options: RunOptions): Promise<RunOutcome> {
   }
 
   await options.onPhase?.("routing");
+  if (isStreamRelay(options.request)) {
+    options.log.note("serving Stream Relay on the private app network");
+    return outcome;
+  }
   options.log.note(
     `serving ${options.request.hostname} from 127.0.0.1:${outcome.port}`,
   );

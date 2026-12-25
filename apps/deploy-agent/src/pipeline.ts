@@ -16,6 +16,7 @@ import type { RecoveryPushJob } from "./recovery-push";
 import {
   type HealthProbe,
   type HostLock,
+  isStreamRelay,
   type RouteManager,
   reapSuperseded,
   runDeployment,
@@ -222,7 +223,7 @@ export function createDeploymentRunner(
         drainMs: options.drainMs,
         sleep: options.sleep,
         lock,
-        routes: options.routes,
+        routes: isStreamRelay(request) ? undefined : options.routes,
         // The deadline starts when the restore does, not before the drain.
         restoreLock: (operation) =>
           lockUnder(

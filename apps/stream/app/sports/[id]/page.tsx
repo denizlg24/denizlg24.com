@@ -8,6 +8,7 @@ import { LiveView } from "@/app/sports/[id]/live-view";
 import { AutoRefresh } from "@/components/sports/auto-refresh";
 import { Badge } from "@/components/sports/badge";
 import { Scorecard } from "@/components/sports/scorecard";
+import { streamIceServers } from "@/lib/ice-servers";
 import { sportsWatch } from "@/lib/sports";
 import { sportsRelayEnabled } from "@/lib/sports/relay";
 import { requireViewer } from "@/lib/viewer";
@@ -32,7 +33,11 @@ export default async function SportsEventPage({
           subtitle={subtitle}
           poster={watch.poster}
           sources={watch.streams}
-          relayEvent={sportsRelayEnabled() ? id : undefined}
+          relay={
+            sportsRelayEnabled()
+              ? { event: id, iceServers: streamIceServers() }
+              : undefined
+          }
           event={event}
         />
       </>

@@ -12,7 +12,6 @@ const nextConfig: NextConfig = {
   env: { NEXT_PUBLIC_STREAM_BUILD: buildVersion },
   poweredByHeader: false,
   transpilePackages: ["@repo/stream-player"],
-  serverExternalPackages: ["playwright-core"],
   images: {
     remotePatterns: [{ protocol: "https", hostname: "image.tmdb.org" }],
   },

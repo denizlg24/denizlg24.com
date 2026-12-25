@@ -12,20 +12,21 @@ export function LiveView({
   subtitle,
   poster,
   sources,
-  relayEvent,
+  relay,
   event,
 }: {
   title: string;
   subtitle: string;
   poster: string | null;
   sources: LiveSource[];
-  relayEvent?: string;
+  relay?: { event: string; iceServers: RTCIceServer[] };
   event: SportsEvent | null;
 }) {
   const router = useRouter();
   // Links can carry a new token on every request; swapping one in while it
   // plays would restart the picture.
   const [streams] = useState(sources);
+  const [relayConfig] = useState(relay);
   const [useProvider, setUseProvider] = useState(false);
   const onBack = useCallback(() => {
     if (window.history.length > 1) router.back();
@@ -33,9 +34,10 @@ export function LiveView({
   }, [router]);
   return (
     <div className="fixed inset-0 bg-black" data-nav-own="all">
-      {relayEvent && !useProvider ? (
+      {relayConfig && !useProvider ? (
         <RelayView
-          event={relayEvent}
+          event={relayConfig.event}
+          iceServers={relay?.iceServers ?? relayConfig.iceServers}
           title={title}
           sources={streams}
           onBack={onBack}

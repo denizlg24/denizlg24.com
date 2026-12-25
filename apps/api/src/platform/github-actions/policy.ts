@@ -15,7 +15,7 @@ const SITES_BY_GROUP: Record<string, readonly string[]> = {
   macros: ["macros", "macros-admin", "macros-vision"],
   nutrition: ["nutrition"],
   stockwatcher: ["stockwatcher", "stockwatcher-worker"],
-  stream: ["stream"],
+  stream: ["stream", "stream-relay"],
   envoy: ["envoy-web"],
   llms: ["llms", "ai-gateway"],
 };

@@ -34,5 +34,5 @@ export async function openSportsRelay(
 export async function closeSportsRelay(id: string) {
   if (!sportsRelayEnabled()) return;
   const { subject } = await requireMemberSession("/sports");
-  stopSportsRelay(subject, id);
+  await stopSportsRelay(subject, id);
 }

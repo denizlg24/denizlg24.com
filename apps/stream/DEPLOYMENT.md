@@ -31,6 +31,11 @@ Set `STREAM_TURN_URLS` (comma-separated TURN URLs) and `STREAM_TURN_SECRET`
 (the relay's shared authentication secret) to support networks that require
 a media relay. Stream issues temporary credentials to paired clients.
 
+The [Stream Relay app](../stream-relay/README.md) handles provider playback
+for Sports. Set `STREAM_RELAY_URL` to its private origin and set the same
+`STREAM_RELAY_TOKEN` on both services. Use the same TURN configuration for
+viewers outside the server network. Chromium runs in the relay container.
+
 Before deploying a schema change, run `bun run db:migrate` with the production
 `STREAM_DATABASE_URL` in the environment. Forge does not run migrations.
 The initial migration creates `pg_trgm`; the resource's Postgres role needs
