@@ -26,7 +26,11 @@ const redirectMock = mock((url: string): never => {
 
 mock.module("@/models/ApiKey", () => ({ default: { findOne: findOneMock } }));
 mock.module("@/lib/mongodb", () => ({ connectDB: connectDBMock }));
+// `bun test` keeps module mocks for every later file, so the rest of
+// admin-session and next/navigation stays real.
+const adminSession = await import("./admin-session");
 mock.module("./admin-session", () => ({
+  ...adminSession,
   ADMIN_SESSION_COOKIE: COOKIE,
   openSession: openSessionMock,
   verifySiteAccessToken: verifyMock,
@@ -39,8 +43,6 @@ mock.module("next/headers", () => ({
         : undefined,
   }),
 }));
-// `bun test` keeps module mocks for every later file, so the rest of
-// next/navigation stays real.
 const navigation = await import("next/navigation");
 mock.module("next/navigation", () => ({
   ...navigation,
