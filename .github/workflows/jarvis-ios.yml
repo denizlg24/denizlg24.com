@@ -1,27 +1,13 @@
 name: Jarvis iOS
 
-# Pull requests build Jarvis unsigned with no secret in reach. Every push to
-# main that reaches the app (or a manual run) signs it with App Store
-# profiles and uploads it to TestFlight; the build number is the run number.
+# Pull requests typecheck and test Jarvis, and build it unsigned (no secret in
+# reach) only when something Swift compiles changed. TestFlight gets one build
+# a night when the app moved since the last one, or on demand from a manual
+# run; the build number is the run number.
 # Signing secrets live in the `jarvis-release` environment, which only main
 # can deploy to.
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "apps/jarvis-mobile/**"
-      - "packages/expo-ios-targets/**"
-      - "packages/native-auth/**"
-      - "packages/native-ui/**"
-      - "packages/schemas/src/jarvis.ts"
-      - "packages/schemas/src/mobile.ts"
-      - "packages/schemas/src/work-hours.ts"
-      - "packages/schemas/src/dashboard*.ts"
-      - "packages/utils/src/**"
-      - "bun.lock"
-      - ".github/workflows/jarvis-ios.yml"
-      - "!**/*.md"
   pull_request:
     paths:
       - "apps/jarvis-mobile/**"
@@ -33,10 +19,13 @@ on:
       - "bun.lock"
       - ".github/workflows/jarvis-ios.yml"
       - "!**/*.md"
+  schedule:
+    - cron: "40 1 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: jarvis-ios-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -49,6 +38,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       any: ${{ steps.gate.outputs.any }}
+      native: ${{ steps.native.outputs.any }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,11 +49,21 @@ jobs:
         id: gate
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            echo "any=true" >> "$GITHUB_OUTPUT"
-          else
-            bun scripts/ci/gate.ts jarvis-mobile "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          base="$BASE_SHA"
+          # Every finished run on main either uploaded or found nothing new,
+          # so its commit is where the next night's changes start.
+          if [[ "$EVENT" == schedule ]]; then
+            base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/jarvis-ios.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')"
           fi
+          bun scripts/ci/gate.ts jarvis-mobile "$base" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Select native changes
+        id: native
+        if: github.event_name == 'pull_request'
+        run: bun scripts/ci/gate.ts jarvis-ios "$BASE_SHA" >> "$GITHUB_OUTPUT"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
@@ -99,8 +99,8 @@ jobs:
 
   build:
     name: Build (unsigned)
-    needs: verify
-    if: github.event_name == 'pull_request'
+    needs: [gate, verify]
+    if: github.event_name == 'pull_request' && needs.gate.outputs.native == 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -229,6 +229,9 @@ jobs:
           if (( ${#missing[@]} > 0 )); then
             echo "::notice::TestFlight upload is not set up (missing: ${missing[*]}). Nothing to do."
             echo "ready=false" >> "$GITHUB_OUTPUT"
+            # A nightly run that succeeds is the next one's baseline, so one that
+            # could not upload has to fail or its changes would never ship.
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 1; fi
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi

@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 import {
+  environmentNameSchema,
+  MAX_MEMORY_MB,
+  MIN_MEMORY_MB,
+} from "../cloud/deploy";
+import {
   groupNameSchema,
   listQuerySchema,
   platformCallerSchema,
@@ -81,12 +86,67 @@ export const deploySiteRequestSchema = z
       .optional(),
     force: z.boolean().optional(),
     reuseLive: z.boolean().optional(),
+    /** Deploys into this environment of the site; production when absent. */
+    environment: environmentNameSchema.optional(),
   })
   .refine((body) => body.ref === undefined || body.sha === undefined, {
     message: "Send ref or sha, not both",
     path: ["sha"],
+  })
+  .refine((body) => body.environment === undefined || body.sha !== undefined, {
+    message: "Deploying into an environment needs a sha",
+    path: ["environment"],
   });
 export type DeploySiteRequest = z.infer<typeof deploySiteRequestSchema>;
+
+export const siteEnvironmentParamsSchema = resourceParamsSchema.extend({
+  environment: environmentNameSchema,
+});
+
+/**
+ * An isolated environment reads nothing but what is scoped to it by name: not
+ * the `default` settings, nor variables scoped to every deployment. Null
+ * memory inherits the site's.
+ */
+export const siteEnvironmentSchema = z.object({
+  name: environmentNameSchema,
+  hostname: z.string(),
+  url: z.string(),
+  isolated: z.boolean(),
+  memoryReservationMb: z.number().int().nullable(),
+  memoryLimitMb: z.number().int().nullable(),
+  paused: z.boolean(),
+});
+export type SiteEnvironment = z.infer<typeof siteEnvironmentSchema>;
+
+const environmentMemorySchema = z
+  .number()
+  .int()
+  .min(MIN_MEMORY_MB)
+  .max(MAX_MEMORY_MB)
+  .nullable()
+  .default(null);
+
+/** Creates or replaces. Always isolated; no branch deploys into it. */
+export const putSiteEnvironmentRequestSchema = z
+  .object({
+    memoryReservationMb: environmentMemorySchema,
+    memoryLimitMb: environmentMemorySchema,
+  })
+  .strict()
+  .refine(
+    (body) =>
+      body.memoryLimitMb === null ||
+      body.memoryReservationMb === null ||
+      body.memoryLimitMb >= body.memoryReservationMb,
+    {
+      message: "The limit is below the reservation",
+      path: ["memoryLimitMb"],
+    },
+  );
+export type PutSiteEnvironmentRequest = z.infer<
+  typeof putSiteEnvironmentRequestSchema
+>;
 
 export const deploySiteResponseSchema = z.object({
   deploymentId: z.uuid(),

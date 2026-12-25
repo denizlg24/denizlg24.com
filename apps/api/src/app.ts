@@ -44,6 +44,7 @@ import {
   publicSignUpInputSchema,
 } from "@repo/schemas/cloud";
 import {
+  GITHUB_RELEASE_APPROVAL_PATH,
   GITHUB_TOKEN_EXCHANGE_PATH,
   PLATFORM_CALLER_HEADER,
 } from "@repo/schemas/platform";
@@ -120,6 +121,7 @@ import {
   GITHUB_EXCHANGE_MAX_BYTES,
   type GithubActionsOptions,
   githubBodyLimit,
+  githubReleaseApproval,
   githubTokenExchange,
   githubTokenGuard,
 } from "./platform/github-actions";
@@ -568,17 +570,19 @@ export function createCloudApiApp(options: CloudApiOptions) {
   // other superuser surfaces `authenticate` guards.
   // Routes that authenticate the request themselves: the scheduler's single-use
   // ticket, and the exchange that reads a GitHub OIDC token from its body.
+  const isGithubOidcPath = (path: string) =>
+    path === GITHUB_TOKEN_EXCHANGE_PATH ||
+    path === GITHUB_RELEASE_APPROVAL_PATH;
   const skipsSessionGuard = (context: Context) =>
     isSchedulerExecPath(context.req.path) ||
     (githubActions !== null &&
-      context.req.path === GITHUB_TOKEN_EXCHANGE_PATH &&
+      isGithubOidcPath(context.req.path) &&
       context.req.method === "POST");
   const guardPlatform = (prefix: string) => {
     for (const path of [prefix, `${prefix}/*`]) {
       if (githubGuard) {
         app.use(path, async (context, next) =>
-          context.req.path === GITHUB_TOKEN_EXCHANGE_PATH ||
-          context.get("githubActions")
+          isGithubOidcPath(context.req.path) || context.get("githubActions")
             ? next()
             : githubGuard(context, next),
         );
@@ -1701,18 +1705,23 @@ export function createCloudApiApp(options: CloudApiOptions) {
     }
     guardPlatform("/platform/v1");
     if (githubActions) {
-      app.post(
-        GITHUB_TOKEN_EXCHANGE_PATH,
-        rateLimit({
-          keyGenerator: (context) =>
-            `github-oidc:${clientIp(context, options.isProduction)}`,
-          max: GITHUB_EXCHANGE_MAX_REQUESTS,
-          store: options.rateLimitStore,
-          windowMs: LOGIN_WINDOW_MS,
-        }),
-        githubBodyLimit(GITHUB_EXCHANGE_MAX_BYTES),
-        githubTokenExchange(githubActions),
-      );
+      for (const [path, handler] of [
+        [GITHUB_TOKEN_EXCHANGE_PATH, githubTokenExchange(githubActions)],
+        [GITHUB_RELEASE_APPROVAL_PATH, githubReleaseApproval(githubActions)],
+      ] as const) {
+        app.post(
+          path,
+          rateLimit({
+            keyGenerator: (context) =>
+              `github-oidc:${clientIp(context, options.isProduction)}`,
+            max: GITHUB_EXCHANGE_MAX_REQUESTS,
+            store: options.rateLimitStore,
+            windowMs: LOGIN_WINDOW_MS,
+          }),
+          githubBodyLimit(GITHUB_EXCHANGE_MAX_BYTES),
+          handler,
+        );
+      }
     }
     app.route("/platform/v1", options.resourceManager);
   }

@@ -48,17 +48,18 @@ type deploymentResource struct {
 }
 
 type deploymentModel struct {
-	ID        types.String   `tfsdk:"id"`
-	Group     types.String   `tfsdk:"group"`
-	Site      types.String   `tfsdk:"site"`
-	CommitSHA types.String   `tfsdk:"commit_sha"`
-	Triggers  types.Map      `tfsdk:"triggers"`
-	Force     types.Bool     `tfsdk:"force"`
-	ReuseLive types.Bool     `tfsdk:"reuse_live"`
-	Status    types.String   `tfsdk:"status"`
-	Hostname  types.String   `tfsdk:"hostname"`
-	Reused    types.Bool     `tfsdk:"reused"`
-	Timeouts  timeouts.Value `tfsdk:"timeouts"`
+	ID          types.String   `tfsdk:"id"`
+	Group       types.String   `tfsdk:"group"`
+	Site        types.String   `tfsdk:"site"`
+	Environment types.String   `tfsdk:"environment"`
+	CommitSHA   types.String   `tfsdk:"commit_sha"`
+	Triggers    types.Map      `tfsdk:"triggers"`
+	Force       types.Bool     `tfsdk:"force"`
+	ReuseLive   types.Bool     `tfsdk:"reuse_live"`
+	Status      types.String   `tfsdk:"status"`
+	Hostname    types.String   `tfsdk:"hostname"`
+	Reused      types.Bool     `tfsdk:"reused"`
+	Timeouts    timeouts.Value `tfsdk:"timeouts"`
 }
 
 func newDeploymentResource() resource.Resource { return &deploymentResource{} }
@@ -88,11 +89,17 @@ func (sameCommit) PlanModifyString(_ context.Context, req planmodifier.StringReq
 
 func (r *deploymentResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Deploys one commit of a site to production and waits for the result. Destroying it only forgets it.",
+		Description: "Deploys one commit of a site, to production or into an environment, and waits for the result. Destroying it only forgets it.",
 		Attributes: map[string]schema.Attribute{
 			"id":    computedString("Deployment id.", true),
 			"group": requiredReplaceString("Name of the resource group."),
 			"site":  requiredReplaceString("Name of the site."),
+			"environment": schema.StringAttribute{
+				Description:   "Environment of the site to deploy into; production when unset.",
+				Optional:      true,
+				Validators:    []validator.String{stringvalidator.RegexMatches(environmentNamePattern, "must be the name of an environment")},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
 			"commit_sha": schema.StringAttribute{
 				Description: "Full 40 character commit id on the production branch.",
 				Required:    true,
@@ -145,9 +152,10 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 
 	site := plan.Group.ValueString() + "/" + plan.Site.ValueString()
 	result, err := r.api.DeploySite(ctx, plan.Group.ValueString(), plan.Site.ValueString(), client.DeployRequest{
-		SHA:       strings.ToLower(plan.CommitSHA.ValueString()),
-		Force:     plan.Force.ValueBoolPointer(),
-		ReuseLive: plan.ReuseLive.ValueBoolPointer(),
+		SHA:         strings.ToLower(plan.CommitSHA.ValueString()),
+		Force:       plan.Force.ValueBoolPointer(),
+		ReuseLive:   plan.ReuseLive.ValueBoolPointer(),
+		Environment: plan.Environment.ValueString(),
 	})
 	if err != nil {
 		if ctx.Err() != nil {

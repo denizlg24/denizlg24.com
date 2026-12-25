@@ -27,6 +27,7 @@ import {
   deploymentFeedItemSchema,
   deploySiteResponseSchema,
   formatResourceId,
+  GITHUB_TOKEN_PROFILES,
   GITHUB_WITHHELD_VALUE,
   type GithubTokenProfile,
   operationSchema,
@@ -74,6 +75,8 @@ const SETTINGS = `${S}/settings/default`;
 const HOST = `macros-ci.${ZONE}`;
 const DOMAIN = `${S}/domains/${HOST}`;
 const STATE = "/tfstate/macros";
+const DEV_STATE = "/tfstate/macros--dev";
+const DEV_ENVIRONMENT = `${S}/environments/dev`;
 const DATA = [
   `${G}/providers/Deniz.Data/postgresDatabases/macros-db`,
   `${G}/providers/Deniz.Data/mongoDatabases/macros-mongo`,
@@ -95,6 +98,12 @@ const METHODS = [
 
 const both: GithubTokenProfile[] = ["plan", "apply"];
 const apply: GithubTokenProfile[] = ["apply"];
+const dev: GithubTokenProfile[] = ["dev"];
+/** Both authenticate by the OIDC token in their body, not by a bearer. */
+const TOKEN_IN_BODY = [
+  "/platform/v1/auth/github",
+  "/platform/v1/auth/github/approve",
+];
 /** Authenticates by picron's one-use ticket alone, outside every session guard. */
 const SCHEDULER_EXEC = /^\/platform\/v1\/internal\/scheduler\/.*\/exec$/;
 
@@ -116,8 +125,19 @@ const ALLOWLIST: [string[], string, GithubTokenProfile[]][] = [
   [["PUT", "PATCH"], S, apply],
   [["PUT", "PATCH", "DELETE"], SETTINGS, apply],
   [["PUT", "PATCH", "DELETE"], DOMAIN, apply],
-  [["POST"], `${S}/deploy`, apply],
+  [["POST"], `${S}/deploy`, ["apply", "dev"]],
+  [["GET", "POST", "LOCK", "UNLOCK"], DEV_STATE, dev],
+  [["POST", "PUT"], `${DEV_STATE}/lock`, dev],
+  [["POST", "PUT"], `${DEV_STATE}/unlock`, dev],
+  [["GET", "PUT"], DEV_ENVIRONMENT, dev],
 ];
+
+/** Reads whose answer depends on the record, covered by their own tests. */
+const runtimeReads: Record<GithubTokenProfile, RegExp> = {
+  plan: /^$/,
+  apply: /^\/(deployments|operations)\/[^/]+$/,
+  dev: /^\/deployments\/[^/]+$/,
+};
 
 /** `{host}` and `{name}` are wildcards; every other path is exact. */
 function covers(known: string, path: string): boolean {
@@ -173,9 +193,10 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
   const owner: Credential = { kind: "owner" };
   let plan: Minted;
   let applier: Minted;
+  let developer: Minted;
 
   const holder = (profile: GithubTokenProfile): Minted =>
-    profile === "plan" ? plan : applier;
+    ({ plan, apply: applier, dev: developer })[profile];
 
   async function send(
     as: Credential,
@@ -357,6 +378,7 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
     );
     plan = await h.mint("plan", "macros");
     applier = await h.mint("apply", "macros");
+    developer = await h.mint("dev", "macros");
   });
 
   beforeEach(async () => {
@@ -438,7 +460,9 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
           expect(await result(holder(profile).as, "GET", path)).toBe("200");
         });
       }
+    }
 
+    for (const profile of GITHUB_TOKEN_PROFILES) {
       test(`${profile} is refused every other method on the paths it knows`, async () => {
         const accepted: string[] = [];
         const paths = new Set(ALLOWLIST.map(([, path]) => path));
@@ -463,7 +487,7 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
           ({ path }) =>
             path.startsWith("/platform/v1/") &&
             !path.includes("*") &&
-            path !== "/platform/v1/auth/github" &&
+            !TOKEN_IN_BODY.includes(path) &&
             !SCHEDULER_EXEC.test(path),
         );
         const patterns = new Set(
@@ -484,12 +508,7 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
         for (const request of requests) {
           const [method = "", path = ""] = request.split(" ");
           if (allowed(profile, method, path)) continue;
-          if (
-            profile === "apply" &&
-            method === "GET" &&
-            /^\/(deployments|operations)\/[^/]+$/.test(path)
-          )
-            continue;
+          if (method === "GET" && runtimeReads[profile].test(path)) continue;
           checked += 1;
           const response = await send(
             holder(profile).as,
@@ -505,7 +524,9 @@ describeDb("GitHub Actions tokens under /platform/v1", () => {
         expect(checked).toBeGreaterThan(patterns.size / 2);
         expect(mismatches).toEqual([]);
       }, 60_000);
+    }
 
+    for (const profile of both) {
       for (const [label, path] of [
         ["another workspace's state", "/tfstate/stockwatcher"],
         ["a state whose name this one starts", "/tfstate/macros-admin"],
@@ -1635,7 +1656,8 @@ function concretePaths(pattern: string): string[] {
     secret: ["db-url"],
     version: ["1"],
     level: ["ReadOnly"],
-    workspace: ["macros", "stockwatcher"],
+    workspace: ["macros", "stockwatcher", "macros--dev", "macros-admin--dev"],
+    environment: ["dev", "staging"],
     childName: ["default", HOST],
     owner: ["denizlg24"],
     repo: ["denizlg24.com"],

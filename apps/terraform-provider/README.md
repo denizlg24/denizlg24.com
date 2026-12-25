@@ -47,7 +47,7 @@ and refreshes before expiry. Every request carries `x-platform-caller: terraform
 `deniz_resource_group`, `deniz_site`, `deniz_site_settings`, `deniz_site_domain`,
 `deniz_postgres_database`, `deniz_mongo_database`, `deniz_redis_cache`, `deniz_bucket`,
 `deniz_meili_index`, `deniz_key_vault`, `deniz_scheduler_job`, `deniz_key_vault_secret`, `deniz_lock`,
-`deniz_site_deployment` (an action rather than a registry resource; see below).
+`deniz_site_deployment` and `deniz_site_environment` (not registry resources; see below).
 
 Data sources: `deniz_resource_group`, `deniz_site`, `deniz_key_vault_secret` (metadata only), `deniz_resource` (by id).
 
@@ -79,6 +79,19 @@ resource "deniz_site_deployment" "web" {
 ```
 
 Applying deploys `commit_sha` (40 hex, on the production branch) to production and waits until the run ends.
+With `environment` it goes into that isolated environment instead:
+
+```hcl
+resource "deniz_site_environment" "dev" {
+  group                 = "macros"
+  site                  = "macros-vision"
+  name                  = "dev"
+  memory_reservation_mb = 256
+}
+```
+
+It reads only settings and variables that name it. Destroying it stops its containers. Import id:
+`/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/environments/<name>`.
 Anything but `ready` fails the apply and records nothing, so the next apply deploys again. The default create
 timeout is 90 minutes. Cancelling or timing out stops the wait, not the deployment.
 
@@ -90,7 +103,7 @@ timeout is 90 minutes. Cancelling or timing out stops the wait, not the deployme
 
 ## Not built
 
-`deniz_site_slot`, `deniz_managed_identity`, `deniz_service_principal`, `deniz_role_assignment`: the API has no write path for slots, and managed identities, service principals and role assignments are not served by `/platform/v1` yet. DNS records, Meilisearch sources and vault keys are read-only or absent.
+Slot settings, `deniz_managed_identity`, `deniz_service_principal`, `deniz_role_assignment`: slot settings are written with dz, and managed identities, service principals and role assignments are not served by `/platform/v1` yet. DNS records, Meilisearch sources and vault keys are read-only or absent.
 
 ## Client
 

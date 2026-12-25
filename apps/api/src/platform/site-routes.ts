@@ -4,38 +4,72 @@ import {
   type Database,
   ForbiddenError,
 } from "@repo/cloud-core";
-import { loadSiteTarget, type SiteOperations } from "@repo/cloud-core/platform";
 import {
+  loadSiteTarget,
+  type SiteEnvironmentOperations,
+  type SiteOperations,
+} from "@repo/cloud-core/platform";
+import {
+  type DeploySiteRequest,
   deploySiteRequestSchema,
+  GITHUB_DEV_ENVIRONMENT,
+  putSiteEnvironmentRequestSchema,
   resourceParamsSchema,
   settingsSourcePreviewRequestSchema,
   settingsSourceRequestSchema,
+  siteEnvironmentParamsSchema,
 } from "@repo/schemas/platform";
 import { type Context, Hono } from "hono";
 
+import type { GithubPrincipal } from "./github-actions/principal";
 import { guarded } from "./github-routes";
 import { jsonBody, parsedIdOrThrow, writeOptions } from "./http";
 
 export interface SiteRouteOptions {
   db: Database;
   /** Null on a host with no deploy agent; its actions then answer 503. */
-  sites: Pick<SiteOperations, "deploy" | "settingsSource"> | null;
+  sites:
+    | (Pick<SiteOperations, "deploy" | "settingsSource"> & {
+        environments: SiteEnvironmentOperations;
+      })
+    | null;
 }
 
 const SITE = "/resourceGroups/:group/providers/Deniz.Web/sites/:name";
+const ENVIRONMENT = `${SITE}/environments/:environment`;
 
 /**
  * CI names no branch. The production one is dropped so it is resolved from the
  * same row that is deployed, whatever it was renamed to in the meantime.
  */
-function ciDeployRequest<T extends { ref?: string }>(
-  body: T,
+function ciDeployRequest(
+  body: DeploySiteRequest,
   productionBranch: string,
-): T {
+  principal: GithubPrincipal,
+): DeploySiteRequest {
   if (body.ref !== undefined && body.ref !== productionBranch) {
     throw new ForbiddenError(
       "CI may only deploy the production branch",
       "DEPLOY_REF_NOT_ALLOWED",
+    );
+  }
+  const allowed =
+    principal.profile === "dev" ? GITHUB_DEV_ENVIRONMENT : undefined;
+  if (body.environment !== allowed) {
+    throw new ForbiddenError(
+      allowed
+        ? `This token may only deploy the ${allowed} environment`
+        : "This token may only deploy production",
+      "DEPLOY_NOT_APPROVED",
+    );
+  }
+  if (
+    principal.approvedCommit !== undefined &&
+    body.sha !== principal.approvedCommit
+  ) {
+    throw new ForbiddenError(
+      "Another commit was approved for this run",
+      "DEPLOY_NOT_APPROVED",
     );
   }
   return { ...body, ref: undefined };
@@ -82,11 +116,52 @@ export function siteRoutes(options: SiteRouteOptions) {
           "TARGET_PAUSED",
         );
       }
-      const body = context.get("githubActions")
-        ? ciDeployRequest(request, target.productionBranch)
+      const principal = context.get("githubActions");
+      const body = principal
+        ? ciDeployRequest(request, target.productionBranch, principal)
         : request;
       return context.json(
         await sites.deploy(target, body, context.get("user").id),
+      );
+    }),
+  );
+
+  const environmentOf = (context: Context) =>
+    siteEnvironmentParamsSchema.shape.environment.parse(
+      context.req.param("environment"),
+    );
+
+  app.get(
+    ENVIRONMENT,
+    guarded(async (context) => {
+      if (!sites) return noAgent(context);
+      const target = await loadSiteTarget(db, siteOf(context));
+      return context.json(
+        await sites.environments.get(target, environmentOf(context)),
+      );
+    }),
+  );
+
+  app.put(
+    ENVIRONMENT,
+    guarded(async (context) => {
+      if (!sites) return noAgent(context);
+      const name = environmentOf(context);
+      const body = putSiteEnvironmentRequestSchema.parse(
+        await jsonBody(context),
+      );
+      const target = await loadSiteTarget(db, siteOf(context));
+      return context.json(await sites.environments.put(target, name, body));
+    }),
+  );
+
+  app.delete(
+    ENVIRONMENT,
+    guarded(async (context) => {
+      if (!sites) return noAgent(context);
+      const target = await loadSiteTarget(db, siteOf(context));
+      return context.json(
+        await sites.environments.remove(target, environmentOf(context)),
       );
     }),
   );

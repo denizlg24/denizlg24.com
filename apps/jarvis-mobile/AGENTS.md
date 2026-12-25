@@ -5,7 +5,7 @@ Voice apps. The app is J.A.R.V.I.S.: one voice screen that puts generated
 views on screen instead of hand-built pages, plus Authenticator and Settings;
 every widget, Live Activity and App Intent the three apps had still works.
 Single-user copy rules apply.
-`apps/hours-mobile` and `apps/voice-mobile` still build but are superseded;
+`apps/hours-mobile` and `apps/voice-mobile` are superseded and no longer built by CI;
 `apps/dashboard-mobile` was moved here (`git log --follow`).
 
 ## Voice
@@ -155,8 +155,10 @@ watchlist. `targets/share` saves notes from the share sheet.
 ## Releases
 
 `.github/workflows/jarvis-ios.yml` builds with Xcode 27.2 (iOS 27 SDK) on
-the `xcode-27` runner, pinned: `macos-26` ships only Xcode 26.x. PRs typecheck, test and archive unsigned;
-every push to main touching the app archives with App Store profiles
+the `xcode-27` runner, pinned: `macos-26` ships only Xcode 26.x. PRs typecheck and test, and archive
+unsigned only when native inputs changed (gate `jarvis-ios` in
+`scripts/ci/gates.ts`). Each night, if the app moved since the last run on
+main, and on every manual run, it archives with App Store profiles
 (`scripts/store-profile.ts`, three targets) and uploads to TestFlight
 (internal testing only), build number = run number. Secrets live in the
 `jarvis-release` environment (main only): run

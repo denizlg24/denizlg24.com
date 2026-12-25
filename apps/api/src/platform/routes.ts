@@ -14,7 +14,6 @@ import {
   type ProviderRegistry,
   type RootKeyRing,
   type Scheduler,
-  type SiteOperations,
 } from "@repo/cloud-core/platform";
 import {
   activityQuerySchema,
@@ -44,7 +43,7 @@ import {
   type SchedulerRouteOptions,
   schedulerRoutes,
 } from "./scheduler-routes";
-import { siteRoutes } from "./site-routes";
+import { type SiteRouteOptions, siteRoutes } from "./site-routes";
 import { tfStateRoutes } from "./tfstate-routes";
 import { vaultRoutes } from "./vault-routes";
 import { writeRoutes } from "./write-routes";
@@ -60,7 +59,7 @@ export interface ResourceManagerRouteOptions {
   /** Null or absent on a host with no deploy agent; runtime routes then answer 503. */
   console?: ConsoleService | null;
   /** Null or absent on a host with no deploy agent; deploy-now then answers 503. */
-  sites?: Pick<SiteOperations, "deploy" | "settingsSource"> | null;
+  sites?: SiteRouteOptions["sites"];
   /** Absent in tests that do not touch GitHub; its routes then answer 503. */
   github?: GithubBrowser;
   /** Null or absent on a host with no ops scheduler. */

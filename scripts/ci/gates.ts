@@ -28,38 +28,6 @@ export const gates: Record<string, GateTarget[]> = {
       matrix: { app: "Stream", directory: "apps/stream-mobile", extension: "" },
     },
     {
-      id: "hours",
-      packages: ["hours-mobile"],
-      paths: [
-        "apps/hours-mobile/**",
-        ...nativeShared,
-        "packages/utils/src/**",
-        "packages/schemas/src/mobile.ts",
-        "packages/schemas/src/work-hours.ts",
-      ],
-      matrix: {
-        app: "Hours",
-        directory: "apps/hours-mobile",
-        extension: "HoursWidgetExtension",
-      },
-    },
-    {
-      id: "voice",
-      packages: ["voice-mobile"],
-      paths: [
-        "apps/voice-mobile/**",
-        ...nativeShared,
-        "packages/tts/**",
-        "packages/utils/src/**",
-        "packages/schemas/src/mobile.ts",
-      ],
-      matrix: {
-        app: "Voice",
-        directory: "apps/voice-mobile",
-        extension: "VoiceWidgetExtension",
-      },
-    },
-    {
       id: "location",
       packages: ["location-mobile"],
       paths: [
@@ -87,6 +55,26 @@ export const gates: Record<string, GateTarget[]> = {
         "packages/schemas/src/work-hours.ts",
         "packages/schemas/src/jarvis.ts",
         "packages/schemas/src/mobile.ts",
+      ],
+    },
+  ],
+  // What Swift compiles or prebuild generates. The rest of Jarvis is
+  // JavaScript the typecheck and tests already cover.
+  "jarvis-ios": [
+    {
+      id: "jarvis-ios",
+      packages: ["jarvis-mobile"],
+      paths: [
+        "apps/jarvis-mobile/app.config.ts",
+        "apps/jarvis-mobile/metro.config.js",
+        "apps/jarvis-mobile/package.json",
+        "apps/jarvis-mobile/assets/**",
+        "apps/jarvis-mobile/modules/**",
+        "apps/jarvis-mobile/plugins/**",
+        "apps/jarvis-mobile/targets/**",
+        "apps/jarvis-mobile/scripts/ios-entitlements.ts",
+        "packages/expo-ios-targets/**",
+        "packages/native-ui/fonts.cjs",
       ],
     },
   ],
@@ -130,6 +118,35 @@ export const gates: Record<string, GateTarget[]> = {
         "scripts/update-agent-canvas-version*",
         "scripts/changelog-stub.ts",
         "scripts/ci/release-notes*",
+      ],
+    },
+  ],
+  "dr-contracts": [
+    {
+      id: "recovery",
+      packages: [],
+      paths: [
+        ".github/workflows/dr-*.yml",
+        "infra/dr/**",
+        "infra/flatten/**",
+        "infra/recovery/**",
+        "infra/status/**",
+        "infra/scripts/ddns-update.sh",
+        "infra/scripts/posix-namespace-*",
+        "infra/tailscale/policy.hujson",
+        // The schema validator resolves ajv from the root, which no package owns.
+        "bun.lock",
+        "apps/api/scripts/posix-namespace-backup.test.ts",
+      ],
+    },
+    {
+      id: "inventory",
+      packages: ["api", "deploy-agent", "@repo/cloud-core"],
+      paths: [
+        "apps/api/**",
+        "apps/deploy-agent/**",
+        "packages/cloud-core/**",
+        "packages/schemas/**",
       ],
     },
   ],

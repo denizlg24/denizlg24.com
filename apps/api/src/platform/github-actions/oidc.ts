@@ -1,6 +1,7 @@
 import {
   GITHUB_OIDC_AUDIENCE,
   GITHUB_OIDC_ISSUER,
+  GITHUB_RELEASE_ENVIRONMENT,
   GITHUB_TERRAFORM_WORKFLOW,
   type GithubTokenProfile,
   githubApplyEnvironment,
@@ -89,15 +90,7 @@ export async function verifyGithubToken(
   };
 }
 
-/**
- * The first rule the claims break, or null. A fork cannot be told apart by any
- * claim; GitHub withholds `id-token: write` from fork pull requests.
- */
-export function refusedClaim(
-  claims: GithubClaims,
-  profile: GithubTokenProfile,
-  workspace: string,
-): string | null {
+function refusedOrigin(claims: GithubClaims): string | null {
   if (claims.repository_id !== TRUSTED_REPOSITORY_ID) return "repository_id";
   if (claims.repository_owner_id !== TRUSTED_REPOSITORY_OWNER_ID) {
     return "repository_owner_id";
@@ -105,11 +98,45 @@ export function refusedClaim(
   const workflow = `${claims.repository}/${GITHUB_TERRAFORM_WORKFLOW}@${claims.ref}`;
   if (claims.workflow_ref !== workflow) return "workflow_ref";
   if (claims.job_workflow_ref !== workflow) return "job_workflow_ref";
+  return null;
+}
 
+function refusedMainRun(claims: GithubClaims): string | null {
+  if (!APPLY_EVENTS.has(claims.event_name)) return "event_name";
+  return claims.ref === MAIN_REF ? null : "ref";
+}
+
+/** What keeps the claims from approving their run's plans, or null. */
+export function refusedApproval(claims: GithubClaims): string | null {
+  return (
+    refusedOrigin(claims) ??
+    refusedMainRun(claims) ??
+    (claims.environment === GITHUB_RELEASE_ENVIRONMENT ? null : "environment")
+  );
+}
+
+/**
+ * The first rule the claims break, or null. A fork cannot be told apart by any
+ * claim; GitHub withholds `id-token: write` from fork pull requests.
+ *
+ * `approved` is whether this run's release approval names the workspace, which
+ * stands in for the workspace's own protected environment.
+ */
+export function refusedClaim(
+  claims: GithubClaims,
+  profile: GithubTokenProfile,
+  workspace: string,
+  approved = false,
+): string | null {
+  const origin = refusedOrigin(claims);
+  if (origin) return origin;
+
+  if (profile === "dev") return refusedMainRun(claims);
   if (profile === "apply") {
-    if (!APPLY_EVENTS.has(claims.event_name)) return "event_name";
-    if (claims.ref !== MAIN_REF) return "ref";
-    return claims.environment === githubApplyEnvironment(workspace)
+    const run = refusedMainRun(claims);
+    if (run) return run;
+    return claims.environment === githubApplyEnvironment(workspace) ||
+      (claims.environment === undefined && approved)
       ? null
       : "environment";
   }

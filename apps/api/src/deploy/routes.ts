@@ -141,6 +141,7 @@ import {
   agentModuleGraphReportSchema,
   assertDeployHostname,
   bindingReferenceResourceKind,
+  type CreateDeployEnvironmentInput,
   type CreateDeployTargetRequest,
   connectResourceInputSchema,
   createDeployBranchRuleInputSchema,
@@ -185,8 +186,10 @@ import type {
   DeploySiteResponse,
   ParsedResourceId,
   PlatformCaller,
+  PutSiteEnvironmentRequest,
   SettingsSource,
   SettingsSourceRequest,
+  SiteEnvironment,
 } from "@repo/schemas/platform";
 import {
   and,
@@ -795,6 +798,7 @@ export function deployRoutes(options: DeployRouteOptions) {
         kind: row.kind,
         environmentId: row.environmentId,
         environmentName: environmentLabel(row.kind, environment),
+        isolated: environment?.isolated ?? false,
       },
       project: { slug: project.slug, name: project.name },
       resolvers: createDeployBindingResolvers({
@@ -850,7 +854,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       resolutionOptions,
     );
     const resolved =
-      target.settingsSource === "platform"
+      target.settingsSource === "platform" || input.deployment.isolated
         ? await resolvePlatformEnv(input, target.id, true)
         : await resolveLegacyEnv(input, target);
     return {
@@ -2069,6 +2073,167 @@ export function deployRoutes(options: DeployRouteOptions) {
     );
   }
 
+  async function createEnvironment(
+    target: DeployTargetRow,
+    input: CreateDeployEnvironmentInput,
+    isolated: boolean,
+  ): Promise<DeployEnvironmentRow> {
+    const project = await db.query.projects.findFirst({
+      where: eq(projects.id, target.projectId),
+    });
+    if (!project) throw new NotFoundError("Project not found", "NOT_FOUND");
+
+    const duplicate = await findEnvironmentByName(db, {
+      targetId: target.id,
+      name: input.name,
+    });
+    if (duplicate) {
+      throw new ConflictError(
+        `${input.name} already exists on this project`,
+        "ENVIRONMENT_TAKEN",
+      );
+    }
+
+    const hostname = await allocateEnvironmentHostname(db, {
+      projectSlug: project.slug,
+      environment: input.name,
+      zoneName,
+    });
+
+    const created = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(deployEnvironments)
+        .values({
+          targetId: target.id,
+          name: input.name,
+          hostname,
+          memoryReservationMb: input.memoryReservationMb ?? null,
+          memoryLimitMb: input.memoryLimitMb ?? null,
+          autoDeploy: input.autoDeploy,
+          isolated,
+        })
+        .returning();
+      if (!row) throw new Error("Environment insert returned no row");
+      if (input.branches.length > 0) {
+        await tx.insert(deployBranchRules).values(
+          input.branches.map((branch, index) => ({
+            targetId: target.id,
+            environmentId: row.id,
+            matchType: branch.matchType,
+            pattern: branch.pattern,
+            // Spaced so a later rule can be slotted between two of these
+            // without renumbering the whole set.
+            priority: 100 + index * 10,
+          })),
+        );
+      }
+      return row;
+    });
+
+    // After the row exists, for the same reason `enqueueDeployment` does it in
+    // that order: a Cloudflare record with no row is an orphan nothing knows
+    // about, while a row with no record is repaired by the next GC pass and
+    // visible in the meantime.
+    if (forge.dns) {
+      try {
+        const record = await forge.dns.createDeploymentRecord({
+          hostname,
+          deploymentId: created.id,
+        });
+        await db
+          .update(deployEnvironments)
+          .set({ dnsRecordId: record.id })
+          .where(eq(deployEnvironments.id, created.id));
+        created.dnsRecordId = record.id;
+      } catch (error) {
+        console.error("[deploy] environment DNS record failed", error);
+      }
+    }
+    return created;
+  }
+
+  async function removeEnvironment(
+    environment: DeployEnvironmentRow,
+  ): Promise<void> {
+    // Containers first. The row cascade takes the deployments with it, and a
+    // deleted row is one nothing can later use to find what to stop.
+    await teardownEnvironmentDeployments(environment);
+    if (forge.dns && environment.dnsRecordId) {
+      await forge.dns
+        .deleteRecord(environment.dnsRecordId)
+        .catch((error: unknown) => {
+          console.error("[deploy] environment DNS delete failed", error);
+        });
+    }
+    await db
+      .delete(deployEnvironments)
+      .where(eq(deployEnvironments.id, environment.id));
+  }
+
+  async function siteEnvironment(
+    target: DeployTargetRow,
+    name: string,
+  ): Promise<DeployEnvironmentRow> {
+    const row = await findEnvironmentByName(db, { targetId: target.id, name });
+    if (!row) {
+      throw new NotFoundError(
+        `This site has no ${name} environment`,
+        "ENVIRONMENT_NOT_FOUND",
+      );
+    }
+    return row;
+  }
+
+  function assertIsolated(row: DeployEnvironmentRow): void {
+    if (row.isolated) return;
+    throw new ConflictError(
+      `The ${row.name} environment reads the settings every deployment shares; manage it in Forge`,
+      "ENVIRONMENT_NOT_ISOLATED",
+    );
+  }
+
+  function serializeSiteEnvironment(
+    row: DeployEnvironmentRow,
+  ): SiteEnvironment {
+    return {
+      name: row.name,
+      hostname: row.hostname,
+      url: `https://${row.hostname}`,
+      isolated: row.isolated,
+      memoryReservationMb: row.memoryReservationMb,
+      memoryLimitMb: row.memoryLimitMb,
+      paused: row.pausedAt !== null,
+    };
+  }
+
+  async function putSiteEnvironment(
+    target: DeployTargetRow,
+    name: string,
+    request: PutSiteEnvironmentRequest,
+  ): Promise<SiteEnvironment> {
+    const existing = await findEnvironmentByName(db, {
+      targetId: target.id,
+      name,
+    });
+    if (!existing) {
+      return serializeSiteEnvironment(
+        await createEnvironment(
+          target,
+          { name, ...request, autoDeploy: false, branches: [] },
+          true,
+        ),
+      );
+    }
+    assertIsolated(existing);
+    const [updated] = await db
+      .update(deployEnvironments)
+      .set({ ...request, updatedAt: new Date() })
+      .where(eq(deployEnvironments.id, existing.id))
+      .returning();
+    if (!updated) throw new Error("Environment update returned no row");
+    return serializeSiteEnvironment(updated);
+  }
+
   async function loadEnvironment(
     id: string,
   ): Promise<{ environment: DeployEnvironmentRow; target: DeployTargetRow }> {
@@ -2131,76 +2296,7 @@ export function deployRoutes(options: DeployRouteOptions) {
     }
     try {
       const target = await loadTarget(context.req.param("id"));
-      const project = await db.query.projects.findFirst({
-        where: eq(projects.id, target.projectId),
-      });
-      if (!project) throw new NotFoundError("Project not found", "NOT_FOUND");
-
-      const duplicate = await findEnvironmentByName(db, {
-        targetId: target.id,
-        name: parsed.data.name,
-      });
-      if (duplicate) {
-        throw new ConflictError(
-          `${parsed.data.name} already exists on this project`,
-          "ENVIRONMENT_TAKEN",
-        );
-      }
-
-      const hostname = await allocateEnvironmentHostname(db, {
-        projectSlug: project.slug,
-        environment: parsed.data.name,
-        zoneName,
-      });
-
-      const created = await db.transaction(async (tx) => {
-        const [row] = await tx
-          .insert(deployEnvironments)
-          .values({
-            targetId: target.id,
-            name: parsed.data.name,
-            hostname,
-            memoryReservationMb: parsed.data.memoryReservationMb ?? null,
-            memoryLimitMb: parsed.data.memoryLimitMb ?? null,
-            autoDeploy: parsed.data.autoDeploy,
-          })
-          .returning();
-        if (!row) throw new Error("Environment insert returned no row");
-        if (parsed.data.branches.length > 0) {
-          await tx.insert(deployBranchRules).values(
-            parsed.data.branches.map((branch, index) => ({
-              targetId: target.id,
-              environmentId: row.id,
-              matchType: branch.matchType,
-              pattern: branch.pattern,
-              // Spaced so a later rule can be slotted between two of these
-              // without renumbering the whole set.
-              priority: 100 + index * 10,
-            })),
-          );
-        }
-        return row;
-      });
-
-      // After the row exists, for the same reason `enqueueDeployment` does it in
-      // that order: a Cloudflare record with no row is an orphan nothing knows
-      // about, while a row with no record is repaired by the next GC pass and
-      // visible in the meantime.
-      if (forge.dns) {
-        try {
-          const record = await forge.dns.createDeploymentRecord({
-            hostname,
-            deploymentId: created.id,
-          });
-          await db
-            .update(deployEnvironments)
-            .set({ dnsRecordId: record.id })
-            .where(eq(deployEnvironments.id, created.id));
-          created.dnsRecordId = record.id;
-        } catch (error) {
-          console.error("[deploy] environment DNS record failed", error);
-        }
-      }
+      const created = await createEnvironment(target, parsed.data, false);
 
       return context.json(
         {
@@ -2283,19 +2379,7 @@ export function deployRoutes(options: DeployRouteOptions) {
   owner.delete("/environments/:id", async (context) => {
     try {
       const { environment } = await loadEnvironment(context.req.param("id"));
-      // Containers first. The row cascade takes the deployments with it, and a
-      // deleted row is one nothing can later use to find what to stop.
-      await teardownEnvironmentDeployments(environment);
-      if (forge.dns && environment.dnsRecordId) {
-        await forge.dns
-          .deleteRecord(environment.dnsRecordId)
-          .catch((error: unknown) => {
-            console.error("[deploy] environment DNS delete failed", error);
-          });
-      }
-      await db
-        .delete(deployEnvironments)
-        .where(eq(deployEnvironments.id, environment.id));
+      await removeEnvironment(environment);
       return context.json({ data: { deleted: true } });
     } catch (error) {
       const response = errorResponse(error);
@@ -3085,6 +3169,7 @@ export function deployRoutes(options: DeployRouteOptions) {
       );
     }
 
+    const isolated = environment?.isolated ?? false;
     const rows = await db
       .select()
       .from(deployEnvVars)
@@ -3096,13 +3181,13 @@ export function deployRoutes(options: DeployRouteOptions) {
     // The pre-flight check. Failing here costs a request; failing at build
     // time costs three minutes and a container.
     const applicable = rows.filter((row) =>
-      envVarAppliesTo(row, { kind: input.kind, environmentId }),
+      envVarAppliesTo(row, { kind: input.kind, environmentId, isolated }),
     );
-    if (input.target.settingsSource === "platform") {
+    if (input.target.settingsSource === "platform" || isolated) {
       const { settings, ownKeys } = await requireSlotDocuments(
         db,
         input.target.id,
-        { kind: input.kind, environmentName: environment?.name },
+        { kind: input.kind, environmentName: environment?.name, isolated },
       );
       assertBindingsResolvable(
         applicable.filter(
@@ -3311,26 +3396,32 @@ export function deployRoutes(options: DeployRouteOptions) {
   }
 
   /**
-   * The production deployment that already answers a request for `sha`, or
-   * null when queueing one is what would get that commit serving. Only the
+   * The slot's deployment that already answers a request for `sha`, or null when queueing one is what would get that commit serving. Only the
    * newest run in flight counts, because it is the one that ends up live.
    * A live release counts only on request: nothing records which settings a
    * run was built with, so it may be stale.
    */
-  async function standingProductionDeployment(
+  async function standingDeployment(
     executor: Pick<Database, "select">,
-    input: { targetId: string; sha: string; reuseLive: boolean },
+    input: {
+      targetId: string;
+      environmentId: string | null;
+      sha: string;
+      reuseLive: boolean;
+    },
   ): Promise<DeploymentRow | null> {
-    const production = and(
+    const slot = and(
       eq(deployments.targetId, input.targetId),
-      eq(deployments.kind, "production"),
+      input.environmentId === null
+        ? eq(deployments.kind, "production")
+        : eq(deployments.environmentId, input.environmentId),
     );
     const [pending] = await executor
       .select()
       .from(deployments)
       .where(
         and(
-          production,
+          slot,
           inArray(deployments.status, ["queued", "building", "deploying"]),
         ),
       )
@@ -3341,14 +3432,19 @@ export function deployRoutes(options: DeployRouteOptions) {
     const [live] = await executor
       .select()
       .from(deployments)
-      .where(and(production, eq(deployments.status, "ready")))
+      .where(and(slot, eq(deployments.status, "ready")))
       .orderBy(liveDeploymentOrder)
       .limit(1);
     return live?.gitSha === input.sha ? live : null;
   }
 
-  async function deployProductionSha(input: {
+  /**
+   * A commit of the production branch, to production or into `environment`.
+   * Only an isolated environment: this is what a pipeline deploys unattended.
+   */
+  async function deploySha(input: {
     target: DeployTargetRow;
+    environment: string | null;
     sha: string;
     force: boolean;
     reuseLive: boolean;
@@ -3361,12 +3457,18 @@ export function deployRoutes(options: DeployRouteOptions) {
     if (!project) {
       throw new NotFoundError("Project not found", "PROJECT_NOT_FOUND");
     }
+    const environment =
+      input.environment === null
+        ? null
+        : await siteEnvironment(target, input.environment);
+    if (environment) assertIsolated(environment);
     const commit = await productionCommit(target, input.sha);
 
     let standing: DeploymentRow | null = null;
     const reuse = async (executor: Pick<Database, "select">) => {
-      standing = await standingProductionDeployment(executor, {
+      standing = await standingDeployment(executor, {
         targetId: target.id,
+        environmentId: environment?.id ?? null,
         sha: commit.sha,
         reuseLive: input.reuseLive,
       });
@@ -3385,7 +3487,8 @@ export function deployRoutes(options: DeployRouteOptions) {
       ref: target.productionBranch,
       sha: commit.sha,
       message: commit.message,
-      kind: "production",
+      kind: environment ? "environment" : "production",
+      environmentId: environment?.id ?? null,
       triggeredBy: "manual",
       createdBy: input.createdBy,
       ...(input.force ? {} : { reuse }),
@@ -5577,8 +5680,9 @@ export function deployRoutes(options: DeployRouteOptions) {
         ownerId: string,
       ): Promise<DeploySiteResponse> => {
         if (request.sha !== undefined) {
-          return deployProductionSha({
+          return deploySha({
             target,
+            environment: request.environment ?? null,
             sha: request.sha,
             force: request.force ?? false,
             reuseLive: request.reuseLive ?? false,
@@ -5591,6 +5695,17 @@ export function deployRoutes(options: DeployRouteOptions) {
           createdBy: ownerId,
         });
         return { deploymentId: created.id, reused: false };
+      },
+      environments: {
+        get: async (target: DeployTargetRow, name: string) =>
+          serializeSiteEnvironment(await siteEnvironment(target, name)),
+        put: putSiteEnvironment,
+        remove: async (target: DeployTargetRow, name: string) => {
+          const row = await siteEnvironment(target, name);
+          assertIsolated(row);
+          await removeEnvironment(row);
+          return serializeSiteEnvironment(row);
+        },
       },
       settingsSource: {
         preview: async (

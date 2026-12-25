@@ -10,18 +10,12 @@ on:
       - "apps/stream-mobile/**"
       - "packages/auth-sdk/**"
       - "packages/schemas/src/stream/**"
-      - "apps/hours-mobile/**"
-      - "apps/voice-mobile/**"
       - "apps/location-mobile/**"
       - "packages/expo-ios-targets/**"
       - "packages/native-auth/**"
       - "packages/native-ui/**"
-      - "packages/schemas/src/work-hours.ts"
       - "packages/schemas/src/mobile.ts"
       - "packages/schemas/src/location.ts"
-      - "packages/schemas/src/dashboard*.ts"
-      - "packages/utils/src/**"
-      - "packages/tts/**"
       - "bun.lock"
       - ".github/workflows/personal-ios.yml"
       - "!**/*.md"
@@ -101,8 +95,7 @@ jobs:
         working-directory: .
         run: bun install --frozen-lockfile
 
-      # The app's own script: Voice has no tests of its own (its stream
-      # reducer is tested in @repo/utils), and a bare `bun test` fails on none.
+      # The app's own script: a bare `bun test` fails when there are none.
       - name: Test
         shell: bash
         run: |

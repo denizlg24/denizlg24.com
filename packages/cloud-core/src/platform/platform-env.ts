@@ -1,9 +1,6 @@
 import { createHash } from "node:crypto";
 
-import {
-  type DeploymentKind,
-  parseBindingReference,
-} from "@repo/schemas/cloud";
+import { parseBindingReference } from "@repo/schemas/cloud";
 import { type SettingValue, settingReferences } from "@repo/schemas/platform";
 
 import type { Database } from "../db";
@@ -22,7 +19,11 @@ import {
   referenceSiteOf,
   resourceHasProperty,
 } from "./resource-references";
-import { readSlotDocuments, type SlotDocuments } from "./settings";
+import {
+  readSlotDocuments,
+  type SettingsSlotRef,
+  type SlotDocuments,
+} from "./settings";
 
 export type SecretReader = (vault: string, secret: string) => Promise<string>;
 
@@ -166,15 +167,16 @@ async function resolveSettings(
 
 /**
  * What a deployment of a `platform` site resolves. Refuses a site with no
- * `default` document rather than starting a container with next to nothing.
+ * `default` document rather than starting a container with next to nothing. An
+ * isolated environment never reads `default`, and may have no settings at all.
  */
 export async function requireSlotDocuments(
   db: Database,
   targetId: string,
-  slot: { kind: DeploymentKind; environmentName?: string | null },
+  slot: SettingsSlotRef,
 ): Promise<SlotDocuments> {
   const documents = await readSlotDocuments(db, targetId, slot);
-  if (!documents.hasDefault) {
+  if (!documents.hasDefault && !slot.isolated) {
     throw new PlatformSettingError(
       "This site reads its environment from the platform and has no default settings document",
       "PLATFORM_SETTINGS_MISSING",
