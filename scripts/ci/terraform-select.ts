@@ -11,7 +11,9 @@
 import { posix } from "node:path";
 import { parseArgs } from "node:util";
 import { Glob } from "bun";
-import { affectedPackages, changedFiles, isDocumentation } from "./gate";
+import { changedFiles, isDocumentation } from "./gate";
+import { scopedSchemaImporters } from "./terraform-imports";
+import { lockfilePackages } from "./terraform-lockfile";
 
 const LOCKFILE = "bun.lock";
 const MANIFEST = "workspace.json";
@@ -187,20 +189,22 @@ export function dependencyClosure(
 const matches = (path: string, pattern: string) =>
   new Glob(pattern).match(path);
 
+const rootInput = (changed: readonly string[]) =>
+  changed.find((path) => ROOT_INPUTS.some((pattern) => matches(path, pattern)));
+
 /**
- * `lockfileAffected` is turbo's list of packages a `bun.lock` change moved, or
- * null when turbo could not say.
+ * `lockfileAffected` contains packages whose resolved dependencies changed, or
+ * null when dependency hashes could not be compared.
  */
 export function selectWorkspaces(
   workspaces: TerraformWorkspace[],
   packages: WorkspacePackage[],
   changed: string[],
   lockfileAffected: ReadonlySet<string> | null,
+  scopedInputs: ReadonlyMap<string, string[]> = new Map(),
 ): WorkspaceSelection {
-  const rootInput = changed.find((path) =>
-    ROOT_INPUTS.some((pattern) => matches(path, pattern)),
-  );
-  if (rootInput) return { workspaces, reason: `${rootInput} changed` };
+  const sharedInput = rootInput(changed);
+  if (sharedInput) return { workspaces, reason: `${sharedInput} changed` };
   const lockfileChanged = changed.includes(LOCKFILE);
 
   const selected = workspaces.filter((workspace) => {
@@ -214,7 +218,9 @@ export function selectWorkspaces(
         (path) =>
           workspace.paths.some((pattern) => matches(path, pattern)) ||
           (!isDocumentation(path) &&
-            directories.some((directory) => path.startsWith(`${directory}/`))),
+            (scopedInputs.get(path) ?? [path]).some((file) =>
+              directories.some((directory) => file.startsWith(`${directory}/`)),
+            )),
       ) ||
       (lockfileChanged &&
         closure.some(
@@ -222,7 +228,13 @@ export function selectWorkspaces(
         ))
     );
   });
-  return { workspaces: selected, reason: "path and lockfile analysis" };
+  return {
+    workspaces: selected,
+    reason:
+      lockfileChanged && lockfileAffected === null
+        ? "path analysis with an unresolved lockfile diff"
+        : "path and lockfile analysis",
+  };
 }
 
 export function format(selection: WorkspaceSelection): string[] {
@@ -280,12 +292,25 @@ async function main() {
     const changed = values.base ? await changedFiles(values.base) : null;
     if (!changed) {
       selection = { workspaces, reason: "no reliable diff" };
+    } else if (rootInput(changed)) {
+      selection = selectWorkspaces(workspaces, packages, changed, null);
     } else {
-      const affected =
+      const [affected, scopedInputs] = await Promise.all([
         workspaces.length > 0 && changed.includes(LOCKFILE)
-          ? await affectedPackages(values.base ?? "")
-          : new Set<string>();
-      selection = selectWorkspaces(workspaces, packages, changed, affected);
+          ? lockfilePackages(
+              values.base ?? "",
+              packages.map(({ name }) => name),
+            )
+          : new Set<string>(),
+        scopedSchemaImporters(changed),
+      ]);
+      selection = selectWorkspaces(
+        workspaces,
+        packages,
+        changed,
+        affected,
+        scopedInputs,
+      );
     }
   }
   console.error(

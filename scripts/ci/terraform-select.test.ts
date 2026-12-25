@@ -10,6 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  changedDependencies,
+  readDependencyHashes,
+} from "./terraform-lockfile";
+import {
   dependencyClosure,
   discoverPackages,
   discoverWorkspaces,
@@ -817,6 +821,41 @@ describe("format", () => {
   });
 });
 
+describe("lockfile dependency comparison", () => {
+  const snapshot = (root: string, stream: string) =>
+    readDependencyHashes(
+      JSON.stringify({
+        globalCacheInputs: { hashOfExternalDependencies: root },
+        tasks: [
+          {
+            package: "stream",
+            hashOfExternalDependencies: stream,
+            hash: "source-dependent",
+          },
+          { package: "forge", hashOfExternalDependencies: "same" },
+        ],
+      }),
+    );
+
+  it("uses resolved dependencies instead of a package's source hash", () => {
+    const before = snapshot("root", "without-playwright");
+    const after = snapshot("root", "with-playwright");
+    expect(changedDependencies(before, after, ["stream", "forge"])).toEqual(
+      new Set(["stream"]),
+    );
+  });
+
+  it("falls back when the root or unparseable lockfile inputs change", () => {
+    const before = snapshot("root", "same");
+    expect(
+      changedDependencies(before, snapshot("new-root", "same"), ["stream"]),
+    ).toBeNull();
+    expect(
+      changedDependencies(before, readDependencyHashes("{}"), ["stream"]),
+    ).toBeNull();
+  });
+});
+
 describe("terraform-select CLI", () => {
   let directory: string;
   let base: string;
@@ -928,6 +967,54 @@ describe("terraform-select CLI", () => {
     const { exitCode, output } = cli("--workspace", "nope");
     expect(exitCode).not.toBe(0);
     for (const name of everything) expect(output).toContain(name);
+  }, 30_000);
+
+  it("limits Stream schema changes to importers unless linked to the shared barrel", () => {
+    git("checkout", "--quiet", "-b", "scoped-schemas");
+    try {
+      write(
+        "packages/schemas/package.json",
+        manifest({ name: "@repo/schemas" }),
+      );
+      for (const app of ["shop", "blog"]) {
+        write(
+          `apps/${app}/package.json`,
+          manifest({
+            name: app,
+            dependencies: { "@repo/schemas": "workspace:*" },
+          }),
+        );
+      }
+      write(
+        "apps/shop/score.ts",
+        'import { score } from "@repo/schemas/stream/sports";',
+      );
+      write(
+        "apps/blog/profile.ts",
+        'import { profile } from "@repo/schemas/stream";',
+      );
+      const sports = "packages/schemas/src/stream/sports.ts";
+      write(sports, "export const score = 0;");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "add isolated schema exports");
+      const scopedBase = git("rev-parse", "HEAD");
+      write(sports, "export const score = 1;");
+      git("commit", "--quiet", "-am", "change a Stream score");
+      expect(names("--base", scopedBase)).toEqual(["shop-prod"]);
+
+      write(
+        "packages/schemas/src/index.ts",
+        'export * from "./stream/sports";',
+      );
+      git("add", ".");
+      git("commit", "--quiet", "-m", "add shared re-export");
+      const sharedBase = git("rev-parse", "HEAD");
+      write(sports, "export const score = 2;");
+      git("commit", "--quiet", "-am", "change a shared score");
+      expect(names("--base", sharedBase)).toEqual(["blog-prod", "shop-prod"]);
+    } finally {
+      git("checkout", "--quiet", "-");
+    }
   }, 30_000);
 
   it("handles an app with infra and infra-<suffix>", () => {

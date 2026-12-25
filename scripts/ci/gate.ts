@@ -57,11 +57,13 @@ export function selectTargets(
   return { targets: selected, reason: "path and lockfile analysis" };
 }
 
-async function run(
+export async function run(
   command: string[],
   env: Record<string, string> = {},
+  cwd?: string,
 ): Promise<{ ok: boolean; stdout: string }> {
   const proc = Bun.spawn(command, {
+    cwd,
     env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "inherit",
@@ -87,7 +89,7 @@ export async function changedFiles(base: string): Promise<string[] | null> {
 }
 
 /** The pinned turbo, so the gate can run before any dependency is installed. */
-async function turboVersion(): Promise<string | null> {
+export async function turboVersion(): Promise<string | null> {
   const lock = await Bun.file(LOCKFILE).text();
   return lock.match(/"turbo": \["turbo@(\d+\.\d+\.\d+)"/)?.[1] ?? null;
 }
