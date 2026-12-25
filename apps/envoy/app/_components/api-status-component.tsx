@@ -56,35 +56,45 @@ export function ApiStatusComponent() {
   return (
     <section
       id="status"
-      className="mx-auto w-full max-w-7xl border-x border-t bg-surface/45 px-6 py-20 sm:px-10 lg:px-16"
+      className="bg-surface px-4 py-16 sm:px-8 lg:px-14 lg:py-20"
     >
-      <div className="flex flex-col gap-5 border-b pb-8 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-5 border-b-2 border-foreground pb-7 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
-            live infrastructure
-          </p>
-          <h2 className="mt-3 font-calistoga text-3xl text-foreground sm:text-4xl">
+          <p className="font-medium">Live infrastructure</p>
+          <h2 className="mt-1 text-4xl leading-none font-extrabold tracking-[-0.035em] sm:text-5xl">
             Service status
           </h2>
         </div>
         {!settled ? (
-          <Badge variant="outline" className="gap-2 bg-background">
-            <span className="size-1.5 animate-pulse rounded-full bg-muted-foreground" />
+          <Badge
+            variant="outline"
+            className="gap-2 bg-background px-3 py-1.5 text-sm"
+          >
+            <span className="size-2 animate-pulse rounded-full bg-muted-foreground" />
             Checking
           </Badge>
         ) : healthy === true ? (
-          <Badge variant="outline" className="gap-2 bg-background">
-            <span className="size-1.5 rounded-full bg-status-good" />
+          <Badge
+            variant="outline"
+            className="gap-2 bg-background px-3 py-1.5 text-sm"
+          >
+            <span className="size-2 rounded-full bg-status-good" />
             All systems operational
           </Badge>
         ) : healthy === false ? (
-          <Badge variant="outline" className="gap-2 bg-background">
-            <span className="size-1.5 rounded-full bg-status-critical" />
+          <Badge
+            variant="outline"
+            className="gap-2 bg-background px-3 py-1.5 text-sm"
+          >
+            <span className="size-2 rounded-full bg-status-critical" />
             Service disruption
           </Badge>
         ) : (
-          <Badge variant="outline" className="gap-2 bg-background">
-            <span className="size-1.5 rounded-full bg-muted" />
+          <Badge
+            variant="outline"
+            className="gap-2 bg-background px-3 py-1.5 text-sm"
+          >
+            <span className="size-2 rounded-full bg-muted" />
             No recent data
           </Badge>
         )}
@@ -104,11 +114,9 @@ export function ApiStatusComponent() {
               className="flex items-center gap-3 border-b py-5 md:border-r md:border-b-0 md:px-5 md:first:pl-0 md:last:border-r-0"
             >
               <Icon className="size-4 text-muted-foreground" />
-              <span className="text-sm font-medium text-foreground">
-                {label}
-              </span>
+              <span className="font-semibold">{label}</span>
               <span
-                className={`ml-auto size-1.5 rounded-full ${
+                className={`ml-auto size-2 rounded-full ${
                   service
                     ? service.healthy
                       ? "bg-status-good"
@@ -116,7 +124,7 @@ export function ApiStatusComponent() {
                     : "bg-muted"
                 }`}
               />
-              <span className="w-12 text-right font-mono text-[11px] text-muted-foreground">
+              <span className="w-14 text-right font-mono text-sm">
                 {service?.responseTime == null
                   ? "—"
                   : `${service.responseTime}ms`}
@@ -128,10 +136,8 @@ export function ApiStatusComponent() {
 
       <div className="grid gap-10 pt-8 lg:grid-cols-[1fr_auto] lg:items-end">
         <div>
-          <div className="mb-3 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span className="font-mono uppercase tracking-[0.16em]">
-              recent availability
-            </span>
+          <div className="mb-3 flex items-center justify-between text-sm">
+            <span>Recent availability</span>
             <span>
               {timeline.length ? `${timeline.length} days` : "No data"}
             </span>
@@ -151,23 +157,23 @@ export function ApiStatusComponent() {
           </div>
         </div>
 
-        <dl className="grid grid-cols-3 gap-8 sm:gap-12">
+        <dl className="grid grid-cols-3 gap-5 sm:gap-12">
           <div>
-            <dt className="text-xs text-muted-foreground">90d uptime</dt>
-            <dd className="mt-1 font-mono text-xl text-foreground">
+            <dt className="text-sm">90d uptime</dt>
+            <dd className="mt-1 text-2xl font-extrabold tabular-nums sm:text-3xl">
               {stats?.uptime == null ? "—" : `${stats.uptime}%`}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">24h requests</dt>
-            <dd className="mt-1 font-mono text-xl text-foreground">
+            <dt className="text-sm">24h requests</dt>
+            <dd className="mt-1 text-2xl font-extrabold tabular-nums sm:text-3xl">
               {stats?.totalRequests24h?.toLocaleString() ?? "—"}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">Avg response</dt>
-            <dd className="mt-1 flex items-center gap-2 font-mono text-xl text-foreground">
-              <Activity className="size-4 text-accent-strong dark:text-accent" />
+            <dt className="text-sm">Avg response</dt>
+            <dd className="mt-1 flex items-center gap-2 text-2xl font-extrabold tabular-nums sm:text-3xl">
+              <Activity className="size-4 text-file" />
               {stats?.avgResponseTime == null
                 ? "—"
                 : `${stats.avgResponseTime}ms`}

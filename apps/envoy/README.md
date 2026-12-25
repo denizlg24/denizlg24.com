@@ -60,6 +60,14 @@ Envoy treats the remote service as untrusted:
 The detailed cryptographic design is documented in
 [IMPLEMENTATION_SECURITY.md](../envoy-cli/docs/IMPLEMENTATION_SECURITY.md).
 
+## The landing page
+
+The hero is working two-sheet visual cryptography (`lib/visual-cryptography.ts`),
+drawn fresh in the browser on every load: a random file sheet and a key sheet
+that reveals a sample secret only where the two line up. It illustrates the
+idea and has nothing to do with the encryption Envoy uses. The page has one
+light theme, because the sheets multiply onto white paper.
+
 ## Source
 
 The public service and API live in this directory. The Rust client lives in
