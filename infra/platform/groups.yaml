@@ -160,6 +160,13 @@ groups:
     resources:
       - { kind: postgres, name: stream, as: stream-db }
 
+  print:
+    tags: { product: print, stage: prod }
+    sites:
+      - print
+    resources:
+      - { kind: postgres, name: print, as: print-db }
+
   envoy:
     tags: { product: envoy, stage: prod }
     sites:

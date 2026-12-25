@@ -82,6 +82,11 @@ cloud action="up":
 storage:
     {{ turbo }} --filter=api --filter=storage
 
+# Family printing (:3015) with two practice printers that save to .data/print.
+# "Family drive" also needs `just storage` · down · reset (drops its data)
+print action="up":
+    bash apps/print/scripts/dev.sh "{{ action }}"
+
 # API + sign-in app (:3008) + MCP server (:3009)
 auth:
     {{ turbo }} --filter=api --filter=auth --filter=mcp

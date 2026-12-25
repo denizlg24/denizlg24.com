@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./changelog": "./src/changelog.ts",
+    "./printable": "./src/printable.ts",
     "./apns": "./src/apns.ts",
     "./agent-stream": "./src/agent-stream.ts",
     "./agent-live": "./src/agent-live.ts",

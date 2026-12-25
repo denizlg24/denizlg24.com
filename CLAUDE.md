@@ -33,6 +33,8 @@ Family devices join the tailnet under the owner's own Tailscale identity, so
 the network step of any device-setup flow is something the owner does, not
 something a family member can be told to do.
 
+`apps/print` follows the same rules, in black and white only.
+
 **`apps/auth` is the second exception** (decided 2026-09-17). Family members
 sign in through it to reach storage, and it is meant to serve other people's
 users through an SDK one day, so product copy is allowed everywhere in it:
@@ -143,6 +145,8 @@ Owner-only native apps:
   switching, Codex limits, LLM spend. `tally-v*` releases, never "latest".
 - `apps/stream/`, `apps/stream-mobile/`, `apps/stream-desktop/` — the family
   film catalogue (web/TV, phone, desktop).
+- `apps/print/` — Next.js family printing (Forge, `print.denizlg24.com`): the
+  queue, an IPP client for the printers at home, files from the drive.
 - `apps/tv-launcher/` — the living-room Google TV's launcher (Kotlin),
   sideloaded over adb; not a workspace.
 
@@ -223,6 +227,7 @@ directory archived to the Pi's `BACKUP_DIR` as `decommission-*/deniz-cloud-repo.
 | `auth.denizlg24.com` | Forge, `apps/auth` |
 | `mcp.denizlg24.com` | Forge, `apps/mcp` |
 | `nutrition.denizlg24.com` | Forge, `apps/nutrition` — DB, Redis and Meilisearch in the `deniz-cloud` compose project |
+| `print.denizlg24.com` | Forge, `apps/print` — prints to devices on the home LAN |
 | `macros-admin.denizlg24.com` | Forge, `apps/macros-admin` — not `admin.macros.…`: Cloudflare's free edge certificate covers one subdomain level only |
 | `speech.denizlg24.com` | Forge, `apps/speech` — ~1.4 GB of models baked into the image, all on CPU |
 | `browser.denizlg24.com` | Forge, `apps/browser` — memory reservation matters: one Chromium plus ~100 MB per open context |
@@ -459,4 +464,5 @@ you are touching before changing it:
 | Jarvis for iPhone (voice agent, dashboard, Hours) | `apps/jarvis-mobile/AGENTS.md` |
 | Location (and superseded Hours, Voice) for iPhone | `apps/{location,hours,voice}-mobile/AGENTS.md` |
 | Envoy CLI releases | `apps/envoy-cli/AGENTS.md` |
+| Print | `apps/print/AGENTS.md` |
 | Stream, Stockwatcher, Tally, TV launcher | their own `AGENTS.md` |

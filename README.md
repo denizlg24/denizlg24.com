@@ -68,6 +68,7 @@ weight trends and energy-expenditure estimates.
 | `apps/stream` | Film and series catalogue: web and TV interface, API and ingest jobs | Family |
 | `apps/stream-mobile` | Stream for iPhone and Android, built with Expo | Family |
 | `apps/stream-desktop` | Stream desktop player built with Tauri | Family |
+| `apps/print` | Printing for the household: printers, a shared queue, files from the drive | Family |
 | `apps/envoy` | Envoy website and encrypted-storage API | Public |
 | `apps/envoy-cli` | Rust command-line client for Envoy | Public |
 | `apps/ssh-server` | Go based ssh-server that powers my business card | Personal |

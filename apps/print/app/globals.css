@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-hanken), system-ui, sans-serif;
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-wash: var(--wash);
+}
+
+:root {
+  color-scheme: light dark;
+  --paper: #ffffff;
+  --ink: #141414;
+  --muted: #616161;
+  --line: #dedede;
+  --wash: #f4f4f4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #141414;
+    --ink: #f2f2f2;
+    --muted: #a6a6a6;
+    --line: #333333;
+    --wash: #1f1f1f;
+  }
+}
+
+@layer base {
+  body {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  /* A long file name must be cut short, never widen the column it is in. */
+  .grid > * {
+    min-width: 0;
+  }
+  p,
+  h1,
+  h2 {
+    overflow-wrap: anywhere;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+  }
+  dialog {
+    color: inherit;
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.45);
+  }
+}
+
+/* A sheet sliding out of the printer while something is on its way. */
+@keyframes feed {
+  0% {
+    transform: translateY(-9px);
+  }
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+}
+.feeding {
+  animation: feed 1.8s cubic-bezier(0.3, 0, 0.2, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .feeding {
+    animation: none;
+  }
+}
