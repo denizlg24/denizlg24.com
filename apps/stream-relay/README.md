@@ -16,14 +16,14 @@ Run a single relay replica. It holds sessions in memory and accepts up to three 
 
 ## Production TURN
 
-Forge runs coturn as `stream-turn.service`. The `turn.denizlg24.com` DNS-only CNAME follows Forge's WAN address through `me.denizlg24.com`. The service forwards TCP and UDP port 3478, and UDP ports 49160–49175 for media allocations. The `stream-turn-upnp.timer` renews the router leases every 30 minutes. When the WAN address changes, the renewal rewrites coturn's external IP mapping and restarts the service.
+Forge runs coturn as `stream-turn.service`. Stream uses Forge's existing dynamic DNS name, `me.denizlg24.com`. The DNS-only alias `turn.denizlg24.com` points to the same host. The service forwards TCP and UDP port 3478, and UDP ports 49160–49175 for media allocations. The `stream-turn-upnp.timer` renews the router leases every 30 minutes. When the WAN address changes, the renewal rewrites coturn's external IP mapping and restarts the service.
 
 Install the distro `coturn` package with its default service masked. Install the [network helper](../../infra/systemd/stream-turn-network) in `/usr/local/sbin` and the [TURN unit](../../infra/systemd/stream-turn.service), [renewal unit](../../infra/systemd/stream-turn-upnp.service) and [timer](../../infra/systemd/stream-turn-upnp.timer) in `/etc/systemd/system`. The helper expects a 64-character hex shared secret in the root-owned, mode-0600 file `/etc/stream-turn/secret`. In the `stream-kv` vault, store that same value as `turn-secret`, then enable the TURN service and timer.
 
 Set these on the **Stream** site and redeploy it so the viewer and relay worker receive temporary credentials for the same TURN service:
 
 ```dotenv
-STREAM_TURN_URLS=turn:turn.denizlg24.com:3478?transport=udp,turn:turn.denizlg24.com:3478?transport=tcp
+STREAM_TURN_URLS=turn:me.denizlg24.com:3478?transport=udp,turn:me.denizlg24.com:3478?transport=tcp
 STREAM_TURN_SECRET=@vault(stream-kv/turn-secret)
 ```
 
