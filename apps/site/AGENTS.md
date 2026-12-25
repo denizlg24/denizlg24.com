@@ -64,6 +64,8 @@ and packages. `lib/die/` holds it; nothing is a 3D library.
 ## Rollout (once)
 
 1. Deploy web with this change; it adds `/api/public/site`.
+   Do steps 2 to 4 in one sitting and use only `admin.` in between: until the
+   domain moves, a sign-in started on `denizlg24.com` ends on the other host.
 2. `admin.denizlg24.com`: add the domain to the `denizlg24` site, register
    `https://admin.denizlg24.com/auth/callback` on the web OAuth client, then
    set `WEB_PUBLIC_URL=https://admin.denizlg24.com` on web. Every browser signs
