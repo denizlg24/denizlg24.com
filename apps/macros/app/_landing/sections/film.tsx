@@ -3,7 +3,7 @@
 import { cn } from "@repo/ui/utils";
 import { Play } from "lucide-react";
 import { useRef, useState } from "react";
-import { container, MacroRule } from "@/app/_landing/site";
+import { container } from "@/app/_landing/site";
 
 export function Film() {
   const video = useRef<HTMLVideoElement>(null);
@@ -15,13 +15,9 @@ export function Film() {
   }
 
   return (
-    <section aria-labelledby="film-title" className="pb-16 sm:pb-24">
+    <section aria-labelledby="film-title" className="pt-4 pb-10 sm:pb-14">
       <div className={container}>
-        <h2
-          id="film-title"
-          className="eyebrow mb-5 flex items-center gap-3 sm:mb-6"
-        >
-          <MacroRule />
+        <h2 id="film-title" className="eyebrow mb-5 text-center sm:mb-6">
           Macros in 22 seconds
         </h2>
         <div className="reveal relative overflow-hidden rounded-2xl ring-1 ring-border">
@@ -54,7 +50,7 @@ export function Film() {
               "focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-foreground",
             )}
           >
-            <span className="flex size-16 items-center justify-center rounded-full bg-foreground text-background shadow-lg sm:size-20">
+            <span className="flex size-16 items-center justify-center rounded-full bg-[#e22d18] text-white sm:size-20">
               <Play
                 aria-hidden="true"
                 className="ml-1 size-6 fill-current sm:size-7"

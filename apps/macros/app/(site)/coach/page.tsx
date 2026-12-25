@@ -1,3 +1,4 @@
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import {
   CheckInFeature,
   CoachSteps,
@@ -20,10 +21,11 @@ export default function CoachPage() {
     <>
       <PageIntro
         eyebrow="Coach"
+        hour={19.5}
         title={
           <>
             <span className="block">Your metabolism, measured.</span>
-            <span className="block text-muted-foreground">Not guessed.</span>
+            <span className="block">Not guessed.</span>
           </>
         }
         lead={
@@ -34,11 +36,13 @@ export default function CoachPage() {
           </p>
         }
       />
-      <CoachSteps />
-      <WeightTrendFeature index="01" />
-      <ExpenditureFeature index="02" />
-      <CheckInFeature variant="detail" index="03" />
-      <ProgramFeature index="04" />
+      <PlateSurface>
+        <CoachSteps />
+        <WeightTrendFeature index="01" />
+        <ExpenditureFeature index="02" />
+        <CheckInFeature variant="detail" index="03" />
+        <ProgramFeature index="04" />
+      </PlateSurface>
       <ClosingCta />
     </>
   );

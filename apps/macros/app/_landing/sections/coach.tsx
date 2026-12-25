@@ -200,7 +200,7 @@ export function ProgramFeature({ index }: { index?: string }) {
     <section
       id="program"
       aria-labelledby="program-title"
-      className="py-20 sm:py-28"
+      className="py-14 sm:py-20"
     >
       <div className={container}>
         <SectionLabel index={index}>Program</SectionLabel>

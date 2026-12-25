@@ -41,11 +41,11 @@ function AccountDeletedNotice() {
         <h1
           ref={heading}
           tabIndex={-1}
-          className="mt-4 text-[clamp(2.25rem,6vw,3.5rem)] leading-[1.04] font-semibold tracking-[-0.04em] outline-none"
+          className="mt-4 text-[clamp(2.75rem,8vw,5rem)] leading-[0.94] font-extrabold tracking-[-0.035em] outline-none"
         >
           Account deleted
         </h1>
-        <p className="mt-6 text-lg leading-relaxed text-muted-foreground text-pretty">
+        <p className="mt-6 text-lg font-medium text-pretty">
           Your account and everything in it are gone, on the web and in the app.
           You’ve been signed out.
         </p>

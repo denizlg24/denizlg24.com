@@ -168,7 +168,7 @@ const ITEMS: ReadonlyArray<{
 
 export function BodyAndHabits({ index }: { index?: string }) {
   return (
-    <section id="body" aria-labelledby="body-title" className="py-20 sm:py-28">
+    <section id="body" aria-labelledby="body-title" className="py-14 sm:py-20">
       <div className={container}>
         <SectionLabel index={index}>Body and habits</SectionLabel>
         <div className="mt-12 grid gap-6 lg:mt-16 lg:grid-cols-2 lg:items-end lg:gap-20">

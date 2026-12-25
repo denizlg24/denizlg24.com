@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { container, MoreLink, SectionLabel } from "@/app/_landing/site";
 
 export const sectionTitle =
-  "text-[clamp(2rem,5.2vw,3.25rem)] leading-[1.04] font-semibold tracking-[-0.04em] text-balance";
+  "text-[clamp(2.25rem,5.6vw,4rem)] leading-[0.98] font-extrabold tracking-[-0.03em] text-balance";
 
 export const sectionLead =
   "text-lg leading-relaxed text-muted-foreground text-pretty";
@@ -29,8 +29,8 @@ export function FeatureHighlights({
         <li key={title} className="flex gap-3">
           <Check
             aria-hidden="true"
-            className="mt-[3px] size-4 flex-none"
-            strokeWidth={2.5}
+            className="mt-[3px] size-4 flex-none text-accent-ink"
+            strokeWidth={3}
           />
           <div>
             <h3 className="text-[15px] font-semibold">{title}</h3>
@@ -71,7 +71,7 @@ export function FeatureRow({
     <section
       id={id}
       aria-labelledby={`${id}-title`}
-      className={cn("py-20 sm:py-28", className)}
+      className={cn("py-14 sm:py-20", className)}
     >
       <div className={container}>
         <SectionLabel index={index}>{label}</SectionLabel>
