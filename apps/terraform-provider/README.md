@@ -90,7 +90,10 @@ resource "deniz_site_environment" "dev" {
 }
 ```
 
-It reads only settings and variables that name it. Destroying it stops its containers. Import id:
+`promote_from = "dev"` on a production deployment runs the image that environment built from `commit_sha` instead of building
+again, and fails if there is none or its build inputs differ.
+
+An environment reads only settings and variables that name it. Destroying it stops its containers. Import id:
 `/resourceGroups/<group>/providers/Deniz.Web/sites/<site>/environments/<name>`.
 Anything but `ready` fails the apply and records nothing, so the next apply deploys again. The default create
 timeout is 90 minutes. Cancelling or timing out stops the wait, not the deployment.

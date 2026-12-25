@@ -345,6 +345,7 @@ jobs:
           DIRECTORY: ${{ matrix.directory }}
           MIGRATES: ${{ matrix.migrates }}
           ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+          PROMOTE: ${{ matrix.promotable && !inputs.skip_dev }}
         run: |
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/plan.XXXXXX")
@@ -352,7 +353,11 @@ jobs:
           {
             echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
             if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+            if [[ "$PROMOTE" == true ]]; then echo "Promotes the image dev built"; fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+          # Both plans must get the same value: it is in the approved digest.
+          if [[ "$PROMOTE" == true ]]; then export TF_VAR_promote_from=dev; fi
 
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             dz tofu -chdir="$DIRECTORY" show -json > "$work/recorded.json"
@@ -484,6 +489,7 @@ jobs:
           DIRECTORY: ${{ matrix.directory }}
           MIGRATES: ${{ matrix.migrates }}
           ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+          PROMOTE: ${{ matrix.promotable && !inputs.skip_dev }}
           PLANS: ${{ needs.release.outputs.plans }}
         run: |
           set -euo pipefail
@@ -492,7 +498,11 @@ jobs:
           {
             echo "### $DZ_GITHUB_WORKSPACE at $TF_VAR_commit_sha"
             if [[ -n "$MIGRATES" ]]; then echo "Migrates: $MIGRATES"; fi
+            if [[ "$PROMOTE" == true ]]; then echo "Promotes the image dev built"; fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+          # Both plans must get the same value: it is in the approved digest.
+          if [[ "$PROMOTE" == true ]]; then export TF_VAR_promote_from=dev; fi
 
           # A dispatch is the deliberate way back to an older commit.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then

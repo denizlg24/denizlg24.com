@@ -1,4 +1,5 @@
 {
   "workspace": "macros-vision",
-  "dev": true
+  "dev": true,
+  "promotable": true
 }
