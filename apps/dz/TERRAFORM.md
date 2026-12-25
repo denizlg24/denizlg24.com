@@ -211,6 +211,12 @@ comparison fails, it selects all workspaces with packages. The two independent
 Stream schema exports select their importers. A relative import or re-export
 inside the schemas package restores package-wide selection for those files.
 
+The host releases (`release-cloud`, `release-deploy-agent`, `release-forge-health`,
+`release-markets-relay`, `release-cloud-terminal`) make the same comparison in
+`scripts/ci/release-select.ts`, against their own `on.push.paths`. They queue with
+`queue: max`: runs go in order and none is replaced, so reject a waiting release
+you do not want or the ones behind it stay queued.
+
 The log is public, so `plan` output is dropped; the job summary lists resource
 addresses and actions, the counts and the deployment id. Run the plan locally to
 see attribute diffs. Outputs are printed by `apply`: declare none.

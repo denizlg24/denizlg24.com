@@ -42,6 +42,8 @@ on:
 concurrency:
   group: release-cloud-forge
   cancel-in-progress: false
+  # A run that ends up skipping must not cancel a release waiting behind another.
+  queue: max
 
 permissions:
   contents: read
@@ -50,8 +52,16 @@ env:
   API_IMAGE: ghcr.io/denizlg24/deniz-cloud-api
 
 jobs:
+  select:
+    name: Select release
+    uses: ./.github/workflows/release-select.yml
+    with:
+      workflow: release-cloud
+
   build-api:
     name: Build and verify container image
+    needs: select
+    if: needs.select.outputs.any == 'true'
     uses: ./.github/workflows/build-image.yml
     permissions:
       contents: read

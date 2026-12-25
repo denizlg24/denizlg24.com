@@ -250,7 +250,7 @@ export function format(selection: WorkspaceSelection): string[] {
   ];
 }
 
-async function readTree(): Promise<RepoTree> {
+export async function readTree(): Promise<RepoTree> {
   const proc = Bun.spawn(["git", "ls-files", "-z"], {
     stdout: "pipe",
     stderr: "inherit",

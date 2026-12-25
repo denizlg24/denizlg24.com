@@ -1,0 +1,40 @@
+# Called first by the host release workflows: their path filters cannot tell
+# whether a bun.lock or shared schema change reaches what they ship.
+name: Select release
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Calling workflow's file name without its extension
+        required: true
+        type: string
+    outputs:
+      any:
+        description: Whether this event needs a release
+        value: ${{ jobs.select.outputs.any }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: Select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      any: ${{ steps.select.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: Compare release inputs
+        id: select
+        env:
+          WORKFLOW: ${{ inputs.workflow }}
+          BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: bun scripts/ci/release-select.ts "$WORKFLOW" --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
