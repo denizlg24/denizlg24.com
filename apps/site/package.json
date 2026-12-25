@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start -p 3011",
     "test": "bun test",
-    "typecheck": "bun ../../scripts/clean-next-dev-types.mjs && next typegen && tsc --noEmit"
+    "typecheck": "bun ../../scripts/clean-next-dev-types.mjs && next typegen && tsc --noEmit",
+    "die:floorplan": "bun scripts/floorplan.ts",
+    "die:render": "bun scripts/render-die.ts"
   },
   "dependencies": {
     "@repo/schemas": "workspace:*",

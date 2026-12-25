@@ -38,6 +38,29 @@ its own look. Instrument Sans on a cool paper, hairlines, no boxes. The five
 keyword colours (`components/key.tsx`) are the die's interference colours
 darkened to 4.5:1; use them on words, a few per page, never on surfaces.
 
+## The die
+
+The home page is a photograph of a chip whose blocks are this monorepo's apps
+and packages. `lib/die/` holds it; nothing is a 3D library.
+
+- `floorplan.json` is the data: lines and workspace dependencies per block.
+  `bun run die:floorplan` recounts it, then `bun run die:render` redraws the
+  posters and `opengraph-image.jpg` (needs Chrome). Commit both together: the
+  poster is the first paint and the canvas replaces it, so they must match.
+- `layout.ts` (treemap), `camera.ts` (poses, picking, projection) and
+  `stops.ts` (which project lights which blocks) are pure. `camera.ts` and the
+  shader in `renderer.ts` trace the same ray; change both or labels drift.
+- `texture.ts` draws the layers in a worker. Its channels are oxide thickness,
+  metal and grating direction, not colour: the shader turns them into
+  interference and diffraction. `FINISH` pins the large blocks' colours.
+- `engine.ts` draws only while something moves: one sample per pixel in motion
+  (and fewer pixels if frames run late), four once settled.
+- Without WebGL2, the poster and all text stay. Under reduced motion the camera
+  cuts between stops, and there is no glint or pulse.
+- A project joins the die through `PROJECT_BLOCKS` in `stops.ts`.
+- The next-word sampler, the attention arcs and the waveform compute from the
+  projects' tags and the GitHub calendar. Keep them real; no invented figures.
+
 ## Rollout (once)
 
 1. Deploy web with this change; it adds `/api/public/site`.

@@ -1,0 +1,447 @@
+[
+  {
+    "path": "apps/web",
+    "lines": 180617,
+    "uses": [
+      "packages/admin",
+      "packages/cloud-auth-client",
+      "packages/latex-editor",
+      "packages/markets",
+      "packages/schemas",
+      "packages/tts",
+      "packages/ui",
+      "packages/utils",
+      "packages/whiteboard-render"
+    ]
+  },
+  {
+    "path": "apps/stockwatcher",
+    "lines": 147615,
+    "uses": []
+  },
+  {
+    "path": "apps/api",
+    "lines": 106984,
+    "uses": [
+      "packages/cloud-auth-client",
+      "packages/cloud-core",
+      "packages/schemas"
+    ]
+  },
+  {
+    "path": "packages/admin",
+    "lines": 105274,
+    "uses": [
+      "packages/agent-terminal",
+      "packages/latex-editor",
+      "packages/markets",
+      "packages/schemas",
+      "packages/tts",
+      "packages/ui",
+      "packages/utils"
+    ]
+  },
+  {
+    "path": "packages/cloud-core",
+    "lines": 75976,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/cloud",
+    "lines": 53331,
+    "uses": [
+      "apps/dz",
+      "packages/cloud-auth-client",
+      "packages/cloud-ui",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/macros-mobile",
+    "lines": 50875,
+    "uses": ["packages/macros-core", "packages/schemas", "packages/utils"]
+  },
+  {
+    "path": "packages/schemas",
+    "lines": 39816,
+    "uses": ["packages/markets"]
+  },
+  {
+    "path": "apps/macros",
+    "lines": 34646,
+    "uses": [
+      "packages/cloud-auth-client",
+      "packages/macros-core",
+      "packages/schemas",
+      "packages/ui",
+      "packages/utils"
+    ]
+  },
+  {
+    "path": "apps/desktop",
+    "lines": 31794,
+    "uses": [
+      "packages/admin",
+      "packages/schemas",
+      "packages/tts",
+      "packages/ui",
+      "packages/utils",
+      "packages/whiteboard-render"
+    ]
+  },
+  {
+    "path": "apps/deploy-agent",
+    "lines": 31417,
+    "uses": ["packages/cloud-core", "packages/schemas"]
+  },
+  {
+    "path": "apps/forge",
+    "lines": 30809,
+    "uses": [
+      "packages/cloud-auth-client",
+      "packages/cloud-ui",
+      "packages/console",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/markets-relay",
+    "lines": 23541,
+    "uses": ["packages/markets"]
+  },
+  {
+    "path": "apps/ai-gateway",
+    "lines": 22270,
+    "uses": [
+      "packages/auth-sdk",
+      "packages/cloud-auth-client",
+      "packages/console",
+      "packages/llm-core",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/stream",
+    "lines": 20135,
+    "uses": ["packages/auth-sdk", "packages/schemas", "packages/stream-player"]
+  },
+  {
+    "path": "apps/stream-mobile",
+    "lines": 19061,
+    "uses": [
+      "packages/auth-sdk",
+      "packages/expo-ios-targets",
+      "packages/schemas"
+    ]
+  },
+  {
+    "path": "packages/ui",
+    "lines": 19031,
+    "uses": []
+  },
+  {
+    "path": "apps/dz",
+    "lines": 18300,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/mcp",
+    "lines": 17657,
+    "uses": ["packages/cloud-auth-client", "packages/schemas"]
+  },
+  {
+    "path": "apps/status",
+    "lines": 17571,
+    "uses": [
+      "packages/auth-sdk",
+      "packages/cloud-auth-client",
+      "packages/console",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/nutrition",
+    "lines": 15912,
+    "uses": ["packages/macros-core"]
+  },
+  {
+    "path": "apps/jarvis-mobile",
+    "lines": 15503,
+    "uses": [
+      "packages/expo-ios-targets",
+      "packages/native-auth",
+      "packages/native-ui",
+      "packages/schemas",
+      "packages/utils"
+    ]
+  },
+  {
+    "path": "apps/storage",
+    "lines": 14142,
+    "uses": [
+      "packages/cloud-auth-client",
+      "packages/cloud-ui",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "packages/utils",
+    "lines": 13818,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/auth",
+    "lines": 13711,
+    "uses": [
+      "packages/auth-ui",
+      "packages/cloud-auth-client",
+      "packages/cloud-ui",
+      "packages/console",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/llm-gateway",
+    "lines": 12557,
+    "uses": ["packages/llm-core"]
+  },
+  {
+    "path": "apps/agent-canvas",
+    "lines": 11931,
+    "uses": ["packages/agent-terminal", "packages/schemas", "packages/ui"]
+  },
+  {
+    "path": "packages/markets",
+    "lines": 10011,
+    "uses": []
+  },
+  {
+    "path": "apps/terraform-provider",
+    "lines": 9851,
+    "uses": []
+  },
+  {
+    "path": "apps/agent-runner",
+    "lines": 9463,
+    "uses": ["packages/schemas", "packages/utils"]
+  },
+  {
+    "path": "apps/forge-health",
+    "lines": 7817,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/picron",
+    "lines": 7230,
+    "uses": []
+  },
+  {
+    "path": "apps/envoy-cli",
+    "lines": 6457,
+    "uses": []
+  },
+  {
+    "path": "apps/email-classifier",
+    "lines": 4911,
+    "uses": []
+  },
+  {
+    "path": "apps/recovery-drive",
+    "lines": 4789,
+    "uses": []
+  },
+  {
+    "path": "packages/macros-core",
+    "lines": 4719,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/authenticator-extension",
+    "lines": 4599,
+    "uses": ["packages/schemas", "packages/ui"]
+  },
+  {
+    "path": "packages/stream-player",
+    "lines": 4436,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "packages/cloud-ui",
+    "lines": 4396,
+    "uses": ["packages/cloud-auth-client", "packages/schemas", "packages/ui"]
+  },
+  {
+    "path": "apps/macros-admin",
+    "lines": 4379,
+    "uses": [
+      "packages/auth-sdk",
+      "packages/cloud-ui",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "apps/hours-mobile",
+    "lines": 4359,
+    "uses": [
+      "packages/expo-ios-targets",
+      "packages/native-auth",
+      "packages/native-ui",
+      "packages/schemas",
+      "packages/utils"
+    ]
+  },
+  {
+    "path": "apps/speech",
+    "lines": 4058,
+    "uses": []
+  },
+  {
+    "path": "apps/tally-macos",
+    "lines": 3739,
+    "uses": []
+  },
+  {
+    "path": "packages/latex-editor",
+    "lines": 3257,
+    "uses": ["packages/schemas", "packages/ui"]
+  },
+  {
+    "path": "packages/auth-sdk",
+    "lines": 2998,
+    "uses": []
+  },
+  {
+    "path": "apps/envoy",
+    "lines": 2950,
+    "uses": ["packages/schemas", "packages/ui"]
+  },
+  {
+    "path": "apps/location-mobile",
+    "lines": 2950,
+    "uses": [
+      "packages/expo-ios-targets",
+      "packages/native-auth",
+      "packages/native-ui",
+      "packages/schemas"
+    ]
+  },
+  {
+    "path": "apps/browser",
+    "lines": 2823,
+    "uses": []
+  },
+  {
+    "path": "packages/auth-ui",
+    "lines": 2329,
+    "uses": [
+      "packages/cloud-auth-client",
+      "packages/cloud-ui",
+      "packages/schemas",
+      "packages/ui"
+    ]
+  },
+  {
+    "path": "packages/console",
+    "lines": 2122,
+    "uses": ["packages/ui"]
+  },
+  {
+    "path": "apps/voice-mobile",
+    "lines": 1713,
+    "uses": [
+      "packages/expo-ios-targets",
+      "packages/native-auth",
+      "packages/native-ui",
+      "packages/schemas",
+      "packages/tts",
+      "packages/utils"
+    ]
+  },
+  {
+    "path": "apps/storage-metadata",
+    "lines": 1679,
+    "uses": ["packages/cloud-core"]
+  },
+  {
+    "path": "apps/terminal",
+    "lines": 1316,
+    "uses": ["packages/cloud-core", "packages/schemas"]
+  },
+  {
+    "path": "apps/macros-vision",
+    "lines": 1274,
+    "uses": []
+  },
+  {
+    "path": "packages/llm-core",
+    "lines": 1225,
+    "uses": []
+  },
+  {
+    "path": "apps/tv-launcher",
+    "lines": 1215,
+    "uses": []
+  },
+  {
+    "path": "apps/sandbox",
+    "lines": 1165,
+    "uses": []
+  },
+  {
+    "path": "packages/whiteboard-render",
+    "lines": 1115,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/ssh-server",
+    "lines": 1112,
+    "uses": []
+  },
+  {
+    "path": "packages/tts",
+    "lines": 995,
+    "uses": []
+  },
+  {
+    "path": "packages/native-ui",
+    "lines": 847,
+    "uses": []
+  },
+  {
+    "path": "apps/stream-desktop",
+    "lines": 827,
+    "uses": []
+  },
+  {
+    "path": "packages/native-auth",
+    "lines": 714,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "packages/expo-ios-targets",
+    "lines": 604,
+    "uses": []
+  },
+  {
+    "path": "packages/agent-terminal",
+    "lines": 489,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "packages/cloud-auth-client",
+    "lines": 416,
+    "uses": ["packages/schemas"]
+  },
+  {
+    "path": "apps/stream-relay",
+    "lines": 373,
+    "uses": []
+  }
+]
