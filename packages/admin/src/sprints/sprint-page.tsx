@@ -25,6 +25,7 @@ import { RowActions } from "@repo/ui/toolbar";
 import { cn } from "@repo/ui/utils";
 import {
   Ban,
+  CircleDot,
   FolderGit2,
   GitBranch,
   GitMerge,
@@ -299,7 +300,8 @@ export function SprintPage({ sprintId }: { sprintId: string }) {
   if (!detail) return <SprintSkeleton />;
 
   const { sprint, slots } = detail;
-  const editable = sprint.status === "draft" || sprint.status === "active";
+  const cancellable = sprint.status === "draft" || sprint.status === "active";
+  const editable = cancellable && !sprint.incident;
   const releaseReady = sprint.release?.state === "ready";
   const setSprint = (next: Sprint) =>
     setDetail((current) => (current ? { ...current, sprint: next } : current));
@@ -372,15 +374,17 @@ export function SprintPage({ sprintId }: { sprintId: string }) {
             </a>
           </Button>
         ) : null}
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Edit"
-          onClick={() => setEditing(true)}
-        >
-          <Pencil />
-        </Button>
-        {editable ? (
+        {sprint.incident ? null : (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Edit"
+            onClick={() => setEditing(true)}
+          >
+            <Pencil />
+          </Button>
+        )}
+        {cancellable ? (
           <ConfirmButton
             trigger={
               <Button size="sm" variant="ghost" disabled={busy}>
@@ -460,6 +464,15 @@ export function SprintPage({ sprintId }: { sprintId: string }) {
                   ← {sprint.baseBranch}
                 </span>
               </StaticPill>
+              {sprint.incident ? (
+                <StaticPill
+                  icon={<CircleDot />}
+                  href={sprint.incident.issueUrl}
+                  className="tabular-nums"
+                >
+                  #{sprint.incident.issueNumber}
+                </StaticPill>
+              ) : null}
               {sprint.prUrl ? (
                 <StaticPill
                   icon={<GitPullRequest />}

@@ -7,6 +7,7 @@ import {
   runConfigOverrideSchema,
   runResultSchema,
   type Sprint,
+  type SprintIncident,
   type SprintSlot,
 } from "@repo/schemas";
 import { resolveRunConfig } from "@repo/utils/sprints";
@@ -14,6 +15,14 @@ import { isAgentUIMessage } from "@/lib/agent/messages";
 import type { ICodingRun } from "@/models/CodingRun";
 import type { ISprint } from "@/models/Sprint";
 import type { ISprintSlot } from "@/models/SprintSlot";
+
+export function incidentRef(incident: SprintIncident): SprintIncident {
+  return {
+    id: incident.id,
+    issueUrl: incident.issueUrl,
+    issueNumber: incident.issueNumber,
+  };
+}
 
 export function serializeSprint(sprint: ISprint): Sprint {
   const release = sprint.release;
@@ -43,6 +52,7 @@ export function serializeSprint(sprint: ISprint): Sprint {
           },
         }
       : {}),
+    ...(sprint.incident ? { incident: incidentRef(sprint.incident) } : {}),
     status: sprint.status,
     timeZone: sprint.timeZone,
     branchLocked: sprint.branchLocked,

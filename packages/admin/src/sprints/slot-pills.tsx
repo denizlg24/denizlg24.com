@@ -1,7 +1,7 @@
 "use client";
 
-import type { SprintSlot, SprintSlotKind } from "@repo/schemas";
-import { SPRINT_SLOT_KINDS } from "@repo/schemas";
+import type { OwnerSlotKind, SprintSlot, SprintSlotKind } from "@repo/schemas";
+import { ownerSlotKindSchema } from "@repo/schemas";
 import {
   PromptInputActionMenu,
   PromptInputActionMenuCheckboxItem,
@@ -36,7 +36,7 @@ export function KindPill({
   disabled,
 }: {
   value: SprintSlotKind;
-  onChange: (kind: SprintSlotKind) => void;
+  onChange: (kind: OwnerSlotKind) => void;
   disabled: boolean;
 }) {
   return (
@@ -54,11 +54,13 @@ export function KindPill({
         <PromptInputActionMenuRadioGroup
           value={value}
           onValueChange={(next) => {
-            const kind = SPRINT_SLOT_KINDS.find((entry) => entry === next);
+            const kind = ownerSlotKindSchema.options.find(
+              (entry) => entry === next,
+            );
             if (kind) onChange(kind);
           }}
         >
-          {SPRINT_SLOT_KINDS.map((kind) => (
+          {ownerSlotKindSchema.options.map((kind) => (
             <PromptInputActionMenuRadioItem key={kind} value={kind}>
               <KindDot kind={kind} />
               {SLOT_KIND_LABEL[kind]}

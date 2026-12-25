@@ -77,6 +77,17 @@ async function loadSlot(sprintId: string, slotId: string) {
   return { sprint, slot };
 }
 
+/** An incident fix is one run on a fixed configuration; nothing is added to it. */
+function assertOwnerSprint(sprint: ISprint) {
+  if (sprint.incident) {
+    throw new SprintError(
+      409,
+      "INCIDENT_SPRINT",
+      "An incident fix cannot be changed or merged from here",
+    );
+  }
+}
+
 function sprintSlots(sprintId: Types.ObjectId) {
   return SprintSlotModel.find({ sprintId }).sort({ at: 1, order: 1 });
 }
@@ -232,6 +243,7 @@ export async function updateSprint(
   input: UpdateSprint,
 ): Promise<Sprint> {
   const sprint = await loadSprint(id);
+  assertOwnerSprint(sprint);
   if (sprint.branchLocked) {
     const moved =
       (input.repo !== undefined && input.repo !== sprint.repo) ||
@@ -313,9 +325,11 @@ export async function cancelSprint(id: string): Promise<Sprint> {
 
 export async function requestMerge(id: string): Promise<Sprint> {
   const sprint = await loadSprint(id);
+  assertOwnerSprint(sprint);
   const updated = await SprintModel.findOneAndUpdate(
     {
       _id: sprint._id,
+      incident: { $exists: false },
       prNumber: { $exists: true },
       "release.state": { $in: ["ready", "failed"] },
     },
@@ -373,6 +387,7 @@ export async function createSlot(
   input: CreateSprintSlot,
 ): Promise<SprintSlot> {
   const sprint = await loadSprint(sprintId);
+  assertOwnerSprint(sprint);
   const slots = await sprintSlots(sprint._id);
   const at = new Date(input.at);
   const evaluable = slots.map((slot) => ({
@@ -411,6 +426,7 @@ export async function updateSlot(
   input: UpdateSprintSlot,
 ): Promise<SprintSlot> {
   const { sprint, slot } = await loadSlot(sprintId, slotId);
+  assertOwnerSprint(sprint);
   assertSlotNotLive(slot);
   if (input.dependsOn !== undefined) {
     const slots = await sprintSlots(sprint._id);
@@ -443,6 +459,7 @@ export async function updateSlot(
 
 export async function deleteSlot(sprintId: string, slotId: string) {
   const { sprint, slot } = await loadSlot(sprintId, slotId);
+  assertOwnerSprint(sprint);
   assertSlotNotLive(slot);
   await SprintSlotModel.updateMany(
     { sprintId: sprint._id, dependsOn: slotId },
