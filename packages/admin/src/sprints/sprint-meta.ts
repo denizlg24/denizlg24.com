@@ -43,6 +43,7 @@ export const SLOT_KIND_LABEL: Record<SprintSlotKind, string> = {
   "fix-review": "Fix review",
   release: "Release",
   custom: "Custom",
+  "incident-fix": "Incident fix",
 };
 
 /** Left-edge accent of a slot block, by kind. */
@@ -52,6 +53,7 @@ export const SLOT_KIND_ACCENT: Record<SprintSlotKind, string> = {
   "fix-review": "border-l-status-serious",
   release: "border-l-status-good",
   custom: "border-l-border",
+  "incident-fix": "border-l-status-critical",
 };
 
 export const SLOT_KIND_DOT: Record<SprintSlotKind, string> = {
@@ -60,6 +62,7 @@ export const SLOT_KIND_DOT: Record<SprintSlotKind, string> = {
   "fix-review": "bg-status-serious",
   release: "bg-status-good",
   custom: "bg-muted-foreground/50",
+  "incident-fix": "bg-status-critical",
 };
 
 /** Text colour of a slot's status where a badge would be too loud. */

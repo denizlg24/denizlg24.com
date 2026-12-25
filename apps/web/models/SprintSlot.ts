@@ -4,6 +4,7 @@ import type {
   SprintSlotKind,
   SprintSlotStatus,
 } from "@repo/schemas";
+import { SPRINT_SLOT_KINDS } from "@repo/schemas";
 import mongoose, { type Document, Schema } from "mongoose";
 import { existingModel } from "./AgentMemoryCommon";
 
@@ -31,7 +32,7 @@ const SprintSlotSchema = new Schema<ISprintSlot>(
     at: { type: Date, required: true },
     kind: {
       type: String,
-      enum: ["implement", "review", "fix-review", "release", "custom"],
+      enum: SPRINT_SLOT_KINDS,
       required: true,
     },
     title: { type: String, required: true, maxlength: 200 },

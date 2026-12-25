@@ -22,7 +22,12 @@ import {
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { useAdmin } from "../provider";
-import { Composer, isRunConfigComplete, RunConfigPills } from "./run-composer";
+import {
+  Composer,
+  isRunConfigComplete,
+  ownerRunConfig,
+  RunConfigPills,
+} from "./run-composer";
 import { errorMessage } from "./sprint-meta";
 
 let repoCache: string[] | null = null;
@@ -135,7 +140,7 @@ export function SprintDialog({
           repo: draft.repo.trim(),
           baseBranch: draft.baseBranch.trim(),
           timeZone: draft.timeZone.trim(),
-          defaults: draft.defaults,
+          defaults: ownerRunConfig(draft.defaults),
           ...(draft.branch.trim() ? { branch: draft.branch.trim() } : {}),
         };
         const result = await client.post<{ sprint: Sprint }>("sprints", body);

@@ -46,7 +46,7 @@ export type AgentConfig = NonNullable<ReturnType<typeof agentConfig>>;
 let cached: { resource: string; token: string; expiresAt: number } | null =
   null;
 
-async function webToken(config: AgentConfig): Promise<string> {
+export async function webToken(config: AgentConfig): Promise<string> {
   if (
     cached &&
     cached.resource === config.web &&

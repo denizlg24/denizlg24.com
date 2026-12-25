@@ -75,10 +75,13 @@ export type RunPermissionMode = z.infer<typeof runPermissionModeSchema>;
 
 /**
  * `subscription` is a Claude Code seat's OAuth token (`claude setup-token`);
- * `gateway` is the Vercel AI Gateway's Anthropic-compatible endpoint.
+ * `gateway` is the Vercel AI Gateway's Anthropic-compatible endpoint; `local`
+ * is our own model through llms.denizlg24.com, which only incident fixes use.
  */
-export const runCredentialSchema = z.enum(["subscription", "gateway"]);
+export const runCredentialSchema = z.enum(["subscription", "gateway", "local"]);
 export type RunCredential = z.infer<typeof runCredentialSchema>;
+
+export const ownerRunCredentialSchema = runCredentialSchema.exclude(["local"]);
 
 export const RUN_TIMEOUT_MIN_MINUTES = 5;
 export const RUN_TIMEOUT_MAX_MINUTES = 360;
@@ -122,7 +125,9 @@ export const runModelSchema = z
 
 export const runConfigInputSchema = runConfigOverrideSchema.extend({
   model: runModelSchema.optional(),
+  credential: ownerRunCredentialSchema.optional(),
 });
+export type RunConfigInput = z.infer<typeof runConfigInputSchema>;
 
 export const DEFAULT_RUN_CONFIG: RunConfig = {
   harness: "claude-code",
@@ -160,6 +165,17 @@ export const sprintReleaseOfferSchema = z.object({
 });
 export type SprintReleaseOffer = z.infer<typeof sprintReleaseOfferSchema>;
 
+/**
+ * A sprint the status page queued for an escalated incident. Its presence is
+ * what makes a sprint unmergeable from here and closed to further slots.
+ */
+export const sprintIncidentSchema = z.object({
+  id: z.string().min(1).max(200),
+  issueUrl: z.url(),
+  issueNumber: z.number().int().positive(),
+});
+export type SprintIncident = z.infer<typeof sprintIncidentSchema>;
+
 export const sprintSchema = z.object({
   id: z.string(),
   title: z.string().trim().min(1).max(200),
@@ -172,6 +188,7 @@ export const sprintSchema = z.object({
   prUrl: z.url().optional(),
   prState: z.enum(["draft", "open", "merged", "closed"]).optional(),
   release: sprintReleaseOfferSchema.optional(),
+  incident: sprintIncidentSchema.optional(),
   status: sprintStatusSchema,
   timeZone: timeZoneSchema,
   /** True once any run has pushed; the branch name is fixed from then on. */
@@ -216,9 +233,16 @@ export const SPRINT_SLOT_KINDS = [
   "fix-review",
   "release",
   "custom",
+  "incident-fix",
 ] as const;
 export const sprintSlotKindSchema = z.enum(SPRINT_SLOT_KINDS);
 export type SprintSlotKind = z.infer<typeof sprintSlotKindSchema>;
+
+/** The kinds a slot can be given by hand; only an escalation makes the rest. */
+export const ownerSlotKindSchema = sprintSlotKindSchema.exclude([
+  "incident-fix",
+]);
+export type OwnerSlotKind = z.infer<typeof ownerSlotKindSchema>;
 
 export const sprintSlotStatusSchema = z.enum([
   "scheduled",
@@ -285,7 +309,7 @@ export type SprintSlot = z.infer<typeof sprintSlotSchema>;
 
 export const createSprintSlotSchema = z.object({
   at: isoDateSchema,
-  kind: sprintSlotKindSchema,
+  kind: ownerSlotKindSchema,
   title: z.string().trim().min(1).max(200),
   task: z.string().max(40_000).default(""),
   config: runConfigInputSchema.default({}),
@@ -301,7 +325,7 @@ export type CreateSprintSlotInput = z.input<typeof createSprintSlotSchema>;
 export const updateSprintSlotSchema = z
   .object({
     at: isoDateSchema,
-    kind: sprintSlotKindSchema,
+    kind: ownerSlotKindSchema,
     title: z.string().trim().min(1).max(200),
     task: z.string().max(40_000),
     config: runConfigInputSchema,
@@ -332,6 +356,20 @@ export const findingSchema = z.object({
 export type Finding = z.infer<typeof findingSchema>;
 
 const summarySchema = z.string().trim().min(1).max(8_000);
+
+export const incidentFixOutcomeSchema = z.enum([
+  "fixed",
+  "could-not-reproduce",
+  "no-fix",
+]);
+export type IncidentFixOutcome = z.infer<typeof incidentFixOutcomeSchema>;
+
+export const incidentCheckSchema = z.object({
+  command: z.string().trim().min(1).max(1_000),
+  exitCode: z.number().int(),
+  output: z.string().max(8_000),
+});
+export type IncidentCheck = z.infer<typeof incidentCheckSchema>;
 
 /**
  * What the agent writes to `$SPRINT_OUT/result.json`. The runner validates it;
@@ -372,6 +410,34 @@ export const runResultSchema = z.discriminatedUnion("kind", [
     kind: z.literal("custom"),
     summary: summarySchema,
   }),
+  z
+    .object({
+      kind: z.literal("incident-fix"),
+      summary: summarySchema,
+      outcome: incidentFixOutcomeSchema,
+      failingCheck: z.string().trim().min(1).max(1_000),
+      before: z.array(incidentCheckSchema).max(20),
+      after: z.array(incidentCheckSchema).max(20),
+      changedAreas: z.array(z.string().max(300)).max(100),
+      notes: z.string().max(8_000).optional(),
+    })
+    .refine(
+      (value) =>
+        value.outcome !== "fixed" ||
+        value.before.some(
+          (failed) =>
+            failed.exitCode !== 0 &&
+            value.after.some(
+              (passed) =>
+                passed.exitCode === 0 && passed.command === failed.command,
+            ),
+        ),
+      {
+        path: ["after"],
+        message:
+          'outcome "fixed" needs one command that failed in `before` and passes in `after`; otherwise use "could-not-reproduce" or "no-fix"',
+      },
+    ),
 ]);
 export type RunResult = z.infer<typeof runResultSchema>;
 
@@ -505,11 +571,59 @@ export const RUNNER_ADMISSION_TIMEOUT_MS = 2 * 60 * 60_000;
 export const CODING_RUN_MAX_PARTS = 2_000;
 export const CODING_RUN_MAX_TOOL_OUTPUT_CHARS = 16_000;
 
+// ── Incident fixes ─────────────────────────────────────────────────────────
+
+/** The runner refuses to merge any pull request whose head is under this. */
+export const INCIDENT_FIX_BRANCH_PREFIX = "incident-fix/";
+/** About 20 tokens a second, and minutes per cold prompt. */
+export const INCIDENT_FIX_TIMEOUT_MINUTES = 180;
+/** It waits for an idle runner, so far longer than an owner's slot does. */
+export const INCIDENT_FIX_ADMISSION_TIMEOUT_MS = 24 * 60 * 60_000;
+
+export const GITHUB_ISSUE_URL =
+  /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100})\/issues\/([1-9]\d{0,9})$/;
+
+/** `POST /sprints/incident-fixes`, from the status page's escalation. */
+export const queueIncidentFixSchema = z.object({
+  incidentId: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(200),
+  issueUrl: z.string().regex(GITHUB_ISSUE_URL, "Expected a GitHub issue URL"),
+  /** The issue's body. Untrusted: it quotes logs and responses. */
+  report: z.string().max(100_000),
+});
+export type QueueIncidentFix = z.infer<typeof queueIncidentFixSchema>;
+
+export const incidentFixStateSchema = z.enum([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export type IncidentFixState = z.infer<typeof incidentFixStateSchema>;
+
+export const incidentFixSchema = z.object({
+  sprintId: z.string(),
+  state: incidentFixStateSchema,
+  runId: z.string().optional(),
+  outcome: incidentFixOutcomeSchema.optional(),
+  summary: z.string().optional(),
+  prUrl: z.url().optional(),
+  failure: codingRunFailureSchema.optional(),
+});
+export type IncidentFix = z.infer<typeof incidentFixSchema>;
+export const incidentFixResponseSchema = z.object({ fix: incidentFixSchema });
+
 export const runnerClaimRequestSchema = z.object({
   runnerId: z.string().trim().min(1).max(200),
   capacity: z.number().int().min(0).max(8),
   /** False when memory, disk or a Forge build says not now. */
   admissible: z.boolean(),
+  /**
+   * The credentials it holds. One that does not list `local` predates incident
+   * fixes and could not even parse a claim that carries one.
+   */
+  credentials: z.array(runCredentialSchema).optional(),
 });
 export type RunnerClaimRequest = z.infer<typeof runnerClaimRequestSchema>;
 
@@ -525,6 +639,7 @@ export const claimedRunSchema = z.object({
     branch: gitBranchSchema,
     prNumber: z.number().int().positive().optional(),
     prUrl: z.url().optional(),
+    incident: sprintIncidentSchema.optional(),
   }),
   slot: z.object({
     id: z.string(),

@@ -3,16 +3,17 @@
 import type {
   LlmCatalogModel,
   RunConfig,
+  RunConfigInput,
   RunConfigOverride,
   RunCredential,
   RunEffort,
   RunPermissionMode,
 } from "@repo/schemas";
 import {
+  ownerRunCredentialSchema,
   RUN_EFFORTS,
   RUN_TIMEOUT_MAX_MINUTES,
   RUN_TIMEOUT_MIN_MINUTES,
-  runCredentialSchema,
   runPermissionModeSchema,
 } from "@repo/schemas";
 import {
@@ -100,6 +101,7 @@ const PERMISSION: Record<
 const CREDENTIAL_LABEL: Record<RunCredential, string> = {
   subscription: "Subscription",
   gateway: "Gateway",
+  local: "Local",
 };
 
 const TIMEOUT_PRESETS = [15, 30, 45, 60, 90, 120, 180, 240, 360].filter(
@@ -112,6 +114,12 @@ function formatMinutes(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+/** What an owner's request may carry: `local` is an incident fix's alone. */
+export function ownerRunConfig(config: RunConfigOverride): RunConfigInput {
+  const { credential, ...rest } = config;
+  return credential === "local" ? rest : { ...rest, credential };
 }
 
 /** Radio value standing for "no override". */
@@ -453,7 +461,7 @@ export function RunConfigPills({
         value={value.credential}
         inherited={inherited?.credential}
         inheritedFrom={inheritedFrom}
-        options={runCredentialSchema.options.map((credential) => ({
+        options={ownerRunCredentialSchema.options.map((credential) => ({
           value: credential,
           label: CREDENTIAL_LABEL[credential],
         }))}

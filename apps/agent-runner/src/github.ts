@@ -3,7 +3,10 @@ import { join } from "node:path";
 import {
   type CodingRunCi,
   type Finding,
+  type IncidentCheck,
+  type IncidentFixOutcome,
   type RunnerPrState,
+  type RunResult,
   type RunTokenResponse,
   runTokenResponseSchema,
   type SprintSlotKind,
@@ -146,7 +149,7 @@ const pullSchema = z.object({
   merged_at: z.string().nullable().optional(),
   merge_commit_sha: z.string().nullable().optional(),
   body: z.string().nullable().optional(),
-  head: z.object({ sha: z.string() }),
+  head: z.object({ sha: z.string(), ref: z.string().optional() }),
 });
 export type Pull = z.infer<typeof pullSchema>;
 
@@ -460,6 +463,60 @@ export function appendRunRow(body: string, row: RunRow): string {
   }
   const trimmed = body.trimEnd();
   return `${trimmed ? `${trimmed}\n\n` : ""}${RUNS_START}\n${RUNS_HEADER}\n${runRow(row)}\n${RUNS_END}\n`;
+}
+
+// ── Incident fix ───────────────────────────────────────────────────────────
+
+const OUTCOME_TEXT: Record<IncidentFixOutcome, string> = {
+  fixed: "Fixed, by the run's own account",
+  "could-not-reproduce": "Could not reproduce",
+  "no-fix": "Reproduced or diagnosed, not fixed",
+};
+
+/** One paragraph of model text with no markup, mention or issue reference. */
+function plain(text: string, max = 4_000): string {
+  return text
+    .slice(0, max)
+    .replace(/[\\&`*_[\]<>#|~]/g, "\\$&")
+    .replace(/[&@#]|:(?=\/\/)|\bGH-/gi, "$&\u200b")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function fenced(text: string): string {
+  const longest = Math.max(
+    2,
+    ...[...text.matchAll(/`+/g)].map((match) => match[0].length),
+  );
+  const fence = "`".repeat(longest + 1);
+  return `${fence}text\n${text.trimEnd()}\n${fence}`;
+}
+
+function checks(title: string, entries: IncidentCheck[]): string {
+  const blocks = entries.map((entry) =>
+    fenced(
+      `$ ${entry.command}\n${entry.output.slice(-1_500)}\n[exit ${entry.exitCode}]`,
+    ),
+  );
+  return [`### ${title}`, ...(blocks.length > 0 ? blocks : ["Nothing run."])]
+    .join("\n\n")
+    .slice(0, 28_000);
+}
+
+/** `Refs`, never a closing keyword: whether it is fixed is the owner's call. */
+export function incidentPullBody(
+  issueNumber: number,
+  result: Extract<RunResult, { kind: "incident-fix" }>,
+): string {
+  return `${[
+    `Refs #${issueNumber}`,
+    `**${OUTCOME_TEXT[result.outcome]}.** Written by the local model, unattended. The evidence below is what the run reported; nothing has checked it.`,
+    plain(result.summary),
+    `**Failing check:** ${plain(result.failingCheck)}`,
+    checks("Before", result.before),
+    checks("After", result.after),
+    ...(result.notes ? ["### Notes", plain(result.notes)] : []),
+  ].join("\n\n")}\n`;
 }
 
 // ── Review ─────────────────────────────────────────────────────────────────

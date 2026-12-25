@@ -23,6 +23,7 @@ import {
   type SourceKind,
 } from "./config";
 import { collections, statusConfig } from "./db";
+import { startFixer } from "./fix";
 import { createIssue, ESCALATION_LABELS, githubConfig } from "./github";
 import {
   freshStatus,
@@ -32,7 +33,6 @@ import {
 } from "./health";
 import { describeEvidence, isProblem } from "./incidents";
 import type { Command, Incident, Maintenance, Service } from "./model";
-import { fireRoutine, routineConfig, routineFireText } from "./routine";
 
 /**
  * Every write the admin surface and the HTTP API share. The server actions in
@@ -236,23 +236,22 @@ export async function escalateIncident(
   );
   const evidence = describeEvidence(incident.evidence);
   const labels = Array.from(new Set([...ESCALATION_LABELS, ...input.labels]));
+  const body = [
+    input.body,
+    "",
+    "---",
+    `Status page incident \`${incident._id}\` · started ${incident.startedAt}`,
+    `Services: ${names.join(", ")}`,
+    evidence.length
+      ? ["", "Evidence at open:", ...evidence.map((line) => `- ${line}`)].join(
+          "\n",
+        )
+      : "",
+    `Escalated by ${actor.username}.`,
+  ].join("\n");
   const issue = await createIssue({
     title: input.title ?? `Incident: ${incident.title}`,
-    body: [
-      input.body,
-      "",
-      "---",
-      `Status page incident \`${incident._id}\` · started ${incident.startedAt}`,
-      `Services: ${names.join(", ")}`,
-      evidence.length
-        ? [
-            "",
-            "Evidence at open:",
-            ...evidence.map((line) => `- ${line}`),
-          ].join("\n")
-        : "",
-      `Escalated by ${actor.username}.`,
-    ].join("\n"),
+    body,
     labels,
   });
   const c = await collections();
@@ -273,18 +272,21 @@ export async function escalateIncident(
       },
     },
   );
-  // The issue already exists and the daily sweep finds it, so a refused fire
-  // is a note on the incident, never a failed escalation.
-  if (labels.includes("agent-fix") && routineConfig()) {
-    const text = await fireRoutine(routineFireText(issue.url, incident._id))
-      .then((session) => `Repository agent started: ${session}`)
-      .catch(
-        (error: unknown) =>
-          `Repository agent not started (${error instanceof Error ? error.message : "unknown error"}); the daily sweep will pick the issue up.`,
-      );
+  // The issue already exists, so a fixer that did not start is a note on the
+  // incident, never a failed escalation.
+  const started = labels.includes("agent-fix")
+    ? await startFixer({
+        incidentId: incident._id,
+        title: incident.title,
+        issueUrl: issue.url,
+        report: body,
+      })
+    : null;
+  if (started) {
     await c.incidents.updateOne(
       { _id: incident._id },
       {
+        ...(started.fix ? { $set: { fix: started.fix } } : {}),
         $push: {
           updates: {
             id: randomUUID(),
@@ -292,7 +294,7 @@ export async function escalateIncident(
             author: actor.username,
             visibility: "private",
             state: "identified",
-            text,
+            text: started.text,
           },
         },
       },
@@ -361,6 +363,7 @@ export function incidentSummary(incident: Incident) {
     agentRunId: incident.agentRunId ?? null,
     agentVerdict: incident.agentVerdict ?? null,
     issueUrl: incident.issueUrl ?? null,
+    fix: incident.fix ?? null,
     updates: incident.updates.length,
   };
 }

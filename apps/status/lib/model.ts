@@ -1,3 +1,5 @@
+import type { IncidentFixState } from "@repo/schemas";
+
 export type Health =
   | "operational"
   | "degraded"
@@ -103,6 +105,12 @@ export type Incident = {
   agentVerdict?: "transient" | "operational" | "code" | null;
   /** The repository issue an escalation opened. */
   issueUrl?: string | null;
+  /** The local fix run queued for that issue; `gone` once web forgot it. */
+  fix?: {
+    sprintId: string;
+    state: IncidentFixState | "gone";
+    prUrl: string | null;
+  } | null;
 };
 export type Maintenance = {
   _id: string;

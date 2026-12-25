@@ -3,6 +3,7 @@
 import type {
   CodingRun,
   Finding,
+  IncidentCheck,
   RunResult,
   SprintDetail,
   SprintSlot,
@@ -187,6 +188,10 @@ function Findings({
   );
 }
 
+function checkLine(check: IncidentCheck): string {
+  return `${check.command} → ${check.exitCode}`;
+}
+
 function ResultBody({ result, run }: { result: RunResult; run: CodingRun }) {
   const summary = (
     <MarkdownRenderer content={result.summary} className="text-sm" />
@@ -268,6 +273,35 @@ function ResultBody({ result, run }: { result: RunResult; run: CodingRun }) {
       );
     case "custom":
       return summary;
+    case "incident-fix":
+      return (
+        <>
+          <Badge variant={result.outcome === "fixed" ? "good" : "warning"}>
+            {result.outcome}
+          </Badge>
+          {summary}
+          <Properties>
+            <Property label="Failing check" className="items-start">
+              {result.failingCheck}
+            </Property>
+            <Property label="Before" className="items-start">
+              <Strings items={result.before.map(checkLine)} />
+            </Property>
+            <Property label="After" className="items-start">
+              <Strings items={result.after.map(checkLine)} />
+            </Property>
+            <Property label="Areas" className="items-start">
+              <Strings items={result.changedAreas} />
+            </Property>
+          </Properties>
+          {result.notes ? (
+            <MarkdownRenderer
+              content={result.notes}
+              className="text-xs text-muted-foreground"
+            />
+          ) : null}
+        </>
+      );
   }
 }
 

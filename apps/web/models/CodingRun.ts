@@ -6,6 +6,7 @@ import type {
   RunConfig,
   SprintSlotKind,
 } from "@repo/schemas";
+import { SPRINT_SLOT_KINDS } from "@repo/schemas";
 import mongoose, { type Document, Schema } from "mongoose";
 import { existingModel } from "./AgentMemoryCommon";
 
@@ -55,7 +56,7 @@ const CodingRunSchema = new Schema<ICodingRun>(
     slotId: { type: Schema.Types.ObjectId, ref: "SprintSlot", required: true },
     kind: {
       type: String,
-      enum: ["implement", "review", "fix-review", "release", "custom"],
+      enum: SPRINT_SLOT_KINDS,
       required: true,
     },
     config: { type: Schema.Types.Mixed, required: true },
@@ -102,6 +103,18 @@ const CodingRunSchema = new Schema<ICodingRun>(
 CodingRunSchema.index({ status: 1, leaseExpiresAt: 1 });
 CodingRunSchema.index({ sprintId: 1, createdAt: -1 });
 CodingRunSchema.index({ slotId: 1, createdAt: -1 });
+/** One incident fix at a time: the local model serves one request at once. */
+CodingRunSchema.index(
+  { kind: 1 },
+  {
+    name: "one_live_incident_fix",
+    unique: true,
+    partialFilterExpression: {
+      kind: "incident-fix",
+      status: { $in: ["queued", "running"] },
+    },
+  },
+);
 
 export const CodingRunModel =
   existingModel<ICodingRun>("CodingRun") ||

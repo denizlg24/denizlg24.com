@@ -1,7 +1,8 @@
-import type {
-  RunnerMergeCommand,
-  RunnerPrState,
-  RunnerPrWatch,
+import {
+  INCIDENT_FIX_BRANCH_PREFIX,
+  type RunnerMergeCommand,
+  type RunnerPrState,
+  type RunnerPrWatch,
 } from "@repo/schemas";
 import { type GitHubClient, pullState, type RunTokenSource } from "./github";
 import type { RunnerWebApi } from "./web-client";
@@ -14,7 +15,8 @@ export interface CommandDeps {
 
 /**
  * The owner's "Merge": no container, just the merge API pinned to the sha CI
- * saw, so a commit pushed after the green run cannot ride along.
+ * saw, so a commit pushed after the green run cannot ride along. An incident
+ * fix is refused here by its branch, whatever web asked for.
  */
 export async function handleMerge(
   command: RunnerMergeCommand,
@@ -23,9 +25,11 @@ export async function handleMerge(
   let outcome: { ok: true; sha: string } | { ok: false; error: string };
   try {
     const token = await deps.runTokens.get(command.repo, "release");
-    outcome = await deps
-      .github(() => token.token)
-      .merge(command.repo, command.prNumber, command.sha);
+    const github = deps.github(() => token.token);
+    const pull = await github.getPull(command.repo, command.prNumber);
+    outcome = pull.head.ref?.startsWith(INCIDENT_FIX_BRANCH_PREFIX)
+      ? { ok: false, error: "An incident fix is never merged by the runner" }
+      : await github.merge(command.repo, command.prNumber, command.sha);
   } catch (error) {
     outcome = { ok: false, error: String(error).slice(0, 2_000) };
   }

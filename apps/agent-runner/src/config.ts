@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import type { RunCredential } from "@repo/schemas";
 import { CLOUD_AUTH_ISSUER, OAUTH_RESOURCES } from "@repo/schemas/cloud";
 import { z } from "zod";
 
@@ -82,6 +83,16 @@ const envSchema = z.object({
   AGENT_RUNNER_GATEWAY_BASE_URL: z
     .url()
     .default("https://ai-gateway.vercel.sh"),
+  /**
+   * The key incident fixes reach our own model with. The shape is checked
+   * because it is what the publish step looks for in the commits.
+   */
+  LLM_GATEWAY_API_KEY: z
+    .string()
+    .trim()
+    .regex(/^llms_[A-Za-z0-9_-]{43}$/, "Expected an llms_ gateway key")
+    .optional(),
+  AGENT_RUNNER_LLM_GATEWAY_URL: z.url().default("https://llms.denizlg24.com"),
 });
 
 export interface RunnerConfig {
@@ -110,7 +121,20 @@ export interface RunnerConfig {
     subscriptionToken?: string;
     gatewayKey?: string;
     gatewayBaseUrl: string;
+    localKey?: string;
+    localBaseUrl?: string;
   };
+}
+
+/** What a claim tells web this runner can authenticate. */
+export function heldCredentials(
+  credentials: RunnerConfig["credentials"],
+): RunCredential[] {
+  return [
+    ...(credentials.subscriptionToken ? (["subscription"] as const) : []),
+    ...(credentials.gatewayKey ? (["gateway"] as const) : []),
+    ...(credentials.localKey ? (["local"] as const) : []),
+  ];
 }
 
 export class ConfigError extends Error {}
@@ -139,9 +163,13 @@ export function configFromEnv(
       );
     }
   }
-  if (!value.CLAUDE_CODE_OAUTH_TOKEN && !value.AI_GATEWAY_API_KEY) {
+  if (
+    !value.CLAUDE_CODE_OAUTH_TOKEN &&
+    !value.AI_GATEWAY_API_KEY &&
+    !value.LLM_GATEWAY_API_KEY
+  ) {
     throw new ConfigError(
-      "Neither CLAUDE_CODE_OAUTH_TOKEN nor AI_GATEWAY_API_KEY is set; no run could authenticate",
+      "None of CLAUDE_CODE_OAUTH_TOKEN, AI_GATEWAY_API_KEY and LLM_GATEWAY_API_KEY is set; no run could authenticate",
     );
   }
   return {
@@ -182,6 +210,8 @@ export function configFromEnv(
       subscriptionToken: value.CLAUDE_CODE_OAUTH_TOKEN,
       gatewayKey: value.AI_GATEWAY_API_KEY,
       gatewayBaseUrl: value.AGENT_RUNNER_GATEWAY_BASE_URL,
+      localKey: value.LLM_GATEWAY_API_KEY,
+      localBaseUrl: value.AGENT_RUNNER_LLM_GATEWAY_URL.replace(/\/$/, ""),
     },
   };
 }

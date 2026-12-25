@@ -6,6 +6,7 @@ import {
   type CodingRun,
   type CodingRunFailure,
   type CodingRunStatus,
+  INCIDENT_FIX_ADMISSION_TIMEOUT_MS,
   RUNNER_ADMISSION_TIMEOUT_MS,
   RUNNER_LEASE_MS,
   type RunnerClaimRequest,
@@ -33,7 +34,12 @@ import { CodingRunModel, type ICodingRun } from "@/models/CodingRun";
 import { type ISprint, SprintModel } from "@/models/Sprint";
 import { type ISprintSlot, SprintSlotModel } from "@/models/SprintSlot";
 import { pushSprint } from "./push";
-import { serializeRun, serializeSprint, storedRunResult } from "./serialize";
+import {
+  incidentRef,
+  serializeRun,
+  serializeSprint,
+  storedRunResult,
+} from "./serialize";
 import { maybeCompleteSprint, SprintError } from "./service";
 import { clearTerminalInput } from "./terminal";
 
@@ -170,12 +176,14 @@ function claimedRun(
       branch: sprint.branch,
       ...(sprint.prNumber ? { prNumber: sprint.prNumber } : {}),
       ...(sprint.prUrl ? { prUrl: sprint.prUrl } : {}),
+      ...(sprint.incident ? { incident: incidentRef(sprint.incident) } : {}),
     },
     slot: { id: slotId, kind: slot.kind, title: slot.title, task: slot.task },
     config: run.config,
     context: buildSprintContext({
       sprint: {
-        title: sprint.title,
+        // The incident's title is reported text; it stays in the task's block.
+        title: sprint.incident ? slot.title : sprint.title,
         goal: sprint.goal,
         repo: sprint.repo,
         branch: sprint.branch,
@@ -326,6 +334,7 @@ async function runnerCommands(): Promise<
   const [merging, watched] = await Promise.all([
     SprintModel.find({
       "release.state": "merging",
+      incident: { $exists: false },
       prNumber: { $exists: true },
       status: { $ne: "cancelled" },
     })
@@ -431,7 +440,9 @@ export async function claimRuns(
 
   const runs: ClaimedRun[] = [];
   let capacity = input.admissible ? input.capacity : 0;
+  const incidentFixes = eligible.filter((slot) => slot.kind === "incident-fix");
   for (const slot of eligible) {
+    if (slot.kind === "incident-fix") continue;
     const sprintId = slot.sprintId.toString();
     const sprint = state.sprints.get(sprintId);
     const graph = state.graphs.get(sprintId);
@@ -449,6 +460,31 @@ export async function claimRuns(
       now.getTime() - eligibleSince(slot, state) > RUNNER_ADMISSION_TIMEOUT_MS
     ) {
       if (await failForAdmission(slot, sprint, now)) touched.add(sprintId);
+    }
+  }
+
+  // Whatever the owner scheduled comes first: a fix only starts on a runner
+  // with nothing else live, and one that never found it idle goes stale.
+  let idle =
+    incidentFixes.length > 0 &&
+    capacity > 0 &&
+    runs.length === 0 &&
+    (input.credentials?.includes("local") ?? false) &&
+    !(await CodingRunModel.exists({ status: { $in: LIVE } }));
+  for (const slot of incidentFixes) {
+    const sprintId = slot.sprintId.toString();
+    const sprint = state.sprints.get(sprintId);
+    const graph = state.graphs.get(sprintId);
+    if (!sprint || !graph) continue;
+    if (now.getTime() - slot.at.getTime() > INCIDENT_FIX_ADMISSION_TIMEOUT_MS) {
+      if (await failForAdmission(slot, sprint, now)) touched.add(sprintId);
+      continue;
+    }
+    if (!idle) continue;
+    const run = await claimSlot(slot, sprint, graph, input.runnerId, now);
+    if (run) {
+      runs.push(run);
+      idle = false;
     }
   }
 
@@ -614,6 +650,7 @@ export async function completeRun(
     await sprint.save();
     if (
       run.kind === "release" &&
+      !sprint.incident &&
       input.status === "succeeded" &&
       input.ci?.state === "success" &&
       input.headSha &&
@@ -646,6 +683,13 @@ export async function recordMergeResult(
   now = new Date(),
 ): Promise<Sprint> {
   const sprint = await loadSprint(sprintId);
+  if (sprint.incident) {
+    throw new SprintError(
+      409,
+      "INCIDENT_SPRINT",
+      "An incident fix is never merged by the runner",
+    );
+  }
   const release = sprint.release;
   if (!release) {
     throw new SprintError(409, "NO_RELEASE", "The sprint has no release offer");

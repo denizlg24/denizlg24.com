@@ -1017,6 +1017,11 @@ Gateway call like any other (`AI_GATEWAY_API_KEY`), through
 
 ### Sprint terminal relay
 
+An escalated incident arrives as `POST /api/admin/sprints/incident-fixes` and
+becomes a sprint with `incident` set, which cannot be edited, extended or
+merged (`apps/agent-runner/AGENTS.md`, "Incident fixes"). The sprint and its
+slot share an id hashed from the incident, which is the dedupe.
+
 A sprint run is the interactive CLI under a container TTY (plan 044). The
 runner still pulls: it posts TTY output to `runner/runs/:id/terminal` and
 long-polls `runner/runs/:id/terminal/input`; web never calls it. Web keeps a

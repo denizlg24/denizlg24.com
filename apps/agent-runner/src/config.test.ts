@@ -3,6 +3,7 @@ import {
   assertRuntimeSupported,
   ConfigError,
   configFromEnv,
+  heldCredentials,
   RUNSC_WRAPPER_PATH,
 } from "./config";
 
@@ -82,6 +83,71 @@ describe("configFromEnv", () => {
         AGENT_RUNNER_BLOCKED_ADDRESSES: "203.0.113.7, 198.51.100.0/24",
       }).blockedAddresses,
     ).toEqual(["203.0.113.7", "198.51.100.0/24"]);
+  });
+});
+
+describe("the local model's key", () => {
+  const { CLAUDE_CODE_OAUTH_TOKEN: _token, ...none } = base;
+  const LLM_GATEWAY_API_KEY = `llms_${"aB3-_xYz9Q".repeat(4)}k7P`;
+
+  test("is enough on its own, against the production gateway", () => {
+    const { credentials } = configFromEnv({ ...none, LLM_GATEWAY_API_KEY });
+    expect(credentials.localKey).toBe(LLM_GATEWAY_API_KEY);
+    expect(credentials.localBaseUrl).toBe("https://llms.denizlg24.com");
+    expect(credentials.subscriptionToken).toBeUndefined();
+    expect(credentials.gatewayKey).toBeUndefined();
+  });
+
+  test("goes to the gateway the environment names", () => {
+    expect(
+      configFromEnv({
+        ...none,
+        LLM_GATEWAY_API_KEY,
+        AGENT_RUNNER_LLM_GATEWAY_URL: "https://llms.example.test",
+      }).credentials.localBaseUrl,
+    ).toBe("https://llms.example.test");
+  });
+
+  test.each([
+    ["another provider's key", "sk-ant-oat01-x"],
+    ["the prefix alone", "llms_"],
+    ["one character short", LLM_GATEWAY_API_KEY.slice(0, -1)],
+    ["one character long", `${LLM_GATEWAY_API_KEY}a`],
+    ["another alphabet", `llms_+${LLM_GATEWAY_API_KEY.slice(6)}`],
+    ["two keys", `${LLM_GATEWAY_API_KEY} ${LLM_GATEWAY_API_KEY}`],
+  ])("is refused when it is %s", (_name, key) => {
+    expect(() => configFromEnv({ ...none, LLM_GATEWAY_API_KEY: key })).toThrow(
+      ConfigError,
+    );
+    expect(() => configFromEnv({ ...base, LLM_GATEWAY_API_KEY: key })).toThrow(
+      ConfigError,
+    );
+  });
+
+  test("the runner holds exactly the credentials it is given", () => {
+    const given = {
+      subscription: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-x" },
+      gateway: { AI_GATEWAY_API_KEY: "vck_gateway" },
+      local: { LLM_GATEWAY_API_KEY },
+    };
+    const sets: (keyof typeof given)[][] = [
+      ["subscription"],
+      ["gateway"],
+      ["local"],
+      ["subscription", "gateway"],
+      ["subscription", "local"],
+      ["gateway", "local"],
+      ["subscription", "gateway", "local"],
+    ];
+    for (const names of sets) {
+      const env: Record<string, string> = Object.assign(
+        { ...none },
+        ...names.map((name) => given[name]),
+      );
+      expect(heldCredentials(configFromEnv(env).credentials).sort()).toEqual(
+        [...names].sort(),
+      );
+    }
   });
 });
 

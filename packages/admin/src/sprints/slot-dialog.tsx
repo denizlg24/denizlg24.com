@@ -18,7 +18,12 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useAdmin } from "../provider";
-import { Composer, isRunConfigComplete, RunConfigPills } from "./run-composer";
+import {
+  Composer,
+  isRunConfigComplete,
+  ownerRunConfig,
+  RunConfigPills,
+} from "./run-composer";
 import { KindPill, UpstreamPill, WaitPill, WhenPill } from "./slot-pills";
 import {
   apiErrorCode,
@@ -38,6 +43,7 @@ const TASK_PLACEHOLDER: Record<SprintSlotKind, string> = {
   "fix-review": "Anything beyond the review's findings",
   release: "How this repository releases",
   custom: "Task",
+  "incident-fix": "Task",
 };
 
 interface Draft {
@@ -117,8 +123,8 @@ export function SlotDialog({
   const wait = Number(draft.waitMinutes);
   const locked =
     slot !== null &&
-    !isEditableSlotStatus(slot.status) &&
-    !canRetrySlot(slot.status);
+    (slot.kind === "incident-fix" ||
+      (!isEditableSlotStatus(slot.status) && !canRetrySlot(slot.status)));
   const live = slot !== null && isLiveSlotStatus(slot.status);
   const valid =
     at !== null &&
@@ -153,7 +159,7 @@ export function SlotDialog({
 
   const submit = () =>
     act(async () => {
-      if (!at) return;
+      if (!at || draft.kind === "incident-fix") return;
       const title = draft.title.trim() || SLOT_KIND_LABEL[draft.kind];
       const onUpstreamRunning = { waitMinutes: wait };
       if (slot) {
@@ -162,7 +168,7 @@ export function SlotDialog({
           kind: draft.kind,
           title,
           task: draft.task,
-          config: draft.config,
+          config: ownerRunConfig(draft.config),
           dependsOn,
           onUpstreamRunning,
         };
@@ -173,7 +179,7 @@ export function SlotDialog({
           kind: draft.kind,
           title,
           task: draft.task,
-          config: draft.config,
+          config: ownerRunConfig(draft.config),
           onUpstreamRunning,
           ...(draft.dependsOn ? { dependsOn: draft.dependsOn } : {}),
         };
@@ -185,7 +191,7 @@ export function SlotDialog({
 
   const footerStart = slot ? (
     <>
-      {!live ? (
+      {!live && slot.kind !== "incident-fix" ? (
         <ConfirmButton
           trigger={
             <Button

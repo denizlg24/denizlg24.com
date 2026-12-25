@@ -15,7 +15,7 @@
 import {
   type CreateSprintInput,
   type CreateSprintSlotInput,
-  runCredentialSchema,
+  ownerRunCredentialSchema,
   type Sprint,
   type SprintDetail,
   type SprintSlot,
@@ -31,7 +31,7 @@ const env = z
     SPRINT_E2E_WEB_URL: z.url().default("https://denizlg24.com"),
     SPRINT_E2E_REPO: z.string().default("denizlg24/sprint-e2e"),
     SPRINT_E2E_TIMEOUT_MINUTES: z.coerce.number().int().min(5).default(60),
-    SPRINT_E2E_CREDENTIAL: runCredentialSchema.default("subscription"),
+    SPRINT_E2E_CREDENTIAL: ownerRunCredentialSchema.default("subscription"),
   })
   .parse(process.env);
 

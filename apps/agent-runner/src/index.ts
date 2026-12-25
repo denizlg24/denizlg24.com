@@ -2,7 +2,11 @@ import { readFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { decideAdmission, hostProbes, sampleAdmission } from "./admission";
 import { handleMerge, PrWatcher } from "./commands";
-import { assertRuntimeSupported, configFromEnv } from "./config";
+import {
+  assertRuntimeSupported,
+  configFromEnv,
+  heldCredentials,
+} from "./config";
 import { Docker } from "./docker";
 import { runCommand } from "./exec";
 import { GitHubClient, RunTokenSource } from "./github";
@@ -78,6 +82,7 @@ async function main(): Promise<void> {
     runTokens,
     github,
     harness: new ClaudeCodeHarness(config.credentials),
+    secrets: config.credentials.localKey ? [config.credentials.localKey] : [],
     log,
     onFinished: () => {
       void workspaces
@@ -92,6 +97,7 @@ async function main(): Promise<void> {
 
   loop = new RunnerLoop({
     runnerId: config.runnerId,
+    credentials: heldCredentials(config.credentials),
     web,
     async admission(live) {
       const sample = await sampleAdmission(probes, live, egressReady);

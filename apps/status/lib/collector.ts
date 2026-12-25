@@ -26,6 +26,7 @@ import {
 } from "./config";
 import { monitoringSchema } from "./contracts";
 import { collections, statusConfig } from "./db";
+import { pollFixes } from "./fix";
 import {
   areaEvidence,
   fetchForgeHealthSnapshot,
@@ -926,6 +927,10 @@ export async function collectStatus() {
           );
         }
       });
+    if (agent)
+      await provider("Incident fixes", () =>
+        pollFixes(agent, c.incidents, nowIso),
+      );
     // Every 5 minutes, retain all available regional samples. Overlapping data
     // is deduplicated by monitor/region/timestamp, including repeated cron calls.
     if (Math.floor(now / 60_000) % 5 === 0 || !previous) {

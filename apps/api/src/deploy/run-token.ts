@@ -10,6 +10,10 @@ type Permission = "read" | "write";
  * What a sprint run's token may do, by slot kind. A reviewer cannot push: it
  * only reads the code and posts a review. `statuses` and `checks` are what the
  * runner reads to wait on CI before it offers a release.
+ *
+ * `incident-fix` is what an agent holds while it reads an untrusted report:
+ * with `contents: write` it could merge its own pull request, so it gets
+ * nothing to write with. The runner pushes later, with an `implement` token.
  */
 export const RUN_TOKEN_PERMISSIONS: Record<
   SprintSlotKind,
@@ -39,6 +43,13 @@ export const RUN_TOKEN_PERMISSIONS: Record<
   custom: {
     contents: "write",
     pull_requests: "write",
+    checks: "read",
+    statuses: "read",
+    actions: "read",
+  },
+  "incident-fix": {
+    contents: "read",
+    pull_requests: "read",
     checks: "read",
     statuses: "read",
     actions: "read",

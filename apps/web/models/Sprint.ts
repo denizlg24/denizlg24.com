@@ -1,5 +1,6 @@
 import type {
   RunConfig,
+  SprintIncident,
   SprintReleaseOffer,
   SprintStatus,
 } from "@repo/schemas";
@@ -30,6 +31,7 @@ export interface ISprint extends Document {
   prUrl?: string;
   prState?: SprintPrState;
   release?: ISprintRelease;
+  incident?: SprintIncident;
   status: SprintStatus;
   timeZone: string;
   branchLocked: boolean;
@@ -54,6 +56,15 @@ const SprintReleaseSchema = new Schema<ISprintRelease>(
   { _id: false },
 );
 
+const SprintIncidentSchema = new Schema<SprintIncident>(
+  {
+    id: { type: String, required: true },
+    issueUrl: { type: String, required: true },
+    issueNumber: { type: Number, required: true },
+  },
+  { _id: false, id: false },
+);
+
 const SprintSchema = new Schema<ISprint>(
   {
     title: { type: String, required: true, maxlength: 200 },
@@ -66,6 +77,7 @@ const SprintSchema = new Schema<ISprint>(
     prUrl: { type: String },
     prState: { type: String, enum: ["draft", "open", "merged", "closed"] },
     release: { type: SprintReleaseSchema, default: undefined },
+    incident: { type: SprintIncidentSchema, default: undefined },
     status: {
       type: String,
       enum: ["draft", "active", "completed", "cancelled"],
