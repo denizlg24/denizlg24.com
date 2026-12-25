@@ -5,7 +5,8 @@
  *
  *   bun scripts/ci/terraform-select.ts [--base <sha>] [--workspace <name>]
  *
- * Prints `any=<bool>` and `matrix=<json>` for $GITHUB_OUTPUT. Without `--base`,
+ * Prints `any=<bool>` and `matrix=<json>` for $GITHUB_OUTPUT, then `any_dev` and
+ * `dev_matrix` for the selected ones with an `infra/dev` configuration. Without `--base`,
  * or with a diff that cannot be trusted, every workspace is selected.
  */
 import { posix } from "node:path";
@@ -17,7 +18,9 @@ import { lockfilePackages } from "./terraform-lockfile";
 
 const LOCKFILE = "bun.lock";
 const MANIFEST = "workspace.json";
-const MANIFEST_KEYS = ["workspace", "paths", "migrates"];
+const MANIFEST_KEYS = ["workspace", "paths", "migrates", "dev"];
+/** The dev environment's own configuration, inside the workspace's directory. */
+const DEV_DIRECTORY = "dev";
 const WORKSPACE_NAME = /^[a-z][a-z0-9-]{1,62}$/;
 /** Root files every app's build reads. */
 const ROOT_INPUTS = [
@@ -38,6 +41,8 @@ export interface TerraformWorkspace {
   directory: string;
   paths: string[];
   migrates: string | null;
+  /** Set when every merge deploys the app's dev environment. */
+  dev?: true;
 }
 
 export interface WorkspacePackage {
@@ -79,7 +84,7 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
     (key) => !MANIFEST_KEYS.includes(key),
   );
   if (unknownKey) throw new Error(`${path} has an unknown key "${unknownKey}"`);
-  const { workspace, paths = [], migrates = null } = manifest;
+  const { workspace, paths = [], migrates = null, dev } = manifest;
   if (typeof workspace !== "string" || !WORKSPACE_NAME.test(workspace)) {
     throw new Error(`${path} needs "workspace": the Forge site name`);
   }
@@ -89,12 +94,25 @@ function parseManifest(tree: RepoTree, directory: string): TerraformWorkspace {
   if (migrates !== null && typeof migrates !== "string") {
     throw new Error(`${path}: "migrates" is a string`);
   }
+  if (dev !== undefined && dev !== true) {
+    throw new Error(`${path}: "dev" is true or absent`);
+  }
+  const devPrefix = `${directory}/${DEV_DIRECTORY}/`;
+  const configured = [...tree.keys()].some(
+    (file) => file.startsWith(devPrefix) && file.endsWith(".tf"),
+  );
+  if (configured !== (dev === true)) {
+    throw new Error(
+      `${path}: "dev": true and *.tf files in ${devPrefix} go together`,
+    );
+  }
   return {
     name: workspace,
     appDirectory: posix.dirname(directory),
     directory,
     paths,
     migrates,
+    ...(dev ? { dev } : {}),
   };
 }
 
@@ -237,16 +255,29 @@ export function selectWorkspaces(
   };
 }
 
+function matrix(workspaces: TerraformWorkspace[]): string {
+  return JSON.stringify({
+    include: workspaces.map(({ name, directory, migrates, dev }) => ({
+      workspace: name,
+      directory,
+      migrates: migrates ?? "",
+      ...(dev ? { dev } : {}),
+    })),
+  });
+}
+
 export function format(selection: WorkspaceSelection): string[] {
   return [
     `any=${selection.workspaces.length > 0}`,
-    `matrix=${JSON.stringify({
-      include: selection.workspaces.map(({ name, directory, migrates }) => ({
-        workspace: name,
-        directory,
-        migrates: migrates ?? "",
-      })),
-    })}`,
+    `matrix=${matrix(selection.workspaces)}`,
+  ];
+}
+
+export function formatDev(selection: WorkspaceSelection): string[] {
+  const workspaces = selection.workspaces.filter(({ dev }) => dev);
+  return [
+    `any_dev=${workspaces.length > 0}`,
+    `dev_matrix=${matrix(workspaces)}`,
   ];
 }
 
@@ -316,7 +347,9 @@ async function main() {
   console.error(
     `terraform: ${selection.workspaces.map(({ name }) => name).join(", ") || "none"} (${selection.reason})`,
   );
-  for (const line of format(selection)) console.log(line);
+  for (const line of [...format(selection), ...formatDev(selection)]) {
+    console.log(line);
+  }
 }
 
 if (import.meta.main) await main();
