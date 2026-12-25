@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { type Browser, type BrowserContext, chromium } from "playwright-core";
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type Frame,
+  type Page,
+} from "playwright-core";
 
-const providers = new Set(["gooz.aapmains.net", "streamec.st"]);
+const providers = new Map([
+  ["gooz.aapmains.net", "https://gooz.aapmains.net"],
+  ["streamec.st", "https://embedcenter.st"],
+]);
 const sessions = new Map<string, { owner: string; close: () => void }>();
 const viewport = { width: 960, height: 540 };
 let browser: Promise<Browser> | undefined;
@@ -34,6 +43,52 @@ export function relayBrowser() {
   return browser;
 }
 
+async function findPlayerFrame(page: Page, playerOrigin: string) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline && !page.isClosed()) {
+    const frames = page.frames().filter((frame) => {
+      if (frame === page.mainFrame()) return true;
+      return URL.parse(frame.url())?.origin === playerOrigin;
+    });
+    const visible = await Promise.all(
+      frames.map((frame) =>
+        frame
+          .locator("video:visible")
+          .first()
+          .isVisible()
+          .catch(() => false),
+      ),
+    );
+    const frame = frames[visible.indexOf(true)];
+    if (frame) return frame;
+    await Bun.sleep(200);
+  }
+  throw new Error(
+    "Timed out waiting for a visible video in the provider frames",
+  );
+}
+
+async function playerDebugSession(context: BrowserContext, frame: Frame) {
+  let target = frame;
+  for (;;) {
+    try {
+      return await context.newCDPSession(target);
+    } catch (error) {
+      const parent = target.parentFrame();
+      if (
+        !parent ||
+        !(error instanceof Error) ||
+        !error.message.includes(
+          "This frame does not have a separate CDP session",
+        )
+      ) {
+        throw error;
+      }
+      target = parent;
+    }
+  }
+}
+
 export async function startSportsRelay(
   owner: string,
   url: string,
@@ -42,9 +97,10 @@ export async function startSportsRelay(
 ) {
   if (!URL.canParse(url)) return null;
   const provider = new URL(url);
+  const playerOrigin = providers.get(provider.hostname);
   if (
     provider.protocol !== "https:" ||
-    !providers.has(provider.hostname) ||
+    !playerOrigin ||
     provider.port ||
     provider.username ||
     provider.password
@@ -78,17 +134,17 @@ export async function startSportsRelay(
       waitUntil: "domcontentloaded",
       timeout: 12_000,
     });
-    const player = page.locator("video:visible").first();
-    await player.waitFor({ timeout: 8_000 });
+    const frame = await findPlayerFrame(page, playerOrigin);
+    const player = frame.locator("video:visible").first();
     // Click the page's visible player. Calling video.play() alone does not
     // start providers that load their sources from their own click handler.
-    const bounds = await player.boundingBox();
+    const bounds = await player.boundingBox({ timeout: 1_000 });
     if (!bounds) throw new Error("Missing provider player surface");
     await page.mouse.click(
       bounds.x + bounds.width / 2,
       bounds.y + bounds.height / 2,
     );
-    await page.waitForFunction(
+    await frame.waitForFunction(
       () =>
         Array.from(document.querySelectorAll("video")).some(
           (video) =>
@@ -98,15 +154,26 @@ export async function startSportsRelay(
       { timeout: 15_000 },
     );
     // Keep TURN credentials and the signaling binding outside the provider's JavaScript world.
-    const cdp = await context.newCDPSession(page);
+    const cdp = await playerDebugSession(context, frame);
     const worldName = "stream-relay";
     await cdp.send("Runtime.addBinding", {
       name: "sportsRelayState",
       executionContextName: worldName,
     });
     const { frameTree } = await cdp.send("Page.getFrameTree");
+    // Same-process iframes appear in their parent target's frame tree.
+    const pending = [frameTree];
+    const matchingIds = [];
+    for (const { frame: candidate, childFrames } of pending) {
+      if (candidate.url + (candidate.urlFragment ?? "") === frame.url()) {
+        matchingIds.push(candidate.id);
+      }
+      if (childFrames) pending.push(...childFrames);
+    }
+    if (matchingIds.length !== 1)
+      throw new Error("Could not uniquely identify the player frame");
     const world = await cdp.send("Page.createIsolatedWorld", {
-      frameId: frameTree.frame.id,
+      frameId: matchingIds[0],
       worldName,
     });
     cdp.on(
@@ -144,6 +211,7 @@ export async function startSportsRelay(
     close();
     console.warn(
       "[stream] sports relay could not start",
+      provider.hostname,
       error instanceof Error
         ? error.message.split("\n")[0]?.replace(/https?:\/\/[^\s]+/g, "[url]")
         : "error",
