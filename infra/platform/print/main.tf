@@ -1,7 +1,7 @@
 # Applied by hand (`dz tofu -chdir=infra/platform/print apply`): a pipeline
 # token may only manage its own site.
 #
-# Values: tenant-id and auth-client-* come from the Print client on
+# Values: tenant-id and auth-client-* come from the Print app on
 # auth.denizlg24.com, owner-subject is the owner's account id there, and
 # auth-session-secret is random (32 bytes or more).
 variable "secrets" {

@@ -49,9 +49,11 @@ Debian, not alpine: LibreOffice and its fonts. `converters` is the shared stage,
 
 ## Rollout (once)
 
-1. In deniz auth, make the Print client (redirect
-   `https://print.denizlg24.com/auth/callback`, resource
-   `https://print.denizlg24.com`) and give it the Family audience.
+1. On auth.denizlg24.com make the app: Apps → New app, name Print, audience
+   Family. In it add the API `https://print.denizlg24.com`, then a web client
+   with redirect `https://print.denizlg24.com/auth/callback`. Its tenant id,
+   client id and secret go in `print-kv`. Only a person in a browser can do
+   this; the API refuses every token.
 2. Merge, then release the API: it carries the drive's trusted origin and the
    `print` pipeline workspace. The Terraform plan on the pull request fails
    with `UNKNOWN_WORKSPACE` until then.
