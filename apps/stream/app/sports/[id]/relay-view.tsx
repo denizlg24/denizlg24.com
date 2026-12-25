@@ -74,6 +74,8 @@ function RelayVideo({
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const [status, setStatus] = useState<Status>("connecting");
+  // Each refresh brings new credentials; only a new peer should take them.
+  const [peerIceServers] = useState(iceServers);
 
   useEffect(() => {
     const surface = video.current;
@@ -89,7 +91,9 @@ function RelayVideo({
       setStatus("failed");
     };
     const connect = async () => {
-      const connection = new RTCPeerConnection({ iceServers });
+      const connection = new RTCPeerConnection({
+        iceServers: peerIceServers,
+      });
       peer = connection;
       connection.addTransceiver("video", { direction: "recvonly" });
       connection.addTransceiver("audio", { direction: "recvonly" });
@@ -145,7 +149,7 @@ function RelayVideo({
       if (shouldClose && relayId)
         void closeSportsRelay(relayId).catch(() => undefined);
     };
-  }, [event, source, iceServers]);
+  }, [event, source, peerIceServers]);
 
   return (
     <div className="relative min-h-0 flex-1">

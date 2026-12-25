@@ -23,7 +23,7 @@ const startRequest = z.object({
   iceServers: z
     .array(
       z.object({
-        urls: z.union([iceUrl, z.array(iceUrl).min(1).max(8)]),
+        urls: z.union([iceUrl, z.array(iceUrl).min(1).max(32)]),
         username: z.string().max(200).optional(),
         credential: z.string().max(200).optional(),
       }),

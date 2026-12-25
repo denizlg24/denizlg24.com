@@ -732,7 +732,6 @@ export async function reapSuperseded(
       }
     });
   } catch (error) {
-    if (!routes) throw error;
     // Past the first stop the new container is the only one left to serve, so
     // the run has to finish rather than take it down.
     if (stoppedIds.length > 0) {
@@ -755,7 +754,7 @@ export async function reapSuperseded(
     await (options.restoreLock ?? lock)(async () => {
       locked = true;
       await handover?.revert();
-      await routes.withdraw(options.keepDeploymentId);
+      await routes?.withdraw(options.keepDeploymentId);
       await removeContainer(
         options.exec,
         containerNameFor(options.keepDeploymentId),

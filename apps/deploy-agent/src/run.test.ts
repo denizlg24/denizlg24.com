@@ -1185,6 +1185,311 @@ describe("reapSuperseded with a route handover", () => {
   });
 });
 
+describe("reapSuperseded for a private service without routes", () => {
+  type ReapOptions = Parameters<typeof reapSuperseded>[0];
+  type Hooks = NonNullable<Parameters<typeof fakeDocker>[1]>;
+
+  const TARGET = "target-1";
+
+  function container(deploymentId: string): FakeContainer {
+    return {
+      id: `cid-${deploymentId}`,
+      deploymentId,
+      targetId: TARGET,
+      kind: "production",
+      port: 1000,
+      running: true,
+    };
+  }
+
+  function world(
+    options: {
+      containers?: readonly string[];
+      before?: Hooks["before"];
+      after?: Hooks["after"];
+      overrides?: Pick<
+        ReapOptions,
+        "lock" | "restoreLock" | "signal" | "sleep"
+      >;
+    } = {},
+  ) {
+    const docker = fakeDocker(
+      (options.containers ?? ["dep-old", "dep-new"]).map(container),
+      { before: options.before, after: options.after },
+    );
+    const reap = () =>
+      reapSuperseded({
+        // A real removal takes a while, so one nobody waits for is still
+        // pending when the promise settles.
+        exec: async (command) => {
+          if (command.command[1] === "rm") await Bun.sleep(5);
+          return docker.exec(command);
+        },
+        log: new BuildLog(
+          { path: "unused" },
+          { write: () => {}, end: async () => {} },
+        ),
+        targetId: TARGET,
+        kind: "production",
+        keepDeploymentId: "dep-new",
+        drainMs: 10_000,
+        sleep: noSleep,
+        ...options.overrides,
+      });
+    const stopsAndRemovalsOf = (deploymentId: string) =>
+      docker.calls
+        .filter(({ command }) => /^(stop|rm|kill)$/.test(command[1] ?? ""))
+        .filter(({ command }) =>
+          command.some((part) => part.endsWith(deploymentId)),
+        );
+    const existing = () =>
+      docker.containers.map(({ deploymentId }) => deploymentId).sort();
+    return { reap, docker, existing, stopsAndRemovalsOf };
+  }
+
+  const rejectingLock = (error: Error) => async (): Promise<never> => {
+    throw error;
+  };
+
+  it("removes the new container before rejecting when the lock cannot be taken", async () => {
+    const refused = new Error("lock refused");
+    const { reap, docker, existing, stopsAndRemovalsOf } = world({
+      containers: ["dep-older", "dep-old", "dep-new"],
+      overrides: {
+        lock: rejectingLock(refused),
+        restoreLock: (operation) => operation(),
+      },
+    });
+
+    await expect(reap()).rejects.toBe(refused);
+
+    expect(existing()).toEqual(["dep-old", "dep-older"]);
+    expect(docker.running()).toEqual(["dep-old", "dep-older"]);
+    expect(stopsAndRemovalsOf("dep-old")).toEqual([]);
+    expect(stopsAndRemovalsOf("dep-older")).toEqual([]);
+  });
+
+  it("removes the new container under the restore lock", async () => {
+    let restoring = false;
+    const removedWhileRestoring: boolean[] = [];
+    const { reap } = world({
+      after: (verb, target) => {
+        if (verb === "rm" && target?.deploymentId === "dep-new") {
+          removedWhileRestoring.push(restoring);
+        }
+      },
+      overrides: {
+        lock: rejectingLock(new Error("lock refused")),
+        restoreLock: async (operation) => {
+          restoring = true;
+          try {
+            return await operation();
+          } finally {
+            restoring = false;
+          }
+        },
+      },
+    });
+
+    await expect(reap()).rejects.toThrow("lock refused");
+    expect(removedWhileRestoring).toEqual([true]);
+  });
+
+  it("removes the new container without a restore lock when the lock was refused once", async () => {
+    const refused = new Error("lock refused");
+    let attempts = 0;
+    const { reap, existing, stopsAndRemovalsOf } = world({
+      overrides: {
+        lock: async (operation) => {
+          attempts += 1;
+          if (attempts === 1) throw refused;
+          return operation();
+        },
+      },
+    });
+
+    await expect(reap()).rejects.toBe(refused);
+    expect(existing()).toEqual(["dep-old"]);
+    expect(stopsAndRemovalsOf("dep-old")).toEqual([]);
+  });
+
+  it("removes the new container when the lock refuses a reap cancelled during the drain", async () => {
+    const cancelled = new Error("cancelled");
+    const controller = new AbortController();
+    const { reap, existing, docker, stopsAndRemovalsOf } = world({
+      overrides: {
+        signal: controller.signal,
+        sleep: async () => controller.abort(cancelled),
+        lock: async (operation) => {
+          controller.signal.throwIfAborted();
+          return operation();
+        },
+        restoreLock: (operation) => operation(),
+      },
+    });
+
+    await expect(reap()).rejects.toBe(cancelled);
+    expect(existing()).toEqual(["dep-old"]);
+    expect(docker.running()).toEqual(["dep-old"]);
+    expect(stopsAndRemovalsOf("dep-old")).toEqual([]);
+  });
+
+  it("completes the reap when cancelled during the drain without a lock", async () => {
+    const controller = new AbortController();
+    const { reap, existing, docker, stopsAndRemovalsOf } = world({
+      overrides: {
+        signal: controller.signal,
+        sleep: async () => controller.abort(new Error("cancelled")),
+      },
+    });
+
+    expect(await reap()).toEqual([
+      { containerId: "cid-dep-old", deploymentId: "dep-old" },
+    ]);
+    expect(existing()).toEqual(["dep-new"]);
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+
+  it("completes the reap when cancelled after the lock admitted it", async () => {
+    const controller = new AbortController();
+    const { reap, existing, docker, stopsAndRemovalsOf } = world({
+      overrides: {
+        signal: controller.signal,
+        lock: async (operation) => {
+          controller.signal.throwIfAborted();
+          controller.abort(new Error("cancelled"));
+          return operation();
+        },
+        restoreLock: (operation) => operation(),
+      },
+    });
+
+    expect(await reap()).toEqual([
+      { containerId: "cid-dep-old", deploymentId: "dep-old" },
+    ]);
+    expect(existing()).toEqual(["dep-new"]);
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+
+  it("removes the new container when the first stop blows up", async () => {
+    const vanished = new Error("daemon vanished");
+    const { reap, docker, existing } = world({
+      before: (verb, target) => {
+        if (verb === "stop" && target?.deploymentId === "dep-old") {
+          throw vanished;
+        }
+        return undefined;
+      },
+    });
+
+    await expect(reap()).rejects.toBe(vanished);
+    expect(existing()).toEqual(["dep-old"]);
+    expect(docker.running()).toEqual(["dep-old"]);
+  });
+
+  it("reports the original error when the restore lock is refused too", async () => {
+    const refused = new Error("lock refused");
+    const { reap, docker, stopsAndRemovalsOf } = world({
+      overrides: {
+        lock: rejectingLock(refused),
+        restoreLock: rejectingLock(new Error("restore refused")),
+      },
+    });
+
+    await expect(reap()).rejects.toBe(refused);
+    expect(docker.running()).toContain("dep-old");
+    expect(stopsAndRemovalsOf("dep-old")).toEqual([]);
+  });
+
+  it("reports the original error when removing the new container fails", async () => {
+    const refused = new Error("lock refused");
+    const { reap, docker, stopsAndRemovalsOf } = world({
+      before: (verb) => {
+        if (verb === "rm") throw new Error("rm exploded");
+        return undefined;
+      },
+      overrides: {
+        lock: rejectingLock(refused),
+        restoreLock: (operation) => operation(),
+      },
+    });
+
+    await expect(reap()).rejects.toBe(refused);
+    expect(docker.running()).toContain("dep-old");
+    expect(stopsAndRemovalsOf("dep-old")).toEqual([]);
+  });
+
+  it("keeps the new container and returns what was reaped when a later stop fails", async () => {
+    const stopping: string[] = [];
+    const { reap, docker, stopsAndRemovalsOf } = world({
+      containers: ["dep-older", "dep-old", "dep-new"],
+      before: (verb, target) => {
+        if (verb !== "stop") return undefined;
+        stopping.push(target?.deploymentId ?? "");
+        if (stopping.length === 2) throw new Error("daemon vanished");
+        return undefined;
+      },
+    });
+
+    const reaped = await reap();
+
+    const [first = "", second = ""] = stopping;
+    expect([first, second].sort()).toEqual(["dep-old", "dep-older"]);
+    expect(reaped).toEqual([
+      { containerId: `cid-${first}`, deploymentId: first },
+    ]);
+    expect(docker.running()).toEqual(["dep-new", second].sort());
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+
+  it("keeps the new container when cancelled after a stop", async () => {
+    const controller = new AbortController();
+    const { reap, docker, stopsAndRemovalsOf } = world({
+      after: (verb) => {
+        if (verb === "stop") controller.abort(new Error("cancelled"));
+      },
+      overrides: { signal: controller.signal },
+    });
+
+    await reap();
+
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+
+  it("reaps every superseded container and never touches the new one", async () => {
+    const { reap, docker, existing, stopsAndRemovalsOf } = world({
+      containers: ["dep-older", "dep-old", "dep-new"],
+      overrides: {
+        lock: (operation) => operation(),
+        restoreLock: (operation) => operation(),
+      },
+    });
+
+    const reaped = await reap();
+
+    expect(reaped.map(({ deploymentId }) => deploymentId).sort()).toEqual([
+      "dep-old",
+      "dep-older",
+    ]);
+    expect(existing()).toEqual(["dep-new"]);
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+
+  it("keeps the new container when there is nothing to reap", async () => {
+    const { reap, docker, stopsAndRemovalsOf } = world({
+      containers: ["dep-new"],
+    });
+
+    expect(await reap()).toEqual([]);
+    expect(docker.running()).toEqual(["dep-new"]);
+    expect(stopsAndRemovalsOf("dep-new")).toEqual([]);
+  });
+});
+
 describe("container CPU", () => {
   function flag(args: string[], name: string): string | undefined {
     const index = args.indexOf(name);

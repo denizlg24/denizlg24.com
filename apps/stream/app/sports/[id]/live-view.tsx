@@ -37,7 +37,7 @@ export function LiveView({
       {relayConfig && !useProvider ? (
         <RelayView
           event={relayConfig.event}
-          iceServers={relayConfig.iceServers}
+          iceServers={relay?.iceServers ?? relayConfig.iceServers}
           title={title}
           sources={streams}
           onBack={onBack}
