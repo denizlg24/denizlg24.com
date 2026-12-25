@@ -58,6 +58,13 @@ export function MacroRule({ className }: { className?: string }) {
   );
 }
 
+/** The plate's macro rings, seen as arcs over the curve of the footer. */
+const FOOTER_RINGS = [
+  "dark-centre-ring top-4 text-macro-protein",
+  "dark-centre-ring top-7 text-macro-carbs",
+  "dark-centre-ring top-10 text-macro-fat",
+] as const;
+
 const footerLink =
   "text-muted-foreground transition-colors hover:text-foreground";
 
@@ -84,8 +91,11 @@ export function SiteFooter() {
   ] as const;
 
   return (
-    <footer className="border-t">
-      <div className={cn(container, "pt-14 pb-10 sm:pt-16")}>
+    <footer className="dark-centre mt-24 sm:mt-32">
+      {FOOTER_RINGS.map((ring) => (
+        <span key={ring} aria-hidden="true" className={ring} />
+      ))}
+      <div className={cn(container, "pt-10 pb-10 sm:pt-14")}>
         <div className="grid gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20">
           <div className="flex max-w-sm flex-col gap-5">
             <Link
@@ -94,7 +104,7 @@ export function SiteFooter() {
               aria-label="Macros home"
             >
               <AppIcon size={36} />
-              <span className="text-lg font-semibold tracking-tight">
+              <span className="text-2xl font-extrabold tracking-[-0.03em]">
                 Macros
               </span>
             </Link>
@@ -160,9 +170,7 @@ export function SectionLabel({
   return (
     <p className={cn("eyebrow flex items-center gap-3", className)}>
       {index ? (
-        <span className="font-figure tracking-normal text-foreground">
-          {index}
-        </span>
+        <span className="font-figure text-accent-ink">{index}</span>
       ) : null}
       <span>{children}</span>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
@@ -204,8 +212,14 @@ export function MoreLink({
   );
 }
 
-/** Apple's badge artwork, unaltered: black on light, white on dark. */
-export function AppStoreBadge({ className }: { className?: string }) {
+/** Apple's badge artwork, unaltered: black on light, white on dark and cloth. */
+export function AppStoreBadge({
+  className,
+  onCloth = false,
+}: {
+  className?: string;
+  onCloth?: boolean;
+}) {
   return (
     <a
       href={APP_STORE_HREF}
@@ -220,7 +234,7 @@ export function AppStoreBadge({ className }: { className?: string }) {
         width={144}
         height={48}
         unoptimized
-        className="h-12 w-auto dark:hidden"
+        className={cn("h-12 w-auto dark:hidden", onCloth && "hidden")}
       />
       <Image
         src="/badges/app-store-white.svg"
@@ -228,17 +242,23 @@ export function AppStoreBadge({ className }: { className?: string }) {
         width={144}
         height={48}
         unoptimized
-        className="hidden h-12 w-auto dark:block"
+        className={cn("h-12 w-auto", !onCloth && "hidden dark:block")}
       />
     </a>
   );
 }
 
+/** Both stores, for the cloth: the app is always offered against the tomato. */
 export function GetTheApp({ className }: { className?: string }) {
   return (
-    <div className={cn("flex flex-wrap items-center gap-3", className)}>
-      <AppStoreBadge />
-      <a href={ANDROID_APK_HREF} className={secondaryButton}>
+    <div
+      className={cn("flex flex-wrap items-center gap-2.5 sm:gap-3", className)}
+    >
+      <AppStoreBadge onCloth />
+      <a
+        href={ANDROID_APK_HREF}
+        className="inline-flex h-12 items-center justify-center rounded-[10px] bg-[#1b0f0a] px-4 text-base whitespace-nowrap sm:px-5 sm:text-[17px] font-bold text-white transition-[opacity,scale] hover:opacity-85 active:scale-[0.98]"
+      >
         Download for Android
       </a>
     </div>

@@ -64,7 +64,7 @@ const ANDROID_STEPS = [
 
 export function Platforms() {
   return (
-    <section aria-label="Platforms" className="pt-6 pb-20 sm:pt-10 sm:pb-28">
+    <section aria-label="Platforms" className="pt-6 pb-10 sm:pt-10">
       <div className={cn(container, "grid gap-x-16 lg:grid-cols-2")}>
         <div
           id="android"
@@ -72,7 +72,7 @@ export function Platforms() {
         >
           <PlatformStatus available>Android · Available now</PlatformStatus>
           <div className="flex flex-col gap-2">
-            <h2 className="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
+            <h2 className="text-4xl font-extrabold tracking-[-0.03em] sm:text-5xl">
               Install it today.
             </h2>
             <Suspense fallback={null}>
@@ -104,7 +104,7 @@ export function Platforms() {
         <div id="iphone" className="reveal flex flex-col gap-6 border-t pt-8">
           <PlatformStatus available>iPhone · Available now</PlatformStatus>
           <div className="flex flex-col gap-2">
-            <h2 className="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
+            <h2 className="text-4xl font-extrabold tracking-[-0.03em] sm:text-5xl">
               On the App Store.
             </h2>
             <Suspense fallback={null}>
@@ -161,11 +161,7 @@ const FAQ: ReadonlyArray<{ question: string; answer: ReactNode }> = [
 
 export function Faq() {
   return (
-    <section
-      id="faq"
-      aria-labelledby="faq-title"
-      className="border-t py-20 sm:py-28"
-    >
+    <section id="faq" aria-labelledby="faq-title" className="py-14 sm:py-20">
       <div className={container}>
         <SectionLabel>Questions</SectionLabel>
         <div className="mt-12 grid gap-12 lg:mt-16 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20">
@@ -197,24 +193,22 @@ export function Faq() {
 
 export function ClosingCta({ id = "closing" }: { id?: string }) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="border-t">
+    <section id={id} aria-labelledby={`${id}-title`}>
       <div
         className={cn(
           container,
-          "flex flex-col items-center py-24 text-center sm:py-32",
+          "flex flex-col items-center pt-28 pb-8 text-center sm:pt-36",
         )}
       >
-        <AppIcon size={80} className="reveal" />
+        <AppIcon size={80} />
         <h2
           id={`${id}-title`}
-          className={cn(sectionTitle, "reveal mt-8 max-w-2xl")}
+          className="mt-8 max-w-4xl text-[clamp(2.75rem,8.6vw,5.75rem)] leading-[0.94] font-extrabold tracking-[-0.035em] text-balance"
         >
-          <span className="block">Eat. Log. Weigh in.</span>
-          <span className="block text-muted-foreground">
-            Let the numbers settle.
-          </span>
+          <span className="block">Eat. Log. Weigh in.</span>{" "}
+          <span className="block">Let the numbers settle.</span>
         </h2>
-        <GetTheApp className="reveal mt-9 justify-center" />
+        <GetTheApp className="mt-9 justify-center" />
       </div>
     </section>
   );

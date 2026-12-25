@@ -167,7 +167,7 @@ export function ExpenditureFeature({ index }: { index?: string }) {
     <section
       id="expenditure"
       aria-labelledby="expenditure-title"
-      className="py-20 sm:py-28"
+      className="py-14 sm:py-20"
     >
       <div className={container}>
         <SectionLabel index={index}>Expenditure</SectionLabel>

@@ -249,7 +249,7 @@ const EVERYTHING_ELSE: ReadonlyArray<Detail> = [
 
 export function EverythingElse({ index }: { index?: string }) {
   return (
-    <section id="more" aria-labelledby="more-title" className="py-20 sm:py-28">
+    <section id="more" aria-labelledby="more-title" className="py-14 sm:py-20">
       <div className={container}>
         <SectionLabel index={index}>Everything else</SectionLabel>
         <div className="mt-12 grid gap-12 lg:mt-16 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20">
@@ -280,11 +280,11 @@ export function EverythingElse({ index }: { index?: string }) {
 
 export function NoTrackers() {
   return (
-    <section aria-labelledby="privacy-title" className="border-t">
+    <section aria-labelledby="privacy-title">
       <div
         className={cn(
           container,
-          "grid gap-8 py-20 sm:py-28 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20",
+          "grid gap-8 py-14 sm:py-20 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20",
         )}
       >
         <h2 id="privacy-title" className={cn(sectionTitle, "reveal max-w-md")}>
@@ -373,7 +373,7 @@ const FEATURE_INDEX: ReadonlyArray<SectionLink> = [
 /** Every feature by name, each one a way into the features page. */
 export function FeatureIndex({ index }: { index?: string }) {
   return (
-    <section aria-labelledby="index-title" className="py-20 sm:py-28">
+    <section aria-labelledby="index-title" className="py-14 sm:py-20">
       <div className={container}>
         <SectionLabel index={index}>And the rest</SectionLabel>
         <div className="mt-12 grid gap-10 lg:mt-16 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-20">

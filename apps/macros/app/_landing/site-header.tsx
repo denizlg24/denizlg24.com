@@ -6,7 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { AccountLinks, AccountSlot } from "@/app/_landing/account-menu";
-import { AppIcon, container, GetTheApp, sitePages } from "@/app/_landing/site";
+import { container, GetTheApp, sitePages } from "@/app/_landing/site";
 
 const DESKTOP_NAV = sitePages.filter(
   (page) =>
@@ -58,31 +58,32 @@ export function SiteHeader() {
 
   return (
     <>
-      <header
-        className="site-header sticky top-0 z-50 bg-background/80 backdrop-blur-xl backdrop-saturate-150"
-        data-menu-open={open}
-      >
-        <div className={cn(container, "flex h-14 items-center gap-2 sm:h-16")}>
+      <header className="site-header sticky top-0 z-50" data-menu-open={open}>
+        <div
+          className={cn(
+            container,
+            "flex h-16 max-w-[96rem] items-center gap-2",
+          )}
+        >
           <Link
             href="/"
-            className="-m-1 mr-auto flex items-center gap-2.5 rounded-lg p-1"
+            className="-m-1 mr-auto flex items-center rounded-lg p-1 sm:mr-6"
             aria-label="Macros home"
             aria-current={currentFor(pathname, "/")}
             onClick={closeMenu}
           >
-            <AppIcon size={28} eager />
-            <span className="text-[15px] font-semibold tracking-tight">
+            <span className="text-[1.6rem] leading-none font-extrabold tracking-[-0.03em]">
               Macros
             </span>
           </Link>
-          <nav aria-label="Main" className="mr-2 hidden sm:block">
+          <nav aria-label="Main" className="mr-auto hidden sm:block">
             <ul className="flex items-center gap-1">
               {DESKTOP_NAV.map((page) => (
                 <li key={page.href}>
                   <Link
                     href={page.href}
                     aria-current={currentFor(pathname, page.href)}
-                    className="rounded-full px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+                    className="rounded-full px-3 py-1.5 text-[17px] font-medium decoration-2 underline-offset-[6px] hover:underline aria-[current=page]:font-bold aria-[current=page]:underline"
                   >
                     {page.label}
                   </Link>
@@ -95,7 +96,7 @@ export function SiteHeader() {
             href="/download"
             aria-current={currentFor(pathname, "/download")}
             onClick={closeMenu}
-            className="inline-flex h-9 items-center rounded-full bg-foreground px-4 text-sm font-semibold text-background transition-opacity hover:opacity-85"
+            className="inline-flex h-9 items-center rounded-full bg-white px-4 text-base font-bold text-[#1b0f0a] transition-opacity hover:opacity-85"
           >
             Get Macros
           </Link>
@@ -122,7 +123,7 @@ export function SiteHeader() {
       <div
         id={panelId}
         hidden={!open}
-        className="menu-panel fixed inset-x-0 top-14 bottom-0 z-40 overflow-y-auto border-t bg-background sm:hidden"
+        className="menu-panel fixed inset-x-0 top-16 bottom-0 z-40 overflow-y-auto border-t bg-background sm:hidden"
       >
         <div className={cn(container, "flex min-h-full flex-col pt-4 pb-10")}>
           <nav aria-label="Main">
@@ -133,7 +134,7 @@ export function SiteHeader() {
                     href={page.href}
                     aria-current={currentFor(pathname, page.href)}
                     onClick={closeMenu}
-                    className="flex items-center justify-between py-4 text-[1.75rem] leading-tight font-semibold tracking-[-0.03em] text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground"
+                    className="flex items-center justify-between py-4 text-[2rem] leading-tight font-extrabold tracking-[-0.03em] aria-[current=page]:underline aria-[current=page]:decoration-4 aria-[current=page]:underline-offset-8"
                   >
                     {page.label}
                   </Link>
@@ -145,7 +146,7 @@ export function SiteHeader() {
             <GetTheApp className="mt-10 [&>*]:w-full" />
           </div>
           <AccountLinks onNavigate={closeMenu} />
-          <ul className="mt-auto flex gap-6 pt-10 text-sm text-muted-foreground">
+          <ul className="mt-auto flex gap-6 pt-10 text-base">
             <li>
               <Link
                 href="/terms"

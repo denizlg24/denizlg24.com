@@ -95,6 +95,7 @@
   --color-macro-carbs: var(--macro-carbs);
   --color-macro-fat: var(--macro-fat);
   --color-macro-overflow: var(--macro-overflow);
+  --color-accent-ink: var(--accent-ink);
 
   --color-ios-bg: var(--ios-bg);
   --color-ios-label: var(--ios-label);
@@ -322,6 +323,229 @@
   transition: translate 500ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* The public site: a tomato gingham cloth that stays put while white plates
+   of content slide over it, and a dark centre to finish on. */
+:root {
+  --font-ui: var(--font-inter);
+  --tomato: #e22d18;
+}
+
+body:has(.site) {
+  background: var(--tomato);
+}
+
+.site {
+  --font-inter: var(--font-gabarito);
+  --cloth:
+    conic-gradient(
+      from 90deg at 50% 50%,
+      transparent 25%,
+      rgb(178 22 6 / 0.2) 0 50%,
+      rgb(178 22 6 / 0.38) 0 75%,
+      rgb(178 22 6 / 0.2) 0
+    )
+    0 0 / 6rem 6rem var(--tomato);
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
+  font-family: var(--font-gabarito), ui-sans-serif, system-ui, sans-serif;
+}
+
+.phone {
+  --font-inter: var(--font-ui);
+}
+
+.site::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background: var(--cloth);
+}
+
+.site,
+.on-cloth {
+  --background: var(--tomato);
+  --foreground: #ffffff;
+  --muted-foreground: #ffffff;
+  --border: rgb(255 255 255 / 0.38);
+  --ring: #ffffff;
+  --accent-ink: #ffffff;
+  color: var(--foreground);
+}
+
+.paper {
+  --background: #fffdf7;
+  --foreground: #1b0f0a;
+  --muted-foreground: #6d5b52;
+  --border: rgb(27 15 10 / 0.14);
+  --ring: #1b0f0a;
+  --accent-ink: #cb2510;
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
+.dark-centre {
+  --background: #1b0f0a;
+  --foreground: #fff6ec;
+  --muted-foreground: #c4b2a7;
+  --border: rgb(255 246 236 / 0.18);
+  --ring: #fff6ec;
+  --accent-ink: #ff8468;
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
+@media (prefers-color-scheme: dark) {
+  .paper {
+    --background: #211510;
+    --foreground: #fff6ec;
+    --muted-foreground: #c4b2a7;
+    --border: rgb(255 246 236 / 0.16);
+    --ring: #fff6ec;
+    --accent-ink: #ff8468;
+  }
+}
+
+.site .eyebrow {
+  font-size: 1.0625rem;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.site .font-figure:not(.phone *) {
+  font-family: var(--font-gabarito), ui-sans-serif, system-ui, sans-serif;
+}
+
+.plate-surface,
+.dark-centre {
+  --bow: clamp(2.25rem, 9vw, 9rem);
+  position: relative;
+}
+
+.plate-surface {
+  padding-block: calc(var(--bow) * 0.8);
+  border-radius: 50% / var(--bow);
+  box-shadow: 0 1.5rem 0 rgb(143 20 6 / 0.5);
+}
+
+/* The rim: a line that thins out towards the sides, as an ellipse seen flat. */
+.plate-surface::before,
+.plate-surface::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: var(--bow);
+  border: 0 solid var(--border);
+  opacity: 0.55;
+  /* Chrome leaves a hairline where the curve meets the zero-width sides. */
+  clip-path: inset(1px 0);
+  pointer-events: none;
+}
+.plate-surface::before {
+  top: 0.9rem;
+  border-top-width: 0.45rem;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+}
+.plate-surface::after {
+  bottom: 0.9rem;
+  border-bottom-width: 0.45rem;
+  border-radius: 0 0 50% 50% / 0 0 100% 100%;
+}
+
+.dark-centre {
+  padding-top: calc(var(--bow) * 0.9 + 2rem);
+  border-radius: 50% 50% 0 0 / var(--bow) var(--bow) 0 0;
+}
+
+.dark-centre-ring {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--bow);
+  border-top: 0.4rem solid;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  clip-path: inset(0 0 1px);
+  pointer-events: none;
+}
+
+.hero-title {
+  margin-top: 1rem;
+  font-size: clamp(2.75rem, 15.4vw, 6rem);
+  line-height: 0.94;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.hero-copy {
+  padding-block: 1.75rem 1.25rem;
+}
+
+.day-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.75rem;
+  padding-block: 1rem 2.5rem;
+}
+
+.day-plate {
+  width: 100%;
+  max-width: 44rem;
+  font-family: var(--font-gabarito), ui-sans-serif, system-ui, sans-serif;
+}
+
+@media (min-width: 1024px) {
+  .hero-copy,
+  .day-stage {
+    min-height: calc(100svh - 4rem);
+  }
+  .hero-copy {
+    display: flex;
+    flex: 0 0 42%;
+    max-width: 38rem;
+    flex-direction: column;
+    justify-content: center;
+    align-self: flex-start;
+    padding-block: 0.5rem 1.5rem;
+  }
+  .hero-title {
+    font-size: clamp(3.25rem, min(6.3vw, 10.5svh), 6.75rem);
+  }
+  .day-stage {
+    justify-content: center;
+  }
+  .day-track {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .day-plate {
+    max-width: min(60rem, calc(100svh - 7rem));
+  }
+}
+
+/* Scrolling turns the day only where the whole plate fits under the header. */
+@media (prefers-reduced-motion: no-preference) and (scripting: enabled) and (
+    min-height: 34rem
+  ) {
+  .day-track {
+    height: 280svh;
+  }
+  .day-stage {
+    position: sticky;
+    top: 4rem;
+    height: calc(100svh - 4rem);
+  }
+  @media (min-width: 1024px) and (min-height: 44rem) {
+    .hero-copy {
+      position: sticky;
+      top: 4rem;
+    }
+  }
+}
+
 .hero-screen {
   position: absolute;
   inset: 0;
@@ -347,11 +571,11 @@
 
 .site-header {
   border-bottom: 1px solid var(--border);
+  background: var(--cloth);
 }
 
 .site-header[data-menu-open="true"] {
   border-bottom-color: var(--border);
-  background-color: var(--background);
   animation: none;
 }
 
@@ -455,10 +679,6 @@
       both;
   }
 
-  .a-arc {
-    animation: a-arc 1.8s cubic-bezier(0.65, 0, 0.35, 1) var(--d, 0s) both;
-  }
-
   [data-active="true"] .a-mark {
     animation: a-mark 1.2s ease-out var(--d, 0s) both;
   }
@@ -548,12 +768,6 @@
 @keyframes a-draw {
   from {
     stroke-dashoffset: 1;
-  }
-}
-
-@keyframes a-arc {
-  from {
-    stroke-dashoffset: var(--len);
   }
 }
 

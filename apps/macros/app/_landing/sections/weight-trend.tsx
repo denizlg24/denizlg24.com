@@ -216,7 +216,7 @@ export function WeightTrendFeature({
     <section
       id="trend"
       aria-labelledby="trend-title"
-      className="py-20 sm:py-28"
+      className="py-14 sm:py-20"
     >
       <div className={container}>
         <SectionLabel index={index}>Weight trend</SectionLabel>

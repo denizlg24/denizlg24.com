@@ -67,7 +67,7 @@ export function AccountSlot() {
         <Link
           href="/account"
           aria-current={currentFor(pathname, "/account")}
-          className="rounded-full px-3 py-1.5 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+          className="rounded-full px-3 py-1.5 text-[17px] font-medium whitespace-nowrap decoration-2 underline-offset-[6px] hover:underline aria-[current=page]:font-bold aria-[current=page]:underline"
         >
           Sign in
         </Link>
@@ -171,7 +171,7 @@ function AccountMenu({ viewer }: { viewer: Viewer }) {
         aria-controls={open ? menuId : undefined}
         onClick={() => (open ? close(false) : openWith("first"))}
         onKeyDown={onButtonKeyDown}
-        className="flex size-8 items-center justify-center overflow-hidden rounded-full bg-ios-tertiary-fill text-[13px] font-semibold text-foreground shadow-[0_0_0_0.5px_rgb(0_0_0/0.12)] transition-[box-shadow] hover:shadow-[0_0_0_1.5px_var(--border)] aria-expanded:shadow-[0_0_0_1.5px_var(--foreground)] dark:shadow-[0_0_0_0.5px_rgb(255_255_255/0.16)]"
+        className="flex size-8 items-center justify-center overflow-hidden rounded-full bg-white text-[13px] font-bold text-[#1b0f0a] shadow-[0_0_0_0.5px_rgb(0_0_0/0.12)] transition-[box-shadow] hover:shadow-[0_0_0_1.5px_var(--border)] aria-expanded:shadow-[0_0_0_1.5px_var(--foreground)] dark:shadow-[0_0_0_0.5px_rgb(255_255_255/0.16)]"
       >
         {viewer.image ? (
           <img src={viewer.image} alt="" className="size-full object-cover" />
@@ -180,7 +180,7 @@ function AccountMenu({ viewer }: { viewer: Viewer }) {
         )}
       </button>
       {open ? (
-        <div className="absolute top-full right-0 mt-2.5 w-64 rounded-[14px] bg-background py-1.5 shadow-[0_0_0_0.5px_var(--border),0_18px_40px_-16px_rgb(0_0_0/0.28)] dark:shadow-[0_0_0_1px_var(--border),0_18px_40px_-16px_rgb(0_0_0/0.9)]">
+        <div className="paper absolute top-full right-0 mt-2.5 w-64 rounded-[14px] py-1.5 shadow-[0_0_0_0.5px_var(--border),0_18px_40px_-16px_rgb(0_0_0/0.28)] dark:shadow-[0_0_0_1px_var(--border),0_18px_40px_-16px_rgb(0_0_0/0.9)]">
           <div className="border-b px-4 pt-2 pb-3">
             <p className="truncate text-sm font-semibold">{viewer.name}</p>
             <p className="truncate text-[13px] text-muted-foreground">
