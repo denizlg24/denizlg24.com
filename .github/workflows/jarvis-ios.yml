@@ -229,6 +229,9 @@ jobs:
           if (( ${#missing[@]} > 0 )); then
             echo "::notice::TestFlight upload is not set up (missing: ${missing[*]}). Nothing to do."
             echo "ready=false" >> "$GITHUB_OUTPUT"
+            # A nightly run that succeeds is the next one's baseline, so one that
+            # could not upload has to fail or its changes would never ship.
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 1; fi
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi

@@ -452,6 +452,8 @@ describe("with the agent pinned", () => {
     const replies: Reply[] = [
       NOT_CONFIGURED,
       () => new Response("down", { status: 500 }),
+      UNKNOWN,
+      () => new Response(null, { status: 405 }),
     ];
     for (const reply of replies) {
       incidents.docs.clear();
@@ -466,6 +468,39 @@ describe("with the agent pinned", () => {
     expect(outcome.issueUrl).toBe(ISSUE);
     expect(fired).toEqual([]);
   });
+});
+
+describe("web having no route to queue on", () => {
+  const missing: [string, Reply][] = [
+    ["404 with a page", () => new Response("<html>", { status: 404 })],
+    ["404 with an error body", UNKNOWN],
+    ["405", () => new Response(null, { status: 405 })],
+  ];
+
+  test.each(missing)(
+    "it answers %s: the routine takes the fix",
+    async (_name, reply) => {
+      configure({});
+      queueReply = reply;
+      const { outcome, after } = await escalate();
+      expect(outcome).toMatchObject({ issueUrl: ISSUE, created: true });
+      expect(queuedBodies).toHaveLength(1);
+      expect(fired).toHaveLength(1);
+      expect(fired[0]).toContain(ISSUE);
+      expect(after.fix ?? null).toBeNull();
+    },
+  );
+
+  test.each(missing)(
+    "it answers %s and there is no routine: nothing starts",
+    async (_name, reply) => {
+      configure({ routine: false });
+      queueReply = reply;
+      expect(await startFixer(ask)).toBeNull();
+      expect(queuedBodies).toHaveLength(1);
+      expect(fired).toEqual([]);
+    },
+  );
 });
 
 describe("web failing in any other way", () => {
@@ -496,6 +531,12 @@ describe("web failing in any other way", () => {
       },
     ],
     [
+      "forbids the request",
+      () => {
+        queueReply = () => new Response("no", { status: 403 });
+      },
+    ],
+    [
       "drops the connection",
       () => {
         queueReply = () => {
@@ -513,6 +554,12 @@ describe("web failing in any other way", () => {
       "cannot be authenticated to",
       () => {
         tokenReply = () => new Response("no", { status: 500 });
+      },
+    ],
+    [
+      "has a token endpoint that is not found",
+      () => {
+        tokenReply = () => new Response("no", { status: 404 });
       },
     ],
   ];

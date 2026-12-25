@@ -74,6 +74,7 @@ export const gates: Record<string, GateTarget[]> = {
         "apps/jarvis-mobile/targets/**",
         "apps/jarvis-mobile/scripts/ios-entitlements.ts",
         "packages/expo-ios-targets/**",
+        "packages/native-ui/fonts.cjs",
       ],
     },
   ],
@@ -133,6 +134,8 @@ export const gates: Record<string, GateTarget[]> = {
         "infra/scripts/ddns-update.sh",
         "infra/scripts/posix-namespace-*",
         "infra/tailscale/policy.hujson",
+        // The schema validator resolves ajv from the root, which no package owns.
+        "bun.lock",
         "apps/api/scripts/posix-namespace-backup.test.ts",
       ],
     },

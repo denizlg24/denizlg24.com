@@ -138,9 +138,11 @@ jobs:
       RESEND_API_KEY: "re_ci_placeholder"
       REVALIDATE_SECRET: "ci-revalidate-secret"
       SITE_CONTENT: "sample"
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      # An incident fix is written by a model from an untrusted report, so its
+      # pull request runs without the cache credentials.
+      TURBO_TOKEN: ${{ !startsWith(github.head_ref, 'incident-fix/') && secrets.TURBO_TOKEN || '' }}
       TURBO_TEAM: "denizlg24"
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ !startsWith(github.head_ref, 'incident-fix/') && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
       TURBO_SCM_BASE: ${{ needs.changes.outputs.base_sha }}
       FULL_JS: ${{ needs.changes.outputs.full_js }}
     steps:

@@ -3918,6 +3918,26 @@ export function deployRoutes(options: DeployRouteOptions) {
         );
       }
 
+      const environment = row.environmentId
+        ? await db.query.deployEnvironments.findFirst({
+            columns: { isolated: true },
+            where: eq(deployEnvironments.id, row.environmentId),
+          })
+        : undefined;
+      if (environment?.isolated) {
+        // Its container was started without any of production's settings.
+        return context.json(
+          {
+            error: {
+              code: "ENVIRONMENT_ISOLATED",
+              message:
+                "An isolated environment's container cannot serve production. Release the commit to production instead.",
+            },
+          },
+          409,
+        );
+      }
+
       const [promoted] = await db
         .update(deployments)
         .set({ kind: "production", environmentId: null })
