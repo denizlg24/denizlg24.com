@@ -142,6 +142,31 @@ describe("RunnerLoop", () => {
     });
   });
 
+  test("every claim lists the credentials the runner holds", async () => {
+    const claims: RunnerClaimRequest[] = [];
+    const loop = new RunnerLoop({
+      runnerId: "forge:test",
+      credentials: ["subscription", "local"],
+      web: {
+        claim: async (request) => {
+          claims.push(request);
+          return { runs: [], commands: [], prWatches: [] };
+        },
+      },
+      admission: async () => ({ capacity: 1, admissible: true, reasons: [] }),
+      startRun: async () => {},
+      merge: async () => {},
+      watchPr: async () => {},
+      log: silentLogger,
+    });
+    await loop.tick();
+    await loop.tick();
+    expect(claims.map((request) => request.credentials)).toEqual([
+      ["subscription", "local"],
+      ["subscription", "local"],
+    ]);
+  });
+
   test("supervises each claimed run once while it is live", async () => {
     fake = startFakeWeb();
     const run = claimedRun();

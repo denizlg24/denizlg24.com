@@ -814,10 +814,10 @@ export class RunSupervisor {
       if (finalized.push !== "ok") {
         stream.notice(
           "warning",
-          `The unfinished work was not pushed: ${finalized.pushError || finalized.push}`.slice(
-            0,
-            2_000,
-          ),
+          redactText(
+            `The unfinished work was not pushed: ${finalized.pushError || finalized.push}`,
+            this.deps.secrets ?? [],
+          ).slice(0, 2_000),
         );
         return { headSha: finalized.head };
       }
@@ -1099,8 +1099,21 @@ export class RunSupervisor {
     run: ClaimedRun,
     request: RunnerCompleteRequestInput,
   ): Promise<void> {
+    // Failure text quotes git, Docker and the CLI, any of which may echo a key.
+    const safe: RunnerCompleteRequestInput = request.failure
+      ? {
+          ...request,
+          failure: {
+            ...request.failure,
+            message: redactText(
+              request.failure.message,
+              this.deps.secrets ?? [],
+            ),
+          },
+        }
+      : request;
     await this.#withRetry("complete", () =>
-      this.deps.web.complete(run.runId, request),
+      this.deps.web.complete(run.runId, safe),
     ).catch((error: unknown) =>
       this.deps.log.error(
         "completion never reached web; the lease will lapse",

@@ -287,7 +287,7 @@ git fetch --quiet --no-tags "$REPO_URL" "+refs/heads/$BASE:refs/heads/base"
 ahead=$(git rev-list --count "refs/heads/base..$HEAD_SHA")
 push=skipped
 if [ "$ahead" -gt 0 ]; then
-  git log --format=%B "refs/heads/base..$HEAD_SHA" > /tmp/publish.txt
+  git rev-list "refs/heads/base..$HEAD_SHA" | git cat-file --batch > /tmp/publish.txt
   git log -p -m --text --no-ext-diff --no-textconv --format= "refs/heads/base..$HEAD_SHA" > /tmp/publish.diff
   grep -a '^+' /tmp/publish.diff >> /tmp/publish.txt || true
   if grep -aqE 'llms_[A-Za-z0-9_-]{43}' /tmp/publish.txt; then

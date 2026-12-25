@@ -62,7 +62,11 @@ async function queueLocalFix(
 ): Promise<IncidentFix | null> {
   const response = await request(config, FIXES_PATH, {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      ...input,
+      // An automatic title names every service of a wide outage.
+      title: input.title.slice(0, 200),
+    }),
   });
   if (response.ok) {
     return incidentFixResponseSchema.parse(await response.json()).fix;

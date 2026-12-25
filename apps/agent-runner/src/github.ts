@@ -477,8 +477,8 @@ const OUTCOME_TEXT: Record<IncidentFixOutcome, string> = {
 function plain(text: string, max = 4_000): string {
   return text
     .slice(0, max)
-    .replace(/[\\`*_[\]<>#|~]/g, "\\$&")
-    .replace(/@|#|:(?=\/\/)|\bGH-/gi, "$&\u200b")
+    .replace(/[\\&`*_[\]<>#|~]/g, "\\$&")
+    .replace(/[&@#]|:(?=\/\/)|\bGH-/gi, "$&\u200b")
     .replace(/\s+/g, " ")
     .trim();
 }

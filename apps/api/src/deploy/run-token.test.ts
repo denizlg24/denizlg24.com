@@ -182,6 +182,52 @@ describe("POST /github/run-token", () => {
     }
   });
 
+  test("an incident-fix token can write nothing at all", async () => {
+    const { call, mints } = harness({
+      sessionId: "oauth:jti",
+      machineClientId: "runner",
+    });
+    const response = await call({
+      repo: "denizlg24/sprint-e2e",
+      kind: "incident-fix",
+    });
+    expect(response.status).toBe(200);
+    expect(mints).toHaveLength(1);
+    const permissions = mints[0]?.permissions ?? {};
+    // An empty set is not "nothing": GitHub then grants the app's full set.
+    expect(Object.keys(permissions).length).toBeGreaterThan(0);
+    expect(new Set(Object.values(permissions))).toEqual(new Set(["read"]));
+    expect(permissions).toEqual(RUN_TOKEN_PERMISSIONS["incident-fix"]);
+    expect(permissions.contents).toBe("read");
+  });
+
+  test("the other kinds keep the pull request access they had", async () => {
+    const { call, mints } = harness({ sessionId: "cookie-session" });
+    for (const kind of [
+      "implement",
+      "review",
+      "fix-review",
+      "release",
+      "custom",
+    ] as const) {
+      await call({ repo: "denizlg24/sprint-e2e", kind });
+    }
+    expect(mints.map((mint) => mint.permissions.pull_requests)).toEqual([
+      "write",
+      "write",
+      "write",
+      "write",
+      "write",
+    ]);
+    expect(mints.map((mint) => mint.permissions.contents)).toEqual([
+      "write",
+      "read",
+      "write",
+      "write",
+      "write",
+    ]);
+  });
+
   test("an invalid body is a 400", async () => {
     const { call } = harness({ sessionId: "cookie-session" });
     expect((await call({ repo: "nope", kind: "implement" })).status).toBe(400);
