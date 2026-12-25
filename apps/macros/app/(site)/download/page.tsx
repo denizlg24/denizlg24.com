@@ -1,3 +1,4 @@
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import { Faq, Platforms } from "@/app/_landing/sections/get-macros";
 import { PageIntro } from "@/app/_landing/sections/page-intro";
 import { pageMetadata } from "@/app/metadata";
@@ -13,12 +14,11 @@ export default function DownloadPage() {
     <>
       <PageIntro
         eyebrow="Get Macros"
+        hour={8}
         title={
           <>
             <span className="block">On iPhone and Android.</span>
-            <span className="block text-muted-foreground">
-              Free, with no ads.
-            </span>
+            <span className="block">Free, with no ads.</span>
           </>
         }
         lead={
@@ -28,8 +28,10 @@ export default function DownloadPage() {
           </p>
         }
       />
-      <Platforms />
-      <Faq />
+      <PlateSurface>
+        <Platforms />
+        <Faq />
+      </PlateSurface>
     </>
   );
 }

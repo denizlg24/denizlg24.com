@@ -1,3 +1,4 @@
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import { BodyAndHabits } from "@/app/_landing/sections/body-habits";
 import {
   AddFoodFeature,
@@ -36,9 +37,7 @@ export default function FeaturesPage() {
         title={
           <>
             <span className="block">Fast to log.</span>
-            <span className="block text-muted-foreground">
-              Deep when you want it.
-            </span>
+            <span className="block">Deep when you want it.</span>
           </>
         }
         lead={
@@ -51,14 +50,16 @@ export default function FeaturesPage() {
       >
         <OnThisPage items={SECTIONS} />
       </PageIntro>
-      <LoggingFeature index="01" />
-      <AddFoodFeature index="02" />
-      <ScanningFeature index="03" />
-      <RecipesFeature index="04" />
-      <NutrientsFeature index="05" />
-      <BodyAndHabits index="06" />
-      <EverythingElse index="07" />
-      <NoTrackers />
+      <PlateSurface>
+        <LoggingFeature index="01" />
+        <AddFoodFeature index="02" />
+        <ScanningFeature index="03" />
+        <RecipesFeature index="04" />
+        <NutrientsFeature index="05" />
+        <BodyAndHabits index="06" />
+        <EverythingElse index="07" />
+        <NoTrackers />
+      </PlateSurface>
       <ClosingCta />
     </>
   );

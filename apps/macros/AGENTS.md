@@ -6,6 +6,12 @@ Macros is a MacroFactor-style nutrition tracker for food logs, micronutrients, r
 
 This app is the **backend** for the iOS and Android client (`apps/macros-mobile`) plus a public marketing site. `/`, `/features`, `/coach`, `/download`, `/changelog`, `/terms`, `/privacy`, `/support`, and `/account/delete` share the `app/(site)` layout; the deletion page signs in through Better Auth and calls the same account deletion hook as the native app. `/register/*` contains the verification and password-reset pages. `/ios/source.json` remains a frozen SideStore source for existing installs, while `/android/Macros.apk` streams the newest `macros-android-v*` release asset. The iPhone app is on the App Store (`APP_STORE_HREF` in `app/ios/release.ts`); the download page and footer link there with Apple's unaltered badge artwork (`public/badges`), and the version it shows is the one Apple is serving, read from the public iTunes lookup, never App Store Connect, which would also report builds still in review. The old UDID request API, OTA install pages and TestFlight sign-up are gone. The `distribution_requests` table is retained until its rows are reviewed. `/app/*` redirects to `/` for old home-screen installs.
 
+The site's look is scoped to `.site` (`app/_landing/site-shell.tsx`, tokens in
+`app/globals.css`): text on the cloth is white, page content goes inside a
+`PlateSurface`, which resets the tokens to paper. The hero plate is
+`app/_landing/plate/`: `day.ts` maps scroll to hour to what is eaten, from
+`demo-data.ts`. `/kitchen` and `/register` sit outside `.site` on purpose.
+
 `/account` (dynamic, `noindex`) is the signed-in account page: name, change email (Better Auth `changeEmail`: the current address confirms, then the new one verifies), password, devices (read from the `session` table directly — `listSessions` refuses sessions older than a day and would hand tokens to the browser; one is revoked through `DELETE /api/account/sessions/[id]`), a link to `/kitchen` and inline deletion. The site header reads the session on the client so marketing pages stay static. Public recipe pages, `/recipes`, `/recipes/page/[n]`, their Open Graph images and the sitemap are static, generated at build (`generateStaticParams`, failing open to `[]` when the database is unreachable) and refreshed on demand: anything that changes a published recipe's content or visibility (edit, publish, unpublish, archive, delete, owner suspension, account deletion) calls `revalidatePublicRecipes` in `lib/recipes/revalidate.ts`. A new path to those states must call it too, or the old page stays public for up to an hour. `/changelog` and the public `GET /api/changelog` are both parsed at build from `apps/macros-mobile/CHANGELOG.md` by `@repo/utils/changelog`.
 
 ## API compatibility
@@ -131,7 +137,7 @@ create extension if not exists pgcrypto;
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 

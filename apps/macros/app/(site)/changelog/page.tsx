@@ -4,6 +4,7 @@ import type {
   ChangelogRelease,
 } from "@repo/schemas";
 import { cn } from "@repo/ui/utils";
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import { PageIntro } from "@/app/_landing/sections/page-intro";
 import { container } from "@/app/_landing/site";
 import { pageMetadata } from "@/app/metadata";
@@ -42,22 +43,22 @@ export default async function ChangelogPage() {
               <>
                 {" "}
                 The latest is{" "}
-                <span className="font-medium text-foreground">
-                  {latest.version}
-                </span>
+                <span className="font-bold">{latest.version}</span>
                 {latest.date ? `, from ${formatDate(latest.date)}` : null}.
               </>
             ) : null}
           </p>
         }
       />
-      <div className={cn(container, "pb-24")}>
-        <ol className="flex flex-col">
-          {releases.map((release) => (
-            <Release key={release.version} release={release} />
-          ))}
-        </ol>
-      </div>
+      <PlateSurface>
+        <div className={cn(container, "py-6")}>
+          <ol className="flex flex-col">
+            {releases.map((release) => (
+              <Release key={release.version} release={release} />
+            ))}
+          </ol>
+        </div>
+      </PlateSurface>
     </>
   );
 }
@@ -69,7 +70,7 @@ function Release({ release }: { release: ChangelogRelease }) {
       className="grid scroll-mt-24 gap-4 border-t py-10 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-10"
     >
       <div>
-        <h2 className="font-figure text-2xl font-semibold tracking-[-0.03em]">
+        <h2 className="font-figure text-3xl font-extrabold tracking-[-0.03em]">
           <a href={`#v${release.version}`}>{release.version}</a>
         </h2>
         {release.date ? (

@@ -2,6 +2,7 @@ import { blocksToText } from "@repo/macros-core/recipe-content";
 import type { MacrosRecipeDetail } from "@repo/schemas/macros";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import { ingredientName, RecipeArticle } from "@/app/_recipes/recipe-article";
 import { ShareButton } from "@/app/_recipes/share-button";
 import { getPublicAppOrigin } from "@/lib/email";
@@ -108,10 +109,14 @@ export default async function RecipePage({ params }: Props) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: jsonLd(recipe) }}
       />
-      <RecipeArticle
-        recipe={recipe}
-        actions={<ShareButton title={recipe.name} url={recipeUrl(recipe.id)} />}
-      />
+      <PlateSurface className="mt-6">
+        <RecipeArticle
+          recipe={recipe}
+          actions={
+            <ShareButton title={recipe.name} url={recipeUrl(recipe.id)} />
+          }
+        />
+      </PlateSurface>
     </>
   );
 }

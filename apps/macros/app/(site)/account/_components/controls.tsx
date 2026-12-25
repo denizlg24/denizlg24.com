@@ -59,7 +59,7 @@ export function AccountSection({
     <section
       id={id}
       aria-labelledby={`${id}-title`}
-      className="grid scroll-mt-24 gap-5 border-t py-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-10"
+      className="grid scroll-mt-24 gap-5 border-t py-8 first:border-t-0 md:grid-cols-[16rem_minmax(0,42rem)] md:gap-10"
     >
       <h2 id={`${id}-title`} className="text-[15px] font-semibold">
         {title}

@@ -2,6 +2,7 @@ import { cn } from "@repo/ui/utils";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SignIn } from "@/app/_account/sign-in";
+import { PlateSurface } from "@/app/_landing/plate/plate-surface";
 import { container } from "@/app/_landing/site";
 import { listAccountDevices } from "@/lib/account/devices";
 import { getPageSession } from "@/lib/api/page-session";
@@ -21,27 +22,29 @@ export default async function AccountPage() {
 
   if (!session) {
     return (
-      <div className={cn(container, "pt-14 pb-24 sm:pt-20")}>
-        {suspended ? (
-          <p
-            role="status"
-            className="mb-10 max-w-[380px] text-sm leading-relaxed text-muted-foreground"
-          >
-            This account is suspended. Contact{" "}
-            <Link
-              href="/support"
-              className="text-foreground underline underline-offset-4"
+      <PlateSurface className="mt-6">
+        <div className={cn(container, "py-8")}>
+          {suspended ? (
+            <p
+              role="status"
+              className="mb-10 max-w-[380px] text-sm leading-relaxed text-muted-foreground"
             >
-              support
-            </Link>{" "}
-            if you think this is a mistake.
-          </p>
-        ) : null}
-        <SignIn
-          title="Sign in to Macros"
-          note="Use the same account as the Macros app."
-        />
-      </div>
+              This account is suspended. Contact{" "}
+              <Link
+                href="/support"
+                className="text-foreground underline underline-offset-4"
+              >
+                support
+              </Link>{" "}
+              if you think this is a mistake.
+            </p>
+          ) : null}
+          <SignIn
+            title="Sign in to Macros"
+            note="Use the same account as the Macros app."
+          />
+        </div>
+      </PlateSurface>
     );
   }
 
