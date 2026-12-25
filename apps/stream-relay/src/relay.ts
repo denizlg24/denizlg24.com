@@ -7,10 +7,7 @@ import {
   type Page,
 } from "playwright-core";
 
-const providers = new Map([
-  ["gooz.aapmains.net", "https://gooz.aapmains.net"],
-  ["streamec.st", "https://embedcenter.st"],
-]);
+const providers = new Set(["gooz.aapmains.net", "streamec.st"]);
 const sessions = new Map<string, { owner: string; close: () => void }>();
 const viewport = { width: 960, height: 540 };
 let browser: Promise<Browser> | undefined;
@@ -43,13 +40,10 @@ export function relayBrowser() {
   return browser;
 }
 
-async function findPlayerFrame(page: Page, playerOrigin: string) {
+async function findPlayerFrame(page: Page) {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline && !page.isClosed()) {
-    const frames = page.frames().filter((frame) => {
-      if (frame === page.mainFrame()) return true;
-      return URL.parse(frame.url())?.origin === playerOrigin;
-    });
+    const frames = page.frames();
     const visible = await Promise.all(
       frames.map((frame) =>
         frame
@@ -97,10 +91,9 @@ export async function startSportsRelay(
 ) {
   if (!URL.canParse(url)) return null;
   const provider = new URL(url);
-  const playerOrigin = providers.get(provider.hostname);
   if (
     provider.protocol !== "https:" ||
-    !playerOrigin ||
+    !providers.has(provider.hostname) ||
     provider.port ||
     provider.username ||
     provider.password
@@ -134,7 +127,7 @@ export async function startSportsRelay(
       waitUntil: "domcontentloaded",
       timeout: 12_000,
     });
-    const frame = await findPlayerFrame(page, playerOrigin);
+    const frame = await findPlayerFrame(page);
     const player = frame.locator("video:visible").first();
     // Click the page's visible player. Calling video.play() alone does not
     // start providers that load their sources from their own click handler.
