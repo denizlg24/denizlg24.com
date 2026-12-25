@@ -1,6 +1,6 @@
 "use client";
 
-import { MAX_PROFILES, type Profile } from "@repo/schemas/stream";
+import type { Profile } from "@repo/schemas/stream";
 import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 
@@ -68,7 +68,7 @@ export function ProfilesView({
           canDelete={false}
           onDone={() => setEditing(null)}
         />
-      ) : profiles.length < MAX_PROFILES ? (
+      ) : (
         <button
           type="button"
           data-nav
@@ -77,10 +77,6 @@ export function ProfilesView({
         >
           <Plus className="size-4" /> Add a profile
         </button>
-      ) : (
-        <p className="text-sm text-muted">
-          Each account can have up to {MAX_PROFILES} profiles.
-        </p>
       )}
     </div>
   );

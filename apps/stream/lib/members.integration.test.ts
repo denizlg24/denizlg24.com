@@ -61,7 +61,7 @@ integration(
 );
 
 integration(
-  "all family accounts share profiles with household limits and membership checks",
+  "all family accounts can share more than five profiles",
   async () => {
     await members.createMember("alice", "Alice", "ember");
     await members.createMember("bob", "Bob", "tide");
@@ -71,7 +71,7 @@ integration(
     expect(await members.listProfiles("stranger")).toEqual([]);
     expect(await members.ownedProfile("bob", initial[0]!.id)).not.toBeNull();
     expect(await members.ownedProfile("stranger", initial[0]!.id)).toBeNull();
-    for (let i = 0; i < 4; i++)
+    for (let i = 0; i < 8; i++)
       await members.createProfile("alice", {
         name: `Person ${i}`,
         color: "ember",
@@ -80,17 +80,17 @@ integration(
         layout: "studio",
         favoriteGenres: [],
       });
-    await expect(
-      members.createProfile("bob", {
-        name: "Extra",
-        color: "tide",
-        kids: false,
-        showIndianCinema: false,
-        layout: "studio",
-        favoriteGenres: [],
-      }),
-    ).rejects.toBeInstanceOf(members.ProfileLimitError);
+    const extra = await members.createProfile("bob", {
+      name: "Extra",
+      color: "tide",
+      kids: false,
+      showIndianCinema: false,
+      layout: "studio",
+      favoriteGenres: [],
+    });
     const all = await members.listProfiles("bob");
+    expect(all).toHaveLength(10);
+    expect(all.some(({ id }) => id === extra.id)).toBe(true);
     expect(
       (await members.updateProfile("bob", all[1]!.id, { name: "Shared" }))
         ?.name,

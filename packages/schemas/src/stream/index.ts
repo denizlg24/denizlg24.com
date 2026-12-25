@@ -192,8 +192,6 @@ export const profileSchema = z.object({
 });
 export type Profile = z.infer<typeof profileSchema>;
 
-export const MAX_PROFILES = 5;
-
 export const profileInputSchema = z.object({
   name: z.string().trim().min(1).max(24),
   color: profileColorSchema,

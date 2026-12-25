@@ -1,14 +1,14 @@
 import type { Profile } from "@repo/schemas/stream";
 import { Check, LogOut, Play, Users, X } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { BackHandler, StyleSheet, View } from "react-native";
+import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
 import { useMe } from "@/api/stream";
 import { toggleSofa } from "@/lib/audience";
 import { seatAudience, useAudienceIds } from "@/lib/audience-store";
 import { session } from "@/lib/auth";
 import { colors, spacing, Wordmark } from "@/ui";
 import { Focusable } from "./focusable";
-import { SCREEN, TV_SAFE } from "./layout";
+import { TV_SAFE } from "./layout";
 import { ProfileSquare } from "./shell";
 import { TvButton } from "./tv-button";
 import { TvText } from "./tv-text";
@@ -54,15 +54,6 @@ export function TvWhoScreen({ onStarted }: { onStarted?: () => void }) {
     return () => subscription.remove();
   }, [together]);
 
-  const tiles = profiles.length + (together || profiles.length < 2 ? 0 : 1);
-  const size = Math.min(
-    MAX_TILE,
-    Math.floor(
-      (SCREEN.width - TV_SAFE.x * 2 - TILE_GAP * Math.max(0, tiles - 1)) /
-        Math.max(1, tiles),
-    ),
-  );
-
   return (
     <View style={styles.screen}>
       <View style={styles.brand}>
@@ -78,12 +69,19 @@ export function TvWhoScreen({ onStarted }: { onStarted?: () => void }) {
           </TvText>
         ) : null}
         {/* Remounted on a mode change, so the first tile takes focus again. */}
-        <View key={together ? "together" : "one"} style={styles.row}>
+        <ScrollView
+          key={together ? "together" : "one"}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          scrollsChildToFocus
+          style={styles.scroller}
+          contentContainerStyle={styles.row}
+        >
           {profiles.map((profile, index) => (
             <ProfileTile
               key={profile.id}
               profile={profile}
-              size={size}
+              size={MAX_TILE}
               preferred={index === 0}
               selected={together && selection.includes(profile.id)}
               together={together}
@@ -108,15 +106,19 @@ export function TvWhoScreen({ onStarted }: { onStarted?: () => void }) {
               next={{ right: "self" }}
             >
               {(focused) => (
-                <View style={[styles.tile, { width: size }]}>
+                <View style={[styles.tile, { width: MAX_TILE }]}>
                   <View
                     style={[
                       styles.together,
-                      { width: size, height: size, borderRadius: size * 0.12 },
+                      {
+                        width: MAX_TILE,
+                        height: MAX_TILE,
+                        borderRadius: MAX_TILE * 0.12,
+                      },
                     ]}
                   >
                     <Users
-                      size={size * 0.38}
+                      size={MAX_TILE * 0.38}
                       color={focused ? colors.paper : colors.muted}
                       strokeWidth={1.6}
                     />
@@ -132,7 +134,7 @@ export function TvWhoScreen({ onStarted }: { onStarted?: () => void }) {
               )}
             </Focusable>
           ) : null}
-        </View>
+        </ScrollView>
         {together ? (
           <View style={styles.actions}>
             <TvButton
@@ -229,7 +231,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: TV_SAFE.x,
   },
   centerText: { textAlign: "center" },
+  scroller: { width: "100%", flexGrow: 0 },
   row: {
+    minWidth: "100%",
+    padding: spacing.sm,
     flexDirection: "row",
     justifyContent: "center",
     gap: TILE_GAP,

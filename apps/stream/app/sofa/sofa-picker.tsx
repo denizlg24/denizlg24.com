@@ -1,6 +1,6 @@
 "use client";
 
-import { MAX_PROFILES, type Profile } from "@repo/schemas/stream";
+import type { Profile } from "@repo/schemas/stream";
 import { Check, Plus, Users } from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
@@ -73,7 +73,7 @@ export function SofaPicker({
               <li
                 key={profile.id}
                 className="animate-rise"
-                style={{ animationDelay: `${index * 50}ms` }}
+                style={{ animationDelay: `${Math.min(index, 6) * 50}ms` }}
               >
                 <button
                   type="button"
@@ -111,7 +111,7 @@ export function SofaPicker({
               </li>
             );
           })}
-          {profiles.length < MAX_PROFILES && !together ? (
+          {!together ? (
             <li>
               <Link
                 href="/profiles?new=1"

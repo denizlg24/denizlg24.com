@@ -2,27 +2,17 @@
 
 Stream Relay runs Chromium on the server and sends the selected sports player’s video and audio to the viewer over WebRTC. Stream authenticates the viewer, looks up the provider’s `real_url`, and sends the offer to the relay over a private connection. Only Stream needs access to the relay’s HTTP port.
 
-## Deploy
+## Deploy through Forge
 
-Build from the repository root with `docker build -f apps/stream-relay/Dockerfile -t stream-relay .`. The image installs Chromium and runs it as an unprivileged user with its sandbox enabled.
+The OpenTofu workspace in [infra](./infra) manages the production site and its deployments. The repository Terraform workflow plans changes on pull requests and applies them from `main` through the `terraform-apply-stream-relay` environment. The separate Stream Relay workflow builds the image and checks that Chromium starts with the same sandbox options as Forge.
 
-Run the image on an isolated network with access to the approved sports providers and TURN. Give Stream private access to TCP port 3012 and leave that port off public ingress. Set `STREAM_RELAY_TOKEN` to the same random secret of at least 32 characters on both services. Set `STREAM_RELAY_URL` on Stream to the relay’s private origin. Use HTTPS if the signaling request crosses an untrusted network.
+The Forge agent runs this target as an unprivileged user with a [Chromium-compatible seccomp profile](../../infra/systemd/forge-chromium-seccomp.json) derived from [Docker’s default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json). It provides the private `stream-relay` network alias and skips publishing public ingress for the worker.
 
-Use `/healthz` for the worker health check. The included Compose file gives Chromium 256 MB of shared memory and enables Docker’s init process. Set `STREAM_RELAY_NETWORK` to an existing private network shared by Stream and the relay. Set `STREAM_RELAY_SECCOMP` to the absolute path of a Chromium-compatible Docker seccomp profile on the host.
+For a new environment, the owner provisions the `relay-token` secret in `stream-kv` and runs the initial OpenTofu apply for the site and settings only. This is required because the GitHub OIDC identity cannot create sites or bind new vault references. Roll out the platform API and Forge deploy agent changes before approving the first deployment.
 
-On recent Docker versions, start with the matching Docker default seccomp profile and add the browser user namespace permissions documented by [Playwright](https://playwright.dev/docs/docker#crawling-and-scraping). This is the profile used for the container smoke test.
+Set `STREAM_RELAY_URL=http://stream-relay:3012` and the matching vault reference for `STREAM_RELAY_TOKEN` on Stream. Configure its existing `STREAM_TURN_URLS` and `STREAM_TURN_SECRET` for viewers outside the server network. Stream supplies temporary ICE credentials to both WebRTC peers. TURN must be reachable from the worker and the viewer, including its configured media relay ports.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/moby/profiles/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json \
-  | jq '.syscalls += [{"names":["clone","setns","unshare"],"action":"SCMP_ACT_ALLOW","args":[]}]' \
-  > stream-relay-seccomp.json
-```
-
-With those variables and `STREAM_RELAY_TOKEN` set on the host, run `docker compose -f apps/stream-relay/compose.yml up -d --build` from the repository root. Stream can use `http://stream-relay:3012` as its relay URL when both containers share that network.
-
-Configure `STREAM_TURN_URLS` and `STREAM_TURN_SECRET` on Stream for remote viewers behind NAT. Stream supplies temporary ICE credentials to both WebRTC peers. TURN must be reachable from the worker and the viewer, including its configured media relay ports. HTTP ingress carries only signaling.
-
-Run a single relay replica for now. It holds sessions in memory and accepts up to three concurrent viewers. Worker restarts end active sessions, and a session expires after two hours.
+Run a single relay replica. It holds sessions in memory and accepts up to three concurrent viewers. Worker restarts end active sessions, and a session expires after two hours.
 
 ## Develop
 

@@ -1,0 +1,4 @@
+{
+  "workspace": "stream-relay",
+  "paths": ["infra/systemd/forge-chromium-seccomp.json"]
+}

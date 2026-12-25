@@ -2,7 +2,6 @@ import "server-only";
 
 import {
   genreSchema,
-  MAX_PROFILES,
   type Me,
   type Profile,
   type ProfileColor,
@@ -101,8 +100,6 @@ export async function createMember(
   });
 }
 
-export class ProfileLimitError extends Error {}
-
 export async function createProfile(
   subject: string,
   input: ProfileInput,
@@ -111,8 +108,6 @@ export async function createProfile(
     throw new Error("Family membership required");
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(7311024)`);
-    const [{ value }] = await tx.select({ value: count() }).from(profiles);
-    if (value >= MAX_PROFILES) throw new ProfileLimitError();
     const [row] = await tx
       .insert(profiles)
       .values({ memberSubject: subject, ...input })

@@ -15,7 +15,11 @@ export function relayBrowser() {
       channel: process.env.STREAM_RELAY_CHROMIUM_PATH ? undefined : "chrome",
       chromiumSandbox: true,
       env,
-      args: ["--mute-audio"],
+      args: [
+        "--mute-audio",
+        // Forge sets no-new-privileges. Use the user namespace sandbox instead of the setuid helper.
+        ...(process.platform === "linux" ? ["--disable-setuid-sandbox"] : []),
+      ],
     })
     .then((instance) => {
       instance.once("disconnected", () => {
