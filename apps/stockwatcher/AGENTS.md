@@ -398,10 +398,16 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   without being forgotten. The assistant changes the open chart with
   `openView`'s `chart` field, which saves nothing; `updateSettings` changes
   the defaults.
+- **Every new feature ships with a changelog entry and a GIF-style clip**, in
+  the same PR: add it to `lib/changelog.ts`, add a scene to
+  `scripts/changelog-media.ts` and film it (`bun scripts/changelog-media.ts
+  <scene>` against a running dev server; needs ffmpeg). Clips are silent looping
+  MP4s with a JPG poster, which are smaller and sharper than GIF files. A still
+  is enough only when nothing moves; fixes and small changes go in `also`.
 - **What's new is `lib/changelog.ts`.** Newest release first. A new release id
   opens the window once for everyone who has finished the tour
   (`workspace.changelogSeen`); after that it is in Settings, HELP and
-  `WHATSNEW`. Add an entry when something people would notice ships. Its clips
+  `WHATSNEW`. The clips
   and stills come from `scripts/changelog-media.ts`, filmed with the preview
   account: `public` and this repository are open to anyone, so IBKR's
   live screens may be described under `ibkr` but never pictured.
