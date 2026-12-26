@@ -854,8 +854,26 @@ def peers(ticker):
 
 US_LISTED = ("NMS", "NGM", "NCM", "NYQ", "ASE")
 SCREEN_PAGE = 250
+EUROPE = {
+    "de": "GER",
+    "fr": "PAR",
+    "nl": "AMS",
+    "be": "BRU",
+    "it": "MIL",
+    "es": "MCE",
+    "gb": "LSE",
+    "ch": "EBS",
+    "se": "STO",
+    "dk": "CPH",
+    "no": "OSL",
+    "fi": "HEL",
+    "pt": "LIS",
+    "ie": "ISE",
+    "at": "VIE",
+}
 SCREEN_FIELDS = (
     "symbol",
+    "currency",
     "quoteType",
     "exchange",
     "longName",
@@ -871,6 +889,7 @@ SCREEN_FIELDS = (
     "forwardPE",
     "priceToBook",
     "dividendYield",
+    "netExpenseRatio",
     "fiftyTwoWeekHigh",
     "fiftyTwoWeekLow",
     "fiftyDayAverage",
@@ -890,12 +909,52 @@ def screen_taxonomy():
     }
 
 
-def screen(min_market_cap, offset, sector=None, industry=None):
-    """One page of US-listed stocks above a market cap, largest first."""
+def screened(result):
+    return {
+        "total": result["total"],
+        "quotes": [
+            {
+                key: number(value) if isinstance(value, float) else value
+                for key in SCREEN_FIELDS
+                if (value := quote.get(key)) is not None
+            }
+            for quote in result["quotes"]
+        ],
+    }
+
+
+def screen_funds(exchange, offset):
+    """One page of an exchange's ETFs. yfinance's own screens know no ETFs."""
+    response = YfData().post(
+        "https://query1.finance.yahoo.com/v1/finance/screener",
+        body={
+            "offset": offset,
+            "size": SCREEN_PAGE,
+            "sortField": "ticker",
+            "sortType": "ASC",
+            "quoteType": "ETF",
+            "query": {
+                "operator": "AND",
+                "operands": [{"operator": "EQ", "operands": ["exchange", exchange]}],
+            },
+            "userId": "",
+            "userIdType": "guid",
+        },
+        params={"formatted": "false", "lang": "en-US", "region": "US"},
+    )
+    response.raise_for_status()
+    return screened(response.json()["finance"]["result"][0])
+
+
+def screen(min_market_cap, offset, sector=None, industry=None, region="us"):
+    """One page of a region's stocks above a market cap in their own currency."""
+    countries, listed = (
+        (EUROPE, EUROPE.values()) if region == "europe" else (("us",), US_LISTED)
+    )
     clauses = [
-        yf.EquityQuery("eq", ["region", "us"]),
+        yf.EquityQuery("is-in", ["region", *countries]),
         yf.EquityQuery("gte", ["intradaymarketcap", min_market_cap]),
-        yf.EquityQuery("is-in", ["exchange", *US_LISTED]),
+        yf.EquityQuery("is-in", ["exchange", *listed]),
     ]
     if sector:
         clauses.append(yf.EquityQuery("eq", ["sector", sector]))
@@ -908,14 +967,4 @@ def screen(min_market_cap, offset, sector=None, industry=None):
         sortField="intradaymarketcap",
         sortAsc=False,
     )
-    return {
-        "total": result["total"],
-        "quotes": [
-            {
-                key: number(value) if isinstance(value, float) else value
-                for key in SCREEN_FIELDS
-                if (value := quote.get(key)) is not None
-            }
-            for quote in result["quotes"]
-        ],
-    }
+    return screened(result)

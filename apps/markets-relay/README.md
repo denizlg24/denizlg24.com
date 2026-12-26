@@ -105,19 +105,53 @@ The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market
 
 | Dataset | Parameters | Sources |
 | --- | --- | --- |
+| `universe.europe` | none | The same screener over 15 European exchanges, market cap at least $300M in USD. Yahoo also lists foreign shares there: a listing trading under 0.005% of its company's value a day is dropped, and each company is kept once, at its busiest listing (`universe/europe.ts`) |
+| `universe.funds` | none | ETFs on Xetra, London, Milan, SIX, Paris and Amsterdam trading $50K a day or more, one row per fund with its other listings |
 | `universe.stocks` | none | Yahoo screener (US-listed on NASDAQ, NYSE and NYSE American, market cap at least $300M), queried again per sector and industry for classification; Yahoo spark daily closes for trailing returns |
 | `ratings.issuer` | `symbol` | Agency grades as the issuer states them in its FWP pricing term sheets and latest 10-K/10-Q, senior unsecured long-term only; synthetic rating from Yahoo statements and Damodaran's January 2026 coverage tables |
 | `etf.flows` | `symbol` | Daily: the iShares fund data download and State Street NAV history. Monthly: SEC N-PORT part B (whole series, so Vanguard ETFs include their mutual fund share classes) |
 | `options.iv` | `symbol`, `days` (default 365) | The relay's own 30-day ATM archive, then AlphaQuery, then the Cboe volatility indices |
+| `options.history` | `symbol`, `days` (default 365) | IV by horizon and skew through time: the archived chains, or AlphaQuery's horizons while those cover more days. Never spliced |
+| `options.board` | none | One row per archived name: IV, its 1, 5 and 21 session change, percentile, realised, slope, skew, estimated dealer gamma. 503 until a session is archived |
+| `options.contracts` | `symbol`, `before` (date) | The whole chain archived on the last session before a date, for open-interest changes. 404 when there is none |
+| `sec.facts` | `symbols`, `tags` (comma lists, at most 600 and 120), `since` (year) | SEC companyfacts compacted per tag, many companies a call; ones still being read are listed as pending |
+| `fundamentals.metrics` | none | Trailing-twelve-month growth, margins, returns and leverage for every company read so far |
 | `options.flow` | `limit`, `minPremium`, `side=all\|call\|put` | Yahoo option chains of the names in `alt/options/liquid.ts`. Premium is volume times last price; Yahoo gives no trade direction |
+| `options.tape` | `symbol`, `contract` (OCC), `date`, `minPremium`, `minDays`, `maxDays`, `side`, `aggressor=all\|buy\|sell`, `kind=all\|sweep\|block\|single\|multi`, `sort=time\|premium`, `limit` | Every OPRA trade of a symbol or contract in a session with the bid and ask it met, from ThetaData. 503 without `THETADATA_URL` |
+| `options.tape.market` | the same filters | The liquid list's trades together: net premium by symbol and the largest orders |
 
-`universe.stocks` and `options.flow` are built in the background: a request never waits for a build, and answers 503 until the first one finishes (a few minutes). A build that comes back partial is discarded and the previous copy stays.
+**Trades of one contract** come from the owner's IBKR login when `IBKR_GATEWAY` is set and ThetaData is not (`python/ibkr.py`, read by `alt/options/tape/ibkr.ts`).
+
+- `docker-compose.markets.yml` runs the gateway under the `ibkr` profile: set `COMPOSE_PROFILES=ibkr`, `IBKR_GATEWAY=ib-gateway:4003`, `IBKR_USERNAME`, `IBKR_PASSWORD` and `IBKR_TOTP_SECRET` (the base32 authenticator secret) in `.env.markets`. The login needs the OPRA Top of Book subscription and the Market Data API acknowledgement. `infra/compose/ib-gateway/supervise.sh` enters the codes. When the login is open in TWS, the app or the Client Portal the gateway steps aside and tries again after 10 minutes, then 20, up to an hour. After three refused codes it stops until the container is restarted.
+- The credentials are kept in the platform vault: `dz vault secret list platform-kv -g platform`, `markets-relay-ibkr-{username,password,totp-secret}`. Nothing copies them to Forge: `.env.markets` is still written by hand.
+- The API is read-only. IBKR serves one market data session per username, so TWS or the phone app can take the quotes away; the dataset then says so in `notice`.
+- IBKR streams no option trades. A contract being read is polled every 20 seconds for new ones, its quotes are streamed for the side, and earlier trades are loaded from the latest back, judged by five-second average quotes (`averaged`). The 20 largest of those are then judged again by exact quotes, after which the tape starts a new `run`. Requests share a budget of 55 in ten minutes, of which the past may take 25. Five contracts at once.
+- Conditions are OPRA's message types, mapped in `ibkr.ts`: `f`–`u` are multi-leg, `S` `b` `d` sweeps, `B` `D` `F` `H` late reports. Trades are stamped to the second, so fills are not joined. `bands` splits a contract's premium by where it met the spread.
+
+**Live quotes, books and bonds** (`ibkr.quotes`, `ibkr.listing`, `ibkr.book`, `ibkr.bonds`; `python/ibkr_market.py`) use the same login and are licensed to it: Stockwatcher gives `ibkr.*` to admins only.
+
+- A line opens when an instrument is first read and closes 45 seconds after the last read; at most 90 of IBKR's 100. A closed line's prices are remembered for six hours.
+- US shares are refused through the API (error 10089), as are the European home exchanges. European shares are quoted from Cboe, Aquis and Tradegate instead, Korea and Abu Dhabi from their own exchange. Euronext's retail derivatives cannot be searched by underlying.
+- Government curves take one bond per tenor out of the three nearest, chosen in the background (`loading`) and kept for an hour. IBKR does not mark inflation-linked bonds; they are told by a yield well below their neighbours'. Yields are worked out from the clean price.
+
+**Trades of everything** (`alt/options/tape`) come from [ThetaData](https://www.thetadata.net) through its Java terminal, which `docker-compose.markets.yml` runs beside the relay under the `trades` profile. They need Options Standard or Pro.
+
+- To turn them on, set `COMPOSE_PROFILES=trades`, `THETADATA_API_KEY` and `THETADATA_URL=http://127.0.0.1:25503` in `.env.markets`, then deploy the relay. Only one terminal may run per account, so do not run another on the same key.
+- The retail plan is licensed to one person. The relay does not know who is reading, so a caller must check: Stockwatcher serves `options.tape*` to its admins only.
+- A trade at or above the ask counts as bought, at or below the bid as sold, and between them as neither. Trades reported late have no side. Spreads and stock-tied orders are totalled apart and left out of net premium.
+- Fills of one sweep are joined when they share contract, side and condition and are at most 300 ms apart. OPRA does not identify orders, so this is an inference.
+- Tapes live in memory. A restart reloads the session, and past sessions are read from ThetaData when asked for. Older orders under `listedFrom` are counted in the totals but not listed, and a later cancel of one is ignored.
+
+`universe.*` and `options.flow` are built in the background: a request never waits for a build, and answers 503 until the first one finishes (a few minutes). A build that comes back partial is discarded and the previous copy stays.
 
 | Warmer | Every | Does |
 | --- | --- | --- |
 | `data:universe` | 10 min | Quotes in US hours and once after the close, classification weekly, trailing returns once per session |
 | `data:options-flow` | 20 min | Scans the liquid list in US hours, once more after the close |
-| `data:options-iv` | 30 min | After the close, records the session's IV for the liquid list and any symbol requested in the last 30 days |
+| `data:options-tape` | 1 min | Brings the liquid list's trades up to date, one request slot short of the plan's limit. Off without `THETADATA_URL` |
+| `data:options-iv` | 30 min | After the close, archives each whole chain (`option_days`: a summary for good, the contracts for 400 days) for the liquid list and any symbol requested in the last 30 days |
+| `data:options-seed` | 30 min | Fetches AlphaQuery's 30-day history for liquid names that have none, 25 a run |
+| `data:sec-fundamentals` | 30 min | Reads companyfacts for US filers into `sec_facts` and their ratios into `sec_companies` |
 
 Warmers run only with the archive database. Without it the two snapshots are built when first requested, `options.iv` records a symbol's point when it is asked for, and nothing survives a restart. US holidays are not modelled.
 
@@ -148,6 +182,10 @@ Publisher keys and identity are read here, not in Stockwatcher:
 | --- | --- |
 | `SEC_USER_AGENT` | Contact string SEC requires on every request |
 | `FRED_API_KEY` | Optional; without it FRED is read through its CSV endpoint |
+| `IBKR_GATEWAY` | `host:port` of an IB Gateway, for the trades of single option contracts |
+| `IBKR_CLIENT_ID` | API client id, default 71 |
+| `THETADATA_URL` | The ThetaData terminal; without it `options.tape*` answer 503 |
+| `THETADATA_CONCURRENCY` | Requests the plan allows at once, default 4 (Standard); 8 on Pro |
 | `FEC_API_KEY` | FEC PAC data; `DEMO_KEY` allows about ten calls an hour |
 | `FINNHUB_API_KEY` | Finnhub company news; without it that source answers a permanent 503 |
 | `OPENFIGI_API_KEY`, `LDA_API_KEY`, `USPTO_API_KEY` | Optional |

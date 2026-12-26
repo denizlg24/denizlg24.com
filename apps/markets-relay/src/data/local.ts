@@ -63,6 +63,18 @@ export async function relayGet<T>(
   return parsed.data;
 }
 
+/** A worker route for the data layer alone, its failures left to the caller. */
+export async function readWorker(
+  path: string,
+  params: Record<string, string | number>,
+): Promise<Response | null> {
+  if (!local) return null;
+  const url = new URL(path, local.workerUrl);
+  for (const [key, value] of Object.entries(params))
+    url.searchParams.set(key, String(value));
+  return fetch(url, { signal: AbortSignal.timeout(25_000) }).catch(() => null);
+}
+
 export const relay = {
   stats: (ticker: string) =>
     relayGet(marketStatsSchema, `/v1/stats/${encodeURIComponent(ticker)}`, {}),

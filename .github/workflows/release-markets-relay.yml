@@ -7,6 +7,7 @@ on:
       - "apps/markets-relay/**"
       - "packages/markets/**"
       - "infra/compose/docker-compose.markets.yml"
+      - "infra/compose/ib-gateway/**"
       - ".github/workflows/build-image.yml"
       - ".github/workflows/release-markets-relay.yml"
       - "bun.lock"
@@ -177,6 +178,12 @@ jobs:
             "denizlg24@${FORGE_ADDR}:/tmp/docker-compose.markets.yml"
           ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes "denizlg24@${FORGE_ADDR}" \
             "mkdir -p /opt/markets-relay && mv /tmp/docker-compose.markets.yml /opt/markets-relay/docker-compose.markets.yml"
+          # Built on the host, and only when the ibkr profile is on.
+          scp -r \
+            -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes \
+            infra/compose/ib-gateway \
+            "denizlg24@${FORGE_ADDR}:/opt/markets-relay/"
 
       # Renders against the real .env.markets on Forge, proving the env file is
       # present and complete without starting anything.

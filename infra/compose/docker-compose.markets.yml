@@ -32,6 +32,11 @@ services:
       LDA_API_KEY: ${LDA_API_KEY:-}
       USPTO_API_KEY: ${USPTO_API_KEY:-}
       CONGRESS_SENATE: ${CONGRESS_SENATE:-}
+      # Option trades: one contract at a time from IBKR, or all from ThetaData.
+      # See the ib-gateway and theta-terminal services.
+      IBKR_GATEWAY: ${IBKR_GATEWAY:-}
+      THETADATA_URL: ${THETADATA_URL:-}
+      THETADATA_CONCURRENCY: ${THETADATA_CONCURRENCY:-}
     extra_hosts:
       # The archive database is the Pi's Postgres, published on the host at 5433.
       - "host.docker.internal:host-gateway"
@@ -59,3 +64,68 @@ services:
       driver: journald
       options:
         tag: markets-relay
+
+  # The owner's IBKR login, read-only, for the trades of single option
+  # contracts. Off unless .env.markets has COMPOSE_PROFILES=ibkr,
+  # IBKR_GATEWAY=ib-gateway:4003, IBKR_USERNAME, IBKR_PASSWORD and
+  # IBKR_TOTP_SECRET. ib-gateway/supervise.sh enters the authenticator codes and
+  # does the retrying. It never pushes out a session the owner opened first.
+  ib-gateway:
+    build: ./ib-gateway
+    profiles: [ibkr]
+    environment:
+      TWS_USERID: ${IBKR_USERNAME:-}
+      TWS_PASSWORD: ${IBKR_PASSWORD:-}
+      IBKR_TOTP_SECRET: ${IBKR_TOTP_SECRET:-}
+      TRADING_MODE: live
+      READ_ONLY_API: "yes"
+      TWOFA_TIMEOUT_ACTION: exit
+      EXISTING_SESSION_DETECTED_ACTION: secondary
+      # Restarting inside the container keeps the login; a new week needs a new one.
+      AUTO_RESTART_TIME: 11:45 PM
+      TIME_ZONE: America/New_York
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    oom_score_adj: 800
+    restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: ib-gateway
+
+  # ThetaData's terminal, for the option trades datasets. Off unless
+  # .env.markets has COMPOSE_PROFILES=trades and THETADATA_API_KEY. It serves
+  # without a password, so it shares the relay's network namespace and is
+  # published nowhere. The jar updates itself into the volume.
+  theta-terminal:
+    image: eclipse-temurin:21-jre
+    profiles: [trades]
+    network_mode: "service:markets-relay"
+    depends_on:
+      markets-relay:
+        condition: service_started
+    working_dir: /theta
+    command:
+      - sh
+      - -c
+      - >-
+        test -s ThetaTerminalv3.jar ||
+        { curl -fsSL -o download.tmp https://downloads.thetadata.us/ThetaTerminalv3.jar
+        && mv download.tmp ThetaTerminalv3.jar; }
+        && exec java -Xmx1500m -jar ThetaTerminalv3.jar
+    environment:
+      THETADATA_API_KEY: ${THETADATA_API_KEY:-}
+    volumes:
+      - theta-terminal:/theta
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    oom_score_adj: 800
+    restart: unless-stopped
+    logging:
+      driver: journald
+      options:
+        tag: theta-terminal
+
+volumes:
+  theta-terminal:
