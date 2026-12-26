@@ -14,7 +14,7 @@
   "dependencies": {
     "@repo/schemas": "workspace:*",
     "katex": "^0.19.0",
-    "next": "16.4.6",
+    "next": "16.5.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-markdown": "^10.1.0",
@@ -26,7 +26,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "@types/node": "^26",
     "@types/react": "^19",
     "@types/react-dom": "^19",

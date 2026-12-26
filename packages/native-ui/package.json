@@ -39,6 +39,6 @@
   },
   "dependencies": {
     "@expo-google-fonts/calistoga": "^0.4.1",
-    "@expo-google-fonts/inter": "^0.4.2"
+    "@expo-google-fonts/inter": "^0.4.3"
   }
 }
