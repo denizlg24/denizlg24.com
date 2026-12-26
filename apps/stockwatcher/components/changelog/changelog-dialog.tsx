@@ -50,7 +50,7 @@ function ReleaseView({
   choose: (release: Release) => void;
   close: () => void;
 }) {
-  const owner = useIbkr();
+  const live = useIbkr();
   const scroller = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState<string | undefined>(
     release.features[0]?.id,
@@ -144,11 +144,11 @@ function ReleaseView({
               <li key={line}>{line}</li>
             ))}
           </ul>
-          {owner && release.ownerOnly?.length ? (
+          {live && release.ibkr?.length ? (
             <>
-              <h3>On your account only</h3>
+              <h3>Live from Interactive Brokers</h3>
               <ul>
-                {release.ownerOnly.map((line) => (
+                {release.ibkr.map((line) => (
                   <li key={line}>{line}</li>
                 ))}
               </ul>

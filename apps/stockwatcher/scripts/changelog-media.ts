@@ -4,8 +4,8 @@
  *
  *   bun scripts/changelog-media.ts [scene …]
  *
- * It uses the preview account on purpose. The owner's account shows IBKR feeds
- * licensed to one person, and these files are public.
+ * It uses the preview account on purpose: signed-in accounts show IBKR's live
+ * data, which must not end up in files anyone can download.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

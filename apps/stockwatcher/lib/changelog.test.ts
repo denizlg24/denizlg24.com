@@ -111,6 +111,13 @@ describe("changelog releases", () => {
       .map(({ name }) => name);
     expect(blank).toEqual([]);
   });
+
+  test("every line about the live IBKR screens says something", () => {
+    const blank = releases
+      .filter(({ ibkr }) => ibkr?.some((line) => line.trim() === ""))
+      .map(({ id }) => id);
+    expect(blank).toEqual([]);
+  });
 });
 
 describe("changelog media", () => {
@@ -172,8 +179,8 @@ describe("changelog links", () => {
     }
   });
 
-  test("no link points at a screen only the owner has", () => {
-    const ownerOnly = new Set<string>([
+  test("no link points at an IBKR screen, hidden while the feeds are off", () => {
+    const ibkrScreens = new Set<string>([
       ...ibkrFunctions.map((item) => item.code),
       ibkrMarketTab.code,
       "GOVS",
@@ -181,7 +188,7 @@ describe("changelog links", () => {
     const leaks = links
       .filter(({ open }) =>
         [...linkParams(open).values()].some((value) =>
-          ownerOnly.has(value.toUpperCase()),
+          ibkrScreens.has(value.toUpperCase()),
         ),
       )
       .map(({ name, open }) => `${name}: ${open}`);

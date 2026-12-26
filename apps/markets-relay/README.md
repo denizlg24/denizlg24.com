@@ -128,7 +128,7 @@ The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market
 - IBKR streams no option trades. A contract being read is polled every 20 seconds for new ones, its quotes are streamed for the side, and earlier trades are loaded from the latest back, judged by five-second average quotes (`averaged`). The 20 largest of those are then judged again by exact quotes, after which the tape starts a new `run`. Requests share a budget of 55 in ten minutes, of which the past may take 25. Five contracts at once.
 - Conditions are OPRA's message types, mapped in `ibkr.ts`: `f`–`u` are multi-leg, `S` `b` `d` sweeps, `B` `D` `F` `H` late reports. Trades are stamped to the second, so fills are not joined. `bands` splits a contract's premium by where it met the spread.
 
-**Live quotes, books and bonds** (`ibkr.quotes`, `ibkr.listing`, `ibkr.book`, `ibkr.bonds`; `python/ibkr_market.py`) use the same login and are licensed to it: Stockwatcher gives `ibkr.*` to admins only.
+**Live quotes, books and bonds** (`ibkr.quotes`, `ibkr.listing`, `ibkr.book`, `ibkr.bonds`; `python/ibkr_market.py`) use the same login: Stockwatcher gives `ibkr.*` to every signed-in account, not to its anonymous preview. All readers share one login's 90 lines.
 
 - A line opens when an instrument is first read and closes 45 seconds after the last read; at most 90 of IBKR's 100. A closed line's prices are remembered for six hours.
 - US shares are refused through the API (error 10089), as are the European home exchanges. European shares are quoted from Cboe, Aquis and Tradegate instead, Korea and Abu Dhabi from their own exchange. Euronext's retail derivatives cannot be searched by underlying.
@@ -137,7 +137,7 @@ The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market
 **Trades of everything** (`alt/options/tape`) come from [ThetaData](https://www.thetadata.net) through its Java terminal, which `docker-compose.markets.yml` runs beside the relay under the `trades` profile. They need Options Standard or Pro.
 
 - To turn them on, set `COMPOSE_PROFILES=trades`, `THETADATA_API_KEY` and `THETADATA_URL=http://127.0.0.1:25503` in `.env.markets`, then deploy the relay. Only one terminal may run per account, so do not run another on the same key.
-- The retail plan is licensed to one person. The relay does not know who is reading, so a caller must check: Stockwatcher serves `options.tape*` to its admins only.
+- The retail plan is licensed to one person. The relay does not know who is reading, so a caller must check: Stockwatcher serves `options.tape*` to every signed-in account by the owner's choice.
 - A trade at or above the ask counts as bought, at or below the bid as sold, and between them as neither. Trades reported late have no side. Spreads and stock-tied orders are totalled apart and left out of net premium.
 - Fills of one sweep are joined when they share contract, side and condition and are at most 300 ms apart. OPRA does not identify orders, so this is an inference.
 - Tapes live in memory. A restart reloads the session, and past sessions are read from ThetaData when asked for. Older orders under `listedFrom` are counted in the totals but not listed, and a later cancel of one is ignored.

@@ -1,13 +1,12 @@
 import "server-only";
-import { isAdmin } from "./auth";
 import type { Identity } from "./db";
 
 /**
- * Relay datasets licensed to one person: the owner's IBKR feeds, and trades
- * from ThetaData's retail plan. Neither may be shown to anyone else, so only
- * admins get them.
+ * Relay datasets read through the owner's own IBKR login or ThetaData plan.
+ * The owner shares them with everyone who signs in; the anonymous preview
+ * does not get them.
  */
 const personal = /^(options\.tape|ibkr)(\.|$)/;
 
 export const mayReadDataset = (identity: Identity, dataset: string) =>
-  !personal.test(dataset) || isAdmin(identity);
+  !personal.test(dataset) || !identity.demo;

@@ -403,28 +403,29 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   (`workspace.changelogSeen`); after that it is in Settings, HELP and
   `WHATSNEW`. Add an entry when something people would notice ships. Its clips
   and stills come from `scripts/changelog-media.ts`, filmed with the preview
-  account: `public` and this repository are open to anyone, so the owner's IBKR
-  screens may be described under `ownerOnly` but never pictured.
+  account: `public` and this repository are open to anyone, so IBKR's
+  live screens may be described under `ibkr` but never pictured.
 - **Option volume has no side.** OFLO and OMON rank contracts by
   volume, volume over open interest and premium (volume x mid x 100). Yahoo
   has no trade tape, so nothing built on it may say buying, selling or sweeps. IV
   history before the relay's own archive comes from AlphaQuery (about three
   months) and Cboe's index files: show the rank's sample length.
-- **Option trades are licensed to one person.** The Trades views (OMON, OFLO,
+- **Option trades come from the owner's own data plans.** The Trades views (OMON, OFLO,
   the contract window) read the relay's `options.tape*`, bought from ThetaData
-  on a personal plan that forbids showing them to anyone else, or for one
-  contract at a time from the owner's IBKR login, under the same limit. Every route that
+  on a personal plan, or for one contract at a time from the owner's IBKR login.
+  The owner chose on 2026-12-26 to share them with everyone who signs in, while
+  that is the family and nothing is sold: revisit it before either changes. Every route that
   can name a relay dataset must ask `mayReadDataset` (`lib/licensed-data.ts`),
-  which lets only `STOCKWATCHER_ADMIN_SUBJECTS` through; the assistant has no
+  which refuses only the anonymous preview; the assistant has no
   tool for them. "Bought" means at or above the ask, never that a position was
   opened. Net premium leaves out multi-leg orders. The contract window needs
   `IBKR_GATEWAY` or `THETADATA_URL` on the relay; the ticker and market views
   need ThetaData and stay hidden without it. `bands` splits one contract's
   premium from the ask to the bid; `bandOf` in `lib/option-trades.ts` mirrors
   the relay's `tape/bands.ts`, so change both.
-- **The owner's live IBKR feeds never show elsewhere.** `components/ibkr`
+- **The live IBKR feeds can be off.** `components/ibkr`
   (BOOK, BNDS, Markets' LIVE, Bonds' GOVS) and the contract window's live
-  header read the relay's `ibkr.*` datasets, licensed like the trades. Their
+  header read the relay's `ibkr.*` datasets, open to the same accounts as the trades. Their
   codes sit in `ibkrFunctions` and `ibkrMarketTab`, outside the lists the
   landing page, help and suggestions read; anything that names them asks
   `useIbkr()` first, and one opened without access falls back to the view's

@@ -25,8 +25,8 @@ export type Release = {
   features: ChangelogFeature[];
   /** Smaller changes, one line each. */
   also: string[];
-  /** Shown only to the account the IBKR feeds belong to. Never give these media: the repository and `public` are open to anyone. */
-  ownerOnly?: string[];
+  /** Shown while the live IBKR feeds are on. Never give these media: `public` and the repository are open to anyone. */
+  ibkr?: string[];
 };
 
 export const releases: Release[] = [
@@ -119,7 +119,7 @@ export const releases: Release[] = [
       "Expiries are grouped into weekly, monthly and long-dated.",
       "The assistant can work with options positioning, strategies and European stocks.",
     ],
-    ownerOnly: [
+    ibkr: [
       "Contract flow: click a strike, then Flow, to see trades split from the ask to the bid, with sweeps and spreads apart.",
       "Live bid, ask, sizes and greeks in the contract window while the market is open.",
       "BOOK on European, Korean and Abu Dhabi stocks: the best price across venues and the order book.",

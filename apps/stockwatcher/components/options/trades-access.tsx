@@ -8,7 +8,7 @@ import type { TradeSources } from "@/lib/option-trades";
 
 const Access = createContext(false);
 
-/** Whether this account may see licensed option trades; the server checks again. */
+/** Whether this account may see option trades; the server checks again. */
 export function OptionTradesAccess({
   allowed,
   children,
