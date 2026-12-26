@@ -492,3 +492,231 @@ describe("computeMetrics with operating income at or above revenue", () => {
     expect(metrics.interestCoverage).toBeCloseTo(627 / 6, 6);
   });
 });
+
+const CONTRACT = "RevenueFromContractWithCustomerExcludingAssessedTax";
+const OPERATING_CASH = "NetCashProvidedByUsedInOperatingActivities";
+
+const steady = (perQuarter: number): Record<number, Quarters> => ({
+  2024: [perQuarter, perQuarter, perQuarter, perQuarter],
+  2025: [perQuarter, perQuarter, perQuarter, perQuarter],
+  2026: [perQuarter, perQuarter, perQuarter],
+});
+
+describe("computeMetrics for a bank", () => {
+  // 67 + 70 + 71 + 72 = 280; a year earlier 63 + 64 + 65 + 66 = 258
+  const interest = flow("InterestIncomeExpenseNet", {
+    2024: [60, 61, 62, 63],
+    2025: [64, 65, 66, 67],
+    2026: [70, 71, 72],
+  });
+  const FEES: Record<number, Quarters> = {
+    2024: [30, 31, 32, 33],
+    2025: [34, 35, 36, 37],
+    2026: [40, 41, 42],
+  };
+  // 37 + 40 + 41 + 42 = 160; a year earlier 33 + 34 + 35 + 36 = 138
+  const fees = flow("NoninterestIncome", FEES);
+  const bank = (...facts: TagFacts[]) =>
+    measured([...without("Revenues"), ...facts]);
+
+  test("adds net interest and noninterest income into revenue", () => {
+    const metrics = bank(interest, fees);
+    expect(metrics.revenue).toBeCloseTo(280 + 160, 6);
+    expect(metrics.asOf).toBe("2026-09-30");
+    expect(metrics.basis).toBe("TTM");
+  });
+
+  test("prefers that sum to a smaller contract revenue", () => {
+    expect(bank(interest, fees, flow(CONTRACT, steady(5))).revenue).toBeCloseTo(
+      440,
+      6,
+    );
+  });
+
+  test("grows the sum against the same sum a year earlier", () => {
+    const metrics = bank(interest, fees, flow(CONTRACT, steady(5)));
+    expect(metrics.revenueGrowth).toBeCloseTo(100 * (440 / 396 - 1), 6);
+    // 72 + 42 against 66 + 36
+    expect(metrics.revenueGrowthQuarter).toBeCloseTo(100 * (114 / 102 - 1), 6);
+  });
+
+  test("measures margins by the sum", () => {
+    const metrics = bank(interest, fees, flow(CONTRACT, steady(5)));
+    expect(metrics.netMargin).toBeCloseTo((100 * 100) / 440, 6);
+    expect(metrics.fcfMargin).toBeCloseTo((100 * 110) / 440, 6);
+  });
+
+  test("derives nothing from only one of the two", () => {
+    for (const part of [interest, fees]) {
+      const alone = bank(part);
+      expect(alone.revenue).toBeNull();
+      expect(alone.revenueGrowth).toBeNull();
+      expect(alone.netMargin).toBeNull();
+      expect(alone.fcfMargin).toBeNull();
+      expect(bank(part, flow(CONTRACT, steady(5))).revenue).toBeCloseTo(20, 6);
+    }
+  });
+
+  test("stops at the last period reported under both tags", () => {
+    const { 2024: before, 2025: last } = FEES;
+    if (!before || !last) throw new Error("fixture years missing");
+    const metrics = bank(
+      interest,
+      flow("NoninterestIncome", { 2024: before, 2025: last }),
+    );
+    // 262 + 142 in 2025, 246 + 126 in 2024
+    expect(metrics.revenue).toBeCloseTo(404, 6);
+    expect(metrics.revenueGrowth).toBeCloseTo(100 * (404 / 372 - 1), 6);
+  });
+
+  test("has no growth when the year before lacks one of the tags", () => {
+    const { 2025: last, 2026: current } = FEES;
+    if (!last || !current) throw new Error("fixture years missing");
+    const metrics = bank(
+      interest,
+      flow("NoninterestIncome", { 2025: last, 2026: current }),
+    );
+    expect(metrics.revenue).toBeCloseTo(440, 6);
+    expect(metrics.revenueGrowth).toBeNull();
+  });
+
+  test("uses a larger total the bank tags itself", () => {
+    for (const tag of ["Revenues", "RevenuesNetOfInterestExpense"]) {
+      const metrics = bank(interest, fees, flow(tag, REVENUE));
+      expect(metrics.revenue).toBeCloseTo(REVENUE_TTM, 6);
+      expect(metrics.revenueGrowth).toBeCloseTo(
+        100 * (REVENUE_TTM / REVENUE_PRIOR - 1),
+        6,
+      );
+      expect(metrics.netMargin).toBeCloseTo((100 * 100) / REVENUE_TTM, 6);
+    }
+  });
+
+  test("does not count an equal tagged total twice", () => {
+    const total: Record<number, Quarters> = {
+      2024: [90, 92, 94, 96],
+      2025: [98, 100, 102, 104],
+      2026: [110, 112, 114],
+    };
+    for (const tag of ["Revenues", "RevenuesNetOfInterestExpense"])
+      expect(bank(interest, fees, flow(tag, total)).revenue).toBeCloseTo(
+        440,
+        6,
+      );
+  });
+
+  test("does not depend on the order tags arrive in", () => {
+    const facts = [
+      ...without("Revenues"),
+      interest,
+      fees,
+      flow(CONTRACT, steady(5)),
+    ];
+    expect(computeMetrics([...facts].reverse())).toEqual(computeMetrics(facts));
+  });
+});
+
+describe("computeMetrics for a landlord", () => {
+  const LEASE_TAGS = ["OperatingLeaseLeaseIncome", "LeaseIncome"];
+  // 88 + 90 + 92 + 94 = 364; a year earlier 80 + 82 + 84 + 86 = 332
+  const RENT: Record<number, Quarters> = {
+    2024: [74, 76, 78, 80],
+    2025: [82, 84, 86, 88],
+    2026: [90, 92, 94],
+  };
+  const landlord = (...facts: TagFacts[]) =>
+    measured([...without("Revenues"), ...facts]);
+
+  test("has its lease income as revenue over a small contract revenue", () => {
+    for (const tag of LEASE_TAGS) {
+      const metrics = landlord(flow(tag, RENT), flow(CONTRACT, steady(3)));
+      expect(metrics.revenue).toBeCloseTo(364, 6);
+      expect(metrics.revenueGrowth).toBeCloseTo(100 * (364 / 332 - 1), 6);
+      expect(metrics.netMargin).toBeCloseTo((100 * 100) / 364, 6);
+      expect(metrics.fcfMargin).toBeCloseTo((100 * 110) / 364, 6);
+    }
+  });
+
+  test("uses a larger total it tags itself", () => {
+    for (const tag of LEASE_TAGS)
+      expect(
+        landlord(flow(tag, RENT), flow("Revenues", REVENUE)).revenue,
+      ).toBeCloseTo(REVENUE_TTM, 6);
+  });
+
+  test("ignores lease income below the last year's operating cash flow", () => {
+    // 10 a quarter against the 130 of 2025
+    for (const tag of LEASE_TAGS) {
+      const metrics = landlord(flow(tag, steady(10)));
+      expect(metrics.revenue).toBeNull();
+      expect(metrics.revenueGrowth).toBeNull();
+      expect(metrics.netMargin).toBeNull();
+      expect(metrics.fcfMargin).toBeNull();
+    }
+  });
+
+  test("keeps the contract revenue beside a larger lease sideline", () => {
+    for (const tag of LEASE_TAGS)
+      expect(
+        landlord(flow(tag, steady(10)), flow(CONTRACT, steady(3))).revenue,
+      ).toBeCloseTo(12, 6);
+  });
+
+  test("draws the line at lease income equal to operating cash flow", () => {
+    // 2025's operating cash flow is 130.
+    for (const tag of LEASE_TAGS) {
+      expect(landlord(flow(tag, steady(32.5))).revenue).toBeCloseTo(130, 6);
+      expect(landlord(flow(tag, steady(32.25))).revenue).toBeNull();
+    }
+  });
+
+  test("goes by the last fiscal year, not an earlier one", () => {
+    const facts = (cash: Record<number, Quarters>) => [
+      ...without("Revenues", OPERATING_CASH),
+      flow(OPERATING_CASH, cash),
+      flow("OperatingLeaseLeaseIncome", RENT),
+    ];
+    expect(
+      measured(
+        facts({
+          2024: [250, 250, 250, 250],
+          2025: [30, 30, 30, 40],
+          2026: [35, 35, 40],
+        }),
+      ).revenue,
+    ).toBeCloseTo(364, 6);
+    expect(
+      measured(
+        facts({
+          2024: [30, 30, 30, 40],
+          2025: [250, 250, 250, 250],
+          2026: [35, 35, 40],
+        }),
+      ).revenue,
+    ).toBeNull();
+  });
+
+  test("ignores lease income without a tagged operating cash flow", () => {
+    for (const tag of LEASE_TAGS) {
+      const metrics = measured([
+        ...without("Revenues", OPERATING_CASH),
+        flow(tag, RENT),
+      ]);
+      expect(metrics.revenue).toBeNull();
+      expect(metrics.netMargin).toBeNull();
+      expect(metrics.fcfMargin).toBeNull();
+    }
+  });
+});
+
+test("computeMetrics leaves an ordinary company with interest and rent as it was", () => {
+  expect(
+    computeMetrics([
+      ...company(),
+      flow("InterestIncomeExpenseNet", steady(2)),
+      flow("NoninterestIncome", steady(3)),
+      flow("OperatingLeaseLeaseIncome", steady(4)),
+      flow("LeaseIncome", steady(4)),
+    ]),
+  ).toEqual(computeMetrics(company()));
+});

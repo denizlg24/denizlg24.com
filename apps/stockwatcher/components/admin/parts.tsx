@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ChatRun, RunStatus, RunWithUser } from "@/lib/admin";
 import { runStatus, userSlug } from "@/lib/admin";
-import { count, duration, tokens, utcStamp } from "./format";
+import { cost, count, duration, tokens, utcStamp } from "./format";
 
 const statusLabel: Record<RunStatus, string> = {
   error: "Error",
@@ -71,6 +71,7 @@ export function RunTable({
             <th>Tools</th>
             <th className="num">Steps</th>
             <th className="num">Tokens in / out</th>
+            <th className="num">Cost</th>
             <th className="num">Duration</th>
             <th>Status</th>
           </tr>
@@ -108,6 +109,7 @@ export function RunTable({
               <td className="num">
                 {tokens(run.inputTokens, run.outputTokens)}
               </td>
+              <td className="num">{cost(run.costUsd)}</td>
               <td className="num">{duration(run.durationMs)}</td>
               <td>
                 <Status run={run} />

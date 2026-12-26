@@ -73,6 +73,7 @@ import {
   PortfolioRiskView,
 } from "./risk-parts";
 import { Sparkline } from "./sparkline";
+import { TableView } from "./table-view";
 import { Block } from "./tool-block";
 
 type Tools = InferUITools<StockwatcherTools>;
@@ -138,6 +139,9 @@ const viewNames: Record<DashboardState["view"], string> = {
 };
 
 const toolNames: Record<ToolPart["type"], string> = {
+  "tool-createTable": "Table",
+  "tool-updateTable": "Table",
+  "tool-readTable": "Table",
   "tool-getQuotes": "Quotes",
   "tool-getPriceHistory": "Price history",
   "tool-searchSymbols": "Symbol search",
@@ -422,6 +426,14 @@ export function runningLabel(part: ToolPart): string {
       return part.input?.symbol
         ? `Reading ${part.input.symbol} implied volatility`
         : "Reading implied volatility";
+    case "tool-createTable":
+      return part.input?.title
+        ? `Building ${part.input.title}`
+        : "Building the table";
+    case "tool-updateTable":
+      return "Updating the table";
+    case "tool-readTable":
+      return "Reading the table";
     case "tool-getOptionsFlow":
       return part.input?.symbol
         ? `Reading ${part.input.symbol} options flow`
@@ -563,6 +575,22 @@ function ToolOutput({ part }: { part: DonePart }) {
     <ToolError name={toolNames[part.type]} text={failureText(output)} />
   );
   switch (part.type) {
+    case "tool-createTable":
+    case "tool-updateTable": {
+      const output = part.output;
+      return isFailure(output) ? (
+        failed(output)
+      ) : (
+        <TableView
+          table={output.table}
+          symbol={(value) => <Sym symbol={value} />}
+        />
+      );
+    }
+    case "tool-readTable": {
+      const output = part.output;
+      return isFailure(output) ? failed(output) : null;
+    }
     case "tool-getQuotes": {
       const output = part.output;
       return isFailure(output) ? failed(output) : <Quotes quotes={output} />;

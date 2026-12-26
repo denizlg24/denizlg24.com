@@ -53,6 +53,11 @@ function save(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function saveText(text: string, filename: string, type: string) {
+  // The byte-order mark makes Excel read the file as UTF-8.
+  save(new Blob(["\uFEFF", text], { type }), filename);
+}
+
 export function downloadSvg(svg: SVGSVGElement, filename: string) {
   save(
     new Blob([standalone(svg).markup], { type: "image/svg+xml" }),

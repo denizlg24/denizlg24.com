@@ -19,6 +19,14 @@ describe("redactText", () => {
     ["bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "bot [secret]"],
     ["I live at 221 Baker Street", "I live at [address]"],
     ["Rua Augusta, 120, 1100-053 Lisboa", "[address], [postcode] Lisboa"],
+    ["+351 912 345 678", "[phone]"],
+    ["+351912345678", "[phone]"],
+    ["+1 415 555 0134", "[phone]"],
+    ["Via Roma 12", "[address]"],
+    ["Via dei Mille 5", "[address]"],
+    ["I live at Via Roma 12, Milano", "I live at [address], Milano"],
+    ["Rua Augusta, 120", "[address]"],
+    ["rua augusta 120", "[address]"],
   ])("%s", (input, expected) => {
     expect(redactText(input)).toBe(expected);
   });
@@ -26,6 +34,20 @@ describe("redactText", () => {
   test("keeps market text intact", () => {
     const text =
       "AAPL closed at $227.48, up 1.2% on 52,310,000 shares; P/E 34.1, 2025 revenue $391bn.";
+    expect(redactText(text)).toBe(text);
+  });
+
+  test.each(["+527.18 |", "| +12.50 | +527.18 |", "+1234.5 today"])(
+    "keeps the signed amount in %s",
+    (text) => {
+      expect(redactText(text)).toBe(text);
+    },
+  );
+
+  test.each([
+    "Glassdoor via web search (Oct 2026), beta 0.35",
+    "sourced via SEC filings, 2025",
+  ])("does not read the word via as a street in %s", (text) => {
     expect(redactText(text)).toBe(text);
   });
 

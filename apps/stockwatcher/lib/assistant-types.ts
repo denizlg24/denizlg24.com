@@ -114,17 +114,17 @@ export function dashboardReturn(fragment: unknown) {
 }
 
 export const askUserInputSchema = z.object({
-  question: z.string().trim().min(1).max(300),
+  question: z.string().trim().min(1).max(500),
   context: z
     .string()
-    .max(400)
+    .max(800)
     .optional()
     .describe("One short sentence on why the answer matters."),
   options: z
     .array(
       z.object({
-        label: z.string().trim().min(1).max(80),
-        description: z.string().max(200).optional(),
+        label: z.string().trim().min(1).max(120),
+        description: z.string().max(500).optional(),
       }),
     )
     .min(2)
@@ -139,7 +139,7 @@ export const askUserInputSchema = z.object({
     .describe("Offer a free-text answer besides the options."),
 });
 export const askUserOutputSchema = z.object({
-  selected: z.array(z.string().max(80)).max(6),
+  selected: z.array(z.string().max(120)).max(6),
   other: z.string().max(500).optional(),
   skipped: z.boolean().optional(),
 });

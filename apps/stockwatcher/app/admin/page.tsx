@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  cost,
   count,
   duration,
   percentOf,
@@ -75,9 +76,13 @@ export default async function AdminOverview() {
             <span className="figure-sub">request to last token</span>
           </div>
           <div className="figure">
-            <span className="figure-label">Avg tokens</span>
-            <strong className="figure-value">{count(summary.avgTokens)}</strong>
-            <span className="figure-sub">input + output per run</span>
+            <span className="figure-label">Model cost</span>
+            <strong className="figure-value">{cost(summary.costUsd)}</strong>
+            <span className="figure-sub">
+              {summary.cachedShare == null
+                ? "7 days"
+                : `${percentOf(summary.cachedShare, 1)} of input from cache`}
+            </span>
           </div>
         </div>
       </section>

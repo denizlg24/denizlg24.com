@@ -42,3 +42,12 @@ export function tokens(input: number | null, output: number | null) {
 
 export const percentOf = (part: number, total: number) =>
   total ? `${((part / total) * 100).toFixed(1)}%` : "—";
+
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 3,
+});
+export const cost = (value: number | null) =>
+  value == null ? "—" : dollars.format(value);

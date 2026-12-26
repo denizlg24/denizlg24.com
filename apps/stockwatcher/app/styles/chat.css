@@ -1620,3 +1620,171 @@
     font-size: 1.625rem;
   }
 }
+
+/* Tables the assistant builds: both headers stay put while the rest scrolls. */
+.table-scroll {
+  position: relative;
+  min-width: 0;
+  max-height: 460px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+.table-scroll:focus-visible,
+.table-scroll :focus-visible {
+  outline-offset: -2px;
+}
+.data-table.table-grid {
+  --table-paper: var(--background);
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-xs);
+}
+.data-table.table-grid td {
+  height: 26px;
+}
+.table-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--table-paper);
+}
+.data-table.table-grid :is(thead, tbody) th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding-right: var(--sp-3);
+  background: var(--table-paper);
+}
+.data-table.table-grid thead th:first-child {
+  z-index: 3;
+}
+.data-table.table-grid tbody th {
+  height: 26px;
+  padding-bottom: 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+  color: var(--foreground);
+  font-size: var(--fs-xs);
+  letter-spacing: 0;
+}
+.data-table.table-grid tbody tr:hover th {
+  background: color-mix(in srgb, var(--muted) 70%, var(--table-paper));
+}
+.data-table.table-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.table-grid td:not(.num) {
+  max-width: 24em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table-grid td.positive {
+  color: var(--gain);
+}
+.table-grid td.negative {
+  color: var(--loss);
+}
+.table-name {
+  display: none;
+  margin-left: var(--sp-2);
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.table-mark,
+.table-notes sup {
+  margin-left: 2px;
+  color: var(--muted-foreground);
+  font-size: 0.75em;
+  font-weight: 500;
+  line-height: 0;
+}
+.table-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.table-actions .chat-tool-meta {
+  max-width: none;
+  margin-right: var(--sp-1);
+}
+.table-foot {
+  padding-top: 5px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+.table-foot :is(p, ol) {
+  margin: 2px 0 0;
+}
+.table-foot summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.table-foot summary:hover {
+  color: var(--foreground);
+}
+.table-notes {
+  display: grid;
+  gap: 2px;
+  padding: 0;
+  list-style: none;
+}
+.table-older {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.table-dialog.table-dialog {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  min-width: min(720px, calc(100% - 2rem));
+  max-width: calc(100% - 2rem);
+  max-height: calc(100dvh - 4rem);
+}
+.table-dialog:focus {
+  outline: none;
+}
+.table-dialog-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+.table-dialog .table-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.table-dialog .table-grid {
+  --table-paper: var(--card);
+}
+.table-dialog .table-name {
+  display: inline-block;
+  max-width: 22em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+.table-dialog .table-foot {
+  max-height: 20vh;
+  overflow-y: auto;
+}
+@media (max-width: 760px) {
+  .table-dialog .table-name {
+    display: none;
+  }
+}
+
+.chat-prose :is(th, [data-streamdown="table-header-cell"]):first-child,
+.chat-prose :is(td, [data-streamdown="table-cell"]):first-child {
+  position: sticky;
+  left: 0;
+  background: var(--background);
+}

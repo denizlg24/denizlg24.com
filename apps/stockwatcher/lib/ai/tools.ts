@@ -7,6 +7,7 @@ import {
   askUserOutputSchema,
   dashboardSchema,
 } from "@/lib/assistant-types";
+import { type DataTable, dataTableSchema } from "@/lib/data-table";
 import { type Identity, readWorkspace } from "@/lib/db";
 import { type Desk, defaultDesk, type Widget, widgetSchema } from "@/lib/desk";
 import { quotes, search } from "@/lib/market";
@@ -16,10 +17,15 @@ import { alertMetrics, chartRequestSchema } from "@/lib/models";
 import { portfolioHistory } from "@/lib/portfolio-history-data";
 import { relay } from "@/lib/relay-data";
 import { type Chart, chartSpecSchema } from "@/lib/reports/chart";
+import { documentTable } from "@/lib/reports/data-table";
 import { resolveChart } from "@/lib/reports/resolve";
 import { links, publish } from "@/lib/reports/service";
 import { reportIdSchema, setSharing } from "@/lib/reports/store";
-import { deckInputSchema, reportInputSchema } from "@/lib/reports/types";
+import {
+  deckInputSchema,
+  maxSections,
+  reportInputSchema,
+} from "@/lib/reports/types";
 import {
   companyResearch,
   holdingsReport,
@@ -62,6 +68,7 @@ import { routineTools } from "./routine-tools";
 import { attempt, ticker } from "./shared";
 import { shortData } from "./short-data";
 import { signalTools } from "./signal-tools";
+import { tableStore, tableTools } from "./table-tools";
 import { universeTools } from "./universe-tools";
 import { workspaceTools } from "./workspace-tools";
 
@@ -230,6 +237,20 @@ const publishNote =
   "Give the user the previewUrl (owner-only) and, if present, the shareUrl (public, anyone with the link). Do not paste the document back into chat.";
 
 const reportToolInput = reportInputSchema.extend({
+  sections: z
+    .array(
+      reportInputSchema.shape.sections.element.extend({
+        tableId: z
+          .string()
+          .max(40)
+          .optional()
+          .describe(
+            "A table shown in this conversation, inserted whole with its sources and notes. Use it instead of retyping one into table",
+          ),
+      }),
+    )
+    .min(1)
+    .max(maxSections),
   date: z.iso.date().optional().describe("YYYY-MM-DD; defaults to today"),
   share: z
     .boolean()
@@ -248,8 +269,14 @@ const deckToolInput = deckInputSchema.extend({
     ),
 });
 
-export function createTools(ctx: { user: Identity; origin: string }) {
+export function createTools(ctx: {
+  user: Identity;
+  origin: string;
+  /** Tables earlier turns of this conversation made. */
+  tables?: readonly DataTable[];
+}) {
   const { user, origin } = ctx;
+  const tables = tableStore(ctx.tables);
   const ibkrViews = mayReadDataset(user, "ibkr")
     ? " This account also has live Interactive Brokers screens: view 'security' with fn BOOK (live quotes and order books of a European, Korean or Abu Dhabi ticker on alternative venues) or BNDS (a US company's bonds against Treasuries), view 'markets' with fn LIVE (index CFDs, currencies, metals, crypto, funds) and view 'bonds' with fn GOVS (live government curves and spreads over Germany). They only show data on screen; you cannot read it."
     : "";
@@ -558,7 +585,7 @@ export function createTools(ctx: { user: Identity; origin: string }) {
     }),
     getSecurityData: tool({
       description:
-        "Fetch terminal data for one security from the markets relay: des (profile + valuation, margins, trading stats, dividend), anr (consensus, price targets, rating changes), ern (next earnings date/estimates and EPS surprise history), hds (ownership breakdown, top institutions/funds, insider trades), mgmt (officers, pay, governance risk), peers (Yahoo co-viewed symbols, sector, industry), splc (customers/suppliers disclosed in its latest 10-K with verbatim quotes, plus other filers naming it; slower, reads SEC filings). Ratios are fractions (0.25 = 25%).",
+        "Fetch terminal data for one security from the markets relay (for one figure across several companies use createTable): des (profile + valuation, margins, trading stats, dividend), anr (consensus, price targets, rating changes), ern (next earnings date/estimates and EPS surprise history), hds (ownership breakdown, top institutions/funds, insider trades), mgmt (officers, pay, governance risk), peers (Yahoo co-viewed symbols, sector, industry), splc (customers/suppliers disclosed in its latest 10-K with verbatim quotes, plus other filers naming it; slower, reads SEC filings). Ratios are fractions (0.25 = 25%).",
       inputSchema: z.object({
         symbol: ticker,
         kind: z.enum(["des", "anr", "ern", "hds", "mgmt", "peers", "splc"]),
@@ -704,12 +731,20 @@ export function createTools(ctx: { user: Identity; origin: string }) {
       description:
         "Write and save a branded, shareable research report (sections of markdown with optional chart, table, callout). Ground every figure with tools first; charts with market specs are fetched and frozen at creation. State sources and as-of dates in the text and in sources. Returns preview and share links.",
       inputSchema: reportToolInput,
-      execute: ({ share, ...doc }) =>
+      execute: ({ share, sections, ...doc }) =>
         attempt(
-          () =>
+          async () =>
             publish(user.id, origin, {
               kind: "report",
-              doc: { ...doc, date: doc.date ?? today() },
+              doc: {
+                ...doc,
+                date: doc.date ?? today(),
+                sections: sections.map(({ tableId, ...section }) =>
+                  tableId
+                    ? { ...section, table: documentTable(tables.get(tableId)) }
+                    : section,
+                ),
+              },
               share,
             }),
           "The report could not be created.",
@@ -749,6 +784,7 @@ export function createTools(ctx: { user: Identity; origin: string }) {
           return { ...links(summary, origin), shared: share };
         }, "Sharing could not be changed."),
     }),
+    ...tableTools({ user, tables }),
     ...workspaceTools({ user }),
     ...marketTools({ user }),
     ...computeTools({ user }),
@@ -791,3 +827,22 @@ export type StockwatcherMessage = UIMessage<
   StockwatcherDataParts,
   InferUITools<StockwatcherTools>
 >;
+
+/** The newest version of every table in a conversation, oldest table first. */
+export function tablesIn(messages: readonly StockwatcherMessage[]) {
+  const found = new Map<string, DataTable>();
+  for (const message of messages)
+    for (const part of message.parts) {
+      if (
+        (part.type !== "tool-createTable" &&
+          part.type !== "tool-updateTable") ||
+        part.state !== "output-available" ||
+        "error" in part.output
+      )
+        continue;
+      // Messages come back from the browser, and tool outputs are not validated there.
+      const table = dataTableSchema.safeParse(part.output.table);
+      if (table.success) found.set(table.data.id, table.data);
+    }
+  return [...found.values()];
+}

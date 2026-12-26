@@ -31,6 +31,31 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    id: "2026-12-assistant-tables",
+    date: "2026-12-26",
+    title: "Tables that keep every column",
+    features: [
+      {
+        id: "tables",
+        title: "Ask for a table, then keep adding to it",
+        body: "The assistant now builds real tables. Ask for another column, company or sort order and the rest stays exactly as it was. Click a header to sort, open the table full screen, or save it as a CSV for Excel.",
+        media: {
+          file: "2026-12/tables",
+          kind: "clip",
+          alt: "Adding P/E and PEG columns to a table of companies in the assistant, then opening it full screen",
+        },
+      },
+    ],
+    also: [
+      "Adding a column takes seconds and uses far fewer credits.",
+      "Follow-up answers are shorter and no longer repeat earlier caveats.",
+      "The assistant can screen the S&P 500 and other indices directly.",
+      "A table from the conversation goes into a report whole, however many columns it has.",
+      "Revenue and margins are right for banks and landlords such as M&T Bank, Huntington and Camden, which had counted only part of their revenue.",
+      "Net income no longer picks up figures misstated in proxy filings, as had happened to Charles Schwab.",
+    ],
+  },
+  {
     id: "2026-12-options-europe",
     date: "2026-12-26",
     title: "Options, Europe and faster answers",

@@ -158,6 +158,16 @@ function sqlite() {
     db.exec("ALTER TABLE threads ADD COLUMN group_id TEXT");
   if (!threadColumns.has("pinned"))
     db.exec("ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+  const runColumns = new Set(
+    db
+      .prepare("PRAGMA table_info(chat_runs)")
+      .all()
+      .map((row) => String(row.name)),
+  );
+  if (!runColumns.has("cached_tokens"))
+    db.exec("ALTER TABLE chat_runs ADD COLUMN cached_tokens INTEGER");
+  if (!runColumns.has("cost_usd"))
+    db.exec("ALTER TABLE chat_runs ADD COLUMN cost_usd REAL");
   globals.stockwatcherDb = db;
   return db;
 }
@@ -239,6 +249,8 @@ function pg(url: string) {
         tool_calls JSONB NOT NULL, error TEXT, prompt TEXT, reply TEXT,
         context JSONB
       )`;
+      await sql`ALTER TABLE stockwatcher_chat_runs ADD COLUMN IF NOT EXISTS cached_tokens INTEGER`;
+      await sql`ALTER TABLE stockwatcher_chat_runs ADD COLUMN IF NOT EXISTS cost_usd NUMERIC(14, 8)`;
       await sql`CREATE INDEX IF NOT EXISTS stockwatcher_chat_runs_user ON stockwatcher_chat_runs(user_id, started_at)`;
       await sql`CREATE INDEX IF NOT EXISTS stockwatcher_chat_runs_started ON stockwatcher_chat_runs(started_at)`;
       await sql`CREATE TABLE IF NOT EXISTS stockwatcher_documents (

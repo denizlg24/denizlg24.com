@@ -15,8 +15,13 @@ import {
 import { z } from "zod";
 import { recordRun, type ToolCallRecord } from "@/lib/admin";
 import { aiEnabled, gatewayOptions, modelsFor } from "@/lib/ai/config";
-import { chatInstructions } from "@/lib/ai/prompt";
-import { createTools, type StockwatcherMessage } from "@/lib/ai/tools";
+import { trimHistory, withTurnState } from "@/lib/ai/history";
+import { chatRules, chatState } from "@/lib/ai/prompt";
+import {
+  createTools,
+  type StockwatcherMessage,
+  tablesIn,
+} from "@/lib/ai/tools";
 import { dashboardSchema } from "@/lib/assistant-types";
 import { appOrigin, currentUser, json, sameOrigin } from "@/lib/auth";
 import {
@@ -51,6 +56,7 @@ const TURN_TIMEOUT_MS = 540_000;
 const maxBodyBytes = 2_000_000;
 const maxMessages = 200;
 const modelWindow = 60;
+const windowStep = 20;
 const maxUserText = 8_000;
 /**
  * Tool definitions ride along on every step but are not in the prompt we can
@@ -96,6 +102,12 @@ function describeError(error: unknown) {
   }
 }
 
+/** What `attempt` returns when a tool fails: the model reads it, so the call itself looks fine. */
+const softFailure = z.object({ error: z.string() });
+
+const inputText = (input: unknown) =>
+  input === undefined ? {} : { input: JSON.stringify(input) };
+
 function toolRecords<TOOLS extends ToolSet>(
   steps: ReadonlyArray<StepResult<TOOLS>>,
   timings: ReadonlyMap<string, number>,
@@ -108,16 +120,22 @@ function toolRecords<TOOLS extends ToolSet>(
         name: part.toolName,
         ok: true,
         pending: true,
+        ...inputText(part.input),
       });
     else if (part.type === "tool-result" || part.type === "tool-error") {
       const ms = timings.get(part.toolCallId);
+      const soft =
+        part.type === "tool-result" ? softFailure.safeParse(part.output) : null;
       records.set(part.toolCallId, {
         id: part.toolCallId,
         name: part.toolName,
-        ok: part.type === "tool-result",
+        ok: part.type === "tool-result" && !soft?.success,
+        ...inputText(part.input),
         ...(part.type === "tool-error"
           ? { error: describeError(part.error) }
-          : {}),
+          : soft?.success
+            ? { error: soft.data.error }
+            : {}),
         ...(ms === undefined ? {} : { ms }),
       });
     }
@@ -144,8 +162,10 @@ const sumUsage = <TOOLS extends ToolSet>(
   ),
 });
 
+/** Drops the oldest messages a block at a time: a start that moved every turn would miss the prompt cache every turn. */
 function modelHistory(messages: StockwatcherMessage[]) {
-  const recent = messages.slice(-modelWindow);
+  const over = Math.max(0, messages.length - modelWindow);
+  const recent = messages.slice(Math.ceil(over / windowStep) * windowStep);
   const start = recent.findIndex((message) => message.role === "user");
   return start > 0 ? recent.slice(start) : recent;
 }
@@ -186,14 +206,17 @@ async function chat(request: Request, scope: CostScope) {
       400,
     );
 
-  const tools = createTools({ user, origin: appOrigin(request) });
+  // Validation only needs the schemas; the tools that run know the thread's tables.
+  const origin = appOrigin(request);
   const validated = await safeValidateUIMessages<StockwatcherMessage>({
     messages: input.data.messages,
-    tools,
+    tools: createTools({ user, origin }),
   });
   if (!validated.success)
     return json({ error: "The conversation contains invalid messages." }, 400);
   const messages = validated.data;
+  const tables = tablesIn(messages);
+  const tools = createTools({ user, origin, tables });
   const last = messages.at(-1);
   // A client-side askUser answer resubmits the thread with the assistant
   // message last; the model then continues that same turn.
@@ -218,17 +241,23 @@ async function chat(request: Request, scope: CostScope) {
     listMemories(user.id).catch(() => []),
   ]);
   const setup = {
-    instructions: chatInstructions({
-      name: user.name,
-      now: new Date(),
-      workspace: workspace.data,
-      memories,
-      context: input.data.context,
-    }),
-    modelMessages: await convertToModelMessages(modelHistory(messages), {
-      tools,
-      ignoreIncompleteToolCalls: true,
-    }),
+    instructions: chatRules(),
+    modelMessages: withTurnState(
+      trimHistory(
+        await convertToModelMessages(modelHistory(messages), {
+          tools,
+          ignoreIncompleteToolCalls: true,
+        }),
+      ),
+      chatState({
+        name: user.name,
+        now: new Date(),
+        workspace: workspace.data,
+        memories,
+        context: input.data.context,
+        tables,
+      }),
+    ),
   };
   const model = (await modelsFor(user.id)).chat;
   const rates = await modelRates(model.modelId);
@@ -305,6 +334,7 @@ async function chat(request: Request, scope: CostScope) {
       .map((step) => step.text.trim())
       .filter(Boolean)
       .join("\n\n");
+    const spend = gatewayCost([...steps, ...scope.steps]);
     recordRun({
       id: runId,
       userId: user.id,
@@ -317,6 +347,14 @@ async function chat(request: Request, scope: CostScope) {
       steps: steps.length,
       inputTokens: usage.inputTokens ?? null,
       outputTokens: usage.outputTokens ?? null,
+      cachedTokens: steps.length
+        ? steps.reduce(
+            (sum, step) =>
+              sum + (step.usage.inputTokenDetails.cacheReadTokens ?? 0),
+            0,
+          )
+        : null,
+      costUsd: steps.length && !spend.missing ? spend.costUsd : null,
       toolCalls: toolRecords(steps, toolTimings),
       error: outcome.error,
       prompt: lastUser ? textOf(lastUser) || null : null,

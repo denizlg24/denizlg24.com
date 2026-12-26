@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { relayDataset } from "./relay-datasets";
+import { revenueFromParts, revenueParts } from "./revenue-parts";
 
 export type FundamentalFrequency = "annual" | "quarterly" | "all";
 export type FactPeriod = "FY" | "Q" | "YTD" | "instant" | "other";
@@ -122,6 +123,12 @@ const normalizeConcept = (name: string) =>
 const aliasTags = (name: string) =>
   CONCEPT_ALIASES[normalizeConcept(name)] ?? [name];
 
+const isRevenue = (concept: string) => normalizeConcept(concept) === "revenue";
+const requestTags = (concept: string) =>
+  isRevenue(concept)
+    ? [...aliasTags(concept), ...revenueParts]
+    : aliasTags(concept);
+
 const dayMs = 86_400_000;
 
 /** `[start, end, value, fiscal year, fiscal period, form]` */
@@ -169,17 +176,19 @@ function classify(start: string | null, end: string): FactPeriod {
  * One entry per period across an alias's tags. The first tag that reports a
  * period wins, except for revenue, where the largest does: a landlord files
  * rents as `Revenues` beside a sliver of contract revenue, and only the
- * larger is the top line.
+ * larger is the top line. Banks and landlords that tag no total get theirs from
+ * `revenueFromParts`.
  */
 export function conceptSeries(
   facts: ReadonlyMap<string, TagFacts>,
   concept: string,
 ): FundamentalPoint[] {
-  const largest = normalizeConcept(concept) === "revenue";
+  const largest = isRevenue(concept);
   const merged = new Map<string, FundamentalPoint>();
-  for (const tag of aliasTags(concept)) {
-    const found = facts.get(tag);
-    if (!found) continue;
+  const reported = aliasTags(concept).flatMap((tag) => facts.get(tag) ?? []);
+  for (const found of largest
+    ? [...reported, ...revenueFromParts(facts)]
+    : reported) {
     for (const [start, end, value, fy, fp, form] of found.rows) {
       const key = `${start ?? ""}|${end}`;
       const seen = merged.get(key);
@@ -238,8 +247,8 @@ export async function loadFundamentals(
   until: number,
   progress?: (done: number, total: number) => void,
 ): Promise<FundamentalsBatch> {
-  const tags = [...new Set(request.concepts.flatMap(aliasTags))].filter((tag) =>
-    /^[A-Za-z0-9_]{2,200}$/.test(tag),
+  const tags = [...new Set(request.concepts.flatMap(requestTags))].filter(
+    (tag) => /^[A-Za-z0-9_]{2,200}$/.test(tag),
   );
   const result: FundamentalsBatch = { companies: {}, missing: [] };
   let wanted = symbols;
