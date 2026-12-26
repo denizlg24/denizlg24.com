@@ -11,15 +11,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
-    "@playwright/mcp": "0.0.86",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@playwright/mcp": "0.0.88",
     "hono": "^4.13.23",
     "playwright": "1.66.0-alpha-2026-11-18"
   },
   "devDependencies": {
-    "@ai-sdk/mcp": "2.0.110",
+    "@ai-sdk/mcp": "2.0.121",
     "@repo/typescript-config": "workspace:*",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "typescript": "^5.9.3"
   }
 }
