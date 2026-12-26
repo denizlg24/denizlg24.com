@@ -8,12 +8,15 @@ import { type RedactSubject, redactText, redactValue } from "./redact";
 export const promptCap = 4_000;
 export const replyCap = 8_000;
 export const errorCap = 2_000;
+/** A tool's input or error: enough to see what was asked, not the document it wrote. */
+export const toolTextCap = 600;
 
 const toolCallSchema = z.object({
   id: z.string().optional(),
   name: z.string(),
   ok: z.boolean(),
   error: z.string().optional(),
+  input: z.string().optional(),
   ms: z.number().optional(),
   pending: z.boolean().optional(),
 });
@@ -31,6 +34,9 @@ export type ChatRunInput = {
   steps: number;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Input tokens read from the prompt cache. */
+  cachedTokens: number | null;
+  costUsd: number | null;
   toolCalls: ToolCallRecord[];
   error: string | null;
   prompt: string | null;
@@ -76,7 +82,10 @@ export type Overview = {
   runs: number;
   errors: number;
   avgDurationMs: number | null;
-  avgTokens: number | null;
+  /** Model spend in the window; null when nothing was priced. */
+  costUsd: number | null;
+  /** Share of input tokens read from the prompt cache. */
+  cachedShare: number | null;
 };
 
 export type WorkspaceSnapshot = {
@@ -133,9 +142,15 @@ function toolCalls(value: unknown): ToolCallRecord[] {
 }
 
 const redactCalls = (calls: ToolCallRecord[], subject?: RedactSubject) =>
-  calls.map((call) =>
-    call.error ? { ...call, error: redactText(call.error, subject) } : call,
-  );
+  calls.map((call) => ({
+    ...call,
+    ...(call.error
+      ? { error: clip(redactText(call.error, subject), toolTextCap) }
+      : {}),
+    ...(call.input
+      ? { input: clip(redactText(call.input, subject), toolTextCap) }
+      : {}),
+  }));
 
 const redactNullable = (value: string | null) =>
   value === null ? null : redactText(value);
@@ -161,6 +176,8 @@ function toRun(row: RunRow): RunWithUser {
     steps: count(row.steps),
     inputTokens: numberOrNull(row.input_tokens),
     outputTokens: numberOrNull(row.output_tokens),
+    cachedTokens: numberOrNull(row.cached_tokens),
+    costUsd: numberOrNull(row.cost_usd ?? row.ledger_cost),
     toolCalls: redactCalls(toolCalls(row.tool_calls)),
     error: redactNullable(text(row.error)),
     prompt: redactNullable(text(row.prompt)),
@@ -184,13 +201,14 @@ export async function recordRun(run: ChatRunInput): Promise<void> {
       INSERT INTO stockwatcher_chat_runs (
         id, user_id, thread_id, message_id, started_at, duration_ms, model,
         finish_reason, steps, input_tokens, output_tokens, tool_calls, error,
-        prompt, reply, context
+        prompt, reply, context, cached_tokens, cost_usd
       ) VALUES (
         ${run.id}, ${run.userId}, ${run.threadId}, ${run.messageId},
         ${run.startedAt}, ${run.durationMs}, ${run.model}, ${run.finishReason},
         ${run.steps}, ${run.inputTokens}, ${run.outputTokens},
         ${s.sql.json(calls)}, ${error}, ${prompt}, ${reply},
-        ${context ? s.sql.json(context) : null}
+        ${context ? s.sql.json(context) : null}, ${run.cachedTokens},
+        ${run.costUsd}
       ) ON CONFLICT (id) DO NOTHING`;
     return;
   }
@@ -199,8 +217,8 @@ export async function recordRun(run: ChatRunInput): Promise<void> {
       `INSERT OR IGNORE INTO chat_runs (
         id, user_id, thread_id, message_id, started_at, duration_ms, model,
         finish_reason, steps, input_tokens, output_tokens, tool_calls, error,
-        prompt, reply, context
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        prompt, reply, context, cached_tokens, cost_usd
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       run.id,
@@ -219,6 +237,8 @@ export async function recordRun(run: ChatRunInput): Promise<void> {
       prompt,
       reply,
       context ? JSON.stringify(context) : null,
+      run.cachedTokens,
+      run.costUsd,
     );
 }
 
@@ -240,8 +260,12 @@ export async function overview(
       SELECT COUNT(*)::int AS runs,
         COUNT(*) FILTER (WHERE error IS NOT NULL)::int AS errors,
         AVG(duration_ms) AS avg_duration,
-        AVG(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS avg_tokens
-      FROM stockwatcher_chat_runs WHERE started_at >= ${from}`;
+        SUM(COALESCE(r.cost_usd, l.cost_usd)) AS cost,
+        SUM(cached_tokens)::float
+          / NULLIF(SUM(input_tokens) FILTER (WHERE cached_tokens IS NOT NULL), 0) AS cached
+      FROM stockwatcher_chat_runs r
+      LEFT JOIN stockwatcher_credit_ledger l ON l.ref = 'run:' || r.id
+      WHERE started_at >= ${from}`;
     return {
       since: from,
       users: count(users?.total),
@@ -249,7 +273,8 @@ export async function overview(
       runs: count(runs?.runs),
       errors: count(runs?.errors),
       avgDurationMs: numberOrNull(runs?.avg_duration),
-      avgTokens: numberOrNull(runs?.avg_tokens),
+      costUsd: numberOrNull(runs?.cost),
+      cachedShare: numberOrNull(runs?.cached),
     };
   }
   const users = s.db
@@ -267,7 +292,9 @@ export async function overview(
       `SELECT COUNT(*) AS runs,
         SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END) AS errors,
         AVG(duration_ms) AS avg_duration,
-        AVG(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS avg_tokens
+        SUM(cost_usd) AS cost,
+        1.0 * SUM(cached_tokens)
+          / NULLIF(SUM(CASE WHEN cached_tokens IS NOT NULL THEN input_tokens END), 0) AS cached
       FROM chat_runs WHERE started_at >= ?`,
     )
     .get(from);
@@ -278,7 +305,8 @@ export async function overview(
     runs: count(runs?.runs),
     errors: count(runs?.errors),
     avgDurationMs: numberOrNull(runs?.avg_duration),
-    avgTokens: numberOrNull(runs?.avg_tokens),
+    costUsd: numberOrNull(runs?.cost),
+    cachedShare: numberOrNull(runs?.cached),
   };
 }
 
@@ -389,7 +417,9 @@ export async function listRuns(filter: {
   const threadId = filter.threadId ?? null;
   if (s.kind === "pg") {
     const rows = await s.sql<RunRow[]>`
-      SELECT r.*, u.name AS user_name FROM stockwatcher_chat_runs r
+      SELECT r.*, u.name AS user_name, l.cost_usd AS ledger_cost
+      FROM stockwatcher_chat_runs r
+      LEFT JOIN stockwatcher_credit_ledger l ON l.ref = 'run:' || r.id
       LEFT JOIN stockwatcher_users u ON u.id = r.user_id
       WHERE (${userId}::text IS NULL OR r.user_id = ${userId})
         AND (${threadId}::text IS NULL OR r.thread_id = ${threadId})

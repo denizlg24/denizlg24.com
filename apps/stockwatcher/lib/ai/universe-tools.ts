@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tool } from "ai";
 import { z } from "zod";
 import { type Identity, readWorkspace } from "@/lib/db";
+import { members } from "@/lib/market";
 import type { Workspace } from "@/lib/models";
 import {
   activeUniverseOf,
@@ -31,6 +32,7 @@ import {
   universeFilterSchema,
 } from "@/lib/universe";
 import { universeSnapshot } from "@/lib/universe-data";
+import { universeKeys } from "@/lib/universes";
 import { attempt, round, ticker } from "./shared";
 import { changed, write } from "./workspace-tools";
 
@@ -268,63 +270,117 @@ const universeRef = z
 const method =
   "Cap-weighted at the start of each window, worked back from today's market caps over today's members, so survivorship flatters longer windows.";
 
+const load = async (userId: string, ref: string | undefined) => {
+  const [record, snapshot] = await Promise.all([
+    readWorkspace(userId),
+    universeSnapshot(),
+  ]);
+  const universe = chooseUniverse(record.data, ref);
+  const provenance = {
+    source: snapshot.source,
+    asOf: snapshot.asOf,
+    fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
+    stale: snapshot.stale,
+    marketCapCurrency: "USD",
+    coverage: `${snapshot.data.rows.length} US-listed${snapshot.data.europe ? " and European" : ""} stocks with a market cap of at least $${snapshot.data.minMarketCap}`,
+  };
+  return { universe, rows: snapshot.data.rows, provenance };
+};
+
+export const screenShape = {
+  universe: universeRef,
+  index: z
+    .enum(universeKeys)
+    .optional()
+    .describe(
+      'Only members of this list, e.g. "S&P 500"; replaces universe and its size limit',
+    ),
+  filter: filterInput.default({}),
+  query: z
+    .string()
+    .max(80)
+    .optional()
+    .describe("Ticker or company name contains"),
+  sort: z
+    .object({
+      by: z.enum(sortKeys),
+      direction: z.enum(["asc", "desc"]).default("desc"),
+    })
+    .default({ by: "marketCap", direction: "desc" }),
+};
+const screenSchema = z.object(screenShape);
+
+/** The stocks a screen keeps, ranked; ones without the sort figure are counted, not listed. */
+export async function runScreen(
+  userId: string,
+  {
+    universe: ref,
+    index,
+    filter: input,
+    query,
+    sort,
+  }: z.infer<typeof screenSchema>,
+) {
+  const { universe, rows, provenance } = await load(
+    userId,
+    index ? "all" : ref,
+  );
+  const listed = index
+    ? new Set(members(index).map((item) => item.symbol))
+    : null;
+  const pool = listed ? rows.filter((row) => listed.has(row.symbol)) : rows;
+  const filter = matchNames(mergeFilter(universe.filter, input), rows);
+  const found = searchStocks(applyUniverse(pool, filter), query ?? "");
+  const factor = sort.direction === "asc" ? 1 : -1;
+  const ranked = found
+    .flatMap((row) => {
+      const value = readSort(row, sort.by);
+      return value == null ? [] : [{ row, value }];
+    })
+    .sort((a, b) => (a.value - b.value) * factor);
+  /** Fields the screen bounds, with how many candidates do not report them. */
+  const unreported = Object.fromEntries(
+    metricKeys.flatMap((key) => {
+      const { min, max } = filter[key];
+      if (min == null && max == null) return [];
+      const count = pool.filter(
+        (row) => filterMetrics[key](row) == null,
+      ).length;
+      return count ? [[key, count] as const] : [];
+    }),
+  );
+  return {
+    universe: index ?? universe.name,
+    criteria: criteria(filter),
+    candidates: pool.length,
+    unreported,
+    matched: found.length,
+    withoutSortValue: found.length - ranked.length,
+    rows: ranked.map((item) => item.row),
+    provenance,
+  };
+}
+
 export function universeTools({ user }: { user: Identity }) {
   const userId = user.id;
-  const load = async (ref: string | undefined) => {
-    const [record, snapshot] = await Promise.all([
-      readWorkspace(userId),
-      universeSnapshot(),
-    ]);
-    const universe = chooseUniverse(record.data, ref);
-    const provenance = {
-      source: snapshot.source,
-      asOf: snapshot.asOf,
-      fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
-      stale: snapshot.stale,
-      marketCapCurrency: "USD",
-      coverage: `${snapshot.data.rows.length} US-listed${snapshot.data.europe ? " and European" : ""} stocks with a market cap of at least $${snapshot.data.minMarketCap}`,
-    };
-    return { universe, rows: snapshot.data.rows, provenance };
-  };
   return {
     screenUniverse: tool({
       description:
-        "Screen US-listed and European stocks by region, size, price, volume, valuation, yield, growth, margins, returns on capital, leverage, day change, sector, industry or exchange, on top of one of the user's universes (default: the active one). Fields you give replace the universe's own. Returns the match count and up to 50 rows with valuation and 1D to 1Y returns in percent. A row without the figure a bound needs is left out. Fundamentals are trailing-twelve-month ratios computed from SEC filings; null means the company does not report the figure in a usable form.",
+        "Screen US-listed and European stocks by region, size, price, volume, valuation, yield, growth, margins, returns on capital, leverage, day change, sector, industry or exchange, on top of one of the user's universes (default: the active one). Fields you give replace the universe's own. Pass index for an index's members (e.g. S&P 500). To show the user a list, call createTable with the same screen instead of reading rows here and retyping them. Returns the match count and up to 50 rows with valuation and 1D to 1Y returns in percent. A row without the figure a bound needs is left out. Fundamentals are trailing-twelve-month ratios computed from SEC filings; null means the company does not report the figure in a usable form.",
       inputSchema: z.object({
-        universe: universeRef,
-        filter: filterInput.default({}),
-        query: z
-          .string()
-          .max(80)
-          .optional()
-          .describe("Ticker or company name contains"),
-        sort: z
-          .object({
-            by: z.enum(sortKeys),
-            direction: z.enum(["asc", "desc"]).default("desc"),
-          })
-          .default({ by: "marketCap", direction: "desc" }),
+        ...screenShape,
         limit: z.number().int().min(1).max(50).default(20),
       }),
-      execute: ({ universe: ref, filter: input, query, sort, limit }) =>
+      execute: ({ limit, ...input }) =>
         attempt(async () => {
-          const { universe, rows, provenance } = await load(ref);
-          const filter = matchNames(mergeFilter(universe.filter, input), rows);
-          const found = searchStocks(applyUniverse(rows, filter), query ?? "");
-          const factor = sort.direction === "asc" ? 1 : -1;
-          const ranked = found
-            .flatMap((row) => {
-              const value = readSort(row, sort.by);
-              return value == null ? [] : [{ row, value }];
-            })
-            .sort((a, b) => (a.value - b.value) * factor);
+          const { rows, provenance, ...result } = await runScreen(
+            userId,
+            input,
+          );
           return {
-            universe: universe.name,
-            criteria: criteria(filter),
-            matched: found.length,
-            withoutSortValue: found.length - ranked.length,
-            shown: Math.min(limit, ranked.length),
-            stocks: ranked.slice(0, limit).map((item) => stockView(item.row)),
+            ...result,
+            shown: Math.min(limit, rows.length),
+            stocks: rows.slice(0, limit).map(stockView),
             ...provenance,
           };
         }, "The screen could not be run."),
@@ -363,7 +419,7 @@ export function universeTools({ user }: { user: Identity }) {
         constituents,
       }) =>
         attempt(async () => {
-          const { universe, rows, provenance } = await load(ref);
+          const { universe, rows, provenance } = await load(userId, ref);
           const place = matchNames(
             {
               ...universeFilterSchema.parse({ region: "all" }),

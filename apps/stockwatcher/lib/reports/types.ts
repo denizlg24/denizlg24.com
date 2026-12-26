@@ -5,19 +5,27 @@ export const maxSections = 40;
 export const maxSlides = 40;
 export const maxDocBytes = 1_000_000;
 
+/** A chat table at its widest, plus symbol and name. */
+const maxTableColumns = 42;
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 const cell = z.union([z.string().max(400), z.number().finite(), z.null()]);
 
 export const tableSchema = z
   .object({
-    columns: z.array(text(60)).min(1).max(12),
-    rows: z.array(z.array(cell).max(12)).min(1).max(200),
+    columns: z.array(text(100)).min(1).max(maxTableColumns),
+    rows: z.array(z.array(cell).max(maxTableColumns)).min(1).max(200),
     align: z
       .array(z.enum(["left", "right"]))
-      .max(12)
+      .max(maxTableColumns)
       .optional()
       .describe("Per column; right-align numeric columns"),
-    caption: z.string().trim().max(240).optional(),
+    tones: z
+      .array(z.boolean())
+      .max(maxTableColumns)
+      .optional()
+      .describe("Per column: false leaves negative figures uncoloured"),
+    caption: z.string().trim().max(2_000).optional(),
   })
   .refine(
     (table) => table.rows.every((row) => row.length === table.columns.length),
@@ -27,8 +35,8 @@ export type Table = z.infer<typeof tableSchema>;
 
 export const calloutSchema = z.object({
   tone: z.enum(["note", "positive", "negative", "risk"]).default("note"),
-  title: z.string().trim().max(80).optional(),
-  text: text(1200),
+  title: z.string().trim().max(160).optional(),
+  text: text(3_000),
 });
 export type Callout = z.infer<typeof calloutSchema>;
 
@@ -62,7 +70,7 @@ function reportShape<C extends z.ZodType>(chart: C) {
       .min(1)
       .max(maxSections),
     sources: z
-      .array(text(240))
+      .array(text(500))
       .max(30)
       .optional()
       .describe("Sources and as-of times cited in the report"),
@@ -99,7 +107,9 @@ function deckShape<C extends z.ZodType>(chart: C) {
           subtitle: z.string().trim().max(300).optional(),
           bullets: z.array(text(300)).max(8).optional(),
           chart: chart.optional(),
-          table: tableSchema.optional(),
+          table: tableSchema
+            .optional()
+            .describe("At most 8 columns fit a slide"),
           notes: z
             .string()
             .trim()
@@ -110,7 +120,7 @@ function deckShape<C extends z.ZodType>(chart: C) {
       )
       .min(1)
       .max(maxSlides),
-    sources: z.array(text(240)).max(30).optional(),
+    sources: z.array(text(500)).max(30).optional(),
   });
 }
 

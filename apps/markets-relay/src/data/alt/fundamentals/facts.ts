@@ -18,6 +18,15 @@ const FIRST_YEAR = "2018";
 /** Tags a company stopped reporting this long ago are dropped, unless metrics or aliases read them. */
 const LIVE_YEARS = 2;
 
+/** A proxy statement repeats the 10-K's figures later, sometimes in millions tagged as dollars. */
+const withoutProxies = (units: Record<string, FactEntry[]>) =>
+  Object.fromEntries(
+    Object.entries(units).flatMap(([unit, entries]) => {
+      const kept = entries.filter((entry) => !/^(?:DEF|PRE)/.test(entry.form));
+      return kept.length ? [[unit, kept] as const] : [];
+    }),
+  );
+
 function pickUnit(units: Record<string, FactEntry[]>) {
   const keys = Object.keys(units);
   const preferred = PREFERRED_UNITS.find((unit) => keys.includes(unit));
@@ -76,8 +85,9 @@ export function compactFacts(
   for (const taxonomy of TAXONOMIES)
     for (const [tag, concept] of Object.entries(facts.facts[taxonomy] ?? {})) {
       if (out.has(tag)) continue;
-      const unit = pickUnit(concept.units);
-      const entries = unit ? concept.units[unit] : undefined;
+      const units = withoutProxies(concept.units);
+      const unit = pickUnit(units);
+      const entries = unit ? units[unit] : undefined;
       if (!unit || !entries) continue;
       const rows = rowsOf(entries, keep.has(tag) ? "" : FIRST_YEAR);
       const last = rows.at(-1);

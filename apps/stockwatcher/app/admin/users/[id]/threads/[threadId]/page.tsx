@@ -1,6 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { count, duration, tokens, utcStamp } from "@/components/admin/format";
+import {
+  cost,
+  count,
+  duration,
+  tokens,
+  utcStamp,
+} from "@/components/admin/format";
 import { JsonBlock, Status } from "@/components/admin/parts";
 import { Markdown } from "@/components/assistant/markdown";
 import {
@@ -31,6 +37,10 @@ function RunTelemetry({ run }: { run: ChatRun }) {
         <dd>{count(run.steps)}</dd>
         <dt>Tokens in / out</dt>
         <dd>{tokens(run.inputTokens, run.outputTokens)}</dd>
+        <dt>From cache</dt>
+        <dd>{count(run.cachedTokens)}</dd>
+        <dt>Cost</dt>
+        <dd>{cost(run.costUsd)}</dd>
         <dt>Duration</dt>
         <dd>{duration(run.durationMs)}</dd>
       </dl>
@@ -44,7 +54,15 @@ function RunTelemetry({ run }: { run: ChatRun }) {
                 {call.ms != null ? ` · ${duration(call.ms)}` : ""}
               </span>
               {call.error ? (
-                <p className="admin-error-line">{call.error}</p>
+                <p className="admin-error-line" title={call.error}>
+                  {call.error}
+                </p>
+              ) : null}
+              {call.input && call.input !== "{}" ? (
+                <details className="admin-more">
+                  <summary>Input</summary>
+                  <pre className="admin-tool-input">{call.input}</pre>
+                </details>
               ) : null}
             </li>
           ))}
@@ -95,8 +113,15 @@ export default async function AdminThread({
         <div>
           <h1>{title}</h1>
           <p className="meta">
-            {count(runs.length)} run{runs.length === 1 ? "" : "s"} · redacted ·
-            kept {runRetentionDays} days · <code>{threadId.data}</code>
+            {cost(
+              runs.reduce<number | null>(
+                (sum, run) =>
+                  run.costUsd == null ? sum : (sum ?? 0) + run.costUsd,
+                null,
+              ),
+            )}{" "}
+            · {count(runs.length)} run{runs.length === 1 ? "" : "s"} · redacted
+            · kept {runRetentionDays} days · <code>{threadId.data}</code>
           </p>
         </div>
       </header>

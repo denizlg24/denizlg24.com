@@ -23,7 +23,7 @@ const passesLuhn = (digits: string) => {
 const streetWords =
   "Street|St\\.?|Avenue|Ave\\.?|Road|Rd\\.?|Boulevard|Blvd\\.?|Lane|Ln\\.?|Drive|Dr\\.?|Court|Ct\\.?|Place|Pl\\.?|Way";
 const streetPrefixes =
-  "Rua|Avenida|Av\\.|Travessa|Largo|Praça|Praca|Estrada|Alameda|Calle|Via|Rue|Straße|Strasse";
+  "Rua|Avenida|Av\\.|Travessa|Largo|Praça|Praca|Estrada|Alameda|Calle|Rue|Straße|Strasse";
 
 const rules: ReadonlyArray<
   readonly [RegExp, string | ((match: string) => string)]
@@ -50,7 +50,12 @@ const rules: ReadonlyArray<
   ],
   [
     /(?:\+|\b00)\d{1,3}[\s.-]?(?:\(?\d{1,4}\)?[\s.-]?){2,5}\d{2,4}\b/g,
-    "[phone]",
+    // A signed amount such as +527.18 has the same shape and fewer digits.
+    (match) =>
+      match.replace(/\D/g, "").length >= 8 &&
+      !/^\+\d+\.\d{1,2}(?!\S)/.test(match)
+        ? "[phone]"
+        : match,
   ],
   [/\(\d{3}\)\s?\d{3}-\d{4}\b|\b\d{3}-\d{3}-\d{4}\b/g, "[phone]"],
   [/\b[UDF]\d{6,8}\b/g, "[account]"],
@@ -67,6 +72,11 @@ const rules: ReadonlyArray<
       `\\b(?:${streetPrefixes})\\s+[^\\n,;]{2,60}?(?:,?\\s*(?:n\\.?º|nº|no\\.?|#)?\\s*\\d{1,5}[A-Za-z]?)\\b`,
       "gi",
     ),
+    "[address]",
+  ],
+  // Case matters for this one: "via" is also an English word.
+  [
+    /\bVia(?:\s+(?:de[il]?|del?l[aeo]|degli|della|San|Santa))?(?:\s+\p{Lu}[\p{L}'.]+){1,3},?\s*\d{1,4}[A-Za-z]?\b/gu,
     "[address]",
   ],
   [/\b\d{4}-\d{3}\b/g, "[postcode]"],

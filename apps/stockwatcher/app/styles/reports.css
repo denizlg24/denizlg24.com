@@ -273,6 +273,26 @@
 .doc-table-scroll {
   overflow-x: auto;
 }
+.doc-table-print {
+  display: none;
+}
+.doc-table-print .doc-table-scroll {
+  overflow: visible;
+}
+.doc-table-print .data-table :is(th, td:not(.num)) {
+  white-space: normal;
+}
+.doc-table-print .doc-table-scroll + .doc-table-scroll {
+  margin-top: 16px;
+}
+@media print {
+  .doc-table-screen {
+    display: none;
+  }
+  .doc-table-print {
+    display: block;
+  }
+}
 .doc-table .data-table {
   width: 100%;
   font-size: var(--fs-sm);

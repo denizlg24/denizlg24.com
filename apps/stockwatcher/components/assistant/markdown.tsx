@@ -32,7 +32,7 @@ function Image({ src, alt }: ComponentProps<"img">) {
 export const markdownComponents = { a: Link, img: Image };
 const components = markdownComponents;
 const controls = {
-  table: { copy: true, download: false, fullscreen: false },
+  table: { copy: true, download: true, fullscreen: true },
   code: { copy: true, download: false },
   mermaid: false,
   image: false,

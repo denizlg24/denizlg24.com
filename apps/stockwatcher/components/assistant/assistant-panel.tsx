@@ -87,6 +87,7 @@ import {
 import { errorMessage } from "./format";
 import { Markdown } from "./markdown";
 import { memoriesKey } from "./memory-panel";
+import { LatestTables } from "./table-view";
 import {
   InlineName,
   patchThread,
@@ -197,6 +198,20 @@ function toolCallIds(messages: StockwatcherMessage[]) {
       isToolPart(part) ? [part.toolCallId] : [],
     ),
   );
+}
+
+function latestTables(messages: StockwatcherMessage[]) {
+  const versions = new Map<string, number>();
+  for (const message of messages)
+    for (const part of message.parts)
+      if (
+        (part.type === "tool-createTable" ||
+          part.type === "tool-updateTable") &&
+        part.state === "output-available" &&
+        !("error" in part.output)
+      )
+        versions.set(part.output.table.id, part.output.table.version);
+  return versions;
 }
 
 function requestBody(context: AssistantContext) {
@@ -514,6 +529,7 @@ export function AssistantPanel({
     const first = messages.find((message) => message.role === "user");
     return first ? textOf(first) : "";
   }, [messages]);
+  const tables = useMemo(() => latestTables(messages), [messages]);
   const saved = threads.data?.find((thread) => thread.id === session.id);
   const title = saved?.title ?? firstPrompt;
   const scope = contextLabel(context);
@@ -530,336 +546,341 @@ export function AssistantPanel({
 
   return (
     <ToolActions value={actions}>
-      <section
-        className={["chat-panel", className].filter(Boolean).join(" ")}
-        aria-label="Research assistant"
-        data-mode={mode}
-        data-sidebar={sidebar && sidebarShown && !narrow ? "" : undefined}
-        data-dragging={dragging || undefined}
-        onDragOver={(event) => {
-          if (unavailable || !event.dataTransfer.types.includes("Files"))
-            return;
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node && event.currentTarget.contains(next)))
+      <LatestTables value={tables}>
+        <section
+          className={["chat-panel", className].filter(Boolean).join(" ")}
+          aria-label="Research assistant"
+          data-mode={mode}
+          data-sidebar={sidebar && sidebarShown && !narrow ? "" : undefined}
+          data-dragging={dragging || undefined}
+          onDragOver={(event) => {
+            if (unavailable || !event.dataTransfer.types.includes("Files"))
+              return;
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            const next = event.relatedTarget;
+            if (!(next instanceof Node && event.currentTarget.contains(next)))
+              setDragging(false);
+          }}
+          onDrop={(event) => {
             setDragging(false);
-        }}
-        onDrop={(event) => {
-          setDragging(false);
-          if (unavailable || !event.dataTransfer.files.length) return;
-          event.preventDefault();
-          void attachments.upload(event.dataTransfer.files);
-        }}
-      >
-        {sidebar ? (
-          narrow ? (
-            <DialogPrimitive.Root
-              open={drawerOpen}
-              onOpenChange={setDrawerOpen}
-            >
-              <DialogPrimitive.Portal>
-                <DialogPrimitive.Overlay className="chat-sidebar-scrim" />
-                <DialogPrimitive.Content
-                  className="chat-sidebar chat-sidebar-drawer"
-                  aria-describedby={undefined}
-                >
-                  <DialogPrimitive.Title className="sr-only">
-                    Conversations
-                  </DialogPrimitive.Title>
-                  <DialogPrimitive.Close asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="chat-sidebar-close"
-                      aria-label="Close conversations"
-                    >
-                      <X />
-                    </Button>
-                  </DialogPrimitive.Close>
-                  {conversations}
-                </DialogPrimitive.Content>
-              </DialogPrimitive.Portal>
-            </DialogPrimitive.Root>
-          ) : sidebarShown ? (
-            <div className="chat-sidebar" id={sidebarId}>
-              {conversations}
-            </div>
-          ) : null
-        ) : null}
-
-        <div className="chat-main">
-          <header className="chat-head">
-            <div className="chat-head-title">
-              {sidebar ? (
-                <Button
-                  ref={sidebarButton}
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={
-                    narrow || !sidebarShown
-                      ? "Show conversations"
-                      : "Hide conversations"
-                  }
-                  title="Conversations"
-                  aria-expanded={narrow ? drawerOpen : sidebarShown}
-                  aria-controls={narrow ? undefined : sidebarId}
-                  onClick={toggleSidebar}
-                >
-                  <PanelLeft />
-                </Button>
-              ) : (
-                <h2 className="kicker">Assistant</h2>
-              )}
-              {renaming && saved ? (
-                <InlineName
-                  initial={saved.title}
-                  label="Conversation name"
-                  maxLength={200}
-                  className="chat-head-rename-input"
-                  onDone={rename}
-                />
-              ) : saved ? (
-                <button
-                  type="button"
-                  className="chat-head-thread chat-head-rename chat-truncate"
-                  title={`${saved.title} · click to rename`}
-                  aria-label={`Rename “${saved.title}”`}
-                  onClick={() => setRenaming(true)}
-                >
-                  {saved.title}
-                </button>
-              ) : title || full ? (
-                <span className="chat-head-thread chat-truncate" title={title}>
-                  {title || "New conversation"}
-                </span>
-              ) : null}
-              {full && threadCredits ? (
-                <span className="meta chat-head-credits">
-                  {formatCredits(threadCredits)}
-                </span>
-              ) : null}
-            </div>
-            <div className="row-actions">
-              {!full || !sidebarShown || narrow ? (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="New conversation"
-                  title="New conversation"
-                  onClick={startNew}
-                  disabled={unavailable}
-                >
-                  <Plus />
-                </Button>
-              ) : null}
-              {full ? null : (
-                <Button
-                  ref={historyButton}
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Conversations"
-                  title="Conversations"
-                  aria-pressed={library}
-                  data-active={library || undefined}
-                  onClick={() => setLibrary((open) => !open)}
-                  disabled={unavailable}
-                >
-                  <History />
-                </Button>
-              )}
-              {onModeChange ? (
-                <Button
-                  ref={modeButton}
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={full ? "Exit full screen" : "Full screen"}
-                  title={full ? "Exit full screen (Esc)" : "Full screen"}
-                  onClick={() => onModeChange(full ? "docked" : "full")}
-                >
-                  {full ? <Minimize2 /> : <Maximize2 />}
-                </Button>
-              ) : null}
-              {onClose ? (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Close assistant"
-                  title="Close"
-                  onClick={onClose}
-                >
-                  <X />
-                </Button>
-              ) : null}
-            </div>
-          </header>
-          {headError ? (
-            <p className="chat-tool-error chat-head-error" role="alert">
-              {headError}
-            </p>
+            if (unavailable || !event.dataTransfer.files.length) return;
+            event.preventDefault();
+            void attachments.upload(event.dataTransfer.files);
+          }}
+        >
+          {sidebar ? (
+            narrow ? (
+              <DialogPrimitive.Root
+                open={drawerOpen}
+                onOpenChange={setDrawerOpen}
+              >
+                <DialogPrimitive.Portal>
+                  <DialogPrimitive.Overlay className="chat-sidebar-scrim" />
+                  <DialogPrimitive.Content
+                    className="chat-sidebar chat-sidebar-drawer"
+                    aria-describedby={undefined}
+                  >
+                    <DialogPrimitive.Title className="sr-only">
+                      Conversations
+                    </DialogPrimitive.Title>
+                    <DialogPrimitive.Close asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="chat-sidebar-close"
+                        aria-label="Close conversations"
+                      >
+                        <X />
+                      </Button>
+                    </DialogPrimitive.Close>
+                    {conversations}
+                  </DialogPrimitive.Content>
+                </DialogPrimitive.Portal>
+              </DialogPrimitive.Root>
+            ) : sidebarShown ? (
+              <div className="chat-sidebar" id={sidebarId}>
+                {conversations}
+              </div>
+            ) : null
           ) : null}
 
-          {unavailable ? (
-            <div className="chat-unavailable">
-              <p className="chat-unavailable-title">AI is not configured</p>
-              <p>
-                The research assistant needs an AI Gateway key on the server (
-                <code>AI_GATEWAY_API_KEY</code>). Demo sessions only get it when{" "}
-                <code>DEMO_AI=1</code>. Market data, portfolios and alerts work
-                without it.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div
-                className="chat-body"
-                data-empty={messages.length ? undefined : ""}
-              >
-                <Conversation
-                  key={session.id}
-                  className="chat-scroll"
-                  contextRef={conversation}
-                  inert={!full && library}
-                >
-                  <ConversationContent className="chat-log">
-                    {messages.length ? (
-                      <>
-                        {messages.map((message, index) =>
-                          message.role === "user" ? (
-                            <Prompt key={message.id} text={textOf(message)} />
-                          ) : message.role === "assistant" ? (
-                            <Answer
-                              key={message.id}
-                              message={message}
-                              done={!busy || index < messages.length - 1}
-                              canRegenerate={
-                                !busy && index === messages.length - 1
-                              }
-                              latest={index === messages.length - 1}
-                              onRegenerate={retry}
-                            />
-                          ) : null,
-                        )}
-                        {working ? (
-                          <ToolStatus
-                            text={
-                              status === "submitted"
-                                ? "Thinking"
-                                : "Working through it"
-                            }
-                          />
-                        ) : null}
-                        {error && isOutOfCredits(error) ? (
-                          <div className="chat-error" role="alert">
-                            <span>
-                              {outOfCreditsMessage(error)} Free credits reset on
-                              the 1st of the month.
-                            </span>
-                            <Button variant="ghost" size="xs" asChild>
-                              <a href="/purchases#buy">Buy credits</a>
-                            </Button>
-                          </div>
-                        ) : error ? (
-                          <div className="chat-error" role="alert">
-                            <span>{errorMessage(error)}</span>
-                            <Button variant="ghost" size="xs" onClick={retry}>
-                              <RotateCcw /> Retry
-                            </Button>
-                          </div>
-                        ) : null}
-                      </>
-                    ) : (
-                      <Starters
-                        full={full}
-                        hasBook={hasBook}
-                        onPick={send}
-                        onAddBook={() => onOpenView({ view: "portfolio" })}
-                      />
-                    )}
-                  </ConversationContent>
-                  <ConversationScrollButton />
-                </Conversation>
-                {!full && library ? (
-                  <div className="chat-library-overlay">
-                    <ThreadLibrary
-                      activeId={session.id}
-                      onOpen={openThread}
-                      onDeleted={threadDeleted}
-                      autoFocusSearch
-                    />
-                  </div>
+          <div className="chat-main">
+            <header className="chat-head">
+              <div className="chat-head-title">
+                {sidebar ? (
+                  <Button
+                    ref={sidebarButton}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={
+                      narrow || !sidebarShown
+                        ? "Show conversations"
+                        : "Hide conversations"
+                    }
+                    title="Conversations"
+                    aria-expanded={narrow ? drawerOpen : sidebarShown}
+                    aria-controls={narrow ? undefined : sidebarId}
+                    onClick={toggleSidebar}
+                  >
+                    <PanelLeft />
+                  </Button>
+                ) : (
+                  <h2 className="kicker">Assistant</h2>
+                )}
+                {renaming && saved ? (
+                  <InlineName
+                    initial={saved.title}
+                    label="Conversation name"
+                    maxLength={200}
+                    className="chat-head-rename-input"
+                    onDone={rename}
+                  />
+                ) : saved ? (
+                  <button
+                    type="button"
+                    className="chat-head-thread chat-head-rename chat-truncate"
+                    title={`${saved.title} · click to rename`}
+                    aria-label={`Rename “${saved.title}”`}
+                    onClick={() => setRenaming(true)}
+                  >
+                    {saved.title}
+                  </button>
+                ) : title || full ? (
+                  <span
+                    className="chat-head-thread chat-truncate"
+                    title={title}
+                  >
+                    {title || "New conversation"}
+                  </span>
+                ) : null}
+                {full && threadCredits ? (
+                  <span className="meta chat-head-credits">
+                    {formatCredits(threadCredits)}
+                  </span>
                 ) : null}
               </div>
-
-              <div className="chat-composer">
-                <UploadList
-                  items={attachments.items}
-                  onDismiss={attachments.dismiss}
-                />
-                <PromptInput onSubmit={() => send(draft)}>
-                  <PromptInputBody>
-                    <PromptInputTextarea
-                      ref={input}
-                      rows={full ? 3 : 1}
-                      value={draft}
-                      placeholder="Ask about your book, a ticker, a filing…"
-                      aria-label="Message the assistant"
-                      maxLength={8000}
-                      onChange={(event) => {
-                        setDraft(event.target.value);
-                        resize();
-                      }}
-                      onPaste={onPaste}
-                    />
-                  </PromptInputBody>
-                  <PromptInputFooter>
-                    <PromptInputTools>
-                      <PromptInputButton
-                        aria-label="Attach a document"
-                        title="Attach a PDF, DOCX, text, CSV or HTML file"
-                        onClick={() => picker.current?.click()}
-                      >
-                        <Paperclip />
-                      </PromptInputButton>
-                      <input
-                        ref={picker}
-                        type="file"
-                        multiple
-                        hidden
-                        accept={documentExtensions}
-                        onChange={(event) => {
-                          if (event.target.files?.length)
-                            void attachments.upload(event.target.files);
-                          event.target.value = "";
-                        }}
-                      />
-                      <span className="meta chat-truncate chat-composer-scope">
-                        {scope
-                          ? `Context: ${scope}`
-                          : "Enter to send · Shift+Enter for a new line"}
-                      </span>
-                    </PromptInputTools>
-                    {creditsLeft !== null ? (
-                      <CreditMeter
-                        left={creditsLeft}
-                        thread={threadCredits}
-                        last={lastCredits}
-                      />
-                    ) : null}
-                    <PromptInputSubmit
-                      status={status}
-                      onStop={() => void stop()}
-                      disabled={!busy && !draft.trim()}
-                    />
-                  </PromptInputFooter>
-                </PromptInput>
+              <div className="row-actions">
+                {!full || !sidebarShown || narrow ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="New conversation"
+                    title="New conversation"
+                    onClick={startNew}
+                    disabled={unavailable}
+                  >
+                    <Plus />
+                  </Button>
+                ) : null}
+                {full ? null : (
+                  <Button
+                    ref={historyButton}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Conversations"
+                    title="Conversations"
+                    aria-pressed={library}
+                    data-active={library || undefined}
+                    onClick={() => setLibrary((open) => !open)}
+                    disabled={unavailable}
+                  >
+                    <History />
+                  </Button>
+                )}
+                {onModeChange ? (
+                  <Button
+                    ref={modeButton}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={full ? "Exit full screen" : "Full screen"}
+                    title={full ? "Exit full screen (Esc)" : "Full screen"}
+                    onClick={() => onModeChange(full ? "docked" : "full")}
+                  >
+                    {full ? <Minimize2 /> : <Maximize2 />}
+                  </Button>
+                ) : null}
+                {onClose ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Close assistant"
+                    title="Close"
+                    onClick={onClose}
+                  >
+                    <X />
+                  </Button>
+                ) : null}
               </div>
-            </>
-          )}
-        </div>
-      </section>
+            </header>
+            {headError ? (
+              <p className="chat-tool-error chat-head-error" role="alert">
+                {headError}
+              </p>
+            ) : null}
+
+            {unavailable ? (
+              <div className="chat-unavailable">
+                <p className="chat-unavailable-title">AI is not configured</p>
+                <p>
+                  The research assistant needs an AI Gateway key on the server (
+                  <code>AI_GATEWAY_API_KEY</code>). Demo sessions only get it
+                  when <code>DEMO_AI=1</code>. Market data, portfolios and
+                  alerts work without it.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="chat-body"
+                  data-empty={messages.length ? undefined : ""}
+                >
+                  <Conversation
+                    key={session.id}
+                    className="chat-scroll"
+                    contextRef={conversation}
+                    inert={!full && library}
+                  >
+                    <ConversationContent className="chat-log">
+                      {messages.length ? (
+                        <>
+                          {messages.map((message, index) =>
+                            message.role === "user" ? (
+                              <Prompt key={message.id} text={textOf(message)} />
+                            ) : message.role === "assistant" ? (
+                              <Answer
+                                key={message.id}
+                                message={message}
+                                done={!busy || index < messages.length - 1}
+                                canRegenerate={
+                                  !busy && index === messages.length - 1
+                                }
+                                latest={index === messages.length - 1}
+                                onRegenerate={retry}
+                              />
+                            ) : null,
+                          )}
+                          {working ? (
+                            <ToolStatus
+                              text={
+                                status === "submitted"
+                                  ? "Thinking"
+                                  : "Working through it"
+                              }
+                            />
+                          ) : null}
+                          {error && isOutOfCredits(error) ? (
+                            <div className="chat-error" role="alert">
+                              <span>
+                                {outOfCreditsMessage(error)} Free credits reset
+                                on the 1st of the month.
+                              </span>
+                              <Button variant="ghost" size="xs" asChild>
+                                <a href="/purchases#buy">Buy credits</a>
+                              </Button>
+                            </div>
+                          ) : error ? (
+                            <div className="chat-error" role="alert">
+                              <span>{errorMessage(error)}</span>
+                              <Button variant="ghost" size="xs" onClick={retry}>
+                                <RotateCcw /> Retry
+                              </Button>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <Starters
+                          full={full}
+                          hasBook={hasBook}
+                          onPick={send}
+                          onAddBook={() => onOpenView({ view: "portfolio" })}
+                        />
+                      )}
+                    </ConversationContent>
+                    <ConversationScrollButton />
+                  </Conversation>
+                  {!full && library ? (
+                    <div className="chat-library-overlay">
+                      <ThreadLibrary
+                        activeId={session.id}
+                        onOpen={openThread}
+                        onDeleted={threadDeleted}
+                        autoFocusSearch
+                      />
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="chat-composer">
+                  <UploadList
+                    items={attachments.items}
+                    onDismiss={attachments.dismiss}
+                  />
+                  <PromptInput onSubmit={() => send(draft)}>
+                    <PromptInputBody>
+                      <PromptInputTextarea
+                        ref={input}
+                        rows={full ? 3 : 1}
+                        value={draft}
+                        placeholder="Ask about your book, a ticker, a filing…"
+                        aria-label="Message the assistant"
+                        maxLength={8000}
+                        onChange={(event) => {
+                          setDraft(event.target.value);
+                          resize();
+                        }}
+                        onPaste={onPaste}
+                      />
+                    </PromptInputBody>
+                    <PromptInputFooter>
+                      <PromptInputTools>
+                        <PromptInputButton
+                          aria-label="Attach a document"
+                          title="Attach a PDF, DOCX, text, CSV or HTML file"
+                          onClick={() => picker.current?.click()}
+                        >
+                          <Paperclip />
+                        </PromptInputButton>
+                        <input
+                          ref={picker}
+                          type="file"
+                          multiple
+                          hidden
+                          accept={documentExtensions}
+                          onChange={(event) => {
+                            if (event.target.files?.length)
+                              void attachments.upload(event.target.files);
+                            event.target.value = "";
+                          }}
+                        />
+                        <span className="meta chat-truncate chat-composer-scope">
+                          {scope
+                            ? `Context: ${scope}`
+                            : "Enter to send · Shift+Enter for a new line"}
+                        </span>
+                      </PromptInputTools>
+                      {creditsLeft !== null ? (
+                        <CreditMeter
+                          left={creditsLeft}
+                          thread={threadCredits}
+                          last={lastCredits}
+                        />
+                      ) : null}
+                      <PromptInputSubmit
+                        status={status}
+                        onStop={() => void stop()}
+                        disabled={!busy && !draft.trim()}
+                      />
+                    </PromptInputFooter>
+                  </PromptInput>
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      </LatestTables>
     </ToolActions>
   );
 }

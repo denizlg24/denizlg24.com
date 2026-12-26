@@ -60,7 +60,10 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   Ready-made ratios for every filer are `fundamentals.metrics`: compute's
   `data.metrics`, EQS's Growth and Quality columns and `screenUniverse`,
   joined to the universe in `lib/universe-data.ts`. A null ratio means the
-  company does not report it usably; do not show it as zero.
+  company does not report it usably; do not show it as zero. Banks and
+  landlords that tag no revenue total get one from its parts
+  (`lib/revenue-parts.ts`, mirrored in the relay's `fundamentals/revenue.ts`:
+  change both).
 - **Lint is Biome at the root.** The override in `biome.json` turns off the
   a11y, `!important` and control-character rules the app's old ESLint config
   never enforced; tighten it as components are touched.
@@ -83,15 +86,41 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   last; when the account cannot cover it the turn stops and the reply carries
   `metadata.stopped = "credits"`. One 14-step turn spent 472 credits on a
   5-credit hold before this existed (2026-11-27). Chat is prompt-cached:
-  `chatInstructions` returns a byte-stable rules block carrying an Anthropic
-  cache breakpoint, then a per-turn state block (time, view, workspace,
-  memories), and chat passes `gatewayOptions(userId, true)` so the gateway
-  moves a second breakpoint along the messages. Anything per-turn added to the
-  rules block (a timestamp, a count) silently turns every turn into a cache
-  write. A cached step costs about 7% of an uncached one (53k-token fixed
+  `chatRules` is a byte-stable rules block, the same for every user, carrying
+  an Anthropic cache breakpoint that also covers the tool schemas (about 100k
+  tokens together). What changes per turn (name, time, view, workspace,
+  memories, tables) is `chatState`, which `withTurnState` (`lib/ai/history.ts`)
+  puts inside the newest user message, never ahead of the conversation: as a
+  system message it changed the prefix, and every turn paid to write the whole
+  thread again. It also sets breakpoints at the ends of the last two finished
+  turns; `gatewayOptions(userId, true)` adds the moving fourth, which is all
+  Anthropic takes. `trimHistory` replaces large tool results older than four
+  turns with a note, in steps of four turns, and `modelHistory` drops old
+  messages twenty at a time, because each move costs one cache write. Anything
+  per-turn added to the rules block silently turns every turn into a cache
+  write. The one-hour cache was tried on 2026-12-26 and dropped: of 39
+  production turns 3 came 5 to 60 minutes after the last and 14 later, so its dearer writes
+  cost more than they saved. A cached step costs about 7% of an uncached one (53k-token fixed
   prompt: $0.134 written, $0.009 read). Brief and filing extraction are
   one-shot and stay uncached on purpose. Plan:
   `docs/internal/plans/035-stockwatcher-multi-user.md`.
+- **The assistant's tables live on the server, not in its prose.**
+  `createTable` and `updateTable` (`lib/ai/table-tools.ts`) fill columns from
+  the field catalogue (`lib/ai/table-fields.ts`, each source read once for all
+  symbols), a formula over other columns, a compute script, or given values
+  with a source. `changeTable` in the pure `lib/data-table.ts` is the only way
+  one changes, and it drops nothing the change does not name; before it the
+  model retyped 26 rows of markdown per added column and lost columns to make
+  room (2026-12-26). A table is stored only as tool output in its thread:
+  `tablesIn` reads the newest version of each back from the messages and
+  validates it, since they come from the browser. The model gets only the
+  changed columns back; the UI collapses older versions. A report section takes
+  a `tableId`. Add a figure people compare to `tableFields` rather than as
+  another per-symbol tool. `bun scripts/assistant-e2e.ts` replays that
+  conversation against a running preview with `DEMO_AI=1`, for about a dollar.
+- **The audit log (`/admin`) keeps cost, cached tokens and clipped tool inputs
+  per run.** A tool that returned `{ error }` counts as failed there. Runs
+  before 2026-12-26 take their cost from the credit ledger.
 - **Billing is Stripe Managed Payments: Stripe is merchant of record.**
   Polar refused the account (its terms bar market research) in November
   2026; old `polar:` ledger rows stay valid and untouched. Checkout Sessions

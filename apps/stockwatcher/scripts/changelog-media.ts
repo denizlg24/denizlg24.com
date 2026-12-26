@@ -56,7 +56,39 @@ const widest = (page: Page) =>
     .locator("[role=dialog] svg:visible")
     .filter({ has: page.locator("path") });
 
+const ask = async (page: Page, text: string) => {
+  await page.locator(".chat-panel textarea").first().click();
+  await page.keyboard.type(text, { delay: 35 });
+  await page.keyboard.press("Enter");
+};
+
 const scenes: Record<string, Scene> = {
+  // Needs DEMO_AI=1 and a gateway key: the assistant really answers.
+  tables: {
+    hash: "desk",
+    ready: "main",
+    prepare: async (page) => {
+      await page.keyboard.press("ControlOrMeta+j");
+      await ask(
+        page,
+        "Table of AAPL, MSFT, NVDA, AMZN, META and AVGO with price, market cap and net margin. No comment.",
+      );
+      await page.locator(".table-view").waitFor({ timeout: 90_000 });
+      await pause(8000);
+    },
+    play: async (page) => {
+      await ask(page, "Add P/E and PEG. No comment.");
+      await page.locator(".table-older").waitFor({ timeout: 90_000 });
+      await pause(1500);
+      await glide(page, page.getByRole("button", { name: "Expand table" }));
+      await pause(1200);
+      await glide(
+        page,
+        page.locator("[role=dialog]").getByRole("button", { name: "PEG" }),
+      );
+      await pause(2000);
+    },
+  },
   contracts: {
     hash: "security?ticker=NVDA&fn=OMON",
     ready: chain,

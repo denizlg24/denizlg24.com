@@ -192,6 +192,84 @@ describe("compactFacts", () => {
   });
 });
 
+describe("compactFacts filing forms", () => {
+  const filing = (
+    form: string,
+    val: number,
+    filed: string,
+    year = 2025,
+  ): FactEntry => ({
+    ...annual(year, val),
+    form,
+    filed,
+    accn: `0000000001-${filed}`,
+  });
+  const values = (...entries: FactEntry[]) =>
+    compact(document({ NetIncomeLoss: { USD: entries } })).flatMap(({ rows }) =>
+      rows.map(([, end, value]) => [end, value]),
+    );
+
+  const tenK = filing("10-K", 500, "2026-02-01");
+
+  for (const form of ["DEF 14A", "DEFA14A", "PRE 14A"]) {
+    test(`ignores a ${form} filed after the 10-K`, () => {
+      expect(values(tenK, filing(form, 0.5, "2026-03-01"))).toEqual([
+        ["2025-12-31", 500],
+      ]);
+    });
+
+    test(`leaves out a period only a ${form} reports`, () => {
+      expect(values(tenK, filing(form, 480, "2026-03-01", 2024))).toEqual([
+        ["2025-12-31", 500],
+      ]);
+      expect(values(filing(form, 480, "2026-03-01"))).toEqual([]);
+    });
+  }
+
+  test("does not label a period as an earlier proxy statement did", () => {
+    const proxy = { ...filing("DEF 14A", 1, "2026-01-10"), fy: 2031, fp: "Q2" };
+    expect(
+      rowsOf(
+        compact(document({ NetIncomeLoss: { USD: [proxy, tenK] } })),
+        "NetIncomeLoss",
+      ),
+    ).toEqual([["2025-01-01", "2025-12-31", 500, 2025, "FY", "10-K"]]);
+  });
+
+  test("keeps the reporting currency when only a proxy uses dollars", () => {
+    const facts = compact(
+      document({
+        NetIncomeLoss: {
+          USD: [filing("DEF 14A", 550, "2026-03-01")],
+          EUR: [filing("20-F", 500, "2026-02-01")],
+        },
+      }),
+    );
+    expect(facts.map(({ unit }) => unit)).toEqual(["EUR"]);
+    expect(rowsOf(facts, "NetIncomeLoss")[0]?.[2]).toBe(500);
+  });
+
+  for (const form of ["10-K", "10-Q", "10-K/A", "20-F", "40-F", "8-K"]) {
+    test(`counts a ${form}, the later filing winning`, () => {
+      const later = filing(form, 510, "2026-02-20");
+      const earlier = filing(form, 490, "2026-01-10");
+      expect(values(later)).toEqual([["2025-12-31", 510]]);
+      expect(values(tenK, later)).toEqual([["2025-12-31", 510]]);
+      expect(values(earlier, tenK)).toEqual([["2025-12-31", 500]]);
+    });
+  }
+
+  test("takes the amendment when a proxy follows it", () => {
+    expect(
+      values(
+        filing("DEF 14A", 0.5, "2026-03-05"),
+        filing("10-K/A", 495, "2026-02-25"),
+        tenK,
+      ),
+    ).toEqual([["2025-12-31", 495]]);
+  });
+});
+
 describe("joinFacts", () => {
   const former = document(
     {

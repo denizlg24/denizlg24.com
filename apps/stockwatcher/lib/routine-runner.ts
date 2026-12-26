@@ -9,7 +9,7 @@ import {
   toUIMessageStream,
 } from "ai";
 import { aiEnabled, gatewayOptions, modelsFor } from "./ai/config";
-import { chatInstructions } from "./ai/prompt";
+import { chatRules, chatState } from "./ai/prompt";
 import { createTools, type StockwatcherMessage } from "./ai/tools";
 import { channelsFor, deliverTo, persist } from "./alert-delivery";
 import {
@@ -100,12 +100,11 @@ async function answer(
     parts: [{ type: "text", text: routine.prompt }],
   };
   const instructions: SystemModelMessage[] = [
-    ...chatInstructions({
-      name: user.name,
-      now,
-      workspace: workspace.data,
-      memories,
-    }),
+    chatRules(),
+    {
+      role: "system",
+      content: `<app_state>\n${chatState({ name: user.name, now, workspace: workspace.data, memories })}\n</app_state>`,
+    },
     { role: "system", content: routineRules(routine, schedule) },
   ];
   const messages = await convertToModelMessages([question], { tools });

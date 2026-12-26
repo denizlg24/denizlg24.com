@@ -1,4 +1,5 @@
 import type { FactRow, TagFacts } from "./facts";
+import { revenueFromParts, revenueParts } from "./revenue";
 
 /**
  * Tags each figure may be reported under, best first. Revenue takes the
@@ -59,9 +60,10 @@ const TAGS = {
 } as const satisfies Record<string, readonly string[]>;
 type Figure = keyof typeof TAGS;
 
-export const metricTags: ReadonlySet<string> = new Set(
-  Object.values(TAGS).flat(),
-);
+export const metricTags: ReadonlySet<string> = new Set([
+  ...Object.values(TAGS).flat(),
+  ...revenueParts,
+]);
 
 /** Ratios are percent unless named otherwise; money is in `currency`. */
 export type Metrics = {
@@ -181,7 +183,10 @@ export function computeMetrics(facts: TagFacts[]): Metrics | null {
       return !best || days(bestEnd, end) > 200 ? item : best;
     }, null);
 
-  const revenueFacts = candidates("revenue").reduce<{
+  const revenueFacts = [
+    ...candidates("revenue"),
+    ...revenueFromParts(byTag),
+  ].reduce<{
     facts: TagFacts;
     twelve: Twelve;
   } | null>((best, item) => {
