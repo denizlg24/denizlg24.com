@@ -8,6 +8,8 @@
 @import "./styles/studio.css";
 @import "./styles/markets.css";
 @import "./styles/options.css";
+@import "./styles/ibkr.css";
+@import "./styles/changelog.css";
 @import "./styles/quant-views.css";
 @import "./styles/ibkr-guide.css";
 @import "./styles/channel-guide.css";

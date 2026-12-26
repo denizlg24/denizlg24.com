@@ -2,11 +2,15 @@
 
 import { type ReactNode, useMemo } from "react";
 import { Segment } from "@/components/alt/market";
+import { LiveMarkets } from "@/components/ibkr/live-markets";
 import { OptionsFlowBoard } from "@/components/options/options-view";
+import { useIbkrAccess } from "@/components/options/trades-access";
+import { Loading } from "@/components/shared";
 import type { DashboardState } from "@/lib/assistant-types";
 import type { Workspace } from "@/lib/models";
-import { type MarketTab, marketTabs } from "@/lib/terminal";
+import { ibkrMarketTab, type MarketTab, marketTabs } from "@/lib/terminal";
 import { applyUniverse } from "@/lib/universe";
+import { EuropeanFunds } from "./funds-view";
 import { UniverseGate, UniverseSource } from "./provenance";
 import { SectorsView } from "./sectors-view";
 import { UniverseBar } from "./universe-bar";
@@ -19,6 +23,10 @@ import {
 } from "./use-universe";
 
 const tabOptions = marketTabs.map((tab) => [tab.code, tab.label] as const);
+const ibkrTabOptions = [
+  ...tabOptions,
+  [ibkrMarketTab.code, ibkrMarketTab.label] as const,
+];
 
 /** `map` is the chart, heat map and compare stack the dashboard already builds. */
 export function MarketsView({
@@ -42,18 +50,21 @@ export function MarketsView({
   refresh: boolean;
   map: ReactNode;
 }) {
+  const ibkr = useIbkrAccess();
   return (
     <div className="term-stack">
-      <div className="term-toolbar">
+      <div className="term-toolbar scroll-tabs">
         <Segment
           label="Markets section"
           value={tab}
           onChange={setTab}
-          options={tabOptions}
+          options={ibkr === "live" ? ibkrTabOptions : tabOptions}
         />
       </div>
       {tab === "MAP" ? map : null}
+      {tab === "ETFS" ? <EuropeanFunds select={select} /> : null}
       {tab === "OFLO" ? <OptionsFlowBoard select={select} /> : null}
+      {tab === "LIVE" ? ibkr === "live" ? <LiveMarkets /> : <Loading /> : null}
       {tab === "LIST" || tab === "SECT" ? (
         <UniverseTab
           tab={tab}
@@ -129,7 +140,7 @@ function UniverseContent({
           {...list}
         />
       ) : (
-        <SectorsView rows={rows} {...list} />
+        <SectorsView rows={rows} region={filter.region} {...list} />
       )}
       <UniverseSource data={data} />
     </>

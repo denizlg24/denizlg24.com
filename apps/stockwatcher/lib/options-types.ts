@@ -32,6 +32,9 @@ export type OptionContract = {
   ivSource: IvSource | null;
   greeks: Greeks | null;
   lastTrade: string | null;
+  /** Against the last archived session; null when it holds no such contract. */
+  ivChange: number | null;
+  openInterestChange: number | null;
 };
 
 export type ExpiryRef = { expiry: string; daysToExpiry: number };
@@ -75,6 +78,8 @@ export type OptionsHeader = {
   /** False when most contracts carry no bid or ask, as outside US hours. */
   quoted: boolean;
   fetchedAt: string;
+  /** Session the changes in volatility and open interest are measured from. */
+  comparedWith: string | null;
 };
 
 export type ExpiryChain = { stats: ExpiryStats; contracts: OptionContract[] };
@@ -92,6 +97,31 @@ export type StrikeTotals = {
   putVolume: number;
   callGamma: number;
   putGamma: number;
+  callOpenInterestChange: number;
+  putOpenInterestChange: number;
+};
+
+/**
+ * Where dealers would trade, if they are long every call and short every put.
+ * Currency of the underlying: per 1% move, per volatility point, per day.
+ */
+export type Positioning = {
+  gamma: number;
+  vanna: number;
+  charm: number;
+  /** Price at which net gamma changes sign; null when it does not within 20%. */
+  flip: number | null;
+  /** Strike above spot with the most call gamma, and below with the most put gamma. */
+  callWall: number | null;
+  putWall: number | null;
+  profile: { price: number; gamma: number }[];
+  byExpiry: {
+    expiry: string;
+    daysToExpiry: number;
+    gamma: number;
+    vanna: number;
+    charm: number;
+  }[];
 };
 
 export type OptionsSurface = OptionsHeader & {
@@ -102,7 +132,38 @@ export type OptionsSurface = OptionsHeader & {
   strikes: StrikeTotals[];
   /** Largest by premium plus the highest volume over open interest. */
   flows: OptionContract[];
+  /** Largest changes in open interest since `comparedWith`, either way. */
+  openInterestChanges: OptionContract[];
+  positioning: Positioning;
   tradedContracts: number;
   iv30: number | null;
   maxPain: number | null;
+};
+
+/** One contract through time. Volatility is solved from each day's last trade. */
+export type ContractHistory = {
+  contract: string;
+  symbol: string;
+  points: {
+    date: string;
+    price: number;
+    volume: number | null;
+    spot: number | null;
+    /** Null on days without a trade or a usable price. */
+    iv: number | null;
+    delta: number | null;
+  }[];
+};
+
+/** One fixed expiry through time: at-the-money volatility as the spot moved. */
+export type ExpiryHistory = {
+  symbol: string;
+  expiry: string;
+  points: {
+    date: string;
+    spot: number;
+    iv: number;
+    /** Volatility 5% below spot less 5% above; null where strikes run out. */
+    skew: number | null;
+  }[];
 };

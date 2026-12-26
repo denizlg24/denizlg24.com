@@ -35,13 +35,18 @@ import type {
   RelayNews,
 } from "@/lib/security-types";
 import {
+  ibkrFunctions,
   isAltSecurityFunction,
+  isIbkrFunction,
   type SecurityFunction,
   securityFunctions,
 } from "@/lib/terminal";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { AltSecurity } from "../alt/views";
+import { CompanyBonds } from "../ibkr/company-bonds";
+import { LiveBook } from "../ibkr/live-book";
 import { ImpliedVolatility, OptionsPanel } from "../options/options-view";
+import { useIbkrAccess } from "../options/trades-access";
 import { BetaStudio } from "./beta";
 import { DebtRating, RatingBadge, RatingValue } from "./credit";
 import { FunctionBar } from "./functions";
@@ -1004,7 +1009,7 @@ function SecurityHeader({
 
 export function SecurityView({
   ticker,
-  fn,
+  fn: requested,
   setFn,
   chartRequest,
   onChartRequest,
@@ -1059,6 +1064,8 @@ export function SecurityView({
   beta: BetaConfig;
   saveBeta: (next: BetaConfig) => Promise<void>;
 }) {
+  const ibkr = useIbkrAccess();
+  const fn = isIbkrFunction(requested) && ibkr === "none" ? "GP" : requested;
   if (fn === "GP")
     return (
       <ChartPanel
@@ -1081,7 +1088,9 @@ export function SecurityView({
         saveTemplates={saveTemplates}
       />
     );
-  const info = securityFunctions.find((item) => item.code === fn);
+  const info = [...securityFunctions, ...ibkrFunctions].find(
+    (item) => item.code === fn,
+  );
   return (
     <section className="panel security-panel">
       <SecurityHeader ticker={ticker} refresh={refresh} />
@@ -1120,6 +1129,13 @@ export function SecurityView({
       {fn === "BTST" ? <Backtest ticker={ticker} /> : null}
       {isAltSecurityFunction(fn) ? (
         <AltSecurity fn={fn} ticker={ticker} select={select} />
+      ) : null}
+      {isIbkrFunction(fn) && ibkr === "pending" ? <Loading /> : null}
+      {fn === "BOOK" && ibkr === "live" ? (
+        <LiveBook key={ticker} ticker={ticker} />
+      ) : null}
+      {fn === "BNDS" && ibkr === "live" ? (
+        <CompanyBonds key={ticker} ticker={ticker} />
       ) : null}
       {fn === "SPLC" ? (
         <SupplyChain

@@ -16,6 +16,7 @@ import { packedResultSchema, unpackUniverse } from "@/lib/universe-wire";
 export type UniverseData = {
   rows: StockRow[];
   minMarketCap: number;
+  europe?: boolean;
   source: string;
   asOf: string | null;
   fetchedAt: number;
@@ -33,7 +34,7 @@ const building = (error: unknown) =>
   "status" in error &&
   error.status === 503;
 
-/** Every US stock the relay covers, shared by all callers on the page. */
+/** Every stock the relay covers, shared by all callers on the page. */
 export function useUniverse(refresh = false) {
   const { data, error, isLoading, mutate } = useSWR<UniverseData, Error>(
     "/api/universe",
@@ -43,7 +44,11 @@ export function useUniverse(refresh = false) {
       revalidateOnFocus: false,
       dedupingInterval: 60_000,
       // Comparing 4k rows deeply on every poll costs more than drawing them.
-      compare: (a, b) => a?.fetchedAt === b?.fetchedAt && a?.stale === b?.stale,
+      compare: (a, b) =>
+        a?.fetchedAt === b?.fetchedAt &&
+        a?.stale === b?.stale &&
+        a?.rows.length === b?.rows.length &&
+        a?.rows.at(-1)?.price === b?.rows.at(-1)?.price,
       onErrorRetry: (failure, _key, _config, revalidate, { retryCount }) => {
         if (!building(failure) && retryCount > 1) return;
         setTimeout(() => void revalidate({ retryCount }), 20_000);

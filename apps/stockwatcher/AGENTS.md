@@ -34,17 +34,33 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
 - **Background work runs on the worker when one is deployed.**
   `STOCKWATCHER_WORKER=1` on web (with `DATABASE_URL`) sends compute runs —
   the QuickJS sandbox and its data load — to the `stockwatcher_jobs` queue
-  (`lib/jobs`: `FOR UPDATE SKIP LOCKED`, 60 s leases, one running job and at
-  most five queued per user, dead-letter after two attempts) and turns off the
+  (`lib/jobs`: `FOR UPDATE SKIP LOCKED`, 60 s leases, two running jobs and
+  at most five queued per user, dead-letter after two attempts; an identical
+  request within five minutes reuses the first one's result) and turns off the
   in-process schedulers. The worker (`Dockerfile.worker`, one bundled file
   built by `scripts/build-worker.ts`, `/healthz`) runs the jobs plus the
   schedules: alerts every two minutes (`ALERT_MONITOR=1`), IBKR Flex every 30
-  (`BROKER_SYNC`), run and job retention. A schedule fires once per period
+  (`BROKER_SYNC`), run and job retention, and coverage warming for watched
+  symbols every ten. A schedule fires once per period
   across every worker through a `stockwatcher_schedules` row, not a lock.
   Without the flag everything stays in-process in each web container, as
   before. The worker bundle must not import Next (`lib/auth`, `lib/admin`):
   the build fails if it does. Check it with `bun run worker:build && bun
   --env-file=.env.local scripts/worker-e2e.ts`.
+  The time budgets nest, so change them together: script 15 s, compute's data
+  150 s, the web's wait on a job 210 s, the chat turn 540 s, a credit hold
+  15 min. Scripts run on a worker thread (`lib/jobs/sandbox-thread.ts`): on
+  the main one a long script stops the heartbeat and loses its lease. The
+  chat stream writes a comment every 15 s of silence (`lib/sse.ts`), because
+  Cloudflare drops a response that sends nothing for about 100 s.
+- **Fundamentals come from the relay in batches.** `sec.facts` answers many
+  companies per call and may answer some as pending; `loadFundamentals` asks
+  again until its deadline and reports the rest as missing. Never fetch
+  companyfacts per symbol (4 MB each): that is what timed out S&P 500 queries.
+  Ready-made ratios for every filer are `fundamentals.metrics`: compute's
+  `data.metrics`, EQS's Growth and Quality columns and `screenUniverse`,
+  joined to the universe in `lib/universe-data.ts`. A null ratio means the
+  company does not report it usably; do not show it as zero.
 - **Lint is Biome at the root.** The override in `biome.json` turns off the
   a11y, `!important` and control-character rules the app's old ESLint config
   never enforced; tighten it as components are touched.
@@ -225,8 +241,11 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
 - **Empty security functions are hidden.** `GET /api/coverage?symbol=` runs
   each function's sources once (`lib/coverage.ts`, named row fields per
   dataset, 12 s per source) and the function bar drops the ones that failed
-  or came back empty. Complete answers are kept six hours in Redis, ones
-  with a timeout ten minutes. The PAC probe spends FEC quota, so a missing
+  or came back empty. The bar never starts with everything: it paints the
+  browser's last answer or `predictCoverage` (by asset type), and functions
+  are only added while an incomplete answer is polled. The server answers
+  from Redis at once and refreshes in the background after six hours; a
+  first-ever answer returns within 1.2 s marked incomplete. The PAC probe spends FEC quota, so a missing
   `FEC_API_KEY` hides PACS once DEMO_KEY runs out.
 - **One-click channels need their provider apps.** Telegram, Discord and
   Slack connect through `lib/notify/connect.ts`: a one-time state in
@@ -362,8 +381,15 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   relay's `universe.stocks` snapshot (US stocks above $300M) through
   `/api/universe`; `workspace.universes` holds saved filters,
   `activeUniverse` the one LIST, SECT, OFLO, EQS and the assistant's
-  `screenUniverse` / `getSectorPerformance` use, and with none it is $2B and
-  up. Group returns weigh each stock by its market cap at the start of the
+  `screenUniverse` / `getSectorPerformance` use, and with none it is both
+  regions, $2B and up. A filter's `region` is `us` unless set, so universes saved before
+  Europe was covered stay American; `universe.europe` rows are the ones with a
+  `currency` and `rate`, their caps are in USD and `usdPrice` converts the
+  price. SEC ratios do not exist for them. With both regions a dual-listed
+  company counts once, at home. European ETFs (`ETFS`, `/api/funds`) are a
+  list of their own: no fund size, because Yahoo gives it without saying in
+  which currency, and the kind is read from the name. Group returns weigh
+  each stock by its market cap at the start of the
   window, not today's.
 - **The price chart is its own SVG renderer** (`components/chart`), not
   recharts: panning and hovering must not re-render the candles. The bar size
@@ -372,11 +398,49 @@ its history (`git subtree`). Product truth is `PRODUCT.md`, the visual system
   without being forgotten. The assistant changes the open chart with
   `openView`'s `chart` field, which saves nothing; `updateSettings` changes
   the defaults.
+- **What's new is `lib/changelog.ts`.** Newest release first. A new release id
+  opens the window once for everyone who has finished the tour
+  (`workspace.changelogSeen`); after that it is in Settings, HELP and
+  `WHATSNEW`. Add an entry when something people would notice ships. Its clips
+  and stills come from `scripts/changelog-media.ts`, filmed with the preview
+  account: `public` and this repository are open to anyone, so the owner's IBKR
+  screens may be described under `ownerOnly` but never pictured.
 - **Option volume has no side.** OFLO and OMON rank contracts by
   volume, volume over open interest and premium (volume x mid x 100). Yahoo
-  has no trade tape, so nothing may call it buying, selling or sweeps. IV
+  has no trade tape, so nothing built on it may say buying, selling or sweeps. IV
   history before the relay's own archive comes from AlphaQuery (about three
   months) and Cboe's index files: show the rank's sample length.
+- **Option trades are licensed to one person.** The Trades views (OMON, OFLO,
+  the contract window) read the relay's `options.tape*`, bought from ThetaData
+  on a personal plan that forbids showing them to anyone else, or for one
+  contract at a time from the owner's IBKR login, under the same limit. Every route that
+  can name a relay dataset must ask `mayReadDataset` (`lib/licensed-data.ts`),
+  which lets only `STOCKWATCHER_ADMIN_SUBJECTS` through; the assistant has no
+  tool for them. "Bought" means at or above the ask, never that a position was
+  opened. Net premium leaves out multi-leg orders. The contract window needs
+  `IBKR_GATEWAY` or `THETADATA_URL` on the relay; the ticker and market views
+  need ThetaData and stay hidden without it. `bands` splits one contract's
+  premium from the ask to the bid; `bandOf` in `lib/option-trades.ts` mirrors
+  the relay's `tape/bands.ts`, so change both.
+- **The owner's live IBKR feeds never show elsewhere.** `components/ibkr`
+  (BOOK, BNDS, Markets' LIVE, Bonds' GOVS) and the contract window's live
+  header read the relay's `ibkr.*` datasets, licensed like the trades. Their
+  codes sit in `ibkrFunctions` and `ibkrMarketTab`, outside the lists the
+  landing page, help and suggestions read; anything that names them asks
+  `useIbkr()` first, and one opened without access falls back to the view's
+  default. A null bid and ask means nobody is quoting: show the previous close
+  as such, never as a price.
+- **Options analytics are pure and shared.** `lib/options-analytics.ts`
+  (gamma profile, expected cone, smile fit, implied distribution) and
+  `lib/option-strategy.ts` (legs, payoff, odds) run in the browser and in the
+  assistant's `lib/ai/options-analysis-tools.ts`. Dealer exposure assumes
+  dealers long calls and short puts: always label it an estimate. Changes in
+  IV and open interest compare with the relay's last archived chain, and
+  `comparedWith` is null (columns hidden) until one exists. IV history has
+  three forms: by horizon (`options.history`), one expiry and one contract
+  (`lib/options-history.ts`, solved from Yahoo's daily contract bars). Never
+  splice AlphaQuery's series onto the archive's: they are measured
+  differently and the join reads as a move.
 - **Debt ratings are what issuers state in SEC filings** (term sheets, 10-K,
   10-Q), each with its date and quote; a statement older than three years
   stays in the history only. The coverage-based estimate is a separate field

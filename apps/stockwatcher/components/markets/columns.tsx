@@ -3,6 +3,7 @@ import { dateLabel } from "@/components/alt/market";
 import { Change } from "@/components/shared";
 import { heatScale, heatTone } from "@/lib/heat";
 import {
+  filterMetrics,
   fromAverage50,
   fromAverage200,
   fromHigh,
@@ -13,6 +14,7 @@ import {
   relativeVolume,
   type StockRow,
   turnoverOf,
+  usdPrice,
 } from "@/lib/universe";
 import { amount, compact, percent } from "@/lib/utils";
 
@@ -58,6 +60,8 @@ const figure = (
 });
 const times = (value: number | null) =>
   value == null ? "—" : `${amount(value)}×`;
+const plainPercent = (value: number | null) =>
+  value == null ? "—" : `${amount(value)}%`;
 const signedPercent = (value: number | null) => <Change value={value} />;
 
 const name: StockColumn = {
@@ -71,11 +75,21 @@ const industry: StockColumn = {
     <span title={row.industry ?? undefined}>{row.industry ?? "—"}</span>
   ),
 };
-const exchange = text("exchange", "Exchange", 90, (row) => row.exchange);
-const cap = figure("marketCap", "Mkt cap", (row) => row.marketCap, compact);
-const price = figure("price", "Price", (row) => row.price, amount, {
-  width: 82,
+const exchange = text("exchange", "Exchange", 136, (row) => row.exchange);
+const cap = figure("marketCap", "Mkt cap", (row) => row.marketCap, compact, {
+  title: "US dollars",
 });
+const price: StockColumn = {
+  ...figure("price", "Price", usdPrice, amount, { width: 96 }),
+  render: (row) =>
+    row.currency && row.price != null ? (
+      <>
+        {amount(row.price)} <small className="muted">{row.currency}</small>
+      </>
+    ) : (
+      amount(row.price)
+    ),
+};
 const change = figure("1D", "Day", (row) => row.change, signedPercent, {
   title: "Previous close to last",
 });
@@ -97,7 +111,17 @@ const windows = performanceWindows.map(
 );
 
 export const columnSets = {
-  overview: [name, sector, industry, cap, trailing, price, change, volume],
+  overview: [
+    name,
+    exchange,
+    sector,
+    industry,
+    cap,
+    trailing,
+    price,
+    change,
+    volume,
+  ],
   valuation: [
     name,
     sector,
@@ -117,6 +141,80 @@ export const columnSets = {
       numeric: true,
       render: (row) => dateLabel(row.earnings),
     },
+  ],
+  growth: [
+    name,
+    cap,
+    figure(
+      "revenueGrowth",
+      "Rev TTM",
+      filterMetrics.revenueGrowth,
+      signedPercent,
+      { title: "Trailing twelve months against the twelve before" },
+    ),
+    figure(
+      "revenueCagr3y",
+      "Rev 3Y",
+      filterMetrics.revenueCagr3y,
+      signedPercent,
+      { title: "Compound yearly growth over three fiscal years" },
+    ),
+    figure("epsGrowth", "EPS", filterMetrics.epsGrowth, signedPercent, {
+      title: "Diluted, trailing twelve months",
+    }),
+    figure("grossMargin", "Gross", filterMetrics.grossMargin, plainPercent, {
+      title: "Gross margin",
+    }),
+    figure(
+      "operatingMargin",
+      "Oper.",
+      filterMetrics.operatingMargin,
+      plainPercent,
+      { title: "Operating margin" },
+    ),
+    figure("netMargin", "Net", filterMetrics.netMargin, plainPercent, {
+      title: "Net margin",
+    }),
+    figure("fcfMargin", "FCF", filterMetrics.fcfMargin, plainPercent, {
+      title: "Free cash flow margin",
+    }),
+  ],
+  quality: [
+    name,
+    cap,
+    figure(
+      "returnOnEquity",
+      "ROE",
+      filterMetrics.returnOnEquity,
+      plainPercent,
+      { title: "Return on equity" },
+    ),
+    figure(
+      "returnOnCapital",
+      "ROIC",
+      filterMetrics.returnOnCapital,
+      plainPercent,
+      { title: "Return on capital" },
+    ),
+    figure("debtToEquity", "Debt/eq", filterMetrics.debtToEquity, times, {
+      title: "Debt to equity",
+    }),
+    figure("currentRatio", "Current", filterMetrics.currentRatio, times, {
+      title: "Current assets over current liabilities",
+    }),
+    figure(
+      "shareCountChange",
+      "Shares",
+      filterMetrics.shareCountChange,
+      signedPercent,
+      { title: "Change in diluted shares over a year" },
+    ),
+    figure("fcfYield", "FCF yield", filterMetrics.fcfYield, plainPercent, {
+      title: "Free cash flow over market cap",
+    }),
+    figure("priceToSales", "P/S", filterMetrics.priceToSales, times, {
+      title: "Market cap over trailing revenue",
+    }),
   ],
   performance: [name, cap, price, ...windows],
   technical: [
@@ -175,6 +273,8 @@ export type ColumnSet = keyof typeof columnSets;
 export const columnSetOptions = [
   ["overview", "Overview"],
   ["valuation", "Valuation"],
+  ["growth", "Growth"],
+  ["quality", "Quality"],
   ["performance", "Performance"],
   ["technical", "Technical"],
   ["volume", "Volume"],
@@ -217,9 +317,19 @@ export function sortStocks(rows: StockRow[], sort: StockSort) {
 export const stockCsv = (rows: StockRow[]) =>
   rows.map((row) =>
     Object.fromEntries(
-      [...everyColumn.values()].map((column) => [
-        column.key === "1D" ? "change1D" : column.key,
-        column.value(row),
-      ]),
+      [...everyColumn.values()].flatMap((column) =>
+        column.key === "price"
+          ? [
+              ["price", row.price],
+              ["currency", row.currency ?? "USD"],
+              ["priceUsd", usdPrice(row)],
+            ]
+          : [
+              [
+                column.key === "1D" ? "change1D" : column.key,
+                column.value(row),
+              ],
+            ],
+      ),
     ),
   );

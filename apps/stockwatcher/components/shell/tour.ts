@@ -133,7 +133,7 @@ const steps: Step[] = [
     element: ".eqs-filters",
     title: "Equity screener",
     description:
-      "Screen your universe, or every US stock, by sector, size, valuation, moves, 52-week position and turnover. Save screens, then send the results to CORR or a G overlay.",
+      "Screen your universe, or every US and European stock, by sector, size, valuation, moves, 52-week position and turnover. Save screens, then send the results to CORR or a G overlay.",
     side: "right",
   },
   {
@@ -165,7 +165,7 @@ const steps: Step[] = [
     element: ".mkt-universe",
     title: "Markets & sectors",
     description:
-      "Every US stock your universe keeps, searchable and sortable. Choose size bands here or open Filters for market cap, volume, valuation, sectors and single tickers, and save as many universes as you like. The screener and Sectors use the same one.",
+      "Every stock your universe keeps, searchable and sortable. Switch between US, Europe or both. Choose size bands here or open Filters for market cap, volume, valuation, sectors and single tickers, and save as many universes as you like. The screener and Sectors use the same one.",
     side: "bottom",
   },
   {

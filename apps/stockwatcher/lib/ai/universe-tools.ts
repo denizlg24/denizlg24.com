@@ -10,16 +10,19 @@ import {
   defaultUniverseFilter,
   defaultUniverseName,
   describeFilter,
+  europeSectorFunds,
   type FilterMetric,
   filterFields,
   filterMetrics,
   fromAverage50,
   fromAverage200,
   fromHigh,
+  fundamentalKeys,
   invertedRange,
   performanceOf,
   performanceWindows,
   rangePosition,
+  regions,
   type StockRow,
   searchStocks,
   sectorFunds,
@@ -41,6 +44,12 @@ const names = (max: number) =>
   z.array(z.string().trim().min(1).max(80)).max(max).optional();
 /** Written out rather than derived: a partial of the saved schema would fill in its defaults. */
 const filterInput = z.object({
+  region: z
+    .enum(regions)
+    .optional()
+    .describe(
+      "us, europe or all. European stocks have no SEC ratios, so a bound on any of those removes them",
+    ),
   marketCap: bounds.describe("USD, e.g. { min: 2000000000 }"),
   price: bounds.describe("USD"),
   averageVolume: bounds.describe("Shares a day, three-month average"),
@@ -52,6 +61,32 @@ const filterInput = z.object({
   forwardPE: bounds,
   priceToBook: bounds,
   dividendYield: bounds.describe("Percent; 3 = 3%"),
+  revenueGrowth: bounds.describe(
+    "Revenue growth, percent; TTM from SEC filings",
+  ),
+  revenueCagr3y: bounds.describe(
+    "3Y revenue growth, percent; TTM from SEC filings",
+  ),
+  epsGrowth: bounds.describe("EPS growth, percent; TTM from SEC filings"),
+  grossMargin: bounds.describe("Gross margin, percent; TTM from SEC filings"),
+  operatingMargin: bounds.describe(
+    "Operating margin, percent; TTM from SEC filings",
+  ),
+  netMargin: bounds.describe("Net margin, percent; TTM from SEC filings"),
+  fcfMargin: bounds.describe("FCF margin, percent; TTM from SEC filings"),
+  fcfYield: bounds.describe("FCF yield, percent; TTM from SEC filings"),
+  priceToSales: bounds.describe("Price to sales, times; TTM from SEC filings"),
+  returnOnEquity: bounds.describe(
+    "Return on equity, percent; TTM from SEC filings",
+  ),
+  returnOnCapital: bounds.describe(
+    "Return on capital, percent; TTM from SEC filings",
+  ),
+  debtToEquity: bounds.describe("Debt to equity, times; TTM from SEC filings"),
+  currentRatio: bounds.describe("Current ratio, times; TTM from SEC filings"),
+  shareCountChange: bounds.describe(
+    "Share count change, percent; TTM from SEC filings",
+  ),
   sectors: names(20).describe(
     `Yahoo sectors: ${Object.keys(sectorFunds).join(", ")}`,
   ),
@@ -81,7 +116,7 @@ const normalise = (input: Record<string, FilterInput[keyof FilterInput]>) =>
   Object.fromEntries(
     Object.entries(input).map(([key, value]) => [
       key,
-      value && !Array.isArray(value)
+      value && typeof value === "object" && !Array.isArray(value)
         ? { min: value.min ?? null, max: value.max ?? null }
         : value,
     ]),
@@ -140,7 +175,7 @@ function chooseUniverse(workspace: Workspace, ref: string | undefined) {
     return {
       id: null,
       name: "All stocks covered",
-      filter: universeFilterSchema.parse({}),
+      filter: universeFilterSchema.parse({ region: "all" }),
     };
   if (isDefault(ref))
     return {
@@ -167,6 +202,7 @@ const sortKeys = [
   "forwardPE",
   "priceToBook",
   "dividendYield",
+  ...fundamentalKeys,
   "volume",
   "rangePosition",
   "1W",
@@ -197,7 +233,9 @@ const stockView = (row: StockRow) => ({
   name: row.name,
   sector: row.sector,
   industry: row.industry,
+  exchange: row.exchange,
   price: round(row.price),
+  currency: row.currency ?? "USD",
   marketCap: row.marketCap,
   volume: row.volume,
   relativeVolume: round(filterMetrics.relativeVolume(row)),
@@ -210,6 +248,14 @@ const stockView = (row: StockRow) => ({
   vsAverage50: round(fromAverage50(row)),
   vsAverage200: round(fromAverage200(row)),
   performance: performanceView(row),
+  fundamentals: row.fundamentals
+    ? Object.fromEntries(
+        fundamentalKeys.map((key) => [
+          key,
+          round(row.fundamentals?.[key] ?? null),
+        ]),
+      )
+    : null,
 });
 
 const universeRef = z
@@ -235,15 +281,15 @@ export function universeTools({ user }: { user: Identity }) {
       asOf: snapshot.asOf,
       fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
       stale: snapshot.stale,
-      currency: "USD",
-      coverage: `${snapshot.data.rows.length} US-listed stocks with a market cap of at least $${snapshot.data.minMarketCap}`,
+      marketCapCurrency: "USD",
+      coverage: `${snapshot.data.rows.length} US-listed${snapshot.data.europe ? " and European" : ""} stocks with a market cap of at least $${snapshot.data.minMarketCap}`,
     };
     return { universe, rows: snapshot.data.rows, provenance };
   };
   return {
     screenUniverse: tool({
       description:
-        "Screen US-listed stocks by size, price, volume, valuation, yield, day change, sector, industry or exchange, on top of one of the user's universes (default: the active one). Fields you give replace the universe's own. Returns the match count and up to 50 rows with valuation and 1D to 1Y returns in percent. A row without the figure a bound needs is left out.",
+        "Screen US-listed and European stocks by region, size, price, volume, valuation, yield, growth, margins, returns on capital, leverage, day change, sector, industry or exchange, on top of one of the user's universes (default: the active one). Fields you give replace the universe's own. Returns the match count and up to 50 rows with valuation and 1D to 1Y returns in percent. A row without the figure a bound needs is left out. Fundamentals are trailing-twelve-month ratios computed from SEC filings; null means the company does not report the figure in a usable form.",
       inputSchema: z.object({
         universe: universeRef,
         filter: filterInput.default({}),
@@ -320,7 +366,7 @@ export function universeTools({ user }: { user: Identity }) {
           const { universe, rows, provenance } = await load(ref);
           const place = matchNames(
             {
-              ...universeFilterSchema.parse({}),
+              ...universeFilterSchema.parse({ region: "all" }),
               sectors: sector ? [sector] : [],
               industries: industry ? [industry] : [],
             },
@@ -331,6 +377,10 @@ export function universeTools({ user }: { user: Identity }) {
             place,
           );
           const field = industry ? "industry" : by;
+          const funds =
+            universe.filter.region === "europe"
+              ? europeSectorFunds
+              : sectorFunds;
           const groups = summarize(members, field);
           if (sortBy !== "marketCap")
             groups.sort(
@@ -361,8 +411,8 @@ export function universeTools({ user }: { user: Identity }) {
                   round(group.performance[window]),
                 ]),
               ),
-              ...(field === "sector" && sectorFunds[group.name]
-                ? { chartFund: sectorFunds[group.name] }
+              ...(field === "sector" && funds[group.name]
+                ? { chartFund: funds[group.name] }
                 : {}),
               ...(constituents
                 ? {
@@ -494,7 +544,7 @@ export function universeTools({ user }: { user: Identity }) {
     }),
     setActiveUniverse: tool({
       description:
-        "Choose which saved universe Markets & sectors and the screener use, by name or id; 'default' goes back to US stocks over $2B.",
+        "Choose which saved universe Markets & sectors and the screener use, by name or id; 'default' goes back to US and European stocks over $2B.",
       inputSchema: z.object({ universe: z.string().trim().min(1).max(60) }),
       execute: ({ universe: ref }) =>
         attempt(

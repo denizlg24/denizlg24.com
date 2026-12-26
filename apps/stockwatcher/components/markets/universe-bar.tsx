@@ -1,18 +1,25 @@
 "use client";
 
 import { SlidersHorizontal, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
+import { Segment } from "@/components/alt/market";
 import { Button } from "@/components/ui/button";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
 import {
+  applyUniverse,
   capBands,
   clearCriterion,
   defaultUniverseName,
   describeFilter,
+  type Region,
+  regionLabels,
+  regions,
+  universeFilterSchema,
 } from "@/lib/universe";
 import { UniverseDialog } from "./universe-dialog";
 import type { UniverseData, UniverseEditor } from "./use-universe";
 
+const everything = (region: Region) => universeFilterSchema.parse({ region });
 const counted = new Intl.NumberFormat("en-US");
 
 /** Which stocks are in play: the saved universe, its size band and every criterion in force. */
@@ -31,6 +38,10 @@ export function UniverseBar({
   const [naming, setNaming] = useState(false);
   const { active, filter, dirty, saved, setFilter } = editor;
   const criteria = describeFilter(filter);
+  const covered = useMemo(
+    () => applyUniverse(data.rows, everything(filter.region)).length,
+    [data.rows, filter.region],
+  );
   const problem = editor.problem(active.name, active.id);
   return (
     <div className="mkt-universe">
@@ -51,6 +62,12 @@ export function UniverseBar({
             ))}
           </select>
         </label>
+        <Segment
+          label="Region"
+          value={filter.region}
+          options={regions.map((region) => [region, regionLabels[region]])}
+          onChange={(region) => setFilter({ ...filter, region })}
+        />
         <div className="seg" role="group" aria-label="Market cap band">
           {capBands.map((band) => {
             const on =
@@ -81,10 +98,16 @@ export function UniverseBar({
         </Button>
         <span className="mkt-count" aria-live="polite">
           <strong>{counted.format(matches)}</strong> of{" "}
-          {counted.format(data.rows.length)} stocks
+          {counted.format(covered)} stocks
         </span>
         {children}
       </div>
+      {filter.region !== "us" && data.europe === false ? (
+        <p className="muted" role="status">
+          European stocks are still being gathered. They appear here in a few
+          minutes.
+        </p>
+      ) : null}
       <div className="mkt-criteria">
         {criteria.map((part) => (
           <span key={part.key} className="chip">
@@ -133,6 +156,7 @@ export function UniverseBar({
           editor={editor}
           data={data}
           matches={matches}
+          covered={covered}
           close={() => setEditing(false)}
         />
       ) : null}

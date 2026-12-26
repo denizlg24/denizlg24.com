@@ -5,8 +5,10 @@ import { useMemo } from "react";
 import { Segment } from "@/components/alt/market";
 import { Empty } from "@/components/shared";
 import {
+  europeSectorFunds,
   type PerformanceWindow,
   performanceWindows,
+  type Region,
   type StockRow,
   sectorFunds,
   summarize,
@@ -39,8 +41,10 @@ const windowOptions = performanceWindows.map(
 /** Sectors of the universe, and inside one its industries and stocks. */
 export function SectorsView({
   rows,
+  region,
   ...props
-}: StockListProps & { rows: StockRow[] }) {
+}: StockListProps & { rows: StockRow[]; region: Region }) {
+  const european = region === "europe";
   const [place, setPlace] = usePlace();
   const [members, setMembers] = useMemberState();
   const { window } = place;
@@ -82,10 +86,10 @@ export function SectorsView({
   const funds = useMemo(
     () =>
       sectors.flatMap(({ name }): ChartItem[] => {
-        const symbol = sectorFunds[name];
+        const symbol = (european ? europeSectorFunds : sectorFunds)[name];
         return symbol ? [{ symbol, label: name, detail: symbol }] : [];
       }),
-    [sectors],
+    [sectors, european],
   );
   const openSector = (name: string | null) =>
     setPlace({ ...place, sector: name, industry: null });
@@ -149,8 +153,10 @@ export function SectorsView({
         />
         <p className="term-source">
           Returns are weighted by market cap at the start of each window, worked
-          back from today’s caps. Only today’s members count, so stocks that
-          failed or left are missing and longer windows read high.
+          back from today’s caps
+          {region === "us" ? "" : " in each stock’s own currency"}. Only today’s
+          members count, so stocks that failed or left are missing and longer
+          windows read high.
           {unsorted && !sector
             ? ` ${unsorted} stocks have no sector and are left out.`
             : ""}
@@ -202,7 +208,11 @@ export function SectorsView({
             <p>
               {subject
                 ? `${prices} Each small chart has its own scale.`
-                : `Select Sector SPDR funds stand in for the sectors. They hold S&P 500 members only, so they can differ from the table. ${prices} One scale across the small charts.`}
+                : `${
+                    european
+                      ? "iShares STOXX Europe 600 funds in euros stand in for the sectors, matched to the nearest one: banks for financials, cars for cyclical and food for defensive goods."
+                      : "Select Sector SPDR funds stand in for the sectors. They hold S&P 500 members only, so they can differ from the table."
+                  } ${prices} One scale across the small charts.`}
             </p>
           </div>
         </header>

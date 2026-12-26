@@ -3,8 +3,8 @@ import type postgres from "postgres";
 import type { z } from "zod";
 import { enqueue, finishedChannel, pgSql, readJob } from "./queue";
 
-/** Data fetching may take up to a minute, then 5 s of sandbox. */
-export const computeJobTimeoutMs = 85_000;
+/** Loading may take two and a half minutes on a cold cache, then the sandbox runs. */
+export const computeJobTimeoutMs = 210_000;
 
 /** Web hands work to the worker only when one is deployed beside it. */
 export const jobsEnabled = () =>
@@ -61,5 +61,7 @@ export async function runJob<T>(
   } finally {
     waiters.delete(id);
   }
-  throw new Error("The computation is taking too long; try a smaller request.");
+  throw new Error(
+    "The computation is still running. Send the same request again to collect its result, or make it smaller.",
+  );
 }

@@ -17,12 +17,12 @@ export function UniverseSource({
   data,
   children,
 }: {
-  data: UniverseData;
+  data: Pick<UniverseData, "source" | "asOf" | "fetchedAt" | "stale">;
   children?: ReactNode;
 }) {
   return (
     <p className="term-source">
-      {data.source} · USD
+      {data.source} · market caps in USD
       {data.asOf ? ` · as of ${when(data.asOf)}` : ""} · fetched{" "}
       {stamp.format(data.fetchedAt)}
       {data.stale ? <strong> · stale: the last refresh failed</strong> : null}

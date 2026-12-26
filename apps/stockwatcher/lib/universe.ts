@@ -14,11 +14,35 @@ export type PerformanceWindow = (typeof performanceWindows)[number];
 
 const nullable = z.number().nullable();
 
-/** One US-listed stock in the relay's `universe.stocks` snapshot. */
+/** Screenable ratios from SEC filings, trailing twelve months. */
+export const fundamentalKeys = [
+  "revenueGrowth",
+  "revenueCagr3y",
+  "epsGrowth",
+  "grossMargin",
+  "operatingMargin",
+  "netMargin",
+  "fcfMargin",
+  "fcfYield",
+  "priceToSales",
+  "returnOnEquity",
+  "returnOnCapital",
+  "debtToEquity",
+  "currentRatio",
+  "shareCountChange",
+] as const;
+export type FundamentalKey = (typeof fundamentalKeys)[number];
+export type StockFundamentals = Record<FundamentalKey, number | null>;
+
+/** One stock in the relay's `universe.stocks` or `universe.europe` snapshot. */
 export const stockRowSchema = z.object({
   symbol: z.string(),
   name: z.string(),
   exchange: z.string(),
+  /** Of the price, on European rows only; `GBp` is pence. US rows are in USD. */
+  currency: z.string().optional(),
+  /** USD for one unit of `currency`. Market caps are always in USD. */
+  rate: z.number().optional(),
   sector: z.string().nullable(),
   industry: z.string().nullable(),
   price: nullable,
@@ -47,13 +71,35 @@ export const stockRowSchema = z.object({
     "1Y": nullable,
   }),
 });
-export type StockRow = z.infer<typeof stockRowSchema>;
+export type StockRow = z.infer<typeof stockRowSchema> & {
+  /** Joined on by the server; absent while the filings are still being read. */
+  fundamentals?: StockFundamentals;
+};
 export const universeSnapshotSchema = z.object({
   rows: z.array(stockRowSchema),
   /** Smallest market cap the snapshot covers. */
   minMarketCap: z.number(),
 });
-export type UniverseSnapshot = z.infer<typeof universeSnapshotSchema>;
+
+export const regions = ["us", "europe", "all"] as const;
+export type Region = (typeof regions)[number];
+export const regionLabels: Record<Region, string> = {
+  us: "US",
+  europe: "Europe",
+  all: "US & Europe",
+};
+export const isEuropean = (row: StockRow) => row.currency !== undefined;
+/** The last price in USD, whatever the listing trades in. */
+export const usdPrice = (row: StockRow) =>
+  row.price == null ? null : row.price * (row.rate ?? 1);
+export type UniverseSnapshot = Omit<
+  z.infer<typeof universeSnapshotSchema>,
+  "rows"
+> & {
+  rows: StockRow[];
+  /** False while the relay is still building its European half. */
+  europe?: boolean;
+};
 
 const bound = z.number().finite().nullable().default(null);
 const range = z
@@ -61,6 +107,8 @@ const range = z
   .default({ min: null, max: null });
 /** What a user's universe keeps. A null bound or an empty list does not filter. */
 export const universeFilterSchema = z.object({
+  /** Universes saved before Europe was covered stay American. */
+  region: z.enum(regions).default("us"),
   marketCap: range,
   price: range,
   averageVolume: range,
@@ -70,6 +118,20 @@ export const universeFilterSchema = z.object({
   forwardPE: range,
   priceToBook: range,
   dividendYield: range,
+  revenueGrowth: range,
+  revenueCagr3y: range,
+  epsGrowth: range,
+  grossMargin: range,
+  operatingMargin: range,
+  netMargin: range,
+  fcfMargin: range,
+  fcfYield: range,
+  priceToSales: range,
+  returnOnEquity: range,
+  returnOnCapital: range,
+  debtToEquity: range,
+  currentRatio: range,
+  shareCountChange: range,
   sectors: z.array(z.string().max(60)).max(20).default([]),
   industries: z.array(z.string().max(80)).max(60).default([]),
   exchanges: z.array(z.string().max(40)).max(10).default([]),
@@ -78,7 +140,7 @@ export const universeFilterSchema = z.object({
 });
 export type UniverseFilter = z.infer<typeof universeFilterSchema>;
 export const defaultUniverseFilter: UniverseFilter = {
-  ...universeFilterSchema.parse({}),
+  ...universeFilterSchema.parse({ region: "all" }),
   marketCap: { min: 2e9, max: null },
 };
 
@@ -107,7 +169,7 @@ type Metric = {
 }[keyof UniverseFilter];
 export const filterMetrics: Record<Metric, (row: StockRow) => number | null> = {
   marketCap: (row) => row.marketCap,
-  price: (row) => row.price,
+  price: usdPrice,
   averageVolume: (row) => row.averageVolume,
   relativeVolume,
   change: (row) => row.change,
@@ -115,8 +177,76 @@ export const filterMetrics: Record<Metric, (row: StockRow) => number | null> = {
   forwardPE: (row) => row.forwardPE,
   priceToBook: (row) => row.priceToBook,
   dividendYield: (row) => row.dividendYield,
+  revenueGrowth: (row) => row.fundamentals?.revenueGrowth ?? null,
+  revenueCagr3y: (row) => row.fundamentals?.revenueCagr3y ?? null,
+  epsGrowth: (row) => row.fundamentals?.epsGrowth ?? null,
+  grossMargin: (row) => row.fundamentals?.grossMargin ?? null,
+  operatingMargin: (row) => row.fundamentals?.operatingMargin ?? null,
+  netMargin: (row) => row.fundamentals?.netMargin ?? null,
+  fcfMargin: (row) => row.fundamentals?.fcfMargin ?? null,
+  fcfYield: (row) => row.fundamentals?.fcfYield ?? null,
+  priceToSales: (row) => row.fundamentals?.priceToSales ?? null,
+  returnOnEquity: (row) => row.fundamentals?.returnOnEquity ?? null,
+  returnOnCapital: (row) => row.fundamentals?.returnOnCapital ?? null,
+  debtToEquity: (row) => row.fundamentals?.debtToEquity ?? null,
+  currentRatio: (row) => row.fundamentals?.currentRatio ?? null,
+  shareCountChange: (row) => row.fundamentals?.shareCountChange ?? null,
 };
 const metricKeys = Object.keys(filterMetrics) as Metric[];
+
+/** A company's name without its legal form, to match an ADR with its home listing. */
+const companyKey = (name: string) =>
+  name
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}+/gu, "")
+    .replace(
+      /\b(n\.?v|s\.?a|s\.?e|a\.?g|a\.?s|p\.?l\.?c|inc|corp|corporation|ltd|limited|holdings?|group|publ|adr|ab|asa|oyj|spa|s\.p\.a|company|co)\b\.?/g,
+      "",
+    )
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+
+const usualTurnover = (row: StockRow) =>
+  (row.averageVolume ?? 0) * (usdPrice(row) ?? 0);
+
+/** European rows that are a sideline of a stock at home in the US, such as Moderna in Frankfurt, taken out. */
+export function withoutSideListings(rows: StockRow[]) {
+  const american = new Map(
+    rows
+      .filter((row) => !isEuropean(row))
+      .map((row) => [companyKey(row.name), row]),
+  );
+  return rows.filter((row) => {
+    const home = isEuropean(row) && american.get(companyKey(row.name));
+    return !home || usualTurnover(home) < usualTurnover(row) * 20;
+  });
+}
+
+/**
+ * Rows of a region. Both together count a company once, at home: its US
+ * listing would double it in every total.
+ */
+function inRegion(rows: StockRow[], region: Region) {
+  if (region !== "all")
+    return new Set(
+      rows.filter((row) => isEuropean(row) === (region === "europe")),
+    );
+  const home = new Map(
+    rows.filter(isEuropean).map((row) => [companyKey(row.name), row]),
+  );
+  return new Set(
+    rows.filter((row) => {
+      if (isEuropean(row)) return true;
+      const match = home.get(companyKey(row.name));
+      // The same name on a company of another size is another company.
+      return !(
+        match?.marketCap &&
+        row.marketCap &&
+        Math.abs(Math.log(match.marketCap / row.marketCap)) < Math.log(1.6)
+      );
+    }),
+  );
+}
 
 /**
  * The stocks a filter keeps. `include` always wins over the criteria,
@@ -125,12 +255,14 @@ const metricKeys = Object.keys(filterMetrics) as Metric[];
 export function applyUniverse(rows: StockRow[], filter: UniverseFilter) {
   const include = new Set(filter.include);
   const exclude = new Set(filter.exclude);
+  const region = inRegion(rows, filter.region);
   const listed = (list: string[], value: string | null) =>
     !list.length || (value != null && list.includes(value));
   return rows.filter((row) => {
     if (exclude.has(row.symbol)) return false;
     if (include.has(row.symbol)) return true;
     return (
+      region.has(row) &&
       listed(filter.sectors, row.sector) &&
       listed(filter.industries, row.industry) &&
       listed(filter.exchanges, row.exchange) &&
@@ -194,9 +326,10 @@ export function summarize(
       let usual = 0;
       for (const row of members) {
         volume += row.volume ?? 0;
-        if (row.volume == null || !row.averageVolume || !row.price) continue;
-        traded += row.volume * row.price;
-        usual += row.averageVolume * row.price;
+        const price = usdPrice(row);
+        if (row.volume == null || !row.averageVolume || !price) continue;
+        traded += row.volume * price;
+        usual += row.averageVolume * price;
       }
       return {
         name,
@@ -235,6 +368,21 @@ export const sectorFunds: Record<string, string> = {
   "Basic Materials": "XLB",
 };
 
+/** iShares' STOXX Europe 600 sector funds on Xetra, the nearest to each Yahoo sector. */
+export const europeSectorFunds: Record<string, string> = {
+  Technology: "EXV3.DE",
+  "Financial Services": "EXV1.DE",
+  Healthcare: "EXV4.DE",
+  "Consumer Cyclical": "EXV5.DE",
+  "Consumer Defensive": "EXH3.DE",
+  "Communication Services": "EXV2.DE",
+  Industrials: "EXH4.DE",
+  Energy: "EXH1.DE",
+  Utilities: "EXH9.DE",
+  "Real Estate": "EXI5.DE",
+  "Basic Materials": "EXV6.DE",
+};
+
 /** The key each saved row field has in a filter, with how to show its bounds. */
 export const filterFields: {
   key: Metric;
@@ -250,6 +398,20 @@ export const filterFields: {
   { key: "forwardPE", label: "Forward P/E", unit: "ratio" },
   { key: "priceToBook", label: "Price to book", unit: "ratio" },
   { key: "dividendYield", label: "Dividend yield", unit: "percent" },
+  { key: "revenueGrowth", label: "Revenue growth", unit: "percent" },
+  { key: "revenueCagr3y", label: "3Y revenue growth", unit: "percent" },
+  { key: "epsGrowth", label: "EPS growth", unit: "percent" },
+  { key: "grossMargin", label: "Gross margin", unit: "percent" },
+  { key: "operatingMargin", label: "Operating margin", unit: "percent" },
+  { key: "netMargin", label: "Net margin", unit: "percent" },
+  { key: "fcfMargin", label: "FCF margin", unit: "percent" },
+  { key: "fcfYield", label: "FCF yield", unit: "percent" },
+  { key: "priceToSales", label: "Price to sales", unit: "ratio" },
+  { key: "returnOnEquity", label: "Return on equity", unit: "percent" },
+  { key: "returnOnCapital", label: "Return on capital", unit: "percent" },
+  { key: "debtToEquity", label: "Debt to equity", unit: "ratio" },
+  { key: "currentRatio", label: "Current ratio", unit: "ratio" },
+  { key: "shareCountChange", label: "Share count change", unit: "percent" },
 ];
 export type FilterMetric = Metric;
 
@@ -307,6 +469,8 @@ export function describeFilter(filter: UniverseFilter): FilterPart[] {
     const text = bounds(filter[key], unit);
     return text ? [{ key, text: `${label} ${text}` }] : [];
   });
+  if (filter.region !== "us")
+    parts.unshift({ key: "region", text: regionLabels[filter.region] });
   if (filter.sectors.length)
     parts.push({ key: "sectors", text: listed(filter.sectors, "sectors") });
   if (filter.industries.length)
@@ -346,7 +510,7 @@ export const invertedRange = (filter: UniverseFilter) =>
     return min != null && max != null && min > max;
   });
 
-export const defaultUniverseName = "US stocks over $2B";
+export const defaultUniverseName = "US & Europe over $2B";
 
 /** The universe in use: the saved one the workspace points at, or the default. */
 export function activeUniverseOf(workspace: {
@@ -385,7 +549,9 @@ export const rangePosition = (row: StockRow) =>
     : null;
 
 export const turnoverOf = (row: StockRow) =>
-  row.volume != null && row.price != null ? row.volume * row.price : null;
+  row.volume != null && row.price != null
+    ? row.volume * row.price * (row.rate ?? 1)
+    : null;
 
 /** Rows whose ticker or name contains the query, ticker matches first. */
 export function searchStocks(rows: StockRow[], query: string) {

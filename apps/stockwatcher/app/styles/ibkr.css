@@ -1,0 +1,172 @@
+/* Live markets, order books and bonds */
+.live,
+.term-stack:has(> .live) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-best {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+}
+.live-best dt {
+  white-space: nowrap;
+}
+.live-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+.term-table.live-table {
+  font-size: var(--fs-xs);
+}
+.live-table thead th {
+  vertical-align: bottom;
+}
+.live-table td.muted {
+  color: var(--muted-foreground);
+}
+.live-table tbody th[scope="row"] {
+  height: var(--row);
+  padding-bottom: 0;
+  border-bottom: 1px solid var(--rule);
+  color: var(--foreground);
+  font-size: var(--fs-xs);
+  letter-spacing: 0;
+  vertical-align: middle;
+}
+.live-table tbody tr:last-child th[scope="row"] {
+  border-bottom: 0;
+}
+.live-table tbody th small {
+  font-weight: 400;
+}
+.live-table :is(thead th, tbody th[scope="row"]):first-child {
+  position: sticky;
+  z-index: 2;
+  left: 0;
+  background: var(--background);
+}
+.live-table tbody tr:hover th[scope="row"],
+.live-table tbody tr.selected th[scope="row"] {
+  background: var(--muted);
+}
+.term-table-wrap .live-table thead th {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--background);
+}
+.term-table-wrap .live-table thead th:first-child {
+  z-index: 3;
+}
+.live-table td[data-best] {
+  font-weight: 700;
+}
+.live-table .live-group th {
+  height: 34px;
+  border-bottom-color: var(--strong-border);
+}
+.live-table .live-group:hover {
+  background: none;
+}
+/* Stays in view while the table scrolls sideways. */
+.live-group th > span {
+  position: sticky;
+  left: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+@media (max-width: 760px) {
+  .live-group th > span {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    max-width: calc(100vw - 32px);
+    padding-block: 6px;
+    white-space: normal;
+  }
+}
+.live-group b {
+  color: var(--term-header);
+  font-size: var(--fs-xs);
+}
+.live-group .live-badge {
+  align-items: center;
+}
+.live-group small {
+  letter-spacing: 0;
+}
+
+.live-table .live-range-head {
+  text-align: center;
+}
+.live-range {
+  display: grid;
+  grid-template-columns: 1fr 64px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.live-range small {
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.live-range small:first-child {
+  text-align: right;
+}
+.live-range i {
+  position: relative;
+  height: 2px;
+  background: var(--strong-border);
+}
+.live-range b {
+  position: absolute;
+  top: -4px;
+  width: 2px;
+  height: 10px;
+  margin-left: -1px;
+  background: var(--foreground);
+}
+
+/* Tabs that no longer fit side by side on a phone. */
+.scroll-tabs > .seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.scroll-tabs > .seg button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Size bars grow outward from the prices in the middle. */
+.term-table.live-ladder {
+  max-width: 640px;
+  font-size: var(--fs-xs);
+  table-layout: fixed;
+}
+.live-ladder td {
+  height: 24px;
+}
+.live-ladder :is(th, td):not(.num) {
+  text-align: left;
+}
+.live-ladder td[data-depth="bid"] {
+  background:
+    linear-gradient(color-mix(in srgb, var(--gain) 24%, transparent) 0 0) right
+    / var(--depth) 18px no-repeat;
+}
+.live-ladder td[data-depth="ask"] {
+  background:
+    linear-gradient(color-mix(in srgb, var(--loss) 24%, transparent) 0 0) left /
+    var(--depth) 18px no-repeat;
+}
+
+.live-chart {
+  height: 280px;
+}
+.opt-legend .live-dot {
+  width: 8px;
+  height: 8px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--chart-3);
+}

@@ -3,17 +3,13 @@ import { z } from "zod";
 import { getFearGreed, getFearGreedHistory } from "@/lib/fear-greed";
 import { bandLabel } from "@/lib/fear-greed-model";
 import { fredSeries, type MacroObservation } from "@/lib/fred";
-import {
-  type FundamentalPoint,
-  loadFundamentals,
-  type SymbolFundamentals,
-} from "@/lib/sec-facts";
+import type { Metrics } from "@/lib/fundamentals";
+import { fundamentalMetrics } from "@/lib/fundamentals-data";
+import { type FundamentalPoint, loadFundamentals } from "@/lib/sec-facts";
 
 const MAX_CONCEPTS = 12;
 const MAX_MACRO_SERIES = 20;
-const MAX_POINTS = 150_000;
-const FUNDAMENTALS_CONCURRENCY = 6;
-const FUNDAMENTALS_BUDGET_MS = 90_000;
+const MAX_POINTS = 400_000;
 
 export const extraShape = {
   fundamentals: z
@@ -35,6 +31,12 @@ export const extraShape = {
         .describe("Drop facts that end before this calendar year"),
     })
     .optional(),
+  metrics: z
+    .boolean()
+    .optional()
+    .describe(
+      "Load ready-made fundamentals (margins, growth, returns, leverage; trailing twelve months) into data.metrics",
+    ),
   macro: z
     .object({
       series: z
@@ -83,6 +85,7 @@ type ExtraRequest = {
     frequency: "annual" | "quarterly" | "all";
     since?: number;
   };
+  metrics?: boolean;
   macro?: { series: string[]; from?: string };
   fearGreed?: boolean;
 };
@@ -104,7 +107,8 @@ type FearGreedData = {
 };
 
 export type ExtraData = {
-  fundamentals: Record<string, SymbolFundamentals["concepts"]>;
+  fundamentals: Record<string, Record<string, FundamentalPoint[]>>;
+  metrics: Record<string, Metrics>;
   macro: Record<string, MacroObservation[]>;
   missingFundamentals: string[];
   missingMacro: string[];
@@ -139,54 +143,37 @@ async function loadFearGreed(): Promise<FearGreedData | null> {
   }
 }
 
-const countPoints = (rows: FundamentalPoint[][]) =>
-  rows.reduce((sum, list) => sum + list.length, 0);
-
 async function loadAllFundamentals(
   symbols: string[],
   request: NonNullable<ExtraRequest["fundamentals"]>,
+  context: LoadContext,
 ) {
-  const result: ExtraData["fundamentals"] = {};
-  const missing: string[] = [];
-  const until = Date.now() + FUNDAMENTALS_BUDGET_MS;
-  let next = 0;
-  let points = 0;
-  const worker = async () => {
-    while (next < symbols.length) {
-      const symbol = symbols[next++];
-      if (Date.now() > until) {
-        missing.push(symbol);
-        continue;
-      }
-      try {
-        const loaded = await loadFundamentals(
-          symbol,
-          request.concepts,
-          request.frequency,
-          request.since,
-        );
-        if (!loaded) {
-          missing.push(symbol);
-          continue;
-        }
-        points += countPoints(Object.values(loaded.concepts));
-        if (points > MAX_POINTS)
-          throw new Error(
-            `Fundamentals exceed ${MAX_POINTS.toLocaleString("en-US")} data points. Request fewer concepts or symbols, frequency "annual", or a later since year.`,
-          );
-        result[symbol] = loaded.concepts;
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message.startsWith("Fundamentals exceed")
-        )
-          throw error;
-        missing.push(symbol);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: FUNDAMENTALS_CONCURRENCY }, worker));
-  return { result, missing };
+  const { companies, missing } = await loadFundamentals(
+    symbols,
+    request,
+    context.until,
+    (done, total) =>
+      context.progress?.(`Read filings of ${done} of ${total} companies`),
+  );
+  const points = Object.values(companies)
+    .flatMap((concepts) => Object.values(concepts))
+    .reduce((sum, list) => sum + list.length, 0);
+  if (points > MAX_POINTS)
+    throw new Error(
+      `Fundamentals exceed ${MAX_POINTS.toLocaleString("en-US")} data points. Request fewer concepts or symbols, frequency "annual", or a later since year.`,
+    );
+  return { result: companies, missing };
+}
+
+async function loadMetrics(symbols: string[]) {
+  const { metrics } = (await fundamentalMetrics()).data;
+  return symbols.length
+    ? Object.fromEntries(
+        symbols.flatMap((symbol) =>
+          metrics[symbol] ? [[symbol, metrics[symbol]]] : [],
+        ),
+      )
+    : metrics;
 }
 
 async function loadAllMacro(request: NonNullable<ExtraRequest["macro"]>) {
@@ -207,16 +194,24 @@ async function loadAllMacro(request: NonNullable<ExtraRequest["macro"]>) {
   return { result, missing };
 }
 
+/** When loading must stop, and where to say how far it is. */
+export type LoadContext = {
+  until: number;
+  progress?: (note: string) => void;
+};
+
 export async function loadExtra(
   symbols: string[],
   request: ExtraRequest,
+  context: LoadContext,
 ): Promise<ExtraData> {
   if (request.fundamentals && symbols.length === 0)
     throw new Error("data.fundamentals needs data.symbols or data.universe.");
-  const [fundamentals, macro, fearGreed] = await Promise.all([
+  const [fundamentals, metrics, macro, fearGreed] = await Promise.all([
     request.fundamentals
-      ? loadAllFundamentals(symbols, request.fundamentals)
+      ? loadAllFundamentals(symbols, request.fundamentals, context)
       : { result: {}, missing: [] },
+    request.metrics ? loadMetrics(symbols) : {},
     request.macro ? loadAllMacro(request.macro) : { result: {}, missing: [] },
     request.fearGreed ? loadFearGreed() : null,
   ]);
@@ -230,6 +225,7 @@ export async function loadExtra(
     );
   return {
     fundamentals: fundamentals.result,
+    metrics,
     macro: macro.result,
     missingFundamentals: fundamentals.missing,
     missingMacro: macro.missing,

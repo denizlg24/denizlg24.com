@@ -136,7 +136,29 @@ export const securityFunctions = [
     detail: "Volume by day, week, month, quarter and year, and its change",
   },
 ] as const;
-export type SecurityFunction = (typeof securityFunctions)[number]["code"];
+
+/**
+ * Functions on the owner's IBKR feeds. Kept apart so that nothing lists them
+ * unless it has asked for access (`useIbkr`).
+ */
+export const ibkrFunctions = [
+  {
+    code: "BOOK",
+    label: "Live book",
+    detail: "Live quotes and order books on alternative venues",
+  },
+  {
+    code: "BNDS",
+    label: "Bonds",
+    detail: "The company's bonds, their yields and spreads to Treasuries",
+  },
+] as const;
+export type IbkrFunction = (typeof ibkrFunctions)[number]["code"];
+export type SecurityFunction =
+  | (typeof securityFunctions)[number]["code"]
+  | IbkrFunction;
+export const isIbkrFunction = (fn: SecurityFunction): fn is IbkrFunction =>
+  ibkrFunctions.some((item) => item.code === fn);
 
 export const altSecurityFunctions = [
   "CONG",
@@ -400,16 +422,22 @@ const portfolioTabs = new Map<string, PortfolioTab>([
 export const marketTabs = [
   { code: "LIST", label: "Universe" },
   { code: "SECT", label: "Sectors" },
+  { code: "ETFS", label: "European ETFs" },
   { code: "MAP", label: "Map & compare" },
   { code: "OFLO", label: "Options flow" },
 ] as const;
-export type MarketTab = (typeof marketTabs)[number]["code"];
+/** On the owner's IBKR feeds, like `ibkrFunctions`. */
+export const ibkrMarketTab = { code: "LIVE", label: "Live" } as const;
+export type MarketTab =
+  | (typeof marketTabs)[number]["code"]
+  | typeof ibkrMarketTab.code;
 const marketCodes = new Map<string, MarketTab>([
   ["SECT", "SECT"],
   ["SECTORS", "SECT"],
   ["UNIV", "LIST"],
   ["UNIVERSE", "LIST"],
   ["IMAP", "MAP"],
+  ["ETFS", "ETFS"],
 ]);
 
 export type TradeTicket = {
@@ -485,6 +513,7 @@ export type Command =
   | { kind: "view"; view: WorkspaceView }
   | { kind: "help" }
   | { kind: "tour" }
+  | { kind: "changelog" }
   | { kind: "search"; query: string };
 
 const securityCodes = new Map<string, SecurityFunction>(
@@ -550,6 +579,13 @@ const aliases: Record<string, SecurityFunction> = {
   FLOWS: "FLOW",
   VOLUME: "VOLU",
 };
+const ibkrCodes = new Map<string, IbkrFunction>([
+  ["BOOK", "BOOK"],
+  ["DEPTH", "BOOK"],
+  ["L2", "BOOK"],
+  ["BNDS", "BNDS"],
+  ["BONDS", "BNDS"],
+]);
 const monitorCodes = new Map<string, MonitorFunction>([
   ["MOST", "MOST"],
   ["TOP", "MOST"],
@@ -656,14 +692,21 @@ const yellowKeys = new Set([
 ]);
 const exchangeCodes = new Set(["US", "UN", "UQ", "UW", "LN", "GY", "FP", "NA"]);
 
-const securityFunction = (word: string) =>
-  securityCodes.get(word) ?? aliases[word];
+const securityFunction = (word: string, ibkr: boolean) =>
+  securityCodes.get(word) ??
+  aliases[word] ??
+  (ibkr ? ibkrCodes.get(word) : undefined);
 
 /**
  * Parses terminal-style input: `AAPL DES`, `AAPL US Equity GP <GO>`, `MOST`,
  * or a bare function such as `ANR`, which applies to the current security.
+ * `ibkr` also reads the codes only accounts with the IBKR feeds have.
  */
-export function parseCommand(input: string, current?: string): Command | null {
+export function parseCommand(
+  input: string,
+  current?: string,
+  ibkr = false,
+): Command | null {
   const ticket = parseTrade(input);
   if (ticket) return { kind: "trade", ticket };
   const words = input
@@ -701,8 +744,11 @@ export function parseCommand(input: string, current?: string): Command | null {
     if (word === "HELP" || word === "?" || word === "HL")
       return { kind: "help" };
     if (word === "TOUR" || word === "GUIDE") return { kind: "tour" };
+    if (word === "WHATSNEW" || word === "CHANGELOG")
+      return { kind: "changelog" };
     const numbered = /^\d{1,2}$/.test(word)
-      ? securityFunctions[Number(word) - 1]?.code
+      ? [...securityFunctions, ...(ibkr ? ibkrFunctions : [])][Number(word) - 1]
+          ?.code
       : undefined;
     if (numbered && current)
       return { kind: "security", ticker: current, fn: numbered };
@@ -710,18 +756,21 @@ export function parseCommand(input: string, current?: string): Command | null {
     if (monitor) return { kind: "monitor", fn: monitor };
     const tab = portfolioTabs.get(word);
     if (tab) return { kind: "portfolio", tab };
-    const section = marketCodes.get(word);
+    const section =
+      ibkr && word === ibkrMarketTab.code
+        ? ibkrMarketTab.code
+        : marketCodes.get(word);
     if (section) return { kind: "market", tab: section };
     const view = workspaceCodes.get(word);
     if (view) return { kind: "view", view };
-    const fn = securityFunction(word);
+    const fn = securityFunction(word, ibkr);
     if (fn && current) return { kind: "security", ticker: current, fn };
     if (symbolPattern.test(word))
       return { kind: "security", ticker: word, fn: "GP" };
     return { kind: "search", query: input.trim() };
   }
   const last = words.at(-1) ?? "";
-  const fn = securityFunction(last);
+  const fn = securityFunction(last, ibkr);
   const tickerWords = (fn ? words.slice(0, -1) : words).filter(
     (word, i) => i === 0 || !exchangeCodes.has(word),
   );
@@ -802,7 +851,16 @@ const aliasesFor = (code: string, scope: FunctionScope): string[] => {
     .map(([alias]) => alias);
 };
 
-const directory: (FunctionEntry & { aliases: string[]; words: string[] })[] = [
+const searchable = (
+  entry: FunctionEntry,
+  aliases: string[],
+): FunctionEntry & { aliases: string[]; words: string[] } => ({
+  ...entry,
+  aliases,
+  words: `${entry.label} ${entry.detail}`.toUpperCase().split(/[^A-Z0-9&]+/),
+});
+
+const directory = [
   ...securityFunctions.map((item) => ({ ...item, scope: "security" as const })),
   ...monitorFunctions.map((item) => ({ ...item, scope: "monitor" as const })),
   { ...overlayFunction, scope: "monitor" as const },
@@ -813,11 +871,26 @@ const directory: (FunctionEntry & { aliases: string[]; words: string[] })[] = [
     scope: "workspace" as const,
   })),
   ...tradeFunctions.map((item) => ({ ...item, scope: "workspace" as const })),
-].map((item) => ({
-  ...item,
-  aliases: aliasesFor(item.code, item.scope),
-  words: `${item.label} ${item.detail}`.toUpperCase().split(/[^A-Z0-9&]+/),
-}));
+].map((item) => searchable(item, aliasesFor(item.code, item.scope)));
+
+/** The Live tab as the command line and the function directory name it. */
+export const liveMarketsEntry: FunctionEntry = {
+  code: ibkrMarketTab.code,
+  label: "Live markets",
+  detail: "Index CFDs, currencies, metals, crypto and funds, live",
+  scope: "workspace",
+};
+const ibkrDirectory = [
+  ...ibkrFunctions.map((item) =>
+    searchable(
+      { ...item, scope: "security" },
+      [...ibkrCodes].flatMap(([alias, code]) =>
+        code === item.code && alias !== code ? [alias] : [],
+      ),
+    ),
+  ),
+  searchable(liveMarketsEntry, []),
+];
 
 function score(entry: (typeof directory)[number], word: string): number {
   if (entry.code === word) return 100;
@@ -836,11 +909,15 @@ function score(entry: (typeof directory)[number], word: string): number {
  * a word of its label or description, so `RISK`, `NEWS` or `YIELD` find
  * PRSK, CN and GC.
  */
-export function suggestFunctions(input: string, limit = 6): FunctionEntry[] {
+export function suggestFunctions(
+  input: string,
+  limit = 6,
+  ibkr = false,
+): FunctionEntry[] {
   const word = input.trim().toUpperCase().split(/\s+/).at(-1) ?? "";
   if (!word) return [];
   const seen = new Set<string>();
-  return directory
+  return (ibkr ? [...directory, ...ibkrDirectory] : directory)
     .map((entry) => ({ entry, score: score(entry, word) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)

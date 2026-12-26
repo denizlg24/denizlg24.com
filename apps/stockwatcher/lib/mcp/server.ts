@@ -127,6 +127,10 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
     register(server, "getOptions", t.getOptions);
     register(server, "getImpliedVolatility", t.getImpliedVolatility);
     register(server, "getOptionsFlow", t.getOptionsFlow);
+    register(server, "analyzeOptionStrategy", t.analyzeOptionStrategy);
+    register(server, "getVolatilityHistory", t.getVolatilityHistory);
+    register(server, "getOptionsPositioning", t.getOptionsPositioning);
+    register(server, "getVolatilityBoard", t.getVolatilityBoard);
     register(server, "screenUniverse", t.screenUniverse);
     register(server, "getSectorPerformance", t.getSectorPerformance);
     register(server, "listUniverses", t.listUniverses);

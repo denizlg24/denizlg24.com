@@ -1,9 +1,11 @@
 import { Suspense } from "react";
 import { Dashboard } from "@/components/dashboard";
 import { Landing } from "@/components/landing/landing";
+import { OptionTradesAccess } from "@/components/options/trades-access";
 import { aiEnabled } from "@/lib/ai/config";
 import { authReady, currentUser, demoEnabled, isAdmin } from "@/lib/auth";
 import { readWorkspaceView } from "@/lib/db";
+import { mayReadDataset } from "@/lib/licensed-data";
 import { pictureUrl } from "@/lib/profile-picture";
 
 const messages: Record<string, string> = {
@@ -20,18 +22,20 @@ async function Home({ searchParams }: PageProps<"/">) {
   const user = await currentUser();
   if (user)
     return (
-      <Dashboard
-        aiEnabled={aiEnabled(user)}
-        monitoring={process.env.ALERT_MONITOR === "1"}
-        initial={await readWorkspaceView(user.id)}
-        account={{
-          name: user.name,
-          email: user.email,
-          demo: user.demo,
-          admin: isAdmin(user),
-          picture: user.demo ? null : await pictureUrl(user.id),
-        }}
-      />
+      <OptionTradesAccess allowed={mayReadDataset(user, "options.tape")}>
+        <Dashboard
+          aiEnabled={aiEnabled(user)}
+          monitoring={process.env.ALERT_MONITOR === "1"}
+          initial={await readWorkspaceView(user.id)}
+          account={{
+            name: user.name,
+            email: user.email,
+            demo: user.demo,
+            admin: isAdmin(user),
+            picture: user.demo ? null : await pictureUrl(user.id),
+          }}
+        />
+      </OptionTradesAccess>
     );
   const status = (await searchParams).auth;
   return (
