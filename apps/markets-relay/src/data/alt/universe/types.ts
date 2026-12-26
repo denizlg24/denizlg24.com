@@ -8,6 +8,10 @@ export const stockRowSchema = z.object({
   symbol: z.string(),
   name: z.string(),
   exchange: z.string(),
+  /** Of the price; absent on US rows, which are in USD. `GBp` is pence. */
+  currency: z.string().optional(),
+  /** USD for one unit of `currency`. Market caps are always in USD. */
+  rate: z.number().optional(),
   sector: z.string().nullable(),
   industry: z.string().nullable(),
   price: nullable,
@@ -38,3 +42,26 @@ export const stockRowSchema = z.object({
 });
 export type StockRow = z.infer<typeof stockRowSchema>;
 export type UniverseSnapshot = { rows: StockRow[]; minMarketCap: number };
+
+/** One fund, at the listing that trades the most. */
+export type FundRow = Pick<
+  StockRow,
+  | "symbol"
+  | "name"
+  | "exchange"
+  | "price"
+  | "change"
+  | "volume"
+  | "averageVolume"
+  | "dividendYield"
+  | "performance"
+> & {
+  currency: string;
+  rate: number;
+  /** Yearly cost in percent, when Yahoo knows it. */
+  expenseRatio: number | null;
+  /** USD a day over three months, on every listing together. */
+  turnover: number;
+  listings: { symbol: string; exchange: string; currency: string }[];
+};
+export type FundSnapshot = { rows: FundRow[]; minTurnover: number };

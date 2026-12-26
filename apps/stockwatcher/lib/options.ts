@@ -13,6 +13,12 @@ import {
   treasuryRate,
 } from "./greeks";
 import { yahooData } from "./market";
+import {
+  contractExposure,
+  defaultExpiry,
+  gammaFlip,
+  gammaProfile,
+} from "./options-analytics";
 import type {
   ExpiryChain,
   ExpiryRef,
@@ -22,10 +28,12 @@ import type {
   OptionsChainResponse,
   OptionsHeader,
   OptionsSurface,
+  Positioning,
   StrikeTotals,
 } from "./options-types";
 import { mapLimit } from "./pool";
 import { remember } from "./redis";
+import { relayDataset } from "./relay-datasets";
 import { curveHistory } from "./treasury";
 
 export { blackScholes, bsDelta, impliedVol, type OptionSide } from "./greeks";
@@ -201,6 +209,8 @@ function draftFrom(
     lastTrade: positive(raw.lastTradeDate)
       ? new Date(raw.lastTradeDate * 1000).toISOString()
       : null,
+    ivChange: null,
+    openInterestChange: null,
     settled,
   };
 }
@@ -433,7 +443,7 @@ const curveSchema = z
   })
   .nullable();
 
-const latestCurve = () =>
+export const latestCurve = () =>
   remember({
     key: "options:curve:v1",
     ttlMs: 6 * 3_600_000,
@@ -450,7 +460,7 @@ const latestCurve = () =>
 type Underlying = {
   first: Chain;
   pricing: Pricing;
-  header: Omit<OptionsHeader, "quoted">;
+  header: Omit<OptionsHeader, "quoted" | "comparedWith">;
   upcoming: number[];
 };
 
@@ -536,7 +546,69 @@ const isQuoted = (contracts: OptionContract[]) =>
 
 export const MAX_CHAINS = 6;
 
-/** Full chains with greeks for the wanted expiries, or the nearest one. */
+/** `[strike, open interest, volume, iv, price]`, as the relay archives them. */
+const archivedRow = z.tuple([
+  z.number(),
+  z.number().nullable(),
+  z.number().nullable(),
+  z.number().nullable(),
+  z.number().nullable(),
+]);
+const archivedSchema = z.object({
+  date: z.string(),
+  contracts: z.record(
+    z.string(),
+    z.object({ c: z.array(archivedRow), p: z.array(archivedRow) }),
+  ),
+});
+const earlierSchema = z.object({ found: archivedSchema.nullable() });
+
+/** The whole chain as it stood after an earlier session, when the relay has it. */
+const earlierChain = (symbol: string, session: string) =>
+  remember({
+    key: `options:earlier:v1:${symbol}:${session}`,
+    ttlMs: 6 * 3_600_000,
+    ttlFor: (value) => (value.found ? 6 * 3_600_000 : 15 * 60_000),
+    schema: earlierSchema,
+    load: async () => ({
+      found: await relayDataset(
+        "options.contracts",
+        { symbol, before: session },
+        archivedSchema,
+      )
+        .then((result) => result.data)
+        .catch(() => null),
+    }),
+  }).then((value) => value.found);
+
+/** Fills each contract's change in volatility and open interest since `earlier`. */
+function compare(
+  contracts: OptionContract[],
+  earlier: z.infer<typeof archivedSchema> | null,
+): OptionContract[] {
+  if (!earlier) return contracts;
+  const before = new Map(
+    Object.entries(earlier.contracts).flatMap(([expiry, sides]) => [
+      ...sides.c.map((row) => [`${expiry}|call|${row[0]}`, row] as const),
+      ...sides.p.map((row) => [`${expiry}|put|${row[0]}`, row] as const),
+    ]),
+  );
+  return contracts.map((item) => {
+    const row = before.get(`${item.expiry}|${item.side}|${item.strike}`);
+    if (!row) return item;
+    const [, openInterest, , iv] = row;
+    return {
+      ...item,
+      ivChange: item.iv != null && iv != null ? item.iv - iv : null,
+      openInterestChange:
+        item.openInterest != null && openInterest != null
+          ? item.openInterest - openInterest
+          : null,
+    };
+  });
+}
+
+/** Full chains with greeks for the wanted expiries, or the one nearest a month out. */
 export async function optionsChain(
   symbol: string,
   wanted: string[],
@@ -544,23 +616,34 @@ export async function optionsChain(
   const underlying = await openChain(symbol);
   const { pricing, upcoming, header } = underlying;
   const matching = upcoming.filter((item) => wanted.includes(dateOf(item)));
-  const chosen = (matching.length ? matching : upcoming.slice(0, 1)).slice(
-    0,
-    MAX_CHAINS,
-  );
-  const analyses = await loadExpiries(symbol, underlying, chosen);
+  const listed = upcoming.map((item) => ({
+    at: item,
+    expiry: dateOf(item),
+    daysToExpiry: daysTo(dateOf(item), pricing.offset),
+  }));
+  const opening = defaultExpiry(listed)?.at;
+  const chosen = (
+    matching.length ? matching : opening === undefined ? [] : [opening]
+  ).slice(0, MAX_CHAINS);
+  const [analyses, earlier] = await Promise.all([
+    loadExpiries(symbol, underlying, chosen),
+    earlierChain(symbol, pricing.session),
+  ]);
   const chains: ExpiryChain[] = [...analyses.values()].map(
-    ({ stats, contracts }) => ({ stats, contracts }),
+    ({ stats, contracts }) => ({
+      stats,
+      contracts: compare(contracts, earlier),
+    }),
   );
   if (!chains.length)
     throw new Error(`Option quotes for ${symbol} are unavailable.`);
   return {
     ...header,
     quoted: isQuoted(chains.flatMap((chain) => chain.contracts)),
-    expiries: upcoming.map((item): ExpiryRef => {
-      const expiry = dateOf(item);
-      return { expiry, daysToExpiry: daysTo(expiry, pricing.offset) };
-    }),
+    comparedWith: earlier?.date ?? null,
+    expiries: listed.map(
+      ({ expiry, daysToExpiry }): ExpiryRef => ({ expiry, daysToExpiry }),
+    ),
     chains,
   };
 }
@@ -591,15 +674,68 @@ function topFlows(contracts: OptionContract[]) {
   };
 }
 
+function positioningOf(
+  contracts: OptionContract[],
+  analyses: Analyzed[],
+  strikes: StrikeTotals[],
+  pricing: Pricing,
+): Positioning {
+  const { spot } = pricing;
+  const at = pricing.at * 1000;
+  const inputs = (T: number) => ({
+    spot,
+    at,
+    rate: pricing.rate(T),
+    dividendYield: pricing.dividendYield ?? 0,
+  });
+  const byExpiry = analyses.map(({ T, stats, contracts: held }) => {
+    const sum = { gamma: 0, vanna: 0, charm: 0 };
+    for (const item of held) {
+      const exposure = contractExposure(item, inputs(T));
+      if (!exposure) continue;
+      sum.gamma += exposure.gamma;
+      sum.vanna += exposure.vanna;
+      sum.charm += exposure.charm;
+    }
+    return { expiry: stats.expiry, daysToExpiry: stats.daysToExpiry, ...sum };
+  });
+  const profile = gammaProfile(contracts, inputs(0.25));
+  const wall = (side: "callGamma" | "putGamma", above: boolean) =>
+    strikes.reduce<StrikeTotals | null>(
+      (best, row) =>
+        row.strike >= spot === above &&
+        Math.abs(row[side]) > Math.abs(best?.[side] ?? 0)
+          ? row
+          : best,
+      null,
+    )?.strike ?? null;
+  return {
+    gamma: total(byExpiry, (item) => item.gamma),
+    vanna: total(byExpiry, (item) => item.vanna),
+    charm: total(byExpiry, (item) => item.charm),
+    flip: gammaFlip(profile, spot),
+    callWall: wall("callGamma", true),
+    putWall: wall("putGamma", false),
+    profile,
+    byExpiry,
+  };
+}
+
 async function loadSurface(symbol: string): Promise<OptionsSurface> {
   const underlying = await openChain(symbol, SURFACE_TTL);
   const { header, upcoming, pricing } = underlying;
-  const loaded = await loadExpiries(symbol, underlying, upcoming, SURFACE_TTL);
+  const [loaded, earlier] = await Promise.all([
+    loadExpiries(symbol, underlying, upcoming, SURFACE_TTL),
+    earlierChain(symbol, pricing.session),
+  ]);
   const analyses = [...loaded.values()];
   if (!analyses.length)
     throw new Error(`Option quotes for ${symbol} are unavailable.`);
   const { spot } = pricing;
-  const contracts = analyses.flatMap((item) => item.contracts);
+  const contracts = compare(
+    analyses.flatMap((item) => item.contracts),
+    earlier,
+  );
   const strikes = new Map<number, StrikeTotals>();
   const at = (strike: number) => {
     const existing = strikes.get(strike);
@@ -612,6 +748,8 @@ async function loadSurface(symbol: string): Promise<OptionsSurface> {
       putVolume: 0,
       callGamma: 0,
       putGamma: 0,
+      callOpenInterestChange: 0,
+      putOpenInterestChange: 0,
     };
     strikes.set(strike, row);
     return row;
@@ -621,9 +759,11 @@ async function loadSurface(symbol: string): Promise<OptionsSurface> {
     if (item.side === "call") {
       row.callOpenInterest += item.openInterest ?? 0;
       row.callVolume += item.volume ?? 0;
+      row.callOpenInterestChange += item.openInterestChange ?? 0;
     } else {
       row.putOpenInterest += item.openInterest ?? 0;
       row.putVolume += item.volume ?? 0;
+      row.putOpenInterestChange += item.openInterestChange ?? 0;
     }
   }
   const exposures = gammaExposure(
@@ -641,17 +781,28 @@ async function loadSurface(symbol: string): Promise<OptionsSurface> {
     row.putGamma = item.put;
   }
   const { flows, traded } = topFlows(contracts);
+  const rows = [...strikes.values()].sort((a, b) => a.strike - b.strike);
   return {
     ...header,
     quoted: isQuoted(contracts),
+    comparedWith: earlier?.date ?? null,
     terms: analyses.map((item) => item.stats),
     listed: upcoming.length,
     smiles: analyses.map((item) => ({
       expiry: item.stats.expiry,
       points: thin(item.smile, spot),
     })),
-    strikes: [...strikes.values()].sort((a, b) => a.strike - b.strike),
+    strikes: rows,
     flows,
+    openInterestChanges: contracts
+      .filter((item) => item.openInterestChange)
+      .sort(
+        (a, b) =>
+          Math.abs(b.openInterestChange ?? 0) -
+          Math.abs(a.openInterestChange ?? 0),
+      )
+      .slice(0, 60),
+    positioning: positioningOf(contracts, analyses, rows, pricing),
     tradedContracts: traded,
     iv30: constantMaturityIv(
       analyses.map((item) => ({
@@ -666,7 +817,7 @@ async function loadSurface(symbol: string): Promise<OptionsSurface> {
 /** Every expiry at once: term structure, smiles, strike totals and flows. */
 export const optionsSurface = (symbol: string): Promise<OptionsSurface> =>
   remember({
-    key: `options:surface:v1:${symbol}`,
+    key: `options:surface:v2:${symbol}`,
     ttlMs: 180_000,
     schema: z.custom<OptionsSurface>(),
     load: () => loadSurface(symbol),
@@ -788,6 +939,7 @@ export async function optionsReport(
     quoted: isQuoted(
       [...loaded.values()].flatMap((result) => result.contracts),
     ),
+    comparedWith: null,
     expiries: upcoming.map(dateOf),
     analyses,
     earnings,

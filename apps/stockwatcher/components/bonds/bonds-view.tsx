@@ -20,6 +20,8 @@ import {
   useAlt,
 } from "@/components/alt/market";
 import { CotChart, CotTable } from "@/components/commodities/commodities-view";
+import { GovernmentCurves } from "@/components/ibkr/government-curves";
+import { useIbkrAccess } from "@/components/options/trades-access";
 import { type BoardGroup, QuoteBoard } from "@/components/security/boards";
 import { api, Empty, Failure, Loading } from "@/components/shared";
 import type {
@@ -46,9 +48,11 @@ const tabs = [
   ["AUCT", "Auctions"],
   ["COT", "Positioning"],
 ] as const;
-type Tab = (typeof tabs)[number][0];
+/** On the owner's IBKR feeds: listed only with access to them. */
+const liveTabs = [...tabs, ["GOVS", "Live curves"]] as const;
+type Tab = (typeof liveTabs)[number][0];
 const isTab = (value: string | undefined): value is Tab =>
-  tabs.some(([key]) => key === value);
+  liveTabs.some(([key]) => key === value);
 
 const axisTick = { fill: "var(--muted-foreground)", fontSize: 11 };
 const tooltipStyle = {
@@ -161,16 +165,18 @@ export function BondsView({
   refresh: boolean;
   select: (symbol: string) => void;
 }) {
-  const current: Tab = isTab(tab) ? tab : "BOARD";
+  const ibkr = useIbkrAccess();
+  const current: Tab =
+    isTab(tab) && (tab !== "GOVS" || ibkr !== "none") ? tab : "BOARD";
   const ratings = useBoardRatings();
   return (
     <div className="term-stack">
-      <div className="term-toolbar">
+      <div className="term-toolbar scroll-tabs">
         <Segment
           label="Bonds section"
           value={current}
           onChange={setTab}
-          options={tabs}
+          options={ibkr === "live" ? liveTabs : tabs}
         />
       </div>
       {current === "BOARD" ? (
@@ -183,6 +189,13 @@ export function BondsView({
         />
       ) : null}
       {current === "CURVE" ? <ParCurve /> : null}
+      {current === "GOVS" ? (
+        ibkr === "live" ? (
+          <GovernmentCurves />
+        ) : (
+          <Loading />
+        )
+      ) : null}
       {current === "CRED" ? (
         <FredPanel
           title="Corporate credit spreads"

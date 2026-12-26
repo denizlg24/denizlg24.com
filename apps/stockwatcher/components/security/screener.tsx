@@ -27,6 +27,7 @@ import { yahooSector } from "@/lib/sectors";
 import {
   applyUniverse,
   type FilterMetric,
+  fundamentalKeys,
   parseAmount,
   summarize,
   type UniverseFilter,
@@ -73,6 +74,39 @@ const builtIns: Screen[] = [
       dividendYield: { min: 3, max: null },
     },
   },
+  {
+    ...blank,
+    name: "Growing and profitable",
+    filter: {
+      ...anyFilter,
+      revenueGrowth: { min: 20, max: null },
+      operatingMargin: { min: 15, max: null },
+      fcfMargin: { min: 10, max: null },
+    },
+  },
+  {
+    ...blank,
+    name: "High return, low debt",
+    filter: {
+      ...anyFilter,
+      returnOnCapital: { min: 20, max: null },
+      debtToEquity: { min: 0, max: 0.5 },
+    },
+  },
+  {
+    ...blank,
+    name: "Cash rich and buying back",
+    filter: {
+      ...anyFilter,
+      fcfYield: { min: 6, max: null },
+      shareCountChange: { min: null, max: -2 },
+    },
+  },
+  {
+    ...blank,
+    name: "Operating margin over 50%",
+    filter: { ...anyFilter, operatingMargin: { min: 50, max: null } },
+  },
 ];
 const extraMetrics: readonly FilterMetric[] = [
   "marketCap",
@@ -83,6 +117,9 @@ const extraMetrics: readonly FilterMetric[] = [
   "priceToBook",
   "dividendYield",
 ];
+const bounded = ({ filter }: Screen, keys: readonly FilterMetric[]) =>
+  filter !== undefined &&
+  keys.some((key) => filter[key].min != null || filter[key].max != null);
 const turnovers = [
   ["", "Any"],
   ["100000000", "100M"],
@@ -158,6 +195,8 @@ export function Screener(props: ScreenerProps) {
   );
 }
 
+const everywhere = universeFilterSchema.parse({ region: "all" });
+
 function ScreenerView({
   data,
   universe,
@@ -173,7 +212,7 @@ function ScreenerView({
   const [naming, setNaming] = useState(false);
   const rows = useMemo(
     () =>
-      scope === "all" ? data.rows : applyUniverse(data.rows, universe.filter),
+      applyUniverse(data.rows, scope === "all" ? everywhere : universe.filter),
     [data.rows, scope, universe.filter],
   );
   const matches = useMemo(() => runScreen(rows, screen), [rows, screen]);
@@ -307,12 +346,20 @@ function ScreenerView({
             )}
           </select>
         </label>
-        <details className="eqs-more" open={screen.filter !== undefined}>
+        <details className="eqs-more" open={bounded(screen, extraMetrics)}>
           <summary>Size, volume and valuation</summary>
           <FilterFields
             filter={screen.filter ?? anyFilter}
             onChange={(filter) => update({ filter })}
             only={extraMetrics}
+          />
+        </details>
+        <details className="eqs-more" open={bounded(screen, fundamentalKeys)}>
+          <summary>Growth, margins and balance sheet</summary>
+          <FilterFields
+            filter={screen.filter ?? anyFilter}
+            onChange={(filter) => update({ filter })}
+            only={fundamentalKeys}
           />
         </details>
         <div className="row-actions">
@@ -428,7 +475,8 @@ function ScreenerView({
         />
         <UniverseSource data={data}>
           turnover is volume × last price · sector day change is weighted by
-          market cap
+          market cap · growth, margins and returns are trailing twelve months
+          from SEC filings
         </UniverseSource>
       </div>
     </div>

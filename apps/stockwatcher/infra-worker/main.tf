@@ -22,9 +22,9 @@ resource "deniz_site" "app" {
   dockerfile_path       = "apps/stockwatcher/Dockerfile.worker"
   health_path           = "/healthz"
   health_timeout_ms     = 90000
-  memory_reservation_mb = 192
-  memory_limit_mb       = 512
-  cpu_limit             = 1
+  memory_reservation_mb = 256
+  memory_limit_mb       = 1536
+  cpu_limit             = 2
   auto_deploy           = true
   preview_deploys       = false
   production_trigger    = "pipeline"

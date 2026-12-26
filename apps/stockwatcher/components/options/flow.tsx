@@ -19,6 +19,7 @@ import { flowIv, isUnusual, type OptionSide } from "@/lib/greeks";
 import type { OptionsSurface } from "@/lib/options-types";
 import { amount, compact } from "@/lib/utils";
 import { Choice } from "./chain";
+import { VolatilityBoard } from "./iv-board";
 import {
   CALL,
   CallPutBar,
@@ -35,6 +36,8 @@ import {
   stamp,
   vol,
 } from "./parts";
+import { MarketTradesView } from "./trades";
+import { useTickerTrades } from "./trades-access";
 
 type Row = FlowRow & { symbol?: string; daysToExpiry?: number };
 const accessors = {
@@ -375,7 +378,10 @@ function TickerTable({
 const flowCsv = (item: FlowContract) => ({ ...item });
 
 export function MarketFlow({ select }: { select: (symbol: string) => void }) {
-  const [view, setView] = useState<"contracts" | "tickers">("contracts");
+  const tradesAllowed = useTickerTrades();
+  const [view, setView] = useState<
+    "contracts" | "tickers" | "volatility" | "trades"
+  >("contracts");
   const [side, setSide] = useState<SideFilter>("all");
   const [premium, setPremium] = useState<Premium>("0");
   const [bucket, setBucket] = useState<Bucket>("all");
@@ -397,6 +403,8 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
             options={[
               ["contracts", "Contracts"],
               ["tickers", "By ticker"],
+              ["volatility", "Volatility"],
+              ...(tradesAllowed ? ([["trades", "Trades"]] as const) : []),
             ]}
           />
           <input
@@ -433,65 +441,72 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
           ) : null}
         </div>
       </div>
-      <Gate state={state}>
-        {(result) => {
-          const wanted = search.trim();
-          const contracts = result.data.contracts
-            .filter(
-              (item) =>
-                item.symbol.startsWith(wanted) &&
-                (bucket === "all" || bucketOf(item.daysToExpiry) === bucket) &&
-                (!unusual || isUnusual(item)),
-            )
-            .map((item) => ({ ...item, iv: flowIv(item) }));
-          const tickers = result.data.symbols.filter((item) =>
-            item.symbol.startsWith(wanted),
-          );
-          const empty =
-            view === "contracts" ? !contracts.length : !tickers.length;
-          return (
-            <>
-              {empty ? (
-                <Empty
-                  title={
-                    result.data.scanned
-                      ? "Nothing matches these filters"
-                      : "No option volume has been collected yet"
-                  }
-                />
-              ) : view === "contracts" ? (
-                <FlowTable rows={contracts} select={select} />
-              ) : (
-                <TickerTable rows={tickers} select={select} />
-              )}
-              <div className="term-toolbar">
-                <Provenance
-                  result={result}
-                  detail={`${count(result.data.scanned)} tickers scanned · USD`}
-                />
-                <button
-                  type="button"
-                  className="chip"
-                  disabled={empty}
-                  onClick={() =>
-                    view === "contracts"
-                      ? downloadCsv(contracts.map(flowCsv), "options-flow")
-                      : downloadCsv(tickers, "options-flow-tickers")
-                  }
-                >
-                  Export CSV
-                </button>
-              </div>
-              <p className="term-source">
-                Premium is volume × last price × 100. Yahoo reports how many
-                contracts traded, not whether buyers or sellers started the
-                trades, so heavy call volume is not proof of buying.
-                {result.asOf ? ` Session of ${dateLabel(result.asOf)}.` : ""}
-              </p>
-            </>
-          );
-        }}
-      </Gate>
+      {view === "trades" ? (
+        <MarketTradesView search={search.trim()} select={select} />
+      ) : view === "volatility" ? (
+        <VolatilityBoard search={search.trim()} select={select} />
+      ) : (
+        <Gate state={state}>
+          {(result) => {
+            const wanted = search.trim();
+            const contracts = result.data.contracts
+              .filter(
+                (item) =>
+                  item.symbol.startsWith(wanted) &&
+                  (bucket === "all" ||
+                    bucketOf(item.daysToExpiry) === bucket) &&
+                  (!unusual || isUnusual(item)),
+              )
+              .map((item) => ({ ...item, iv: flowIv(item) }));
+            const tickers = result.data.symbols.filter((item) =>
+              item.symbol.startsWith(wanted),
+            );
+            const empty =
+              view === "contracts" ? !contracts.length : !tickers.length;
+            return (
+              <>
+                {empty ? (
+                  <Empty
+                    title={
+                      result.data.scanned
+                        ? "Nothing matches these filters"
+                        : "No option volume has been collected yet"
+                    }
+                  />
+                ) : view === "contracts" ? (
+                  <FlowTable rows={contracts} select={select} />
+                ) : (
+                  <TickerTable rows={tickers} select={select} />
+                )}
+                <div className="term-toolbar">
+                  <Provenance
+                    result={result}
+                    detail={`${count(result.data.scanned)} tickers scanned · USD`}
+                  />
+                  <button
+                    type="button"
+                    className="chip"
+                    disabled={empty}
+                    onClick={() =>
+                      view === "contracts"
+                        ? downloadCsv(contracts.map(flowCsv), "options-flow")
+                        : downloadCsv(tickers, "options-flow-tickers")
+                    }
+                  >
+                    Export CSV
+                  </button>
+                </div>
+                <p className="term-source">
+                  Premium is volume × last price × 100. Yahoo reports how many
+                  contracts traded, not whether buyers or sellers started the
+                  trades, so heavy call volume is not proof of buying.
+                  {result.asOf ? ` Session of ${dateLabel(result.asOf)}.` : ""}
+                </p>
+              </>
+            );
+          }}
+        </Gate>
+      )}
     </div>
   );
 }

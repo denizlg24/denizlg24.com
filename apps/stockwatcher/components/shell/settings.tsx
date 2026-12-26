@@ -28,11 +28,13 @@ export function Settings({
   account,
   save,
   onEditTicker,
+  onChangelog,
 }: {
   workspace: Workspace;
   account: Account;
   save: Save;
   onEditTicker: () => void;
+  onChangelog: () => void;
 }) {
   const chart = workspace.settings.chart;
   const [error, setError] = useState<Error>();
@@ -259,6 +261,23 @@ export function Settings({
             onClick={exportWorkspace}
           >
             Download workspace JSON
+          </Button>
+        </div>
+      </section>
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>What’s new</h2>
+            <p>The latest features, with clips of each.</p>
+          </div>
+        </div>
+        <div className="account-detail">
+          <Button
+            className="justify-self-start"
+            variant="outline"
+            onClick={onChangelog}
+          >
+            See what’s new
           </Button>
         </div>
       </section>

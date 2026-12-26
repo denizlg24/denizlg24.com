@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import {
   defaultUniverseName,
   describeFilter,
-  formatAmount,
+  isEuropean,
   type StockRow,
   universeFilterSchema,
 } from "@/lib/universe";
@@ -183,17 +183,27 @@ export function UniverseDialog({
   editor,
   data,
   matches,
+  covered,
   close,
 }: {
   editor: UniverseEditor;
   data: UniverseData;
   matches: number;
+  covered: number;
   close: () => void;
 }) {
   const { active, filter, dirty, setFilter } = editor;
   const [name, setName] = useState("");
   const [tried, setTried] = useState(false);
-  const { rows } = data;
+  const rows = useMemo(
+    () =>
+      data.rows.filter(
+        (row) =>
+          filter.region === "all" ||
+          isEuropean(row) === (filter.region === "europe"),
+      ),
+    [data.rows, filter.region],
+  );
   const sectors = useMemo(() => tally(rows, (row) => row.sector), [rows]);
   const exchanges = useMemo(() => tally(rows, (row) => row.exchange), [rows]);
   const industries = useMemo(
@@ -221,8 +231,7 @@ export function UniverseDialog({
           <DialogTitle>Filters · {active.name}</DialogTitle>
           <DialogDescription aria-live="polite">
             <strong>{counted.format(matches)}</strong> of{" "}
-            {counted.format(rows.length)} US-listed stocks match. Data starts at
-            a market cap of ${formatAmount(data.minMarketCap)}.
+            {counted.format(covered)} stocks
           </DialogDescription>
         </DialogHeader>
         <div className="universe-body">

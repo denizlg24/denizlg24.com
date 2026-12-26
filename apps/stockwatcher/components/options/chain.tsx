@@ -1,8 +1,21 @@
 "use client";
 
-import { Check, ChevronDown, Columns3 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+} from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Segment } from "@/components/alt/market";
 import { Empty, SortHead, useSort } from "@/components/shared";
 import { downloadCsv } from "@/lib/export";
@@ -39,7 +52,9 @@ type ColumnKey =
   | "openInterest"
   | "ratio"
   | "premium"
+  | "openInterestChange"
   | "iv"
+  | "ivChange"
   | "delta"
   | "gamma"
   | "theta"
@@ -135,6 +150,21 @@ const columns: Column[] = [
     cell: (item) => count(item.openInterest),
   },
   {
+    key: "openInterestChange",
+    label: "OI chg",
+    hint: "Change in open interest since the last archived session",
+    value: (item) => item.openInterestChange,
+    cell: (item) =>
+      item.openInterestChange == null ? (
+        "—"
+      ) : (
+        <span className={tone(item.openInterestChange)}>
+          {item.openInterestChange > 0 ? "+" : ""}
+          {count(item.openInterestChange)}
+        </span>
+      ),
+  },
+  {
     key: "ratio",
     label: "V/OI",
     hint: "Volume over open interest; bold when volume is above it",
@@ -174,6 +204,16 @@ const columns: Column[] = [
       </span>
     ),
   },
+  {
+    key: "ivChange",
+    label: "IV chg",
+    hint: "Change in volatility points since the last archived session",
+    value: (item) => item.ivChange,
+    cell: (item) =>
+      item.ivChange == null
+        ? "—"
+        : `${item.ivChange > 0 ? "+" : ""}${(item.ivChange * 100).toFixed(1)}`,
+  },
   greek("delta", "Delta", "Price change per 1.00 in the underlying", 2),
   greek("gamma", "Gamma", "Delta change per 1.00 in the underlying", 4),
   greek("theta", "Theta", "Price change per calendar day", 3),
@@ -203,7 +243,9 @@ const accessors = {
   openInterest: (item: OptionContract) => item.openInterest,
   ratio: (item: OptionContract) => item.ratio,
   premium: (item: OptionContract) => item.premium,
+  openInterestChange: (item: OptionContract) => item.openInterestChange,
   iv: (item: OptionContract) => item.iv,
+  ivChange: (item: OptionContract) => item.ivChange,
   delta: (item: OptionContract) => item.greeks?.delta,
   gamma: (item: OptionContract) => item.greeks?.gamma,
   theta: (item: OptionContract) => item.greeks?.theta,
@@ -215,19 +257,18 @@ const accessors = {
 
 const defaultColumns: ColumnKey[] = [
   "last",
-  "change",
   "bid",
   "ask",
   "volume",
   "openInterest",
-  "ratio",
+  "openInterestChange",
   "iv",
+  "ivChange",
   "delta",
-  "gamma",
-  "theta",
-  "vega",
 ];
-const columnStore = "stockwatcher:option-columns";
+/** Empty until the relay has archived an earlier session of this chain. */
+const comparisons: ColumnKey[] = ["openInterestChange", "ivChange"];
+const columnStore = "stockwatcher:option-columns:v2";
 
 function storedColumns(): ColumnKey[] {
   if (typeof window === "undefined") return defaultColumns;
@@ -348,9 +389,11 @@ const itm = (item: OptionContract, spot: number) =>
 export function ChainView({
   data,
   pending,
+  open,
 }: {
   data: OptionsChainResponse;
   pending: boolean;
+  open: (item: OptionContract) => void;
 }) {
   const [layout, setLayout] = useState<"straddle" | "list">("straddle");
   const [side, setSide] = useState<"both" | OptionSide>("both");
@@ -386,7 +429,11 @@ export function ChainView({
     () => chains.flatMap((chain) => chain.contracts),
     [chains],
   );
-  const shown = visible.flatMap((key) => byKey.get(key) ?? []);
+  const shown = visible.flatMap((key) =>
+    !data.comparedWith && comparisons.includes(key)
+      ? []
+      : (byKey.get(key) ?? []),
+  );
   const filtered =
     window !== "20" ||
     side !== "both" ||
@@ -476,9 +523,15 @@ export function ChainView({
           ) : null}
         </Empty>
       ) : layout === "straddle" ? (
-        <Straddle chains={chains} data={data} columns={shown} side={side} />
+        <Straddle
+          chains={chains}
+          data={data}
+          columns={shown}
+          side={side}
+          open={open}
+        />
       ) : (
-        <ContractList rows={all} spot={spot} columns={shown} />
+        <ContractList rows={all} spot={spot} columns={shown} open={open} />
       )}
       <HeaderSource header={data}>
         Greeks are Black-Scholes per share, treating contracts as European, at{" "}
@@ -550,16 +603,47 @@ function NumberFilter({
   );
 }
 
+/** A cell's share of the largest value beside it, as a bar behind the number. */
+const barStyle = (share: number): CSSProperties => ({
+  backgroundImage: "linear-gradient(var(--opt-bar), var(--opt-bar))",
+  backgroundRepeat: "no-repeat",
+  backgroundPosition: "right center",
+  backgroundSize: `${(share * 100).toFixed(1)}% 64%`,
+});
+
+function StrikeButton({
+  item,
+  open,
+}: {
+  item: OptionContract;
+  open: (item: OptionContract) => void;
+}) {
+  const Icon = item.side === "call" ? ChevronLeft : ChevronRight;
+  return (
+    <button
+      type="button"
+      className="opt-open"
+      aria-label={`${amount(item.strike)} ${item.side} details`}
+      title={`${amount(item.strike)} ${item.side}: price and volatility history`}
+      onClick={() => open(item)}
+    >
+      <Icon size={12} aria-hidden />
+    </button>
+  );
+}
+
 function Straddle({
   chains,
   data,
   columns: shown,
   side,
+  open,
 }: {
   chains: ExpiryChain[];
   data: OptionsChainResponse;
   columns: Column[];
   side: "both" | OptionSide;
+  open: (item: OptionContract) => void;
 }) {
   const { spot } = data;
   const scroller = useRef<HTMLDivElement>(null);
@@ -574,8 +658,19 @@ function Straddle({
       box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2;
   }, [layoutKey]);
   const width = shown.length * (calls && puts ? 2 : 1) + 1;
-  const head = (from: string) =>
-    shown.map((column) => (
+  // Calls read outwards from the strike, so both sides mirror around it.
+  const ordered = (which: OptionSide) =>
+    which === "call" && puts ? shown.toReversed() : shown;
+  const peak = (key: "volume" | "openInterest") =>
+    Math.max(
+      1,
+      ...chains.flatMap((chain) =>
+        chain.contracts.map((item) => item[key] ?? 0),
+      ),
+    );
+  const peaks = { volume: peak("volume"), openInterest: peak("openInterest") };
+  const head = (from: OptionSide) =>
+    ordered(from).map((column) => (
       <th key={from + column.key} className="num" title={column.hint}>
         {column.label}
       </th>
@@ -633,11 +728,32 @@ function Straddle({
                 const row = rows.get(strike);
                 const cells = (which: OptionSide) => {
                   const item = row?.[which];
-                  return shown.map((column) => (
+                  return ordered(which).map((column) => (
                     <td
                       key={which + column.key}
                       className="num"
+                      data-side={which}
                       data-itm={(item && itm(item, spot)) || undefined}
+                      style={
+                        item &&
+                        (column.key === "volume" ||
+                          column.key === "openInterest")
+                          ? barStyle(
+                              (item[column.key] ?? 0) / peaks[column.key],
+                            )
+                          : undefined
+                      }
+                      onClick={(event) => {
+                        // The copy button inside the cell keeps its own click.
+                        if (
+                          item &&
+                          !(
+                            event.target instanceof Element &&
+                            event.target.closest("button")
+                          )
+                        )
+                          open(item);
+                      }}
                     >
                       {item ? column.cell(item) : null}
                     </td>
@@ -647,7 +763,13 @@ function Straddle({
                   <tr key={strike}>
                     {calls ? cells("call") : null}
                     <th className="opt-strike" scope="row">
+                      {calls && row?.call ? (
+                        <StrikeButton item={row.call} open={open} />
+                      ) : null}
                       {amount(strike)}
+                      {puts && row?.put ? (
+                        <StrikeButton item={row.put} open={open} />
+                      ) : null}
                     </th>
                     {puts ? cells("put") : null}
                   </tr>
@@ -667,10 +789,12 @@ function ContractList({
   rows,
   spot,
   columns: shown,
+  open,
 }: {
   rows: OptionContract[];
   spot: number;
   columns: Column[];
+  open: (item: OptionContract) => void;
 }) {
   const { sorted, sort, toggle } = useSort(rows, accessors, {
     key: "volume",
@@ -736,7 +860,15 @@ function ContractList({
                   <SideTag side={item.side} />
                 </td>
                 <td>{expiryLabel(item.expiry)}</td>
-                <td className="num">{amount(item.strike)}</td>
+                <td className="num">
+                  <button
+                    type="button"
+                    className="security-link"
+                    onClick={() => open(item)}
+                  >
+                    {amount(item.strike)}
+                  </button>
+                </td>
                 {shown
                   .filter((column) => column.key !== "contract")
                   .map((column) => (

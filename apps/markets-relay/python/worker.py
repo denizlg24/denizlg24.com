@@ -6,6 +6,8 @@ from collections import OrderedDict
 from datetime import date
 from typing import Annotated, Literal
 
+import ibkr
+import ibkr_market
 import provider
 import yfinance as yf
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -297,13 +299,14 @@ async def screen(
     offset: Annotated[int, Query(ge=0, le=20_000)] = 0,
     sector: Annotated[str | None, Query(max_length=60)] = None,
     industry: Annotated[str | None, Query(max_length=80)] = None,
+    region: Literal["us", "europe"] = "us",
 ):
     # Not through `lookup`: a universe build is hundreds of pages that the
     # caller keeps, and they would evict everything else from the cache.
     try:
         async with workers:
             return await asyncio.to_thread(
-                provider.screen, min_market_cap, offset, sector, industry
+                provider.screen, min_market_cap, offset, sector, industry, region
             )
     except ValueError as error:
         raise HTTPException(422, "Unknown sector or industry") from error
@@ -313,9 +316,67 @@ async def screen(
         raise HTTPException(code, "Upstream data unavailable") from error
 
 
+@app.get("/v1/screen/funds")
+async def screen_funds(
+    exchange: Annotated[str, Query(max_length=3)],
+    offset: Annotated[int, Query(ge=0, le=20_000)] = 0,
+):
+    if exchange not in provider.EUROPE.values():
+        raise HTTPException(422, "Unknown exchange")
+    try:
+        async with workers:
+            return await asyncio.to_thread(provider.screen_funds, exchange, offset)
+    except Exception as error:
+        log.warning("fund screen upstream failed (%s)", type(error).__name__)
+        code = 503 if isinstance(error, YFRateLimitError) else 502
+        raise HTTPException(code, "Upstream data unavailable") from error
+
+
 @app.get("/v1/screen/taxonomy")
 async def screen_taxonomy():
     return provider.screen_taxonomy()
+
+
+@app.get("/internal/option-fills")
+async def option_fills(
+    symbol: Annotated[str, Query(max_length=20)],
+    contract: Annotated[str, Query(max_length=21)],
+    session: date,
+    run: Annotated[str, Query(max_length=40)] = "",
+    after: Annotated[int, Query(ge=0)] = 0,
+):
+    return await ibkr.option_fills(symbol, contract, session, run, after)
+
+
+@app.get("/internal/ibkr/quotes")
+async def ibkr_quotes(keys: Annotated[str, Query(max_length=2400)]):
+    wanted = list(dict.fromkeys(key for key in keys.split(",") if key))
+    if not 0 < len(wanted) <= ibkr_market.MAX_KEYS:
+        raise HTTPException(422, f"Ask for 1 to {ibkr_market.MAX_KEYS} instruments")
+    return {"quotes": await ibkr_market.market().quotes(wanted)}
+
+
+@app.get("/internal/ibkr/listing")
+async def ibkr_listing(ticker: Annotated[str, Query(max_length=20)]):
+    return await ibkr_market.market().listing(ticker)
+
+
+@app.get("/internal/ibkr/book")
+async def ibkr_book(
+    ticker: Annotated[str, Query(max_length=20)],
+    venue: Annotated[str, Query(max_length=10)],
+):
+    return await ibkr_market.market().book(ticker, venue)
+
+
+@app.get("/internal/ibkr/bonds")
+async def ibkr_bonds(
+    issuer: Annotated[str, Query(pattern=r"^[A-Z0-9.\-]{1,12}$")],
+    tenors: Annotated[str, Query(pattern=r"^[0-9.,]*$", max_length=60)] = "",
+    limit: Annotated[int, Query(ge=1, le=60)] = 40,
+):
+    wanted = [float(tenor) for tenor in tenors.split(",") if tenor]
+    return await ibkr_market.market().bond_board(issuer, wanted, limit)
 
 
 class YahooSocket(yf.AsyncWebSocket):

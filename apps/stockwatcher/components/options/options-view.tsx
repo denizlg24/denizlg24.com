@@ -1,16 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Segment } from "@/components/alt/market";
 import { Loading } from "@/components/shared";
-import { ivRank } from "@/lib/greeks";
-import type { OptionsChainResponse, OptionsSurface } from "@/lib/options-types";
+import { DEFAULT_RATE, ivRank } from "@/lib/greeks";
+import { type Leg, legFrom } from "@/lib/option-strategy";
+import type {
+  OptionContract,
+  OptionsChainResponse,
+  OptionsSurface,
+} from "@/lib/options-types";
 import { amount } from "@/lib/utils";
 import { ChainView, TermTable } from "./chain";
 import { SmileChart, StrikeView, TermStructure } from "./charts";
+import { ContractDetail } from "./contract-detail";
+import { ExpiryPicker } from "./expiries";
 import { MarketFlow, TickerFlows } from "./flow";
 import {
-  ExpiryStrip,
   expiryLabel,
   fixed,
   HeaderSource,
@@ -23,13 +29,21 @@ import {
   useSurface,
   vol,
 } from "./parts";
+import { PositioningView } from "./positioning";
+import { mergeLeg, StrategyView } from "./strategy";
+import { DistributionChart, VolatilityHeatmap } from "./surface";
+import { TradesView } from "./trades";
+import { useTickerTrades } from "./trades-access";
 import { ImpliedVolatilityView, useIvHistory } from "./volatility";
 
 const tabs = [
   ["chain", "Chain"],
-  ["flows", "Large flows"],
-  ["strikes", "Open interest"],
+  ["positioning", "Positioning"],
+  ["strategy", "Strategy"],
   ["volatility", "Volatility"],
+  ["strikes", "Open interest"],
+  ["flows", "Large flows"],
+  ["trades", "Trades"],
 ] as const;
 type Tab = (typeof tabs)[number][0];
 const MAX_EXPIRIES = 6;
@@ -120,9 +134,27 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
   const [tab, setTab] = useState<Tab>("chain");
   const [several, setSeveral] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
+  const [detail, setDetail] = useState<OptionContract | null>(null);
+  const [legs, setLegs] = useState<Leg[] | null>(null);
   const chain = useChain(ticker, picked);
   const surface = useSurface(ticker);
   const { data } = chain;
+  const tradesAllowed = useTickerTrades();
+
+  // The contract fills the window, so the browser's Back button closes it.
+  useEffect(() => {
+    const onPop = () => setDetail(null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const openDetail = (item: OptionContract) => {
+    window.history.pushState(null, "", window.location.href);
+    setDetail(item);
+  };
+  const closeDetail = () => {
+    setDetail(null);
+    window.history.back();
+  };
 
   if (chain.error && !data)
     return (
@@ -136,7 +168,8 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
   const selected = picked.length
     ? picked
     : data.chains.map((item) => item.stats.expiry);
-  const usesPicker = tab === "chain" || tab === "strikes";
+  const usesPicker = tab === "chain" || tab === "strikes" || tab === "strategy";
+  const manyAllowed = tab !== "strategy";
   const first = data.chains[0];
   return (
     <div className="term-stack opt">
@@ -145,9 +178,11 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
           label="Options section"
           value={tab}
           onChange={setTab}
-          options={tabs}
+          options={
+            tradesAllowed ? tabs : tabs.filter(([key]) => key !== "trades")
+          }
         />
-        {usesPicker ? (
+        {usesPicker && manyAllowed ? (
           <Segment
             label="Expiry selection"
             value={several ? "several" : "one"}
@@ -163,11 +198,16 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
         ) : null}
       </div>
       {usesPicker ? (
-        <ExpiryStrip
+        <ExpiryPicker
           expiries={data.expiries}
-          selected={selected}
-          onChange={setPicked}
-          max={several ? MAX_EXPIRIES : 1}
+          terms={surface.data?.terms}
+          selected={manyAllowed ? selected : selected.slice(0, 1)}
+          onChange={(next) => {
+            setPicked(next);
+            // A strategy left as built follows the expiry; edited legs stay.
+            if (tab === "strategy") setLegs(null);
+          }}
+          max={several && manyAllowed ? MAX_EXPIRIES : 1}
         />
       ) : null}
       {chain.error ? (
@@ -177,7 +217,9 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
           retry={() => void chain.mutate()}
         />
       ) : null}
-      {data.chains.length > 1 && usesPicker ? (
+      {tab === "positioning" ||
+      tab === "strategy" ||
+      tab === "trades" ? null : data.chains.length > 1 && usesPicker ? (
         <TermTable
           terms={data.chains.map((item) => item.stats)}
           currency={data.currency}
@@ -193,9 +235,18 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
           ) : null}
         </>
       )}
-      <QuoteNote header={data} />
-      {tab === "chain" ? (
-        <ChainView data={data} pending={chain.isValidating} />
+      {tab === "trades" ? null : <QuoteNote header={data} />}
+      {tab === "trades" ? (
+        <TradesView symbol={ticker} />
+      ) : tab === "chain" ? (
+        <ChainView data={data} pending={chain.isValidating} open={openDetail} />
+      ) : tab === "strategy" ? (
+        <StrategyView
+          data={data}
+          terms={surface.data?.terms}
+          legs={legs}
+          setLegs={setLegs}
+        />
       ) : surface.error && !surface.data ? (
         <OptionsError
           error={surface.error}
@@ -206,12 +257,17 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
         <Loading message="Loading every expiry" />
       ) : (
         <>
+          {tab === "positioning" ? (
+            <PositioningView surface={surface.data} open={openDetail} />
+          ) : null}
           {tab === "flows" ? <TickerFlows surface={surface.data} /> : null}
           {tab === "strikes" ? (
             <StrikeView surface={surface.data} chains={data.chains} />
           ) : null}
           {tab === "volatility" ? (
             <>
+              <VolatilityHeatmap surface={surface.data} />
+              <DistributionChart surface={surface.data} />
               <div className="quant-split opt-split-charts">
                 <TermStructure surface={surface.data} />
                 <SmileChart surface={surface.data} />
@@ -231,6 +287,25 @@ export function OptionsPanel({ ticker }: { ticker: string }) {
           <HeaderSource header={surface.data} />
         </>
       )}
+      {detail ? (
+        <ContractDetail
+          contract={detail}
+          siblings={
+            data.chains.find((item) => item.stats.expiry === detail.expiry)
+              ?.contracts ?? []
+          }
+          header={data}
+          rate={first?.stats.rate ?? DEFAULT_RATE}
+          select={setDetail}
+          close={closeDetail}
+          add={(item, quantity) => {
+            const leg = legFrom(item, quantity);
+            if (leg) setLegs((current) => mergeLeg(current ?? [], leg));
+            closeDetail();
+            setTab("strategy");
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -3,9 +3,13 @@ import { createServer } from "node:http";
 import { hostname } from "node:os";
 import type postgres from "postgres";
 import { z } from "zod";
+import constituents from "@/data/sp500.json";
 import { executeCompute } from "../ai/compute-tools";
 import { monitorAlerts } from "../alert-monitor";
 import { syncDueLinks } from "../brokers/sync";
+import { warmCoverage } from "../coverage";
+import { watchedSymbols } from "../db";
+import { relayDataConfigured } from "../relay-data";
 import { monitorRoutines } from "../routine-runner";
 import { purgeExpiredRuns } from "../run-retention";
 import {
@@ -20,16 +24,25 @@ import {
   purgeFinished,
   queuedChannel,
   reapExpired,
+  release,
+  reportProgress,
 } from "./queue";
 
 const computePayload = z.object({ request: z.unknown(), code: z.string() });
 
-const handlers: Record<string, (job: Job) => Promise<postgres.JSONValue>> = {
-  compute: async (job) => {
+type Report = (note: string) => void;
+const handlers: Record<
+  string,
+  (job: Job, report: Report) => Promise<postgres.JSONValue>
+> = {
+  compute: async (job, report) => {
     const { request, code } = computePayload.parse(job.payload);
-    return executeCompute(request, code);
+    return executeCompute(request, code, report);
   },
 };
+
+const PROGRESS_GAP_MS = 1_000;
+const COVERAGE_PER_RUN = 20;
 
 type Schedule = {
   name: string;
@@ -56,6 +69,21 @@ const schedules: Schedule[] = [
     everyMs: 30 * 60_000,
     enabled: () => process.env.BROKER_SYNC !== "0",
     run: syncDueLinks,
+  },
+  {
+    name: "coverage",
+    everyMs: 10 * 60_000,
+    enabled: () => relayDataConfigured(),
+    run: async () =>
+      warmCoverage(
+        [
+          ...new Set([
+            ...(await watchedSymbols(400)),
+            ...constituents.map((item) => item.symbol),
+          ]),
+        ],
+        COVERAGE_PER_RUN,
+      ),
   },
   {
     name: "run-retention",
@@ -95,9 +123,15 @@ export async function startWorker(options: {
           console.warn("Stockwatcher worker lost a lease", { job: job.id });
       });
     }, leaseMs / 4);
+    let reported = 0;
+    const report: Report = (note) => {
+      if (Date.now() - reported < PROGRESS_GAP_MS) return;
+      reported = Date.now();
+      void reportProgress(job.id, id, note).catch(() => undefined);
+    };
     try {
       if (!handler) throw new Error(`No handler for ${job.kind}`);
-      await complete(job.id, id, await handler(job));
+      await complete(job.id, id, await handler(job, report));
     } catch (error) {
       console.error("Stockwatcher job failed", {
         job: job.id,
@@ -193,8 +227,10 @@ export async function startWorker(options: {
     await stopped;
     await Promise.race([
       Promise.allSettled(running),
-      new Promise((resolve) => setTimeout(resolve, 20_000)),
+      new Promise((resolve) => setTimeout(resolve, 8_000)),
     ]);
+    // Forge kills the old container soon after; the new one takes these over.
+    await release(id).catch(() => undefined);
     health.close();
     await sql.end({ timeout: 5 });
     process.exit(0);

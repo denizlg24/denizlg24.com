@@ -6,7 +6,10 @@ import {
   bracket,
   constantMaturityIv,
   contractIv,
+  deltaGamma,
   impliedVol,
+  ivAtDelta,
+  ivAtTenor,
   type Side,
   yearsTo,
 } from "./math";
@@ -193,5 +196,160 @@ describe("chain volatility", () => {
       midnight + 25 * DAY,
       midnight + 39 * DAY,
     ]);
+  });
+});
+
+describe("deltaGamma", () => {
+  const cases = [60, 90, 100, 110, 160].flatMap((strike) =>
+    [0.15, 0.35, 0.9].flatMap((vol) =>
+      [days(7), days(30), 1].map((T) => ({ strike, vol, T })),
+    ),
+  );
+
+  test("keeps a call's delta in 0 to 1 and a put's in -1 to 0", () => {
+    for (const { strike, vol, T } of cases) {
+      const call = deltaGamma("call", 100, strike, vol, T).delta;
+      const put = deltaGamma("put", 100, strike, vol, T).delta;
+      expect(call).toBeGreaterThanOrEqual(0);
+      expect(call).toBeLessThanOrEqual(1);
+      expect(put).toBeGreaterThanOrEqual(-1);
+      expect(put).toBeLessThanOrEqual(0);
+    }
+  });
+
+  test("puts call and put delta one apart, with the same gamma", () => {
+    for (const { strike, vol, T } of cases) {
+      const call = deltaGamma("call", 100, strike, vol, T);
+      const put = deltaGamma("put", 100, strike, vol, T);
+      expect(call.delta - put.delta).toBeCloseTo(1, 6);
+      expect(call.gamma).toBeCloseTo(put.gamma, 10);
+    }
+  });
+
+  test("matches the normal distribution at d1", () => {
+    const rate = -Math.log(discount(100, 100, 0.2, 1));
+    for (const [strike, vol, T] of [
+      [100, 0.2, 1],
+      [90, 0.35, 0.25],
+      [120, 0.6, 0.5],
+    ] as const) {
+      const d1 =
+        (Math.log(100 / strike) + (rate + (vol * vol) / 2) * T) /
+        (vol * Math.sqrt(T));
+      const { delta, gamma } = deltaGamma("call", 100, strike, vol, T);
+      expect(delta).toBeCloseTo(normalCdf(d1), 3);
+      expect(gamma).toBeCloseTo(
+        Math.exp((-d1 * d1) / 2) /
+          Math.sqrt(2 * Math.PI) /
+          (100 * vol * Math.sqrt(T)),
+        4,
+      );
+    }
+  });
+
+  test("is the slope and curvature of the option's price", () => {
+    const h = 0.5;
+    for (const side of SIDES)
+      for (const strike of [90, 100, 110]) {
+        const price = (spot: number) =>
+          blackScholes(side, spot, strike, 0.3, 0.5);
+        const { delta, gamma } = deltaGamma(side, 100, strike, 0.3, 0.5);
+        expect(delta).toBeCloseTo(
+          (price(100 + h) - price(100 - h)) / (2 * h),
+          3,
+        );
+        expect(gamma).toBeCloseTo(
+          (price(100 + h) - 2 * price(100) + price(100 - h)) / (h * h),
+          3,
+        );
+      }
+  });
+
+  test("has positive gamma, greatest near the money", () => {
+    const gamma = (strike: number) =>
+      deltaGamma("call", 100, strike, 0.3, days(30)).gamma;
+    for (const strike of [80, 90, 100, 110, 120])
+      expect(gamma(strike)).toBeGreaterThan(0);
+    expect(gamma(100)).toBeGreaterThan(gamma(85));
+    expect(gamma(100)).toBeGreaterThan(gamma(115));
+  });
+});
+
+describe("ivAtDelta", () => {
+  const calls = [
+    { strike: 100, iv: 0.3, delta: 0.5 },
+    { strike: 110, iv: 0.26, delta: 0.3 },
+    { strike: 120, iv: 0.24, delta: 0.1 },
+  ];
+  const puts = [
+    { strike: 80, iv: 0.4, delta: -0.1 },
+    { strike: 90, iv: 0.34, delta: -0.3 },
+    { strike: 100, iv: 0.3, delta: -0.5 },
+  ];
+
+  test("interpolates between the contracts either side of the delta", () => {
+    // Half way from 0.30 to 0.10, then a quarter of the way.
+    expect(ivAtDelta(calls, 0.2)).toBeCloseTo(0.25, 6);
+    expect(ivAtDelta(calls, 0.25)).toBeCloseTo(0.255, 6);
+  });
+
+  test("reads a put by its negative delta", () => {
+    expect(ivAtDelta(puts, -0.2)).toBeCloseTo(0.37, 6);
+    expect(ivAtDelta(puts, -0.25)).toBeCloseTo(0.355, 6);
+  });
+
+  test("is a contract's own volatility at its delta", () => {
+    expect(ivAtDelta(calls, 0.3)).toBeCloseTo(0.26, 6);
+    expect(ivAtDelta(puts, -0.3)).toBeCloseTo(0.34, 6);
+  });
+
+  test("is null for a target of the opposite sign", () => {
+    expect(ivAtDelta(puts, 0.3)).toBeNull();
+    expect(ivAtDelta(calls, -0.3)).toBeNull();
+  });
+
+  test("is null when no contracts bracket the delta", () => {
+    expect(ivAtDelta(calls, 0.05)).toBeNull();
+    expect(ivAtDelta(calls, 0.6)).toBeNull();
+    expect(ivAtDelta(puts, -0.05)).toBeNull();
+    expect(ivAtDelta(puts, -0.6)).toBeNull();
+    expect(ivAtDelta([], 0.25)).toBeNull();
+  });
+});
+
+describe("ivAtTenor", () => {
+  const points = [
+    { T: days(20), iv: 0.2 },
+    { T: days(40), iv: 0.4 },
+    { T: days(100), iv: 0.3 },
+  ];
+
+  test("interpolates total variance between the surrounding expiries", () => {
+    // Half way from 0.04 x 20 to 0.16 x 40, over 30 days.
+    expect(ivAtTenor(points, 30)).toBeCloseTo(Math.sqrt(3.6 / 30), 3);
+    // A third of the way from 0.16 x 40 to 0.09 x 100, over 60 days.
+    expect(ivAtTenor(points, 60)).toBeCloseTo(
+      Math.sqrt((6.4 + (9 - 6.4) / 3) / 60),
+      3,
+    );
+  });
+
+  test("is the expiry's own volatility when the horizon lands on it", () => {
+    for (const { T, iv } of points)
+      expect(ivAtTenor(points, T * 365)).toBeCloseTo(iv, 3);
+  });
+
+  test("borrows the nearest expiry within a fifth of the horizon", () => {
+    // A fifth of 30 days is 6, of 365 days 73.
+    expect(ivAtTenor([{ T: days(25), iv: 0.31 }], 30)).toBeCloseTo(0.31, 6);
+    expect(ivAtTenor([{ T: days(35), iv: 0.31 }], 30)).toBeCloseTo(0.31, 6);
+    expect(ivAtTenor([{ T: days(300), iv: 0.31 }], 365)).toBeCloseTo(0.31, 6);
+  });
+
+  test("is null further than a fifth of the horizon from any expiry", () => {
+    expect(ivAtTenor([{ T: days(23), iv: 0.31 }], 30)).toBeNull();
+    expect(ivAtTenor([{ T: days(37), iv: 0.31 }], 30)).toBeNull();
+    expect(ivAtTenor([{ T: days(285), iv: 0.31 }], 365)).toBeNull();
+    expect(ivAtTenor([], 30)).toBeNull();
   });
 });

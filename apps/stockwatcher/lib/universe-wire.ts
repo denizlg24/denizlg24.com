@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { StockRow, UniverseSnapshot } from "./universe";
+import {
+  type FundamentalKey,
+  fundamentalKeys,
+  type StockFundamentals,
+  type StockRow,
+  type UniverseSnapshot,
+} from "./universe";
 
 /**
  * The snapshot as columns: about a third of the row form before compression,
@@ -14,11 +20,17 @@ export const packedUniverseSchema = z
     exchanges: z.array(z.string()),
     sectors: z.array(z.string()),
     industries: z.array(z.string()),
+    /** Whether the European half is in; its rows index `currencies`. */
+    europe: z.boolean().optional(),
+    currencies: z
+      .array(z.object({ code: z.string(), rate: z.number() }))
+      .default([]),
     symbol: z.array(z.string()),
     name: z.array(z.string()),
     exchange: indexes,
     sector: indexes,
     industry: indexes,
+    currency: indexes.optional(),
     price: numbers,
     change: numbers,
     volume: numbers,
@@ -40,10 +52,26 @@ export const packedUniverseSchema = z
     m6: numbers,
     ytd: numbers,
     y1: numbers,
+    fundamentals: z.record(z.enum(fundamentalKeys), numbers).optional(),
   })
   .refine(
-    ({ minMarketCap: _, exchanges, sectors, industries, symbol, ...rest }) =>
-      Object.values(rest).every((column) => column.length === symbol.length),
+    ({
+      minMarketCap: _,
+      exchanges,
+      sectors,
+      industries,
+      europe: _europe,
+      currencies: _currencies,
+      symbol,
+      currency,
+      fundamentals,
+      ...rest
+    }) =>
+      [
+        ...Object.values(rest),
+        ...(currency ? [currency] : []),
+        ...Object.values(fundamentals ?? {}),
+      ].every((column) => column.length === symbol.length),
     "Universe columns differ in length.",
   );
 export type PackedUniverse = z.infer<typeof packedUniverseSchema>;
@@ -64,13 +92,33 @@ function dictionary(values: (string | null)[]) {
   };
 }
 
+const mapKeys = <T>(read: (key: FundamentalKey) => T) => ({
+  revenueGrowth: read("revenueGrowth"),
+  revenueCagr3y: read("revenueCagr3y"),
+  epsGrowth: read("epsGrowth"),
+  grossMargin: read("grossMargin"),
+  operatingMargin: read("operatingMargin"),
+  netMargin: read("netMargin"),
+  fcfMargin: read("fcfMargin"),
+  fcfYield: read("fcfYield"),
+  priceToSales: read("priceToSales"),
+  returnOnEquity: read("returnOnEquity"),
+  returnOnCapital: read("returnOnCapital"),
+  debtToEquity: read("debtToEquity"),
+  currentRatio: read("currentRatio"),
+  shareCountChange: read("shareCountChange"),
+});
+
 export function packUniverse({
   rows,
   minMarketCap,
+  europe,
 }: UniverseSnapshot): PackedUniverse {
   const exchanges = dictionary(rows.map((row) => row.exchange));
   const sectors = dictionary(rows.map((row) => row.sector));
   const industries = dictionary(rows.map((row) => row.industry));
+  const currencies = dictionary(rows.map((row) => row.currency ?? null));
+  const rates = new Map(rows.map((row) => [row.currency, row.rate]));
   const column = (read: (row: StockRow) => number | null, digits: number) =>
     rows.map((row) => round(read(row), digits));
   return {
@@ -78,6 +126,12 @@ export function packUniverse({
     exchanges: exchanges.list,
     sectors: sectors.list,
     industries: industries.list,
+    ...(europe === undefined ? {} : { europe }),
+    currencies: currencies.list.map((code) => ({
+      code,
+      rate: rates.get(code) ?? 1,
+    })),
+    ...(currencies.list.length ? { currency: currencies.index } : {}),
     symbol: rows.map((row) => row.symbol),
     name: rows.map((row) => row.name),
     exchange: exchanges.index,
@@ -104,16 +158,32 @@ export function packUniverse({
     m6: column((row) => row.performance["6M"], 3),
     ytd: column((row) => row.performance.YTD, 3),
     y1: column((row) => row.performance["1Y"], 3),
+    ...(rows.some((row) => row.fundamentals)
+      ? {
+          fundamentals: mapKeys((key) =>
+            column((row) => row.fundamentals?.[key] ?? null, 2),
+          ),
+        }
+      : {}),
   };
 }
 
 export function unpackUniverse(packed: PackedUniverse): UniverseSnapshot {
+  const { fundamentals } = packed;
+  const ratios = (i: number): StockFundamentals | undefined =>
+    fundamentals && mapKeys((key) => fundamentals[key][i]);
+  const money = (i: number) => {
+    const held = packed.currencies[packed.currency?.[i] ?? -1];
+    return held ? { currency: held.code, rate: held.rate } : {};
+  };
   return {
     minMarketCap: packed.minMarketCap,
+    ...(packed.europe === undefined ? {} : { europe: packed.europe }),
     rows: packed.symbol.map((symbol, i) => ({
       symbol,
       name: packed.name[i],
       exchange: packed.exchanges[packed.exchange[i]] ?? "",
+      ...money(i),
       sector: packed.sectors[packed.sector[i]] ?? null,
       industry: packed.industries[packed.industry[i]] ?? null,
       price: packed.price[i],
@@ -139,6 +209,7 @@ export function unpackUniverse(packed: PackedUniverse): UniverseSnapshot {
         YTD: packed.ytd[i],
         "1Y": packed.y1[i],
       },
+      ...(fundamentals ? { fundamentals: ratios(i) } : {}),
     })),
   };
 }

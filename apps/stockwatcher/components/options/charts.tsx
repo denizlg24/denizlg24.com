@@ -64,13 +64,17 @@ function totalsOf(chains: ExpiryChain[], spot: number): StrikeTotals[] {
       putVolume: 0,
       callGamma: 0,
       putGamma: 0,
+      callOpenInterestChange: 0,
+      putOpenInterestChange: 0,
     };
     if (item.side === "call") {
       row.callOpenInterest += item.openInterest ?? 0;
       row.callVolume += item.volume ?? 0;
+      row.callOpenInterestChange += item.openInterestChange ?? 0;
     } else {
       row.putOpenInterest += item.openInterest ?? 0;
       row.putVolume += item.volume ?? 0;
+      row.putOpenInterestChange += item.openInterestChange ?? 0;
     }
     rows.set(item.strike, row);
   }

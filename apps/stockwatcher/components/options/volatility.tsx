@@ -18,6 +18,7 @@ import { rollingVolatility } from "@/lib/analytics";
 import { downloadCsv } from "@/lib/export";
 import { ivRank, MIN_RANK_OBSERVATIONS } from "@/lib/greeks";
 import { SmileChart, TermStructure } from "./charts";
+import { ExpiryHistoryChart, VolatilityOverTime } from "./iv-history";
 import {
   axisTick,
   HeaderSource,
@@ -31,6 +32,7 @@ import {
   useSurface,
   vol,
 } from "./parts";
+import { VolatilityHeatmap } from "./surface";
 
 const ranges = [
   ["1M", "1M"],
@@ -312,6 +314,7 @@ export function ImpliedVolatilityView({ ticker }: { ticker: string }) {
         Realised volatility is annualised from Yahoo Finance daily closes over
         the last 20 and 30 sessions.
       </p>
+      <VolatilityOverTime ticker={ticker} />
       {surface.error ? (
         <OptionsError
           error={surface.error}
@@ -322,7 +325,9 @@ export function ImpliedVolatilityView({ ticker }: { ticker: string }) {
         <Loading message="Loading every expiry" />
       ) : (
         <>
+          <ExpiryHistoryChart surface={surface.data} />
           <QuoteNote header={surface.data} />
+          <VolatilityHeatmap surface={surface.data} />
           <div className="quant-split opt-split-charts">
             <TermStructure surface={surface.data} />
             <SmileChart surface={surface.data} />

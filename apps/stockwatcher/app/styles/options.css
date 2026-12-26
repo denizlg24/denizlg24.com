@@ -180,6 +180,324 @@
   height: 8px;
 }
 
+.opt > .term-toolbar > .seg:first-child {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.opt > .term-toolbar > .seg:first-child button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.opt-picker {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.opt-picker > .seg {
+  justify-self: start;
+}
+.opt-months {
+  display: flex;
+  overflow-x: auto;
+  border-block: 1px solid var(--rule);
+  scrollbar-width: thin;
+}
+.opt-month {
+  flex: none;
+  padding: 3px 0 0;
+  border-left: 1px solid var(--rule);
+}
+.opt-month:first-child {
+  border-left: 0;
+}
+.opt-month-name {
+  position: sticky;
+  left: 0;
+  padding: 0 8px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+}
+.opt-month-days {
+  display: flex;
+}
+.opt-day {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0 8px;
+  align-items: baseline;
+  min-width: 92px;
+  padding: 3px 8px 7px;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font-size: var(--fs-xs);
+  text-align: left;
+  white-space: nowrap;
+}
+.opt-day b {
+  font-weight: 450;
+}
+.opt-day:not([data-kind="weekly"]) b {
+  font-weight: 750;
+}
+.opt-day small {
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  text-align: right;
+}
+.opt-day i {
+  position: absolute;
+  bottom: 2px;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  height: 2px;
+  background: var(--chart-3);
+}
+.opt-day:hover {
+  background: var(--muted);
+}
+.opt-day[aria-pressed="true"] {
+  background: var(--term-header);
+  color: var(--primary-foreground);
+}
+.opt-day[aria-pressed="true"] small {
+  color: inherit;
+}
+.opt-day[aria-pressed="true"] i {
+  background: currentColor;
+}
+.opt-day:disabled {
+  opacity: 0.45;
+}
+
+.opt-chain {
+  --opt-bar: color-mix(in srgb, var(--chart-3) 22%, transparent);
+}
+.opt-chain td[data-side="put"] {
+  --opt-bar: color-mix(in srgb, var(--chart-2) 24%, transparent);
+}
+.opt-chain td[data-side] {
+  cursor: pointer;
+}
+.opt-chain tbody tr:hover td[data-side] {
+  background-color: var(--muted);
+}
+.opt-open {
+  display: inline-grid;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted-foreground);
+  place-items: center;
+  vertical-align: middle;
+}
+.opt-open:hover {
+  color: var(--foreground);
+}
+
+/* One contract in the whole window */
+.oc {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 20px;
+  overflow: auto;
+  background: var(--background);
+  outline: none;
+}
+.oc-head,
+.oc-toolbar,
+.oc-group,
+.oc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.oc-group,
+.oc-actions {
+  gap: 4px;
+}
+.oc-head {
+  flex: none;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule-strong);
+}
+.oc-head h2 {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 650;
+}
+.oc-actions,
+.oc-export {
+  margin-left: auto;
+}
+.oc-close {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  margin-left: 4px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--muted-foreground);
+  place-items: center;
+}
+.oc-close:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.oc > .opt-stats,
+.oc > .term-source {
+  flex: none;
+}
+.oc-chart {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+.oc-toolbar {
+  padding-bottom: 6px;
+}
+.oc-toolbar button:disabled {
+  opacity: 0.45;
+}
+.oc-stack {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  outline-offset: 2px;
+}
+.oc-pane {
+  position: relative;
+  flex: 1 0 130px;
+  border-top: 1px solid var(--rule);
+}
+.oc-legend {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  left: 0;
+  display: flex;
+  gap: 10px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.oc-legend strong {
+  color: var(--foreground);
+}
+.oc-tag {
+  fill: var(--background);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.oc-tip {
+  position: absolute;
+  z-index: 3;
+  bottom: 28px;
+  min-width: 210px;
+  padding: 6px 9px;
+  border: 1px solid var(--strong-border);
+  border-radius: 4px;
+  background: var(--card);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.oc-tip dl {
+  margin: 3px 0 0;
+}
+.oc-tip dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+.oc-tip dt {
+  color: var(--muted-foreground);
+}
+.oc-tip dd {
+  margin: 0;
+  font-weight: 600;
+}
+.oc-span {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 760px) {
+  .oc {
+    padding: 10px 12px;
+  }
+  .oc-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .oc-close {
+    margin-left: auto;
+  }
+  .oc-legend span:last-child:not(:nth-child(2)) {
+    display: none;
+  }
+}
+.opt-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.opt-legs td {
+  vertical-align: middle;
+}
+.opt-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.opt-stepper button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--strong-border);
+  background: none;
+  color: inherit;
+}
+.opt-slider {
+  display: grid;
+  gap: 2px;
+  width: 210px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-2xs);
+}
+.opt-slider input {
+  width: 100%;
+  accent-color: var(--term-header);
+}
+.opt-price {
+  width: 84px;
+}
+.opt-heat th small {
+  display: block;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.opt-heat tbody th {
+  font-weight: 600;
+}
+
 .opt-legend li {
   display: flex;
   align-items: center;
@@ -209,5 +527,63 @@
   .opt-scroll,
   .opt-list {
     max-height: 70vh;
+  }
+}
+
+/* A contract's premium between the ask and the bid */
+.opt,
+.oc {
+  --flow-near-ask: color-mix(in oklab, var(--gain) 52%, var(--strong-border));
+  --flow-near-bid: color-mix(in oklab, var(--loss) 52%, var(--strong-border));
+}
+.flow-near-ask {
+  color: color-mix(in oklab, var(--gain) 62%, var(--muted-foreground));
+}
+.flow-near-bid {
+  color: color-mix(in oklab, var(--loss) 62%, var(--muted-foreground));
+}
+.flow-strip,
+.flow-side ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+.flow-strip {
+  flex: none;
+}
+.flow-side {
+  display: grid;
+  flex: 1 1 420px;
+  gap: 6px;
+}
+.flow-side-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+.flow-side-bar i {
+  flex-basis: 0;
+}
+.flow-side ul {
+  margin: 0;
+  padding: 0;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+.flow-side li > i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+}
+.flow-side .flow-side-apart {
+  color: var(--muted-foreground);
+}
+@media (min-width: 761px) {
+  .flow-side-sums li:not(.flow-side-apart) + .flow-side-apart {
+    padding-left: 18px;
+    border-left: 1px solid var(--strong-border);
   }
 }

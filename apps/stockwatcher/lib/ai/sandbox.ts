@@ -37,9 +37,9 @@ import {
 } from "@/lib/indicators";
 
 export const sandboxLimits = {
-  memoryBytes: 64 * 1024 * 1024,
+  memoryBytes: 192 * 1024 * 1024,
   stackBytes: 1024 * 1024,
-  deadlineMs: 5000,
+  deadlineMs: 15_000,
   outputChars: 200_000,
 } as const;
 

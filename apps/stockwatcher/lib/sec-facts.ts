@@ -1,10 +1,6 @@
 import "server-only";
-import {
-  type CompanyFacts,
-  type FactEntry,
-  fetchCompanyFacts,
-  lookupCik,
-} from "@/lib/sec-data";
+import { z } from "zod";
+import { relayDataset } from "./relay-datasets";
 
 export type FundamentalFrequency = "annual" | "quarterly" | "all";
 export type FactPeriod = "FY" | "Q" | "YTD" | "instant" | "other";
@@ -20,6 +16,10 @@ export type FundamentalPoint = {
   period: FactPeriod;
 };
 
+/**
+ * The relay keeps these tags after a company stops using them
+ * (apps/markets-relay/src/data/alt/fundamentals/alias-tags.ts): change both.
+ */
 const CONCEPT_ALIASES: Record<string, string[]> = {
   revenue: [
     "RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -116,9 +116,6 @@ const CONCEPT_ALIASES: Record<string, string[]> = {
 
 export const conceptAliasNames = Object.keys(CONCEPT_ALIASES);
 
-const TAXONOMIES = ["us-gaap", "ifrs-full", "dei"];
-const PREFERRED_UNITS = ["USD", "USD/shares", "shares", "pure"];
-
 const normalizeConcept = (name: string) =>
   name.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -127,61 +124,78 @@ const aliasTags = (name: string) =>
 
 const dayMs = 86_400_000;
 
-function classify(entry: FactEntry): FactPeriod {
-  if (!entry.start) return "instant";
-  const days = (Date.parse(entry.end) - Date.parse(entry.start)) / dayMs;
+/** `[start, end, value, fiscal year, fiscal period, form]` */
+const factRow = z.tuple([
+  z.string().nullable(),
+  z.string(),
+  z.number(),
+  z.number().nullable(),
+  z.string().nullable(),
+  z.string(),
+]);
+const factsSchema = z.object({
+  companies: z.record(
+    z.string(),
+    z.object({
+      name: z.string(),
+      facts: z.array(
+        z.object({
+          tag: z.string(),
+          unit: z.string(),
+          rows: z.array(factRow),
+        }),
+      ),
+    }),
+  ),
+  missing: z.array(z.string()),
+  pending: z.array(z.string()),
+});
+export type TagFacts = {
+  tag: string;
+  unit: string;
+  rows: z.infer<typeof factRow>[];
+};
+
+function classify(start: string | null, end: string): FactPeriod {
+  if (!start) return "instant";
+  const days = (Date.parse(end) - Date.parse(start)) / dayMs;
   if (days >= 350 && days <= 380) return "FY";
   if (days >= 80 && days <= 100) return "Q";
   if (days >= 150 && days <= 290) return "YTD";
   return "other";
 }
 
-function pickUnit(units: Record<string, FactEntry[]>) {
-  const keys = Object.keys(units);
-  return PREFERRED_UNITS.find((unit) => keys.includes(unit)) ?? keys[0];
-}
-
-function seriesForTag(facts: CompanyFacts, tag: string): FundamentalPoint[] {
-  for (const taxonomy of TAXONOMIES) {
-    const concept = facts.facts[taxonomy]?.[tag];
-    if (!concept) continue;
-    const unit = pickUnit(concept.units);
-    if (!unit) continue;
-    const byPeriod = new Map<string, { first: FactEntry; latest: FactEntry }>();
-    for (const entry of concept.units[unit]) {
-      if (!Number.isFinite(entry.val)) continue;
-      const key = `${entry.start ?? ""}|${entry.end}`;
-      const seen = byPeriod.get(key);
-      if (!seen) byPeriod.set(key, { first: entry, latest: entry });
-      else {
-        if (entry.filed < seen.first.filed) seen.first = entry;
-        if (entry.filed >= seen.latest.filed) seen.latest = entry;
-      }
-    }
-    return [...byPeriod.values()].map(({ first, latest }) => {
-      const period = classify(latest);
-      return {
-        end: latest.end,
-        ...(latest.start ? { start: latest.start } : {}),
-        value: latest.val,
-        fy: first.fy ?? null,
-        fp: first.fp ?? null,
-        form: latest.form,
-        unit,
-        period,
-      };
-    });
-  }
-  return [];
-}
-
-export function conceptSeries(facts: CompanyFacts, concept: string) {
+/**
+ * One entry per period across an alias's tags. The first tag that reports a
+ * period wins, except for revenue, where the largest does: a landlord files
+ * rents as `Revenues` beside a sliver of contract revenue, and only the
+ * larger is the top line.
+ */
+export function conceptSeries(
+  facts: ReadonlyMap<string, TagFacts>,
+  concept: string,
+): FundamentalPoint[] {
+  const largest = normalizeConcept(concept) === "revenue";
   const merged = new Map<string, FundamentalPoint>();
-  for (const tag of aliasTags(concept))
-    for (const point of seriesForTag(facts, tag)) {
-      const key = `${point.start ?? ""}|${point.end}`;
-      if (!merged.has(key)) merged.set(key, point);
+  for (const tag of aliasTags(concept)) {
+    const found = facts.get(tag);
+    if (!found) continue;
+    for (const [start, end, value, fy, fp, form] of found.rows) {
+      const key = `${start ?? ""}|${end}`;
+      const seen = merged.get(key);
+      if (seen && !(largest && value > seen.value)) continue;
+      merged.set(key, {
+        end,
+        ...(start ? { start } : {}),
+        value,
+        fy,
+        fp,
+        form,
+        unit: found.unit,
+        period: classify(start, end),
+      });
     }
+  }
   return [...merged.values()].sort(
     (a, b) =>
       a.end.localeCompare(b.end) ||
@@ -201,63 +215,61 @@ const keepFrequency = (
   return point.period === "Q" || point.period === "instant";
 };
 
-const CACHE_TTL_MS = 6 * 3_600_000;
-const MAX_CACHED_POINTS = 600_000;
-const cache = new Map<
-  string,
-  { at: number; points: FundamentalPoint[]; entity: string }
->();
-let cachedPoints = 0;
-
-function remember(key: string, entity: string, points: FundamentalPoint[]) {
-  const existing = cache.get(key);
-  if (existing) cachedPoints -= existing.points.length;
-  cache.delete(key);
-  cache.set(key, { at: Date.now(), points, entity });
-  cachedPoints += points.length;
-  for (const [oldest, entry] of cache) {
-    if (cachedPoints <= MAX_CACHED_POINTS) break;
-    cachedPoints -= entry.points.length;
-    cache.delete(oldest);
-  }
-}
-
-export type SymbolFundamentals = {
-  entity: string;
-  concepts: Record<string, FundamentalPoint[]>;
+export type FundamentalsRequest = {
+  concepts: string[];
+  frequency: FundamentalFrequency;
+  since?: number;
 };
 
+export type FundamentalsBatch = {
+  companies: Record<string, Record<string, FundamentalPoint[]>>;
+  /** Not an SEC registrant, or not read before `until`. */
+  missing: string[];
+};
+
+/**
+ * Facts for any number of symbols in one relay read. Companies the relay has
+ * never seen are read from the SEC while it answers; the ones it did not get
+ * to are asked for again until `until`.
+ */
 export async function loadFundamentals(
-  symbol: string,
-  concepts: string[],
-  frequency: FundamentalFrequency,
-  sinceYear: number | undefined,
-): Promise<SymbolFundamentals | null> {
-  const fresh = Date.now() - CACHE_TTL_MS;
-  const cached = concepts.map((concept) => cache.get(`${symbol}|${concept}`));
-  let entity = "";
-  let rows: Array<FundamentalPoint[]>;
-  if (cached.every((hit) => hit && hit.at > fresh)) {
-    rows = cached.map((hit) => hit?.points ?? []);
-    entity = cached[0]?.entity ?? "";
-  } else {
-    const company = await lookupCik(symbol);
-    if (!company) return null;
-    const facts = await fetchCompanyFacts(company.cik);
-    entity = facts.entityName;
-    rows = concepts.map((concept) => {
-      const points = conceptSeries(facts, concept);
-      remember(`${symbol}|${concept}`, entity, points);
-      return points;
-    });
-  }
-  const result: Record<string, FundamentalPoint[]> = {};
-  concepts.forEach((concept, index) => {
-    result[concept] = rows[index].filter(
-      (point) =>
-        keepFrequency(point, frequency) &&
-        (sinceYear === undefined || Number(point.end.slice(0, 4)) >= sinceYear),
+  symbols: string[],
+  request: FundamentalsRequest,
+  until: number,
+  progress?: (done: number, total: number) => void,
+): Promise<FundamentalsBatch> {
+  const tags = [...new Set(request.concepts.flatMap(aliasTags))].filter((tag) =>
+    /^[A-Za-z0-9_]{2,200}$/.test(tag),
+  );
+  const result: FundamentalsBatch = { companies: {}, missing: [] };
+  let wanted = symbols;
+  while (wanted.length && tags.length) {
+    const { data } = await relayDataset(
+      "sec.facts",
+      {
+        symbols: wanted.join(","),
+        tags: tags.join(","),
+        since: request.since,
+      },
+      factsSchema,
     );
-  });
-  return { entity, concepts: result };
+    for (const [symbol, company] of Object.entries(data.companies)) {
+      const facts = new Map(company.facts.map((item) => [item.tag, item]));
+      result.companies[symbol] = Object.fromEntries(
+        request.concepts.map((concept) => [
+          concept,
+          conceptSeries(facts, concept).filter((point) =>
+            keepFrequency(point, request.frequency),
+          ),
+        ]),
+      );
+    }
+    result.missing.push(...data.missing);
+    const stuck = data.pending.length >= wanted.length;
+    wanted = data.pending;
+    progress?.(symbols.length - wanted.length, symbols.length);
+    if (stuck || Date.now() > until) break;
+  }
+  result.missing.push(...(tags.length ? wanted : symbols));
+  return result;
 }

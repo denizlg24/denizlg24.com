@@ -9,6 +9,10 @@ export const finishedChannel = "stockwatcher_jobs_finished";
 
 export const leaseMs = 60_000;
 export const perUserQueued = 5;
+/** One user's jobs at a time, so parallel tool calls do not wait in line. */
+export const perUserRunning = 2;
+/** An identical request this recent is the same question asked again. */
+const reuseMinutes = 5;
 
 export type JobStatus = "queued" | "running" | "done" | "dead";
 
@@ -56,28 +60,48 @@ export async function pgSql(): Promise<postgres.Sql> {
   return s.sql;
 }
 
+/**
+ * Queues a job, or returns the user's identical one that is still going or
+ * just finished: a turn that was cut off picks its result up on the retry.
+ */
 export async function enqueue(
   kind: string,
   payload: postgres.JSONValue,
   options: { userId: string | null; maxAttempts?: number },
 ): Promise<string> {
   const sql = await pgSql();
-  const id = randomUUID();
-  const inserted = await sql`
-    INSERT INTO stockwatcher_jobs
-      (id, kind, user_id, payload, status, max_attempts, run_after, created_at)
-    SELECT ${id}, ${kind}, ${options.userId}, ${sql.json(payload)}, 'queued',
-      ${options.maxAttempts ?? 2}, now(), now()
-    WHERE ${options.userId}::text IS NULL OR (
-      SELECT COUNT(*) FROM stockwatcher_jobs
-      WHERE user_id = ${options.userId} AND status IN ('queued', 'running')
-    ) < ${perUserQueued}`;
-  if (inserted.count === 0)
-    throw new QueueFullError(
-      `${perUserQueued} computations are already waiting. Let them finish, then retry.`,
-    );
-  await sql.notify(queuedChannel, kind);
-  return id;
+  const { userId } = options;
+  return sql.begin(async (tx) => {
+    if (userId) {
+      // One enqueue per user at a time, so two overlapping retries see each other.
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${`stockwatcher-jobs:${userId}`}))`;
+      const [same] = await tx<{ id: string }[]>`
+        SELECT id FROM stockwatcher_jobs
+        WHERE user_id = ${userId} AND kind = ${kind}
+          AND payload = ${sql.json(payload)}
+          AND (status IN ('queued', 'running')
+            OR (status = 'done' AND result->>'ok' = 'true'
+              AND finished_at > now() - ${`${reuseMinutes} minutes`}::interval))
+        ORDER BY created_at DESC LIMIT 1`;
+      if (same) return same.id;
+    }
+    const id = randomUUID();
+    const inserted = await tx`
+      INSERT INTO stockwatcher_jobs
+        (id, kind, user_id, payload, status, max_attempts, run_after, created_at)
+      SELECT ${id}, ${kind}, ${userId}, ${sql.json(payload)}, 'queued',
+        ${options.maxAttempts ?? 2}, now(), now()
+      WHERE ${userId}::text IS NULL OR (
+        SELECT COUNT(*) FROM stockwatcher_jobs
+        WHERE user_id = ${userId} AND status IN ('queued', 'running')
+      ) < ${perUserQueued}`;
+    if (inserted.count === 0)
+      throw new QueueFullError(
+        `${perUserQueued} computations are already waiting. Let them finish, then retry.`,
+      );
+    await tx.notify(queuedChannel, kind);
+    return id;
+  });
 }
 
 export async function readJob(id: string): Promise<Job | null> {
@@ -88,8 +112,8 @@ export async function readJob(id: string): Promise<Job | null> {
 }
 
 /**
- * Leases the oldest ready job whose user has nothing running, so one user's
- * burst cannot hold every worker slot.
+ * Leases the oldest ready job whose user is under the running limit, so one
+ * user's burst cannot hold every worker slot.
  */
 export async function claimNext(
   worker: string,
@@ -104,10 +128,10 @@ export async function claimNext(
       SELECT j.id FROM stockwatcher_jobs j
       WHERE j.status = 'queued' AND j.run_after <= now()
         AND j.kind = ANY(${kinds as string[]})
-        AND (j.user_id IS NULL OR NOT EXISTS (
-          SELECT 1 FROM stockwatcher_jobs r
+        AND (j.user_id IS NULL OR (
+          SELECT COUNT(*) FROM stockwatcher_jobs r
           WHERE r.user_id = j.user_id AND r.status = 'running'
-        ))
+        ) < ${perUserRunning})
       ORDER BY j.run_after LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
@@ -123,6 +147,49 @@ export async function heartbeat(id: string, worker: string): Promise<boolean> {
     SET lease_until = now() + ${`${leaseMs} milliseconds`}::interval
     WHERE id = ${id} AND worker = ${worker} AND status = 'running'`;
   return result.count === 1;
+}
+
+/** What a running job is doing, for the person waiting on it. */
+export async function reportProgress(
+  id: string,
+  worker: string,
+  note: string,
+): Promise<void> {
+  const sql = await pgSql();
+  await sql`
+    UPDATE stockwatcher_jobs SET progress = ${note.slice(0, 200)}
+    WHERE id = ${id} AND worker = ${worker} AND status = 'running'`;
+}
+
+/** The user's most recent job still going. */
+export async function activeJob(userId: string, kind: string) {
+  const sql = await pgSql();
+  const [row] = await sql<
+    { status: JobStatus; progress: string | null; created_at: Date }[]
+  >`
+    SELECT status, progress, created_at FROM stockwatcher_jobs
+    WHERE user_id = ${userId} AND kind = ${kind}
+      AND status IN ('queued', 'running')
+    ORDER BY created_at DESC LIMIT 1`;
+  return row
+    ? {
+        status: row.status,
+        progress: row.progress,
+        since: row.created_at.toISOString(),
+      }
+    : null;
+}
+
+/** Hands a stopping worker's unfinished jobs straight back, without spending an attempt. */
+export async function release(worker: string): Promise<void> {
+  const sql = await pgSql();
+  const rows = await sql`
+    UPDATE stockwatcher_jobs SET status = 'queued', lease_until = NULL,
+      attempts = GREATEST(0, attempts - 1), run_after = now(), worker = NULL,
+      progress = NULL
+    WHERE worker = ${worker} AND status = 'running'
+    RETURNING id`;
+  if (rows.length) await sql.notify(queuedChannel, "released");
 }
 
 export async function complete(

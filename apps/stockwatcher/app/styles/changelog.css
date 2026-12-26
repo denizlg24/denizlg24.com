@@ -1,0 +1,170 @@
+.changelog {
+  display: grid;
+  grid-template: minmax(0, 1fr) / 264px minmax(0, 1fr);
+  gap: 0;
+  width: calc(100vw - 48px);
+  max-width: 1720px;
+  height: calc(100dvh - 48px);
+  padding: 0;
+  overflow: hidden;
+}
+.changelog-side {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: 28px 20px;
+  overflow-y: auto;
+  border-right: 1px solid var(--rule);
+}
+.changelog-side .display-title {
+  margin-top: 6px;
+  font-size: 28px;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.changelog-side nav {
+  display: grid;
+}
+.changelog-side nav button {
+  padding: 7px 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-align: left;
+  border-top: 1px solid var(--rule);
+}
+.changelog-side nav button:hover,
+.changelog-side nav button[aria-current] {
+  color: var(--foreground);
+}
+.changelog-side nav button[aria-current] {
+  font-weight: 600;
+}
+.changelog-side small {
+  display: block;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.changelog-body {
+  padding: 28px 36px 48px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline-offset: -2px;
+}
+.changelog-body section {
+  max-width: 1240px;
+  margin: 0 auto;
+  scroll-margin-top: 28px;
+}
+.changelog-body section + section {
+  margin-top: 56px;
+}
+.changelog-body header {
+  display: flex;
+  gap: 32px;
+  align-items: end;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.changelog-body h3 {
+  font-size: 20px;
+  font-weight: 600;
+}
+.changelog-body p {
+  max-width: 68ch;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+}
+.changelog-body header a {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 14px;
+  color: var(--primary-foreground);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  background: var(--primary);
+  border-radius: 4px;
+}
+.changelog-body header a svg {
+  width: 14px;
+}
+.changelog-body ul {
+  margin: 10px 0 32px;
+}
+.changelog-body li {
+  padding: 10px 0;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  border-top: 1px solid var(--rule);
+}
+.changelog-media {
+  position: relative;
+  overflow: hidden;
+  background: var(--muted);
+  border-radius: 6px;
+  outline: 1px solid var(--rule);
+}
+.changelog-media :is(img, video) {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.changelog-play {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: #fff;
+  background: rgb(11 17 14 / 72%);
+  border-radius: 999px;
+}
+.changelog-play svg {
+  width: 16px;
+}
+.changelog-play.is-playing {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.changelog-media:hover .changelog-play,
+.changelog-play:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .changelog-play.is-playing {
+    opacity: 1;
+  }
+}
+@media (max-width: 900px) {
+  .changelog {
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    width: calc(100vw - 16px);
+    max-width: none;
+    height: calc(100dvh - 16px);
+  }
+  .changelog-side {
+    gap: 0;
+    padding: 18px 44px 14px 18px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .changelog-side nav[aria-label="In this release"] {
+    display: none;
+  }
+  .changelog-side .display-title {
+    font-size: 24px;
+  }
+  .changelog-body {
+    padding: 18px 18px 32px;
+  }
+  .changelog-body header {
+    display: grid;
+    gap: 12px;
+    justify-content: start;
+  }
+}

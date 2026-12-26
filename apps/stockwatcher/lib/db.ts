@@ -294,6 +294,7 @@ function pg(url: string) {
         result JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL,
         finished_at TIMESTAMPTZ
       )`;
+      await sql`ALTER TABLE stockwatcher_jobs ADD COLUMN IF NOT EXISTS progress TEXT`;
       await sql`CREATE INDEX IF NOT EXISTS stockwatcher_jobs_ready ON stockwatcher_jobs(status, run_after)`;
       await sql`CREATE INDEX IF NOT EXISTS stockwatcher_jobs_user ON stockwatcher_jobs(user_id, status)`;
       await sql`CREATE TABLE IF NOT EXISTS stockwatcher_ai_keys (
@@ -491,6 +492,7 @@ function initialWorkspace(): Workspace {
     hiddenLinks: [],
     chartTemplates: [],
     tourSeen: false,
+    changelogSeen: null,
   };
 }
 
@@ -577,6 +579,27 @@ export async function alertWorkspaces(): Promise<
       id: String(row.user_id),
       ...decode({ revision: Number(row.revision), data: row.data }),
     }));
+}
+
+/** Every ticker on anyone's watchlist, the most watched first. */
+export async function watchedSymbols(limit: number): Promise<string[]> {
+  const url = process.env.DATABASE_URL;
+  if (url) {
+    const sql = await pg(url);
+    const rows = await sql<{ symbol: string }[]>`
+      SELECT symbol FROM stockwatcher_workspaces,
+        jsonb_array_elements(data->'watchlists') AS list,
+        jsonb_array_elements_text(list->'symbols') AS symbol
+      WHERE user_id NOT LIKE 'demo:%'
+      GROUP BY symbol ORDER BY COUNT(*) DESC, symbol LIMIT ${limit}`;
+    return rows.map((row) => row.symbol);
+  }
+  return sqlite()
+    .prepare(
+      "SELECT s.value AS symbol FROM workspaces, json_each(data, '$.watchlists') AS list, json_each(list.value, '$.symbols') AS s WHERE user_id NOT LIKE 'demo:%' GROUP BY s.value ORDER BY COUNT(*) DESC, s.value LIMIT ?",
+    )
+    .all(limit)
+    .map((row) => String(row.symbol));
 }
 
 export async function routineWorkspaces(): Promise<

@@ -32,3 +32,58 @@ export const coverageSchema = z
     }
     return out;
   });
+
+/** What is known so far; `complete` once every probe has settled. */
+export const coverageAnswerSchema = z.object({
+  coverage: coverageSchema,
+  complete: z.boolean(),
+});
+export type CoverageAnswer = z.infer<typeof coverageAnswerSchema>;
+
+const always: readonly SecurityFunction[] = ["GP", "DES", "RELS"];
+const company: readonly SecurityFunction[] = [
+  "FA",
+  "ANR",
+  "ERN",
+  "HDS",
+  "CN",
+  "VOLU",
+];
+const usListed: readonly SecurityFunction[] = [
+  "INST",
+  "SI",
+  "DARK",
+  "OMON",
+  "IVOL",
+];
+
+/**
+ * What a ticker almost certainly has, read off its form, for the moment
+ * before anything is known about it. Deliberately short: a panel that turns
+ * out to exist appears, but one shown and then taken away is a misclick.
+ */
+export function predictCoverage(symbol: string): readonly SecurityFunction[] {
+  if (symbol.startsWith("^")) return [...always, "CN"];
+  if (/=[FX]$|-(USD|EUR|USDT)$/.test(symbol)) return [...always, "CN", "VOLU"];
+  if (symbol.includes(".")) return [...always, ...company];
+  return [...always, ...company, ...usListed];
+}
+
+/**
+ * The functions to show. Known answers decide; where a source has not
+ * answered, or is down, the prediction does.
+ */
+export function visibleFunctions(
+  symbol: string | undefined,
+  answer: CoverageAnswer | undefined,
+  active: SecurityFunction,
+): SecurityFunction[] {
+  if (!symbol) return securityFunctions.map((item) => item.code);
+  const predicted = predictCoverage(symbol);
+  return securityFunctions
+    .map((item) => item.code)
+    .filter((code) => {
+      if (code === active || always.includes(code)) return true;
+      return answer?.coverage[code] ?? predicted.includes(code);
+    });
+}

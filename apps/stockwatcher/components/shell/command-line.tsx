@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSearch } from "@/components/market-widgets";
+import { useIbkr } from "@/components/options/trades-access";
 import {
   Dialog,
   DialogContent,
@@ -12,6 +13,8 @@ import {
 import {
   type Command,
   functionKeys,
+  ibkrFunctions,
+  liveMarketsEntry,
   monitorFunctions,
   parseCommand,
   securityFunctions,
@@ -72,13 +75,16 @@ const modalOpen = () =>
     ),
   );
 
-function idleSuggestions(current: string | undefined): Suggestion[] {
+function idleSuggestions(
+  current: string | undefined,
+  ibkr: boolean,
+): Suggestion[] {
   const recent = readHistory()
     .slice(0, 4)
     .map((entry) => {
       const words = entry.split(/\s+/);
       const last = words.at(-1) ?? "";
-      const match = suggestFunctions(last, 1)[0];
+      const match = suggestFunctions(last, 1, ibkr)[0];
       const named = match?.code === last ? match : undefined;
       return {
         value: entry,
@@ -124,6 +130,7 @@ export function CommandLine({
   current?: string;
   onCommand: (command: Command) => void;
 }) {
+  const ibkr = useIbkr();
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
@@ -183,7 +190,9 @@ export function CommandLine({
   }, []);
 
   const lead =
-    words.length === 1 && /\s$/.test(text) ? parseCommand(words[0]) : null;
+    words.length === 1 && /\s$/.test(text)
+      ? parseCommand(words[0], undefined, ibkr)
+      : null;
   const tickerContext = lead?.kind === "security" ? lead.ticker : undefined;
   const functionHints: Suggestion[] = (
     tickerContext
@@ -191,7 +200,7 @@ export function CommandLine({
           ...item,
           scope: "security" as const,
         }))
-      : suggestFunctions(text, 7)
+      : suggestFunctions(text, 7, ibkr)
   ).map((item) => {
     const prefix = tickerContext
       ? `${tickerContext} `
@@ -241,7 +250,7 @@ export function CommandLine({
         ),
         ...symbolHints,
       ].slice(0, 12)
-    : idleSuggestions(current);
+    : idleSuggestions(current, ibkr);
 
   function close() {
     setText("");
@@ -251,7 +260,7 @@ export function CommandLine({
   }
 
   function run(value: string) {
-    const command = parseCommand(value, current);
+    const command = parseCommand(value, current, ibkr);
     if (!command) return;
     try {
       const entry = value.trim().toUpperCase();
@@ -421,18 +430,19 @@ export function CommandLine({
 export function CommandHelp({
   close,
   onTour,
+  onChangelog,
 }: {
   close: () => void;
   onTour?: () => void;
+  onChangelog?: () => void;
 }) {
+  const ibkr = useIbkr();
   const sections = [
     {
       title: "Ticker functions · TICKER FN <GO>",
-      items: securityFunctions.map(({ code, label, detail }) => ({
-        code,
-        label,
-        detail,
-      })),
+      items: [...securityFunctions, ...(ibkr ? ibkrFunctions : [])].map(
+        ({ code, label, detail }) => ({ code, label, detail }),
+      ),
     },
     {
       title: "Monitors",
@@ -460,11 +470,9 @@ export function CommandHelp({
     },
     {
       title: "Workspace",
-      items: workspaceFunctions.map(({ code, label, detail }) => ({
-        code,
-        label,
-        detail,
-      })),
+      items: [...workspaceFunctions, ...(ibkr ? [liveMarketsEntry] : [])].map(
+        ({ code, label, detail }) => ({ code, label, detail }),
+      ),
     },
   ];
   return (
@@ -484,11 +492,18 @@ export function CommandHelp({
             Bloomberg-style yellow keys such as <kbd>US EQUITY</kbd> and{" "}
             <kbd>&lt;GO&gt;</kbd> are accepted and ignored.
           </DialogDescription>
-          {onTour ? (
-            <button type="button" className="chip help-tour" onClick={onTour}>
-              Take the guided tour
-            </button>
-          ) : null}
+          <div className="flex flex-wrap gap-2">
+            {onTour ? (
+              <button type="button" className="chip help-tour" onClick={onTour}>
+                Take the guided tour
+              </button>
+            ) : null}
+            {onChangelog ? (
+              <button type="button" className="chip" onClick={onChangelog}>
+                What’s new
+              </button>
+            ) : null}
+          </div>
         </DialogHeader>
         {sections.map((section) => (
           <section key={section.title}>

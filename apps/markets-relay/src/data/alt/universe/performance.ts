@@ -36,12 +36,16 @@ export function references(
   timestamps: number[],
   closes: (number | null)[],
   starts: Record<Window, string>,
+  /** A day's move past this many times is a change of unit; nothing before it counts. */
+  maxJump = Number.POSITIVE_INFINITY,
 ): References | null {
   const days: { date: string; close: number }[] = [];
   timestamps.forEach((timestamp, index) => {
     const close = closes[index];
-    if (close != null && close > 0)
-      days.push({ date: newYorkDate(new Date(timestamp * 1000)), close });
+    if (close == null || close <= 0) return;
+    const before = days.at(-1)?.close ?? close;
+    if (Math.max(close / before, before / close) > maxJump) days.length = 0;
+    days.push({ date: newYorkDate(new Date(timestamp * 1000)), close });
   });
   const latest = days.at(-1);
   if (!latest) return null;

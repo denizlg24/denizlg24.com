@@ -31,7 +31,7 @@ import {
   useEffectEvent,
   useState,
 } from "react";
-import { mutate } from "swr";
+import useSWR, { mutate } from "swr";
 import {
   Question,
   QuestionActions,
@@ -52,6 +52,7 @@ import {
 import { isToolRunning, Tool, ToolStatus } from "@/components/ai-elements/tool";
 import { ChartView } from "@/components/reports/chart";
 import { ShareControl } from "@/components/reports/share-control";
+import { api } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import type { StockwatcherMessage, StockwatcherTools } from "@/lib/ai/tools";
 import { formatTarget, metricLabels } from "@/lib/alerts";
@@ -197,6 +198,10 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getOptions": "Options",
   "tool-getImpliedVolatility": "Implied volatility",
   "tool-getOptionsFlow": "Options flow",
+  "tool-analyzeOptionStrategy": "Option strategy",
+  "tool-getVolatilityHistory": "Volatility history",
+  "tool-getOptionsPositioning": "Options positioning",
+  "tool-getVolatilityBoard": "Volatility board",
   "tool-screenUniverse": "Universe screen",
   "tool-getSectorPerformance": "Sector performance",
   "tool-listUniverses": "Universes",
@@ -421,6 +426,14 @@ export function runningLabel(part: ToolPart): string {
       return part.input?.symbol
         ? `Reading ${part.input.symbol} options flow`
         : "Reading options flow";
+    case "tool-analyzeOptionStrategy":
+      return "Pricing the option strategy";
+    case "tool-getVolatilityHistory":
+      return "Reading volatility history";
+    case "tool-getOptionsPositioning":
+      return "Reading options positioning";
+    case "tool-getVolatilityBoard":
+      return "Scanning implied volatility";
     case "tool-screenUniverse":
       return "Screening your universe";
     case "tool-getSectorPerformance":
@@ -495,10 +508,25 @@ export function ToolPartView({
       ) : part.state === "output-error" ? (
         <ToolError name={toolNames[part.type]} text={part.errorText} />
       ) : isToolRunning(part.state) ? (
-        <ToolStatus text={runningLabel(part)} />
+        part.type === "tool-compute" && part.state === "input-available" ? (
+          <ComputeStatus text={runningLabel(part)} />
+        ) : (
+          <ToolStatus text={runningLabel(part)} />
+        )
       ) : null}
     </Tool>
   );
+}
+
+/** A long computation says how far it is, from the worker running it. */
+function ComputeStatus({ text }: { text: string }) {
+  const { data } = useSWR<{ job: { progress: string | null } | null }>(
+    "/api/jobs",
+    api,
+    { refreshInterval: 1_500, shouldRetryOnError: false },
+  );
+  const progress = data?.job?.progress;
+  return <ToolStatus text={progress ? `${text} · ${progress}` : text} />;
 }
 
 function ToolError({ name, text }: { name: string; text: string }) {

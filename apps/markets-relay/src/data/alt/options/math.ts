@@ -119,6 +119,64 @@ export function atmIv(chain: Pick<Chain, "spot" | "asOf">, set: Expiry) {
   );
 }
 
+const pdf = (x: number) => Math.exp((-x * x) / 2) / Math.sqrt(2 * Math.PI);
+
+export function deltaGamma(
+  side: Side,
+  spot: number,
+  strike: number,
+  vol: number,
+  T: number,
+) {
+  const a =
+    (Math.log(spot / strike) + (RISK_FREE + (vol * vol) / 2) * T) /
+    (vol * Math.sqrt(T));
+  return {
+    delta: side === "call" ? cdf(a) : cdf(a) - 1,
+    gamma: pdf(a) / (spot * vol * Math.sqrt(T)),
+  };
+}
+
+/** IV where the curve of one side crosses `target` delta; null outside the quoted strikes. */
+export function ivAtDelta(
+  points: { strike: number; iv: number; delta: number }[],
+  target: number,
+) {
+  const sorted = [...points].sort((a, b) => a.strike - b.strike);
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1];
+    const b = sorted[i];
+    if (!a || !b || a.delta === b.delta) continue;
+    if (
+      target >= Math.min(a.delta, b.delta) &&
+      target <= Math.max(a.delta, b.delta)
+    )
+      return a.iv + ((b.iv - a.iv) * (target - a.delta)) / (b.delta - a.delta);
+  }
+  return null;
+}
+
+/**
+ * Volatility at `days`, interpolated in total variance between the expiries
+ * around it. Past the last expiry or before the first it is null, except
+ * within a fifth of the horizon, where the nearest expiry stands in.
+ */
+export function ivAtTenor(points: { T: number; iv: number }[], days: number) {
+  const target = days / 365;
+  const sorted = [...points].sort((a, b) => a.T - b.T);
+  const below = sorted.filter((point) => point.T <= target).at(-1);
+  const above = sorted.find((point) => point.T >= target);
+  if (below && above) {
+    if (above.T === below.T) return above.iv;
+    const weight = (target - below.T) / (above.T - below.T);
+    const variance =
+      below.iv ** 2 * below.T * (1 - weight) + above.iv ** 2 * above.T * weight;
+    return Math.sqrt(variance / target);
+  }
+  const only = below ?? above;
+  return only && Math.abs(only.T / target - 1) <= 0.2 ? only.iv : null;
+}
+
 const TARGET = 30 / 365;
 /** An expiry days from settlement prices gamma, not a month of volatility. */
 const SHORTEST = 5 / 365;

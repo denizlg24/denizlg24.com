@@ -3,7 +3,9 @@ import * as archive from "./handlers/archive";
 import * as congress from "./handlers/congress";
 import * as edgar from "./handlers/edgar";
 import * as etfFlows from "./handlers/etf-flows";
+import * as fundamentals from "./handlers/fundamentals";
 import * as gov from "./handlers/gov";
+import * as ibkr from "./handlers/ibkr";
 import * as market from "./handlers/market";
 import * as markets from "./handlers/markets";
 import * as news from "./handlers/news";
@@ -31,6 +33,8 @@ const domains: { handlers: AltHandlers; warmers: AltWarmer[] }[] = [
   ratings,
   etfFlows,
   options,
+  fundamentals,
+  ibkr,
 ];
 
 export const altHandlers: AltHandlers = Object.assign(

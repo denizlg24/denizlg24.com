@@ -31,3 +31,21 @@ services:
       timeout: 5s
       retries: 6
       start_period: 10s
+
+  # The IBKR login for option trades, for a relay run outside Docker with
+  # IBKR_GATEWAY=127.0.0.1:4001. Credentials go in .env.ibkr.local (gitignored).
+  ib-gateway:
+    build: ./ib-gateway
+    profiles: [ibkr]
+    ports:
+      - "127.0.0.1:4001:4003"
+    environment:
+      TWS_USERID: ${IBKR_USERNAME:-}
+      TWS_PASSWORD: ${IBKR_PASSWORD:-}
+      IBKR_TOTP_SECRET: ${IBKR_TOTP_SECRET:-}
+      TRADING_MODE: live
+      READ_ONLY_API: "yes"
+      TWOFA_TIMEOUT_ACTION: exit
+      EXISTING_SESSION_DETECTED_ACTION: secondary
+      TIME_ZONE: America/New_York
+    restart: "no"

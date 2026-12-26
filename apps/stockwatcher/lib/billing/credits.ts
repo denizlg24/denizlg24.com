@@ -7,7 +7,7 @@ import { MC_PER_CREDIT } from "./units";
 export { MC_PER_CREDIT };
 
 const MC_PER_USD = 100 * MC_PER_CREDIT;
-const HOLD_MINUTES = 10;
+const HOLD_MINUTES = 15;
 
 const numberEnv = (name: string, fallback: number) => {
   const value = Number(process.env[name]);

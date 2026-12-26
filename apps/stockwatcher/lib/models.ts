@@ -472,6 +472,8 @@ export const workspaceSchema = z.object({
   hiddenLinks: z.array(z.string().max(200)).max(1000).default([]),
   chartTemplates: z.array(chartTemplateSchema).max(30).default([]),
   tourSeen: z.boolean().default(false),
+  /** The newest release whose changelog this person has seen. */
+  changelogSeen: z.string().max(80).nullable().default(null),
   requests: z
     .array(
       z.object({

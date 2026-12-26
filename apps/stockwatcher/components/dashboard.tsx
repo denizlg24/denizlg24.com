@@ -12,6 +12,7 @@ import {
   dashboardFromResult,
   dashboardLink,
 } from "@/lib/assistant-types";
+import { hasNews, latestRelease } from "@/lib/changelog";
 import type { WorkspaceRecord } from "@/lib/db";
 import type {
   ChartPreferences,
@@ -23,6 +24,8 @@ import { encodeOverlay } from "@/lib/overlay";
 import {
   type Command,
   functionKeys,
+  ibkrFunctions,
+  ibkrMarketTab,
   type MarketTab,
   type MonitorFunction,
   marketTabs,
@@ -52,6 +55,7 @@ import { FearGreedPanel } from "./fear-greed";
 import type { Save } from "./forms";
 import { useLiveStatus } from "./live-quotes";
 import { ChartPanel, MarketMap } from "./market-widgets";
+import { useIbkrAccess } from "./options/trades-access";
 import type { ResearchTab } from "./research";
 import { api, Loading } from "./shared";
 import { CommandHelp } from "./shell/command-line";
@@ -119,6 +123,13 @@ const BondsView = dynamic(
   () => import("./bonds/bonds-view").then((module) => module.BondsView),
   { loading: () => <Loading /> },
 );
+const ChangelogDialog = dynamic(
+  () =>
+    import("./changelog/changelog-dialog").then(
+      (module) => module.ChangelogDialog,
+    ),
+  { ssr: false },
+);
 const Monitor = dynamic(
   () => import("./security/monitor").then((module) => module.Monitor),
   { loading: () => <Loading /> },
@@ -137,7 +148,8 @@ const DocumentsPanel = dynamic(
 
 const mobileQuery = "(max-width: 980px)";
 const securityFn = (value?: string): SecurityFunction =>
-  securityFunctions.find((item) => item.code === value)?.code ?? "GP";
+  [...securityFunctions, ...ibkrFunctions].find((item) => item.code === value)
+    ?.code ?? "GP";
 const monitorFn = (value?: string): MonitorFunction =>
   monitorFunctions.find((item) => item.code === value)?.code ?? "MOST";
 
@@ -177,9 +189,12 @@ export function Dashboard({
     universe,
     symbols: viewState?.symbols,
   };
+  const ibkr = useIbkrAccess();
   // A state that names stocks, a group or a start date asks for the map view.
   const marketTab: MarketTab =
-    marketTabs.find((item) => item.code === viewState?.fn)?.code ??
+    [...marketTabs, ...(ibkr === "none" ? [] : [ibkrMarketTab])].find(
+      (item) => item.code === viewState?.fn,
+    )?.code ??
     (viewState?.symbols ||
     viewState?.universe ||
     viewState?.ticker ||
@@ -350,9 +365,11 @@ export function Dashboard({
       startTour(() => {
         touring.current = false;
         if (!workspaceRef.current.tourSeen)
-          void save((current) => ({ ...current, tourSeen: true })).catch(
-            () => undefined,
-          );
+          void save((current) => ({
+            ...current,
+            tourSeen: true,
+            changelogSeen: latestRelease,
+          })).catch(() => undefined);
       }),
     );
   }, [save]);
@@ -363,10 +380,32 @@ export function Dashboard({
     // Only on first load: later workspace refreshes must not restart it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const [changelog, setChangelog] = useState(false);
+  const closeChangelog = () => {
+    setChangelog(false);
+    if (workspace.changelogSeen !== latestRelease)
+      void save((current) => ({
+        ...current,
+        changelogSeen: latestRelease,
+      })).catch(() => undefined);
+  };
+  const openChangelog = () => {
+    setHelp(false);
+    setNavOpen(false);
+    setChangelog(true);
+  };
+  useEffect(() => {
+    if (!hasNews(workspace) || navigator.webdriver) return;
+    const timer = setTimeout(() => setChangelog(true), 900);
+    return () => clearTimeout(timer);
+    // Only on first load, like the tour.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   function runCommand(command: Command) {
     setNavOpen(false);
     if (command.kind === "help") setHelp(true);
     else if (command.kind === "tour") beginTour();
+    else if (command.kind === "changelog") openChangelog();
     else if (command.kind === "search") setSearch(command.query);
     else if (command.kind === "view") go(command.view);
     else if (command.kind === "trade") {
@@ -972,6 +1011,7 @@ export function Dashboard({
               account={account}
               save={save}
               onEditTicker={() => setTickerEditing(true)}
+              onChangelog={openChangelog}
             />
           ) : null}
           <footer className="workspace-footer">
@@ -1052,8 +1092,13 @@ export function Dashboard({
         />
       ) : null}
       {help ? (
-        <CommandHelp close={() => setHelp(false)} onTour={beginTour} />
+        <CommandHelp
+          close={() => setHelp(false)}
+          onTour={beginTour}
+          onChangelog={openChangelog}
+        />
       ) : null}
+      {changelog ? <ChangelogDialog close={closeChangelog} /> : null}
       {modal === "symbol" ? (
         <AddSymbolDialog
           lists={workspace.watchlists}

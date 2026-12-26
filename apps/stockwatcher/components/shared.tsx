@@ -27,7 +27,13 @@ export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export function Tick({ value }: { value: number | null | undefined }) {
+export function Tick({
+  value,
+  format = amount,
+}: {
+  value: number | null | undefined;
+  format?: (value: number | null | undefined) => string;
+}) {
   const [shown, setShown] = useState(value);
   const [flash, setFlash] = useState<{ dir: "up" | "down"; n: number }>();
   if (value !== shown) {
@@ -37,7 +43,7 @@ export function Tick({ value }: { value: number | null | undefined }) {
   }
   return (
     <span key={flash?.n} className={flash ? `tick tick-${flash.dir}` : "tick"}>
-      {amount(value)}
+      {format(value)}
     </span>
   );
 }

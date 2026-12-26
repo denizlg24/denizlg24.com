@@ -22,9 +22,9 @@ import { runSandbox, sandboxLimits } from "./sandbox";
 import { attempt, isoTime, ticker } from "./shared";
 
 const MAX_SYMBOLS = 600;
-const MAX_BARS = 200_000;
-const CONCURRENCY = 8;
-const FETCH_BUDGET_MS = 60_000;
+const MAX_BARS = 400_000;
+const CONCURRENCY = 20;
+const FETCH_BUDGET_MS = 150_000;
 const MAX_MISSING_LISTED = 50;
 const BAR_TTL_MS = 300_000;
 const INTRADAY_TTL_MS = 60_000;
@@ -124,7 +124,7 @@ export const dataRequest = z.object({
     .enum(rangeKeys)
     .optional()
     .describe(
-      "Bar window: 1D (5m bars), 5D (30m), 1M/3M/6M/YTD/1Y (daily), 5Y (weekly). Default 1Y when symbols or a universe is given and history is not.",
+      "Bar window: 1D (5m bars), 5D (30m), 1M/3M/6M/YTD/1Y (daily), 5Y (weekly). Default 1Y when symbols or a universe is given and nothing else is asked for.",
     ),
   history: z
     .object({
@@ -144,7 +144,10 @@ export const dataRequest = z.object({
 
 type DataRequest = z.infer<typeof dataRequest>;
 
-async function loadData(request: DataRequest) {
+async function loadData(
+  request: DataRequest,
+  progress?: (note: string) => void,
+) {
   const symbols = [
     ...new Set([
       ...(request.symbols ?? []),
@@ -161,20 +164,26 @@ async function loadData(request: DataRequest) {
     throw new Error("Pass either data.range or data.history, not both.");
   const barRequest: BarRequest | null =
     symbols.length === 0 ||
-    (request.fundamentals && !request.range && !request.history)
+    ((request.fundamentals || request.metrics || request.quotes) &&
+      !request.range &&
+      !request.history)
       ? null
       : request.history
         ? { kind: "history", ...request.history }
         : { kind: "range", range: request.range ?? "1Y" };
 
-  const extraLoad = loadExtra(symbols, request);
   const until = Date.now() + FETCH_BUDGET_MS;
+  const extraLoad = loadExtra(symbols, request, { until, progress });
+  // Awaited after the prices: a failure in between must not go unhandled.
+  extraLoad.catch(() => undefined);
   const bars: Record<string, Bar[]> = {};
   const quoteMap: Record<string, Quote> = {};
   const missing = new Set<string>();
 
   if (barRequest) {
+    let done = 0;
     const skipped = await forEachLimited(symbols, until, async (symbol) => {
+      progress?.(`Loaded prices of ${done++} of ${symbols.length} symbols`);
       try {
         bars[symbol] = await fetchBars(symbol, barRequest);
       } catch {
@@ -229,6 +238,7 @@ async function loadData(request: DataRequest) {
       missing: [...missing],
       fundamentals: extra.fundamentals,
       missingFundamentals: extra.missingFundamentals,
+      metrics: extra.metrics,
       macro: extra.macro,
       missingMacro: extra.missingMacro,
       fearGreed: extra.fearGreed,
@@ -241,9 +251,10 @@ async function loadData(request: DataRequest) {
 const description = `Run JavaScript in an isolated sandbox over live market data to calculate anything the other tools do not give directly: custom formulas, indicators, screens, breadth or statistics across a universe, backtests, correlations, any algorithm. The server fetches the data you declare first, then runs your code; there is no network, filesystem or require inside the code.
 
 Input: description (one line, shown to the user), data (what to fetch), code (a function BODY: it receives the frozen objects data and ta, and must return a JSON-serialisable value; synchronous; no await).
-data: { symbols?: string[], universe?: "S&P 500" | ..., range?: 1D|5D|1M|3M|6M|YTD|1Y|2Y|5Y|10Y|MAX, history?: { years, interval: 1d|1wk|1mo }, quotes?: boolean, portfolio?: boolean, fundamentals?: { concepts: string[], frequency?: "annual"|"quarterly"|"all", since?: year }, macro?: { series: string[], from?: "YYYY-MM-DD" }, fearGreed?: boolean }. Up to ${MAX_SYMBOLS} symbols and ${MAX_BARS / 1000}k bars in total. Give no data at all for a pure formula. Range 1Y daily bars are enough for 50 and 200-day averages; use history for longer lookbacks (adjusted for splits and dividends).
+data: { symbols?: string[], universe?: "S&P 500" | ..., range?: 1D|5D|1M|3M|6M|YTD|1Y|2Y|5Y|10Y|MAX, history?: { years, interval: 1d|1wk|1mo }, quotes?: boolean, portfolio?: boolean, metrics?: boolean, fundamentals?: { concepts: string[], frequency?: "annual"|"quarterly"|"all", since?: year }, macro?: { series: string[], from?: "YYYY-MM-DD" }, fearGreed?: boolean }. Up to ${MAX_SYMBOLS} symbols and ${MAX_BARS / 1000}k bars in total. Give no data at all for a pure formula. Bars are loaded by default, but skipped when only quotes, metrics or fundamentals are asked for without range or history. Range 1Y daily bars are enough for 50 and 200-day averages; use history for longer lookbacks (adjusted for splits and dividends).
 In code: data.bars[symbol] = [{ time (unix seconds), open, high, low, close, volume|null }] oldest first; data.quotes[symbol] = { symbol, name, currency, price, previous, change, percent, open, high, low, yearHigh, yearLow, volume, cap, time }; data.missing = symbols that failed to load (exclude them from denominators and say how many); data.asOf.
-Fundamentals (SEC XBRL, US SEC registrants only; needs symbols or a universe; bars are then skipped unless you also give range or history): data.fundamentals[symbol][concept] = [{ end, start?, value, fy, fp, form, unit, period }] oldest first, one entry per fiscal period (restatements: the latest filing wins), unit USD, USD/shares or shares. period: "FY" annual flow (~12 months), "Q" single-quarter flow (~3 months), "YTD" cumulative 6/9-month flow, "instant" balance-sheet or point-in-time value (fp FY or Q1..Q3). Q4 is not reported on its own: derive it as FY minus the 9-month YTD, and TTM as latest FY + current YTD - prior-year YTD. frequency "annual" keeps FY and fiscal-year-end instants; "quarterly" keeps Q and all instants; "all" (default) keeps everything. Up to 12 concepts per request; concept is an alias (case-insensitive: revenue, costOfRevenue, grossProfit, operatingIncome, netIncome, eps, epsBasic, dilutedShares, basicShares, sharesOutstanding, operatingCashFlow, capex, depreciation, shareBasedCompensation, rnd, sga, interestExpense, incomeTax, dividendsPaid, buybacks, cash, assets, currentAssets, liabilities, currentLiabilities, equity, longTermDebt, inventory, receivables; each merges the tags companies switch between over time) or any raw XBRL tag such as PaymentsToAcquirePropertyPlantAndEquipment. The result is keyed by the concept string you passed. A concept a company never reported is []. data.missingFundamentals = symbols with no SEC filings or that did not load in time (non-US listings, indices, ETFs; the first run for ~500 names takes about a minute, then they are cached, so retry if many are listed). Total cap 150k data points: for a universe pick few concepts, frequency "annual" and since.
+Fundamentals (SEC XBRL, US SEC registrants only; needs symbols or a universe): data.fundamentals[symbol][concept] = [{ end, start?, value, fy, fp, form, unit, period }] oldest first, one entry per fiscal period (restatements: the latest filing wins), unit USD, USD/shares or shares. period: "FY" annual flow (~12 months), "Q" single-quarter flow (~3 months), "YTD" cumulative 6/9-month flow, "instant" balance-sheet or point-in-time value (fp FY or Q1..Q3). Q4 is not reported on its own: derive it as FY minus the 9-month YTD, and TTM as latest FY + current YTD - prior-year YTD. frequency "annual" keeps FY and fiscal-year-end instants; "quarterly" keeps Q and all instants; "all" (default) keeps everything. Up to 12 concepts per request; concept is an alias (case-insensitive: revenue, costOfRevenue, grossProfit, operatingIncome, netIncome, eps, epsBasic, dilutedShares, basicShares, sharesOutstanding, operatingCashFlow, capex, depreciation, shareBasedCompensation, rnd, sga, interestExpense, incomeTax, dividendsPaid, buybacks, cash, assets, currentAssets, liabilities, currentLiabilities, equity, longTermDebt, inventory, receivables; each merges the tags companies switch between over time) or any raw XBRL tag such as PaymentsToAcquirePropertyPlantAndEquipment. The result is keyed by the concept string you passed. A concept a company never reported is []. data.missingFundamentals = symbols with no SEC filings or that did not load in time (non-US listings, indices, ETFs; retry if many are listed). Total cap 400k data points: for a universe pick few concepts, frequency "annual" and since.
+Metrics (metrics: true): data.metrics[symbol] = ready-made fundamentals over the trailing twelve months from SEC filings, about 3,000 US stocks above $300M; all of them when no symbols or universe are given. Always prefer this to fundamentals for screens and comparisons: it is instant. Percent: revenueGrowth, revenueGrowthQuarter (year over year), revenueCagr3y, epsGrowth, grossMargin, operatingMargin, operatingMarginChange (points), netMargin, fcfMargin, returnOnEquity, returnOnAssets, returnOnCapital, researchToRevenue, stockCompToRevenue, shareCountChange. Times: debtToEquity, currentRatio, interestCoverage. Money in currency: revenue, netIncome, fcf, netDebt, shareholderReturns. Also asOf (period end) and basis (TTM or FY). null means the company does not report that line (banks and insurers have no operating income): never treat it as zero, and say how many were left out.
 Macro (any FRED series id): data.macro[ID] = [{ date: "YYYY-MM-DD", value }] oldest first, missing values dropped; data.missingMacro = ids that failed. Up to 20 series; use from to shorten daily series.
 Portfolio (portfolio: true): data.portfolio = [{ id, name, broker (true when synced from a broker), targets ({ SYMBOL: percent of the book }, the saved model weights, may be empty), positions: [{ symbol, currency, quantity, cost (total, in currency), realized }] (long), shorts: the same shape with negative quantity and cost }], open positions only, with data.quotes filled for every held symbol. Weights are only meaningful within one currency. A drift signal: value each position at data.quotes[symbol].price, compare quantity × price / book value × 100 with targets[symbol].
 Fear & Greed (fearGreed: true): data.fearGreed = { score, band (extremeFear|fear|neutral|greed|extremeGreed), rating, updatedAt, stale, previous: { close, week, month, year }, indicators: [{ key (momentum|strength|breadth|putCall|junkBond|volatility|safeHaven), score, raw }], history: [{ date, score }] (last 400 trading days, oldest first) }, or null when CNN could not be reached. A signal on it: return { trigger: data.fearGreed.score < 25, value: data.fearGreed.score }.
@@ -302,14 +313,22 @@ function failure(error: unknown): { ok: false; error: string } {
   };
 }
 
+let sandboxRunner: typeof runSandbox = runSandbox;
+/** The worker runs scripts on a thread, so a heavy one cannot stall its queue. */
+export function setSandboxRunner(runner: typeof runSandbox) {
+  sandboxRunner = runner;
+}
+
 /** Loads the declared data and runs the script in this process. */
 export async function executeCompute(
   request: unknown,
   code: string,
+  progress?: (note: string) => void,
 ): Promise<ComputeExecution> {
   try {
-    const loaded = await loadData(dataRequest.parse(request ?? {}));
-    const outcome = await runSandbox(code, JSON.stringify(loaded.payload));
+    const loaded = await loadData(dataRequest.parse(request ?? {}), progress);
+    progress?.("Running the calculation");
+    const outcome = await sandboxRunner(code, JSON.stringify(loaded.payload));
     if (!outcome.ok) return outcome;
     return {
       ok: true,
@@ -404,10 +423,15 @@ export function computeTools({ user }: { user: Identity }) {
           const usesBars = request.quotes || outcome.priced.length > 0;
           const sources = [
             ...(usesBars ||
-            (!request.fundamentals && !request.macro && !request.fearGreed)
+            (!request.fundamentals &&
+              !request.metrics &&
+              !request.macro &&
+              !request.fearGreed)
               ? [marketSource(outcome.priced)]
               : []),
-            ...(request.fundamentals ? ["SEC EDGAR XBRL"] : []),
+            ...(request.fundamentals || request.metrics
+              ? ["SEC EDGAR XBRL"]
+              : []),
             ...(request.macro ? ["FRED"] : []),
             ...(request.fearGreed ? ["CNN Fear & Greed"] : []),
           ];

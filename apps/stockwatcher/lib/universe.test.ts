@@ -1,15 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import {
+  activeUniverseOf,
   applyUniverse,
+  clearCriterion,
   defaultUniverseFilter,
+  defaultUniverseName,
+  describeFilter,
+  europeSectorFunds,
   type FilterMetric,
+  type FundamentalKey,
+  fundamentalKeys,
+  isEuropean,
   performanceOf,
   relativeVolume,
+  type SavedUniverse,
+  type StockFundamentals,
   type StockRow,
+  sectorFunds,
   stockRowSchema,
   summarize,
+  turnoverOf,
   type UniverseFilter,
   universeFilterSchema,
+  usdPrice,
+  withoutSideListings,
 } from "./universe";
 
 const noPerformance: StockRow["performance"] = {
@@ -46,6 +60,42 @@ const stock = (symbol: string, figures: Partial<StockRow> = {}): StockRow => ({
   ...figures,
 });
 
+/** Rates are powers of two, so amounts in USD are exact. */
+const european = (symbol: string, figures: Partial<StockRow> = {}): StockRow =>
+  stock(symbol, {
+    exchange: "Amsterdam",
+    currency: "EUR",
+    rate: 2,
+    ...figures,
+  });
+
+const noFundamentals: StockFundamentals = {
+  revenueGrowth: null,
+  revenueCagr3y: null,
+  epsGrowth: null,
+  grossMargin: null,
+  operatingMargin: null,
+  netMargin: null,
+  fcfMargin: null,
+  fcfYield: null,
+  priceToSales: null,
+  returnOnEquity: null,
+  returnOnCapital: null,
+  debtToEquity: null,
+  currentRatio: null,
+  shareCountChange: null,
+};
+
+const filed = (
+  symbol: string,
+  ratios: Partial<StockFundamentals> = {},
+  figures: Partial<StockRow> = {},
+): StockRow =>
+  stock(symbol, {
+    ...figures,
+    fundamentals: { ...noFundamentals, ...ratios },
+  });
+
 const filterOf = (criteria: Partial<UniverseFilter> = {}): UniverseFilter => ({
   ...universeFilterSchema.parse({}),
   ...criteria,
@@ -69,8 +119,9 @@ describe("stock row schema", () => {
 });
 
 describe("universe filter defaults", () => {
-  test("an empty filter parses to null bounds and empty lists", () => {
+  test("an empty filter parses to US stocks, null bounds and empty lists", () => {
     expect(universeFilterSchema.parse({})).toEqual({
+      region: "us",
       marketCap: open,
       price: open,
       averageVolume: open,
@@ -80,12 +131,65 @@ describe("universe filter defaults", () => {
       forwardPE: open,
       priceToBook: open,
       dividendYield: open,
+      revenueGrowth: open,
+      revenueCagr3y: open,
+      epsGrowth: open,
+      grossMargin: open,
+      operatingMargin: open,
+      netMargin: open,
+      fcfMargin: open,
+      fcfYield: open,
+      priceToSales: open,
+      returnOnEquity: open,
+      returnOnCapital: open,
+      debtToEquity: open,
+      currentRatio: open,
+      shareCountChange: open,
       sectors: [],
       industries: [],
       exchanges: [],
       include: [],
       exclude: [],
     });
+  });
+
+  test("a filter saved before the ratios existed parses with them open", () => {
+    const saved = {
+      marketCap: { min: 2_000_000_000, max: null },
+      price: { min: 5, max: 500 },
+      averageVolume: open,
+      relativeVolume: open,
+      change: open,
+      trailingPE: { min: null, max: 30 },
+      forwardPE: open,
+      priceToBook: open,
+      dividendYield: open,
+      sectors: ["Technology"],
+      industries: [],
+      exchanges: ["NASDAQ"],
+      include: ["PICK"],
+      exclude: ["BANNED"],
+    };
+    expect(universeFilterSchema.parse(saved)).toEqual({
+      ...universeFilterSchema.parse({}),
+      ...saved,
+    });
+  });
+
+  test("a filter saved before regions existed parses to US stocks", () => {
+    const { region: _region, ...saved } = filterOf({ sectors: ["Energy"] });
+    expect(universeFilterSchema.parse(saved)).toEqual({
+      ...saved,
+      region: "us",
+    });
+  });
+
+  test("each region parses to itself and an unknown one is refused", () => {
+    for (const region of ["us", "europe", "all"] as const)
+      expect(universeFilterSchema.parse({ region }).region).toBe(region);
+    expect(universeFilterSchema.safeParse({ region: "asia" }).success).toBe(
+      false,
+    );
   });
 
   test("a half-given range leaves the other bound open", () => {
@@ -103,9 +207,10 @@ describe("universe filter defaults", () => {
     expect(applyUniverse(rows, universeFilterSchema.parse({}))).toEqual(rows);
   });
 
-  test("the default universe only adds a $2B market cap floor", () => {
+  test("the default universe only adds both regions and a $2B market cap floor", () => {
     expect(defaultUniverseFilter).toEqual({
       ...universeFilterSchema.parse({}),
+      region: "all",
       marketCap: { min: 2_000_000_000, max: null },
     });
   });
@@ -116,10 +221,15 @@ describe("universe filter defaults", () => {
       stock("UNDER", { marketCap: 1_999_999_999 }),
       stock("OVER", { marketCap: 3_000_000_000_000 }),
       stock("UNKNOWN"),
+      european("EDGE.PA", { name: "Edge", marketCap: 2_000_000_000 }),
+      // Caps are in USD already: at its rate of 2 this one would pass.
+      european("THIN.PA", { name: "Thin", marketCap: 1_999_999_999 }),
+      european("LARGE.PA", { name: "Large", marketCap: 300_000_000_000 }),
+      european("BLANK.PA", { name: "Blank" }),
     ];
     expect(
       applyUniverse(rows, defaultUniverseFilter).map((row) => row.symbol),
-    ).toEqual(["AT", "OVER"]);
+    ).toEqual(["AT", "OVER", "EDGE.PA", "LARGE.PA"]);
   });
 });
 
@@ -191,6 +301,8 @@ describe("performance of a row", () => {
 });
 
 describe("filter bounds", () => {
+  const ratio = (key: FundamentalKey) => (symbol: string, value: number) =>
+    filed(symbol, { [key]: value });
   const withFigure: Record<
     FilterMetric,
     (symbol: string, value: number) => StockRow
@@ -205,6 +317,20 @@ describe("filter bounds", () => {
     forwardPE: (symbol, value) => stock(symbol, { forwardPE: value }),
     priceToBook: (symbol, value) => stock(symbol, { priceToBook: value }),
     dividendYield: (symbol, value) => stock(symbol, { dividendYield: value }),
+    revenueGrowth: ratio("revenueGrowth"),
+    revenueCagr3y: ratio("revenueCagr3y"),
+    epsGrowth: ratio("epsGrowth"),
+    grossMargin: ratio("grossMargin"),
+    operatingMargin: ratio("operatingMargin"),
+    netMargin: ratio("netMargin"),
+    fcfMargin: ratio("fcfMargin"),
+    fcfYield: ratio("fcfYield"),
+    priceToSales: ratio("priceToSales"),
+    returnOnEquity: ratio("returnOnEquity"),
+    returnOnCapital: ratio("returnOnCapital"),
+    debtToEquity: ratio("debtToEquity"),
+    currentRatio: ratio("currentRatio"),
+    shareCountChange: ratio("shareCountChange"),
   };
   const metrics: FilterMetric[] = [
     "marketCap",
@@ -216,6 +342,7 @@ describe("filter bounds", () => {
     "forwardPE",
     "priceToBook",
     "dividendYield",
+    ...fundamentalKeys,
   ];
 
   for (const metric of metrics) {
@@ -306,6 +433,183 @@ describe("filter bounds", () => {
         change: { min: 1, max: null },
       }),
     ).toEqual(["BOTH"]);
+  });
+});
+
+describe("bounds on ratios from filings", () => {
+  test("the ratios are the fourteen of the spec", () => {
+    expect([...fundamentalKeys].sort()).toEqual([
+      "currentRatio",
+      "debtToEquity",
+      "epsGrowth",
+      "fcfMargin",
+      "fcfYield",
+      "grossMargin",
+      "netMargin",
+      "operatingMargin",
+      "priceToSales",
+      "returnOnCapital",
+      "returnOnEquity",
+      "revenueCagr3y",
+      "revenueGrowth",
+      "shareCountChange",
+    ]);
+  });
+
+  for (const key of fundamentalKeys) {
+    test(`${key}: a null ratio is left out even when every other ratio is known`, () => {
+      const known: StockFundamentals = {
+        revenueGrowth: 2,
+        revenueCagr3y: 2,
+        epsGrowth: 2,
+        grossMargin: 2,
+        operatingMargin: 2,
+        netMargin: 2,
+        fcfMargin: 2,
+        fcfYield: 2,
+        priceToSales: 2,
+        returnOnEquity: 2,
+        returnOnCapital: 2,
+        debtToEquity: 2,
+        currentRatio: 2,
+        shareCountChange: 2,
+      };
+      const rows = [
+        filed("KNOWN", known),
+        filed("MISSING", { ...known, [key]: null }),
+        stock("UNFILED"),
+      ];
+      expect(kept(rows, { [key]: { min: 1, max: 3 } })).toEqual(["KNOWN"]);
+    });
+  }
+
+  test("a maximum of 0 keeps negatives and 0, not unknown ratios", () => {
+    const rows = [
+      filed("BUYBACK", { shareCountChange: -2.5 }),
+      filed("FLAT", { shareCountChange: 0 }),
+      filed("DILUTED", { shareCountChange: 0.1 }),
+      filed("NULL"),
+      stock("UNFILED"),
+    ];
+    expect(kept(rows, { shareCountChange: { min: null, max: 0 } })).toEqual([
+      "BUYBACK",
+      "FLAT",
+    ]);
+  });
+
+  test("a row without ratios is unaffected by bounds on other figures", () => {
+    const rows = [
+      stock("UNFILED", { price: 20 }),
+      filed("NULL", {}, { price: 20 }),
+      filed("CHEAP", { grossMargin: 90 }, { price: 5 }),
+    ];
+    expect(kept(rows, { price: { min: 10, max: null } })).toEqual([
+      "UNFILED",
+      "NULL",
+    ]);
+  });
+
+  test("include keeps a row that fails, lacks or never filed a ratio", () => {
+    const rows = [
+      filed("RICH", { operatingMargin: 60 }),
+      filed("POOR", { operatingMargin: 10 }),
+      filed("NULL"),
+      stock("UNFILED"),
+      filed("OTHER", { operatingMargin: 10 }),
+    ];
+    expect(
+      kept(rows, {
+        operatingMargin: { min: 50, max: null },
+        include: ["POOR", "NULL", "UNFILED"],
+      }),
+    ).toEqual(["RICH", "POOR", "NULL", "UNFILED"]);
+  });
+
+  test("exclude removes a row that meets a ratio bound, even when included", () => {
+    const rows = [
+      filed("RICH", { operatingMargin: 60 }),
+      filed("BANNED", { operatingMargin: 70 }),
+    ];
+    expect(
+      kept(rows, {
+        operatingMargin: { min: 50, max: null },
+        include: ["BANNED"],
+        exclude: ["BANNED"],
+      }),
+    ).toEqual(["RICH"]);
+  });
+
+  test("a quality screen combines ratios with quotes and lists", () => {
+    const good = {
+      revenueGrowth: 15,
+      operatingMargin: 30,
+      debtToEquity: 0.4,
+      priceToSales: 8,
+    };
+    const tech = { sector: "Technology", marketCap: 5e9 };
+    const rows = [
+      filed("PASS", good, tech),
+      filed("EDGE", { ...good, revenueGrowth: 10, debtToEquity: 1 }, tech),
+      filed("SLOW", { ...good, revenueGrowth: 9.9 }, tech),
+      filed("LEVERED", { ...good, debtToEquity: 1.01 }, tech),
+      filed("DEAR", { ...good, priceToSales: 12.5 }, tech),
+      filed("SMALL", good, { ...tech, marketCap: 1e9 }),
+      filed("OIL", good, { ...tech, sector: "Energy" }),
+      stock("UNFILED", tech),
+    ];
+    expect(
+      kept(rows, {
+        marketCap: { min: 2e9, max: null },
+        revenueGrowth: { min: 10, max: null },
+        operatingMargin: { min: 20, max: null },
+        debtToEquity: { min: null, max: 1 },
+        priceToSales: { min: null, max: 12 },
+        sectors: ["Technology"],
+      }),
+    ).toEqual(["PASS", "EDGE"]);
+  });
+});
+
+describe("describing a filter", () => {
+  test("no criteria give no phrases", () => {
+    expect(describeFilter(filterOf())).toEqual([]);
+  });
+
+  test("a minimum operating margin reads as a percentage", () => {
+    expect(
+      describeFilter(filterOf({ operatingMargin: { min: 50, max: null } })),
+    ).toEqual([{ key: "operatingMargin", text: "Operating margin ≥ 50%" }]);
+  });
+
+  const ratios: FundamentalKey[] = [
+    "priceToSales",
+    "debtToEquity",
+    "currentRatio",
+  ];
+  for (const key of fundamentalKeys) {
+    const isRatio = ratios.includes(key);
+    test(`${key}: one phrase with its bound, ${isRatio ? "without" : "with"} a percent sign`, () => {
+      const parts = describeFilter(filterOf({ [key]: { min: 3, max: null } }));
+      expect(parts.map((part) => part.key)).toEqual([key]);
+      expect(parts[0]?.text).toEndWith(isRatio ? "≥ 3" : "≥ 3%");
+    });
+  }
+
+  test("several criteria give one phrase each, a two-sided range included", () => {
+    const parts = describeFilter(
+      filterOf({
+        price: { min: 5, max: null },
+        operatingMargin: { min: 10, max: 40 },
+        debtToEquity: { min: null, max: 1 },
+        sectors: ["Technology"],
+      }),
+    );
+    expect(parts.map((part) => part.key).sort()).toEqual([
+      "debtToEquity",
+      "operatingMargin",
+      "price",
+      "sectors",
+    ]);
   });
 });
 
@@ -704,5 +1008,490 @@ describe("group relative volume", () => {
     expect(
       groupVolume([stock("A", { price: 10, volume: 100, averageVolume: 0 })]),
     ).toBeNull();
+  });
+});
+
+describe("amounts in USD", () => {
+  test("a row with a currency is European, one without is not", () => {
+    expect(isEuropean(european("ASML.AS"))).toBe(true);
+    expect(isEuropean(stock("AAPL"))).toBe(false);
+  });
+
+  test("the row schema keeps currency and rate, and adds neither", () => {
+    const abroad = european("ASML.AS");
+    expect(stockRowSchema.parse(abroad)).toEqual(abroad);
+    const parsed = stockRowSchema.parse(stock("AAPL"));
+    expect(parsed).not.toHaveProperty("currency");
+    expect(parsed).not.toHaveProperty("rate");
+  });
+
+  test("a European price is converted at its rate", () => {
+    // 700 EUR x 1.1
+    expect(
+      usdPrice(european("ASML.AS", { price: 700, rate: 1.1 })),
+    ).toBeCloseTo(770, 8);
+  });
+
+  test("a US price is already in USD", () => {
+    expect(usdPrice(stock("AAPL", { price: 231.5 }))).toBe(231.5);
+  });
+
+  test("a missing price stays null in either region", () => {
+    expect(usdPrice(stock("AAPL"))).toBeNull();
+    expect(usdPrice(european("ASML.AS"))).toBeNull();
+  });
+
+  test("the price bound compares USD, both ends inclusive", () => {
+    const rows = [
+      // 40, 50, 100 and 102 USD
+      european("LOW.AS", { price: 20 }),
+      european("MIN.AS", { price: 25 }),
+      european("MAX.AS", { price: 50 }),
+      european("HIGH.AS", { price: 51 }),
+      // 400 SEK is 50 USD, 1000 SEK is 125
+      european("MIN.ST", { price: 400, currency: "SEK", rate: 0.125 }),
+      european("HIGH.ST", { price: 1000, currency: "SEK", rate: 0.125 }),
+      european("NONE.AS"),
+      stock("HOME", { price: 60 }),
+    ];
+    expect(kept(rows, { region: "all", price: { min: 50, max: 100 } })).toEqual(
+      ["MIN.AS", "MAX.AS", "MIN.ST", "HOME"],
+    );
+  });
+
+  test("market cap is in USD already and is not converted again", () => {
+    const rows = [
+      european("UNDER.AS", { marketCap: 1.5e9 }),
+      european("AT.ST", { marketCap: 2e9, currency: "SEK", rate: 0.125 }),
+    ];
+    expect(
+      kept(rows, { region: "europe", marketCap: { min: 2e9, max: null } }),
+    ).toEqual(["AT.ST"]);
+  });
+
+  test("turnover is in USD", () => {
+    const traded = { price: 50, volume: 1000, averageVolume: 1000 };
+    expect(turnoverOf(stock("AAPL", traded))).toBe(50_000);
+    expect(turnoverOf(european("ASML.AS", traded))).toBe(100_000);
+  });
+
+  test("turnover is null without a price", () => {
+    const traded = { volume: 1000, averageVolume: 1000 };
+    expect(turnoverOf(stock("AAPL", traded))).toBeNull();
+    expect(turnoverOf(european("ASML.AS", traded))).toBeNull();
+  });
+
+  test("group relative volume weighs shares by their USD price", () => {
+    // Today 200 x 20 + 50 x 100 = 9000 USD; usually 2000 + 10000 = 12000.
+    const [group] = summarize(
+      [
+        european("A.AS", {
+          sector: "Energy",
+          price: 10,
+          volume: 200,
+          averageVolume: 100,
+        }),
+        stock("B", {
+          sector: "Energy",
+          price: 100,
+          volume: 50,
+          averageVolume: 100,
+        }),
+      ],
+      "sector",
+    );
+    expect(group?.relativeVolume).toBeCloseTo(0.75, 10);
+  });
+
+  test("group market cap adds USD caps as they are", () => {
+    const [group] = summarize(
+      [
+        european("A.AS", { sector: "Energy", marketCap: 300 }),
+        stock("B", { sector: "Energy", marketCap: 200 }),
+      ],
+      "sector",
+    );
+    expect(group?.marketCap).toBe(500);
+  });
+});
+
+describe("region", () => {
+  const rows = [
+    stock("AAPL", { name: "Apple Inc.", marketCap: 3e12 }),
+    european("MC.PA", { name: "LVMH", marketCap: 3e11 }),
+    stock("XOM", { name: "Exxon Mobil", marketCap: 5e11 }),
+    european("VOLV-B.ST", { name: "AB Volvo", marketCap: 6e10 }),
+  ];
+
+  test("each region keeps only its rows, in order", () => {
+    expect(kept(rows, { region: "us" })).toEqual(["AAPL", "XOM"]);
+    expect(kept(rows, { region: "europe" })).toEqual(["MC.PA", "VOLV-B.ST"]);
+    expect(kept(rows, { region: "all" })).toEqual([
+      "AAPL",
+      "MC.PA",
+      "XOM",
+      "VOLV-B.ST",
+    ]);
+  });
+
+  test("the default universe has US and European stocks", () => {
+    expect(
+      applyUniverse(rows, defaultUniverseFilter).map((row) => row.symbol),
+    ).toEqual(["AAPL", "MC.PA", "XOM", "VOLV-B.ST"]);
+  });
+
+  test("a filter without a region has no European stocks", () => {
+    expect(
+      applyUniverse(rows, universeFilterSchema.parse({})).map(
+        (row) => row.symbol,
+      ),
+    ).toEqual(["AAPL", "XOM"]);
+  });
+
+  test("include wins over the region and the criteria", () => {
+    const marketCap = { min: 1e12, max: null };
+    expect(kept(rows, { marketCap, include: ["VOLV-B.ST"] })).toEqual([
+      "AAPL",
+      "VOLV-B.ST",
+    ]);
+    expect(
+      kept(rows, { region: "europe", marketCap, include: ["XOM"] }),
+    ).toEqual(["XOM"]);
+  });
+
+  test("exclude wins over the region and include", () => {
+    expect(
+      kept(rows, {
+        region: "europe",
+        include: ["XOM", "MC.PA"],
+        exclude: ["XOM", "MC.PA"],
+      }),
+    ).toEqual(["VOLV-B.ST"]);
+  });
+});
+
+describe("the universe in use", () => {
+  const saved: SavedUniverse = {
+    id: "energy",
+    name: "Energy",
+    filter: filterOf({ sectors: ["Energy"] }),
+  };
+
+  test("the default is named after its regions and floor", () => {
+    expect(defaultUniverseName).toBe("US & Europe over $2B");
+  });
+
+  test.each([
+    ["nothing is saved", [], null],
+    ["none of the saved ones is active", [saved], null],
+    ["the active one is no longer saved", [saved], "deleted"],
+  ] satisfies [string, SavedUniverse[], string | null][])(
+    "is the default when %s",
+    (_, universes, activeUniverse) => {
+      const active = activeUniverseOf({ universes, activeUniverse });
+      expect(active.name).toBe("US & Europe over $2B");
+      expect(active.filter).toEqual({
+        ...universeFilterSchema.parse({}),
+        region: "all",
+        marketCap: { min: 2_000_000_000, max: null },
+      });
+    },
+  );
+
+  test("is the saved one the workspace points at, still on US stocks", () => {
+    const active = activeUniverseOf({
+      universes: [{ ...saved, id: "other", name: "Other" }, saved],
+      activeUniverse: "energy",
+    });
+    expect(active).toEqual(saved);
+    expect(active.filter.region).toBe("us");
+  });
+});
+
+describe("a company listed in both regions", () => {
+  const pair = (
+    home: string,
+    abroad: string,
+    caps: [us: number, europe: number] = [3.1e11, 3e11],
+  ) => [
+    stock("US", { name: home, marketCap: caps[0] }),
+    european("EU.AS", { name: abroad, marketCap: caps[1] }),
+  ];
+
+  test("counts once, at its European listing, whichever row comes first", () => {
+    const rows = pair("ASML Holding N.V.", "ASML Holding N.V.");
+    expect(kept(rows, { region: "all" })).toEqual(["EU.AS"]);
+    expect(kept(rows.toReversed(), { region: "all" })).toEqual(["EU.AS"]);
+  });
+
+  test("shows the listing of the region when only one is asked for", () => {
+    const rows = pair("ASML Holding N.V.", "ASML Holding N.V.");
+    expect(kept(rows, { region: "us" })).toEqual(["US"]);
+    expect(kept(rows, { region: "europe" })).toEqual(["EU.AS"]);
+  });
+
+  test.each([
+    ["N.V. and NV", "ASML Holding N.V.", "ASML Holding NV"],
+    ["SE and S.A.", "TotalEnergies SE", "TotalEnergies S.A."],
+    ["plc and none", "Shell plc", "Shell"],
+    ["AG and Inc.", "UBS Group Inc.", "UBS Group AG"],
+    ["case", "Linde PLC", "LINDE plc"],
+    ["accents", "Nestle SA", "Nestlé S.A."],
+    ["punctuation", "Anheuser-Busch InBev SA", "Anheuser Busch InBev S.A."],
+    ["all of them", "LOREAL", "L'Oréal S.A."],
+  ])("is recognised despite %s", (_, home, abroad) => {
+    expect(kept(pair(home, abroad), { region: "all" })).toEqual(["EU.AS"]);
+  });
+
+  test("is recognised when the caps differ by a tenth either way", () => {
+    for (const caps of [
+      [1e11, 1.1e11],
+      [1.1e11, 1e11],
+    ] satisfies [number, number][])
+      expect(
+        kept(pair("Shell plc", "Shell plc", caps), { region: "all" }),
+      ).toEqual(["EU.AS"]);
+  });
+
+  test("two namesakes whose caps are 2x or more apart both stay", () => {
+    for (const caps of [
+      [1e11, 2e11],
+      [2e11, 1e11],
+      [9e10, 3e9],
+    ] satisfies [number, number][])
+      expect(
+        kept(pair("Merck & Co.", "Merck & Co.", caps), { region: "all" }),
+      ).toEqual(["US", "EU.AS"]);
+  });
+
+  test("different companies of the same size both stay", () => {
+    expect(
+      kept(pair("Shell plc", "Siemens AG", [2e11, 2e11]), { region: "all" }),
+    ).toEqual(["US", "EU.AS"]);
+  });
+
+  test("two US share classes both stay when Europe has no listing", () => {
+    const rows = [
+      stock("GOOGL", { name: "Alphabet Inc.", marketCap: 2e12 }),
+      stock("GOOG", { name: "Alphabet Inc.", marketCap: 2e12 }),
+    ];
+    expect(kept(rows, { region: "all" })).toEqual(["GOOGL", "GOOG"]);
+  });
+
+  test("a mixed universe counts each company once under every criterion", () => {
+    const tech = { sector: "Technology", price: 100 };
+    const rows = [
+      stock("ASML", { ...tech, name: "ASML Holding N.V.", marketCap: 3e11 }),
+      stock("AAPL", { ...tech, name: "Apple Inc.", marketCap: 3e12 }),
+      european("SAP.DE", { ...tech, name: "SAP SE", marketCap: 2.5e11 }),
+      stock("SMALL", { ...tech, name: "Small Corp.", marketCap: 1e9 }),
+      european("ASML.AS", {
+        ...tech,
+        name: "ASML Holding NV",
+        marketCap: 3.05e11,
+      }),
+      stock("SAP", { ...tech, name: "SAP SE", marketCap: 2.48e11 }),
+      european("SHEL.L", {
+        name: "Shell plc",
+        sector: "Energy",
+        price: 30,
+        marketCap: 2e11,
+      }),
+      european("TINY.PA", { name: "Tiny SA", marketCap: 5e8 }),
+    ];
+    expect(
+      kept(rows, {
+        region: "all",
+        marketCap: { min: 2e9, max: null },
+        sectors: ["Technology"],
+        include: ["TINY.PA"],
+        exclude: ["AAPL"],
+      }),
+    ).toEqual(["SAP.DE", "ASML.AS", "TINY.PA"]);
+  });
+});
+
+describe("European sidelines of US stocks", () => {
+  const cap = { marketCap: 1e11 };
+  /** At a price of 100 USD, `averageVolume` x 100 is the usual turnover. */
+  const home = (averageVolume: number, figures: Partial<StockRow> = {}) =>
+    stock("MRNA", {
+      ...cap,
+      name: "Moderna, Inc.",
+      price: 100,
+      averageVolume,
+      ...figures,
+    });
+  const abroad = (averageVolume: number, figures: Partial<StockRow> = {}) =>
+    european("0QF.F", {
+      ...cap,
+      name: "Moderna Inc",
+      price: 50,
+      averageVolume,
+      ...figures,
+    });
+  const left = (...rows: StockRow[]) =>
+    withoutSideListings(rows).map((row) => row.symbol);
+
+  test("a listing trading far less than its US namesake is removed", () => {
+    expect(left(home(1_000_000), abroad(1000))).toEqual(["MRNA"]);
+    expect(left(abroad(1000), home(1_000_000))).toEqual(["MRNA"]);
+  });
+
+  test("just over 20 times is a sideline, just under is not", () => {
+    expect(left(home(20_100), abroad(1000))).toEqual(["MRNA"]);
+    expect(left(home(19_900), abroad(1000))).toEqual(["MRNA", "0QF.F"]);
+  });
+
+  test("a listing that trades more in Europe stays, and so does the US one", () => {
+    expect(left(home(1000), abroad(1_000_000))).toEqual(["MRNA", "0QF.F"]);
+  });
+
+  test("turnover is compared in USD", () => {
+    // 800 SEK is 100 USD: 40 times in USD, 5 times unconverted.
+    expect(
+      left(
+        home(40_000),
+        abroad(1000, { price: 800, currency: "SEK", rate: 0.125 }),
+      ),
+    ).toEqual(["MRNA"]);
+    // 100 EUR is 200 USD: 15 times in USD, 30 times unconverted.
+    expect(left(home(30_000), abroad(1000, { price: 100 }))).toEqual([
+      "MRNA",
+      "0QF.F",
+    ]);
+  });
+
+  test("turnover is money, not shares", () => {
+    // 100 times the shares at a hundredth of the price: the same turnover.
+    expect(left(home(100_000, { price: 1 }), abroad(1000))).toEqual([
+      "MRNA",
+      "0QF.F",
+    ]);
+  });
+
+  test("the usual volume counts, not today's", () => {
+    expect(
+      left(home(1000, { volume: 1e9 }), abroad(1000, { volume: 1 })),
+    ).toEqual(["MRNA", "0QF.F"]);
+    expect(
+      left(home(1_000_000, { volume: 1 }), abroad(1000, { volume: 1e9 })),
+    ).toEqual(["MRNA"]);
+  });
+
+  test("a US row of unknown turnover removes nothing", () => {
+    expect(
+      left(home(1_000_000, { averageVolume: null }), abroad(1000)),
+    ).toEqual(["MRNA", "0QF.F"]);
+    expect(left(home(1_000_000, { price: null }), abroad(1000))).toEqual([
+      "MRNA",
+      "0QF.F",
+    ]);
+  });
+
+  test("names match despite legal forms, punctuation, case and accents", () => {
+    expect(
+      left(
+        home(1_000_000, { name: "LOREAL Inc." }),
+        abroad(1000, { name: "L'Oréal S.A." }),
+      ),
+    ).toEqual(["MRNA"]);
+  });
+
+  test("a European stock without a US namesake stays, however thin", () => {
+    expect(left(home(1_000_000), abroad(1, { name: "Siemens AG" }))).toEqual([
+      "MRNA",
+      "0QF.F",
+    ]);
+    expect(left(abroad(1))).toEqual(["0QF.F"]);
+  });
+
+  test("a US namesake never removes another US row", () => {
+    expect(left(home(1_000_000), home(1, { symbol: "MRNB" }))).toEqual([
+      "MRNA",
+      "MRNB",
+    ]);
+  });
+
+  test("a mixed list loses every sideline and keeps its order", () => {
+    const rows = [
+      abroad(1000),
+      european("ASML.AS", {
+        ...cap,
+        name: "ASML Holding N.V.",
+        price: 500,
+        averageVolume: 600_000,
+      }),
+      home(1_000_000),
+      abroad(10, { symbol: "0QF.DE" }),
+      stock("ASML", {
+        ...cap,
+        name: "ASML Holding NV",
+        price: 1000,
+        averageVolume: 1_500_000,
+      }),
+      european("MC.PA", { ...cap, name: "LVMH", price: 600 }),
+    ];
+    const before = structuredClone(rows);
+    expect(withoutSideListings(rows)).toEqual(
+      rows.filter((row) => !row.symbol.startsWith("0QF")),
+    );
+    expect(rows).toEqual(before);
+  });
+
+  test("no rows give no rows", () => {
+    expect(withoutSideListings([])).toEqual([]);
+  });
+});
+
+describe("region in a described filter", () => {
+  test("comes first, before every other criterion", () => {
+    const others = {
+      marketCap: { min: 2e9, max: null },
+      price: { min: 5, max: null },
+      sectors: ["Technology"],
+    };
+    const parts = describeFilter(filterOf({ region: "europe", ...others }));
+    expect(parts[0]).toEqual({ key: "region", text: "Europe" });
+    expect(parts.slice(1)).toEqual(describeFilter(filterOf(others)));
+    expect(parts).toHaveLength(4);
+  });
+
+  test("reads US & Europe for both", () => {
+    expect(describeFilter(filterOf({ region: "all" }))).toEqual([
+      { key: "region", text: "US & Europe" },
+    ]);
+  });
+
+  test("clearing it returns to US stocks and leaves the rest", () => {
+    const criteria = {
+      price: { min: 5, max: null },
+      sectors: ["Technology"],
+      include: ["PICK"],
+    };
+    for (const region of ["us", "europe", "all"] as const)
+      expect(
+        clearCriterion(filterOf({ region, ...criteria }), "region"),
+      ).toEqual(filterOf({ region: "us", ...criteria }));
+  });
+
+  test("clearing another criterion leaves the region", () => {
+    expect(
+      clearCriterion(
+        filterOf({ region: "europe", price: { min: 5, max: null } }),
+        "price",
+      ),
+    ).toEqual(filterOf({ region: "europe" }));
+  });
+});
+
+describe("sector funds", () => {
+  test("Europe has a fund on Xetra for exactly the same sectors", () => {
+    expect(Object.keys(sectorFunds).length).toBeGreaterThan(0);
+    expect(Object.keys(europeSectorFunds).sort()).toEqual(
+      Object.keys(sectorFunds).sort(),
+    );
+    for (const symbol of Object.values(europeSectorFunds))
+      expect(symbol).toMatch(/^[A-Z0-9]+\.DE$/);
   });
 });

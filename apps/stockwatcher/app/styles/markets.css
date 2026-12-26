@@ -740,3 +740,29 @@
     flex: 1 1 140px;
   }
 }
+
+.fund-table :is(td, th) {
+  vertical-align: middle;
+}
+.fund-table .fund-name {
+  max-width: 280px;
+  text-align: left;
+  white-space: normal;
+}
+.fund-name > span {
+  display: block;
+  min-width: 250px;
+}
+.fund-name small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  color: var(--muted-foreground);
+}
+.fund-name small button:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+.fund-more {
+  align-self: start;
+}

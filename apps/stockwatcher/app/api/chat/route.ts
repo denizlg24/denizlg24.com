@@ -41,9 +41,12 @@ import {
 } from "@/lib/billing/scope";
 import { readWorkspace } from "@/lib/db";
 import { listMemories, saveThread, threadIdSchema } from "@/lib/memory";
+import { withKeepalive } from "@/lib/sse";
 import { symbolPattern } from "@/lib/universes";
 
-export const maxDuration = 120;
+export const maxDuration = 600;
+/** A turn may wait on several cold computations; credit holds outlive it. */
+const TURN_TIMEOUT_MS = 540_000;
 
 const maxBodyBytes = 2_000_000;
 const maxMessages = 200;
@@ -341,7 +344,7 @@ async function chat(request: Request, scope: CostScope) {
           budget.projectNext(steps.at(-1)),
         )),
     ],
-    timeout: { totalMs: 110_000 },
+    timeout: { totalMs: TURN_TIMEOUT_MS },
     experimental_transform: smoothStream({ chunking: "word" }),
     onToolExecutionEnd: ({ toolCall, toolExecutionMs }) => {
       toolTimings.set(toolCall.toolCallId, Math.round(toolExecutionMs));
@@ -385,7 +388,7 @@ async function chat(request: Request, scope: CostScope) {
       ),
     );
 
-  return createUIMessageStreamResponse({
+  const response = createUIMessageStreamResponse({
     headers: { "Cache-Control": "no-store" },
     stream: toUIMessageStream({
       stream: result.stream,
@@ -423,4 +426,5 @@ async function chat(request: Request, scope: CostScope) {
       },
     }),
   });
+  return withKeepalive(response);
 }

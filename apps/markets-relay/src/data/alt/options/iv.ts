@@ -1,62 +1,63 @@
 import { z } from "zod";
 import { errorMessage } from "../../../archive/util";
 import { listDocuments, readDocument, writeDocument } from "../../store";
-import { singleFlight } from "../background";
+import { singleFlight, startInBackground } from "../background";
 import { mapLimit } from "../congress/pool";
 import { altText } from "../http";
-import { inSession, lastClosedSession, newYorkDate } from "../market-time";
+import { inSession, lastClosedSession } from "../market-time";
 import { readThrough } from "../passthrough";
 import { type AltResult, AltUnavailable } from "../types";
-import { fetchChain } from "./chain";
+import { alphaSeries } from "./board";
+import { optionDays, readDay, saveDay, trimContracts } from "./day";
 import { liquidSymbols } from "./liquid";
-import { atmIv, bracket, constantMaturityIv, yearsTo } from "./math";
-import type { IvHistory, IvPoint } from "./types";
+import { type IvHistory, type IvPoint, ivSeriesSchema } from "./types";
 
 const ARCHIVE = "options-iv-archive";
 const REQUESTED = "options-iv-requested";
 const REQUEST_MEMORY_MS = 30 * 86_400_000;
 const HOURS_12 = 12 * 3_600_000;
 
-const seriesSchema = z.array(z.object({ date: z.string(), iv: z.number() }));
-type Series = z.infer<typeof seriesSchema>;
+type Series = z.infer<typeof ivSeriesSchema>;
 
 async function archived(symbol: string): Promise<Series> {
   const stored = await readDocument(ARCHIVE, symbol);
-  const parsed = seriesSchema.safeParse(stored?.value);
+  const parsed = ivSeriesSchema.safeParse(stored?.value);
   return parsed.success ? parsed.data : [];
 }
 
-/** Today's 30-day ATM IV from the chains either side of it. */
-export async function constantMaturityNow(symbol: string) {
-  const first = await fetchChain(symbol);
-  const points: { T: number; iv: number }[] = [];
-  for (const expiration of bracket(first.expirations, first.asOf)) {
-    const set =
-      first.set?.expiration === expiration
-        ? first.set
-        : (await fetchChain(symbol, expiration)).set;
-    const iv = set ? atmIv(first, set) : null;
-    if (iv != null) points.push({ T: yearsTo(expiration, first.asOf), iv });
-  }
-  return {
-    date: newYorkDate(new Date(first.asOf * 1000)),
-    iv: constantMaturityIv(points),
-  };
-}
-
-/** Adds the last session's point, once that session has closed. */
+/** Archives the last session's whole chain, once that session has closed. */
 async function record(symbol: string) {
   const session = lastClosedSession();
-  const series = await archived(symbol);
-  if (inSession() || series.at(-1)?.date === session) return series;
-  const { date, iv } = await constantMaturityNow(symbol);
-  if (iv == null || date > session || series.some((p) => p.date === date))
-    return series;
-  const next = [...series, { date, iv }].sort((a, b) =>
-    a.date.localeCompare(b.date),
+  if (inSession()) return;
+  const [latest] = (await optionDays(symbol, session)).slice(-1);
+  if (latest?.date === session) return;
+  const value = await readDay(symbol);
+  if (value.day.date > session) return;
+  await saveDay(symbol, value);
+}
+
+/** Sessions archived before whole chains were kept, joined to those after. */
+async function ownSeries(symbol: string): Promise<Series> {
+  const days = await optionDays(symbol, "2000-01-01");
+  const byDate = new Map(
+    (await archived(symbol)).map((point) => [point.date, point]),
   );
-  await writeDocument(ARCHIVE, symbol, next, { versions: false });
-  return next;
+  for (const day of days) {
+    const iv = day.iv["30"];
+    if (iv != null) byDate.set(day.date, { date: day.date, iv });
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** The archive for one name; read now only when it holds nothing at all. */
+async function recorded(symbol: string): Promise<Series> {
+  const series = await ownSeries(symbol);
+  if (!series.length) {
+    await record(symbol);
+    return ownSeries(symbol);
+  }
+  startInBackground(`option-day:${symbol}`, () => record(symbol));
+  return series;
 }
 
 /** Symbols already tried this session, so a holiday or a dead name is asked once. */
@@ -85,43 +86,10 @@ export const warmIvArchive = () =>
         else failed++;
       }
     });
+    if (symbols.length) await trimContracts();
     if (failed > symbols.length / 2)
       throw new Error(`${failed} of ${symbols.length} IV snapshots failed.`);
   });
-
-const alphaQuerySchema = z.array(
-  z.object({ x: z.string(), value: z.number().nullable() }),
-);
-
-async function alphaQuery(symbol: string): Promise<Series> {
-  if (symbol.startsWith("^")) return [];
-  const result = await readThrough({
-    source: "alphaquery-iv",
-    key: symbol,
-    ttlMs: HOURS_12,
-    schema: seriesSchema,
-    versions: false,
-    load: async () => {
-      const text = await altText(
-        "AlphaQuery",
-        `https://www.alphaquery.com/data/option-statistic-chart?${new URLSearchParams(
-          {
-            ticker: symbol.replace("-", "."),
-            perType: "30-Day",
-            identifier: "iv-mean",
-          },
-        )}`,
-        { timeoutMs: 15_000, maxBytes: 2_000_000 },
-      );
-      return alphaQuerySchema
-        .parse(JSON.parse(text))
-        .flatMap(({ x, value }) =>
-          value && value > 0 ? [{ date: x.slice(0, 10), iv: value }] : [],
-        );
-    },
-  });
-  return result.value;
-}
 
 const cboeIndex: Record<string, string> = {
   AAPL: "VXAPL",
@@ -162,7 +130,7 @@ async function cboe(symbol: string): Promise<Series> {
     source: "cboe-volatility",
     key: index,
     ttlMs: HOURS_12,
-    schema: seriesSchema,
+    schema: ivSeriesSchema,
     versions: false,
     load: async () =>
       parseCboeHistory(
@@ -211,7 +179,7 @@ export async function ivHistory(
   const [own, backfill, index] = await Promise.all([
     soft(
       "archive",
-      record(symbol).catch(async (error) => {
+      recorded(symbol).catch(async (error) => {
         const kept = await archived(symbol);
         // A name without listed options is an answer, not an outage.
         if (
@@ -222,7 +190,7 @@ export async function ivHistory(
         throw error;
       }),
     ),
-    soft("alphaquery", alphaQuery(symbol)),
+    soft("alphaquery", alphaSeries(symbol, 30)),
     soft("cboe", cboe(symbol)),
   ]);
   const since = new Date(Date.now() - days * 86_400_000)

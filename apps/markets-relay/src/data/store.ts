@@ -26,6 +26,27 @@ export const dataSchema = [
     PRIMARY KEY (source, key, fetched_at)
   )`,
   `CREATE INDEX IF NOT EXISTS data_versions_recent ON data_versions (fetched_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS sec_companies (
+    cik text PRIMARY KEY,
+    name text NOT NULL,
+    metrics jsonb,
+    fetched_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS sec_facts (
+    cik text NOT NULL,
+    tag text NOT NULL,
+    unit text NOT NULL,
+    rows jsonb NOT NULL,
+    PRIMARY KEY (cik, tag)
+  )`,
+  `CREATE TABLE IF NOT EXISTS option_days (
+    symbol text NOT NULL,
+    day date NOT NULL,
+    summary jsonb NOT NULL,
+    contracts jsonb,
+    PRIMARY KEY (symbol, day)
+  )`,
+  `CREATE INDEX IF NOT EXISTS option_days_day ON option_days (day DESC)`,
 ];
 
 /** Larger payloads keep only their current copy; their history lives in purpose-built documents. */
@@ -42,6 +63,8 @@ export function attachDataStore(connection: SQL) {
 }
 
 export const dataStoreDurable = () => sql !== null;
+/** The archive connection for tables of their own; null when documents live in memory. */
+export const dataSql = () => sql;
 
 const hashOf = (text: string) =>
   new Bun.CryptoHasher("sha256").update(text).digest("hex");
