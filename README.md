@@ -125,7 +125,7 @@ without them:
 | Dependency | Held at | Why |
 | --- | --- | --- |
 | `react-native`, `react-native-reanimated`, `-worklets`, `-screens`, `-safe-area-context`, `-svg` | The Expo SDK's versions | Expo SDK 57 builds against those native versions; they move with the SDK |
-| `expo`, `expo-*`, `@expo/*` majors | Each app's SDK | An SDK moves as one change with its native versions, prebuild and a store build |
+| `expo`, `expo-*`, `@expo/*`, `react-native-gesture-handler` majors | Each app's SDK | An SDK moves as one change with its native versions, prebuild and a store build |
 | `react`, `react-dom` and their types | The root `overrides` | Every Next.js and Expo app shares one React |
 | `mongodb` | 7.6 | 7.7 pulls `bson` 7.3, which calls a `node:v8` API Bun does not implement and throws on import |
 | `mongoose` | 9.10 | 9.11 requires `mongodb` 7.7 |
