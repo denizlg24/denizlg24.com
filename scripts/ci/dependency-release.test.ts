@@ -4,11 +4,13 @@ import {
   decideMerge,
   decideRun,
   followOutcome,
+  isReviewStale,
   type MainRun,
   type MergeDecision,
   orderApprovals,
   type PullRequest,
   type ReleaseRun,
+  type Review,
   type RunDecision,
   SPRINT_BRANCH_PREFIX,
   STALE_REVIEW,
@@ -450,6 +452,138 @@ describe.each([
   });
 });
 
+describe("isReviewStale", () => {
+  const HEAD = "head-commit";
+  const OLD = "old-commit";
+  const OLDER = "older-commit";
+
+  const review = (reviewer: string, state: string, commit: string): Review => ({
+    reviewer,
+    state,
+    commit,
+  });
+
+  const requested = (reviewer: string, commit: string) =>
+    review(reviewer, "CHANGES_REQUESTED", commit);
+
+  it("is false without reviews", () => {
+    expect(isReviewStale([], HEAD)).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED", "COMMENTED", "PENDING"])(
+    "is false when the only review is %s, on any commit",
+    (state) => {
+      expect(isReviewStale([review("a", state, OLD)], HEAD)).toBe(false);
+      expect(isReviewStale([review("a", state, HEAD)], HEAD)).toBe(false);
+    },
+  );
+
+  it("is true when changes were requested on an older commit", () => {
+    expect(isReviewStale([requested("a", OLD)], HEAD)).toBe(true);
+  });
+
+  it("is false when changes were requested on the head", () => {
+    expect(isReviewStale([requested("a", HEAD)], HEAD)).toBe(false);
+  });
+
+  it("is true when every blocker is on some other commit", () => {
+    expect(
+      isReviewStale([requested("a", OLDER), requested("b", OLD)], HEAD),
+    ).toBe(true);
+  });
+
+  it("is false when one of several blockers is on the head, in either order", () => {
+    const old = requested("a", OLD);
+    const current = requested("b", HEAD);
+    expect(isReviewStale([old, current], HEAD)).toBe(false);
+    expect(isReviewStale([current, old], HEAD)).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "stops counting a reviewer whose request on the head became %s",
+    (state) => {
+      const withdrawn = [requested("b", HEAD), review("b", state, HEAD)];
+      expect(isReviewStale([requested("a", OLD), ...withdrawn], HEAD)).toBe(
+        true,
+      );
+      expect(isReviewStale(withdrawn, HEAD)).toBe(false);
+    },
+  );
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "is false when the only request, on an older commit, became %s",
+    (state) => {
+      for (const commit of [OLD, HEAD]) {
+        expect(
+          isReviewStale(
+            [requested("a", OLD), review("a", state, commit)],
+            HEAD,
+          ),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it("does not let one reviewer's approval clear another's request", () => {
+    expect(
+      isReviewStale([requested("a", OLD), review("b", "APPROVED", HEAD)], HEAD),
+    ).toBe(true);
+    expect(
+      isReviewStale(
+        [requested("a", HEAD), review("b", "APPROVED", HEAD)],
+        HEAD,
+      ),
+    ).toBe(false);
+  });
+
+  it("is false when a reviewer requests changes again on the head", () => {
+    expect(
+      isReviewStale([requested("a", OLD), requested("a", HEAD)], HEAD),
+    ).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "counts a request made after an earlier %s verdict",
+    (state) => {
+      const earlier = review("a", state, OLDER);
+      expect(isReviewStale([earlier, requested("a", OLD)], HEAD)).toBe(true);
+      expect(isReviewStale([earlier, requested("a", HEAD)], HEAD)).toBe(false);
+    },
+  );
+
+  it.each(["COMMENTED", "PENDING"])(
+    "keeps a reviewer's verdict through a later %s review",
+    (state) => {
+      const later = review("a", state, HEAD);
+      expect(isReviewStale([requested("a", HEAD), later], HEAD)).toBe(false);
+      expect(isReviewStale([requested("a", OLD), later], HEAD)).toBe(true);
+      expect(
+        isReviewStale(
+          [requested("a", OLD), review("a", "APPROVED", OLD), later],
+          HEAD,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("follows interleaved reviewers until the last blocker on the head approves", () => {
+    const history = [
+      requested("a", OLDER),
+      requested("b", OLD),
+      review("a", "COMMENTED", OLD),
+      requested("c", HEAD),
+      review("b", "APPROVED", HEAD),
+      review("c", "COMMENTED", HEAD),
+    ];
+    expect(isReviewStale(history, HEAD)).toBe(false);
+    const approved = [...history, review("c", "APPROVED", HEAD)];
+    expect(isReviewStale(approved, HEAD)).toBe(true);
+    expect(
+      isReviewStale([...approved, review("a", "APPROVED", HEAD)], HEAD),
+    ).toBe(false);
+  });
+});
+
 describe("decideMerge runs on main", () => {
   const awaiting: MainRun = { name: "Terraform", status: "waiting" };
   const running: MainRun = { name: "Deploy API", status: "in_progress" };
@@ -825,8 +959,9 @@ describe("orderApprovals", () => {
   const expectApproved = (
     runs: ReturnType<typeof entry>[],
     expected: ReturnType<typeof entry>[],
+    otherHostsBusy = false,
   ) => {
-    const approved = orderApprovals(runs);
+    const approved = orderApprovals(runs, otherHostsBusy);
     expect(approved).toHaveLength(expected.length);
     expected.forEach(({ run }, index) => {
       expect(approved[index]).toBe(run);
@@ -834,7 +969,8 @@ describe("orderApprovals", () => {
   };
 
   it("approves nothing when there are no runs", () => {
-    expect(orderApprovals([])).toEqual([]);
+    expect(orderApprovals([], false)).toEqual([]);
+    expect(orderApprovals([], true)).toEqual([]);
   });
 
   it("approves Terraform when it is the only run", () => {
@@ -901,6 +1037,50 @@ describe("orderApprovals", () => {
     },
   );
 
+  describe("while a host release of another merge is running", () => {
+    const terraform = entry("Terraform", approve);
+
+    it("leaves Terraform out when it is the only run", () => {
+      expectApproved([terraform], [], true);
+    });
+
+    it.each(settled)(
+      "leaves Terraform out even when every other run is at %j",
+      (decision) => {
+        const others = [entry("CI", decision), entry("Deploy API", decision)];
+        expectApproved([terraform, ...others], [], true);
+        expectApproved([...others, terraform], [], true);
+      },
+    );
+
+    it("approves the other runs in input order", () => {
+      const web = entry("Deploy web", approve);
+      const api = entry("Deploy API", approve);
+      const ci = entry("CI", { action: "wait" });
+      expectApproved([web, terraform, ci, api], [web, api], true);
+      expectApproved([api, web], [api, web], true);
+    });
+
+    it.each(notApprovable)("never approves a run at %j", (decision) => {
+      expectApproved([entry("Deploy API", decision)], [], true);
+      expectApproved([entry("Terraform", decision)], [], true);
+    });
+
+    it.each(["Terraform drift", "terraform", "Plan Terraform"])(
+      "still approves %s, which is an ordinary run",
+      (name) => {
+        const similar = entry(name, approve);
+        expectApproved([terraform, similar], [similar], true);
+      },
+    );
+
+    it("approves Terraform once that release has finished", () => {
+      const runs = [entry("Deploy API", done), terraform];
+      expectApproved(runs, [], true);
+      expectApproved(runs, [terraform], false);
+    });
+  });
+
   it("approves separate runs that share a name", () => {
     const first = entry("Deploy API", approve, 1);
     const second = entry("Deploy API", approve, 2);
@@ -915,6 +1095,7 @@ describe("orderApprovals", () => {
           run: { name: names[index] ?? "" },
           decision,
         })),
+        false,
       ).map((run) => run.name);
 
     expect(at(approve, approve, { action: "wait" })).toEqual(["Deploy API"]);

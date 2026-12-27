@@ -75,6 +75,31 @@ export interface PullRequest {
 
 export const STALE_REVIEW = "the review is about an older commit";
 
+export interface Review {
+  reviewer: string;
+  state: string;
+  commit: string;
+}
+
+/**
+ * Whether every review that still blocks is about an older commit. `reviews`
+ * is oldest first; a comment leaves its author's earlier verdict standing.
+ */
+export function isReviewStale(reviews: Review[], head: string): boolean {
+  const verdicts = new Map<string, Review>();
+  for (const review of reviews) {
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) {
+      verdicts.set(review.reviewer, review);
+    }
+  }
+  const blocking = [...verdicts.values()].filter(
+    (review) => review.state === "CHANGES_REQUESTED",
+  );
+  return (
+    blocking.length > 0 && blocking.every((review) => review.commit !== head)
+  );
+}
+
 export interface MainRun {
   name: string;
   status: string;
@@ -211,20 +236,24 @@ export function decideRun(run: ReleaseRun): RunDecision {
 
 /**
  * Site deploys go after the host releases: installing a new deploy agent
- * restarts it, and that cancels every build in progress.
+ * restarts it, and that cancels every build in progress. `otherHostsBusy` is
+ * the same for a merge other than the one these runs belong to.
  */
 export function orderApprovals<T extends { name: string }>(
   runs: { run: T; decision: RunDecision }[],
+  otherHostsBusy: boolean,
 ): T[] {
   const approvable = runs
     .filter(({ decision }) => decision.action === "approve")
     .map(({ run }) => run);
-  const hostsBusy = runs.some(
-    ({ run, decision }) =>
-      run.name !== "Terraform" &&
-      decision.action !== "done" &&
-      decision.action !== "failed",
-  );
+  const hostsBusy =
+    otherHostsBusy ||
+    runs.some(
+      ({ run, decision }) =>
+        run.name !== "Terraform" &&
+        decision.action !== "done" &&
+        decision.action !== "failed",
+    );
   return approvable.filter((run) => !hostsBusy || run.name !== "Terraform");
 }
 
@@ -272,6 +301,8 @@ interface State {
   releases: Release[];
   /** Holds already reported, as `<pr>:<reason>`. */
   reported: string[];
+  /** When a new review was last asked for, by pull request number. */
+  reviewAskedAt?: Record<string, number>;
 }
 
 const STATE_FILE = join(
@@ -403,17 +434,18 @@ async function readPull(
       "author,headRefName,headRefOid,title,isDraft,mergeable,reviewDecision",
     ]),
   );
-  const requestedOn = (
+  const reviews: Review[] = (
     await gh([
       "api",
       "--paginate",
       `repos/${REPO}/pulls/${number}/reviews?per_page=100`,
       "--jq",
-      '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id',
+      '.[] | {reviewer: (.user.login // ""), state, commit: (.commit_id // "")} | @json',
     ])
   )
     .split("\n")
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
   // `gh pr view` stops at 100 files, which would hide a protected path.
   const files = (
     await gh([
@@ -435,8 +467,7 @@ async function readPull(
       draft: view.isDraft,
       mergeable: view.mergeable,
       reviewDecision: view.reviewDecision,
-      reviewStale:
-        requestedOn.length > 0 && !requestedOn.includes(view.headRefOid),
+      reviewStale: isReviewStale(reviews, view.headRefOid),
       files,
       checks: await readChecks(number),
     },
@@ -462,6 +493,7 @@ interface ListedRun {
   status: string;
   conclusion: string | null;
   run_attempt: number;
+  head_sha: string;
   event: string;
 }
 
@@ -480,6 +512,16 @@ async function mainRuns(): Promise<MainRun[]> {
     if (!latest.has(run.name)) latest.set(run.name, run);
   }
   return [...latest.values()];
+}
+
+/** A run still waiting for approval may never start, so it does not count. */
+async function otherHostsBusy(sha: string): Promise<boolean> {
+  return (await listRuns("branch=main")).some(
+    (run) =>
+      run.head_sha !== sha &&
+      run.name !== "Terraform" &&
+      ["in_progress", "queued"].includes(run.status),
+  );
 }
 
 async function pendingEnvironments(runId: number) {
@@ -504,9 +546,9 @@ async function reportHold(state: State, number: number, reason: string) {
 }
 
 /** CodeRabbit reviews this repository for free about once an hour. */
-async function requestReview(state: State, number: number, sha: string) {
-  const key = `${number}:review:${sha}:${Math.floor(Date.now() / REVIEW_INTERVAL_MS)}`;
-  if (state.reported.includes(key)) return;
+async function requestReview(state: State, number: number) {
+  const askedAt = state.reviewAskedAt?.[number] ?? 0;
+  if (Date.now() - askedAt < REVIEW_INTERVAL_MS) return;
   const asked = await attempt(`ask for a new review of #${number}`, [
     "pr",
     "comment",
@@ -517,7 +559,7 @@ async function requestReview(state: State, number: number, sha: string) {
     "@coderabbitai review",
   ]);
   if (!asked || dryRun) return;
-  state.reported.push(key);
+  state.reviewAskedAt = { ...state.reviewAskedAt, [number]: Date.now() };
   await saveState(state);
 }
 
@@ -528,7 +570,7 @@ async function mergePulls(state: State) {
     if (decision.action !== "merge") {
       log(`#${number}: ${decision.action}, ${decision.reason}`);
       if (decision.reason === STALE_REVIEW) {
-        await requestReview(state, number, sha);
+        await requestReview(state, number);
       }
       if (decision.action === "hold") {
         await reportHold(state, number, decision.reason);
@@ -634,7 +676,8 @@ async function follow(release: Release) {
       }
     }),
   );
-  for (const run of orderApprovals(judged)) {
+  const approvals = orderApprovals(judged, await otherHostsBusy(release.sha));
+  for (const run of approvals) {
     await attempt(`approve ${run.name} for #${release.pr}`, [
       "api",
       "-X",
