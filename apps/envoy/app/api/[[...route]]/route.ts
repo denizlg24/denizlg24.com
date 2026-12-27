@@ -1,5 +1,5 @@
+import { handle } from "@hono/vercel";
 import { Hono } from "hono";
-import { handle } from "hono/vercel";
 import { requestTracker } from "@/api/middleware/request-tracker.middleware";
 import { authRoutes } from "@/api/modules/auth/auth.routes";
 import { blobRoutes } from "@/api/modules/blobs/blobs.routes";
