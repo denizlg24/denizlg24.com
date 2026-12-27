@@ -1,0 +1,610 @@
+#!/usr/bin/env bun
+/**
+ * Ships the dependency sprint's pull request: merges it once CI is green on
+ * the reviewed commit, approves the release gates that merge raised, follows
+ * every release and checks the sites. One pass per launch; launchd repeats it.
+ *
+ * It runs as the owner, so it executes nothing from the pull request: the
+ * sprint installs and tests the new packages inside its sandbox.
+ *
+ *   bun scripts/ci/dependency-release.ts [--dry-run]
+ */
+import { mkdir, rename } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+const REPO = "denizlg24/denizlg24.com";
+export const SPRINT_BRANCH_PREFIX = "deps/auto-";
+const SPRINT_AUTHOR = "app/denizlg24-forge";
+const ACTIONS_BRANCH_PREFIX = "dependabot/github_actions/";
+const DEPENDABOT_AUTHOR = "app/dependabot";
+/** Runs on every pull request, so its absence means CI has not started. */
+const FIRST_CHECK = "Select relevant checks";
+const APPROVABLE_ENVIRONMENTS = new Set(["forge", "terraform-production"]);
+const MAX_ATTEMPTS = 3;
+const SETTLE_MS = 3 * 60_000;
+const FOLLOW_LIMIT_MS = 6 * 60 * 60_000;
+const ADOPT_MS = 24 * 60 * 60_000;
+
+const SITES: Record<string, string> = {
+  api: "https://api.denizlg24.com/healthz",
+  site: "https://denizlg24.com/",
+  web: "https://admin.denizlg24.com/",
+  "ai-gateway": "https://ai-gateway.denizlg24.com/healthz",
+  auth: "https://auth.denizlg24.com/",
+  browser: "https://browser.denizlg24.com/",
+  cloud: "https://cloud.denizlg24.com/",
+  "email-classifier": "https://classifier.denizlg24.com/",
+  envoy: "https://envoy.denizlg24.com/",
+  forge: "https://forge.denizlg24.com/",
+  latex: "https://latex.denizlg24.com/healthz",
+  llms: "https://llms.denizlg24.com/healthz",
+  macros: "https://macros.denizlg24.com/",
+  "macros-admin": "https://macros-admin.denizlg24.com/healthz",
+  "macros-vision": "https://macros-vision.denizlg24.com/",
+  mcp: "https://mcp.denizlg24.com/",
+  nutrition: "https://nutrition.denizlg24.com/health",
+  print: "https://print.denizlg24.com/healthz",
+  sandbox: "https://sandbox.denizlg24.com/",
+  speech: "https://speech.denizlg24.com/",
+  status: "https://status.denizlg24.com/",
+  stockwatcher: "https://stockwatcher.denizlg24.com/",
+  storage: "https://storage.denizlg24.com/",
+  stream: "https://stream.denizlg24.com/",
+  "stream-relay": "https://stream-relay.denizlg24.com/",
+};
+
+export interface Check {
+  name: string;
+  state: "pass" | "pending" | "fail" | "skipping" | "cancel";
+}
+
+export interface PullRequest {
+  author: string;
+  headRef: string;
+  title: string;
+  draft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  files: string[];
+  checks: Check[];
+}
+
+export interface MainRun {
+  name: string;
+  status: string;
+}
+
+export type MergeDecision =
+  | { action: "merge" }
+  /** `hold` needs a person and is reported; `wait` resolves by itself. */
+  | { action: "ignore" | "wait" | "hold"; reason: string };
+
+const isProtected = (path: string) =>
+  path.startsWith(".github/") ||
+  path.startsWith("infra/") ||
+  /(^|\/)(drizzle|migrations)\//.test(path);
+
+function isMajorOrUnknown(title: string): boolean {
+  // A pinned commit reads as a hash, which says nothing about the size.
+  const versions = / from v?(\d+)(?:\.\d+)* to v?(\d+)(?:\.\d+)*(?=\s|$)/.exec(
+    title,
+  );
+  return !versions || versions[1] !== versions[2];
+}
+
+export function decideMerge(
+  pull: PullRequest,
+  mainRuns: MainRun[],
+): MergeDecision {
+  const fromSprint =
+    pull.author === SPRINT_AUTHOR &&
+    pull.headRef.startsWith(SPRINT_BRANCH_PREFIX);
+  const fromActions =
+    pull.author === DEPENDABOT_AUTHOR &&
+    pull.headRef.startsWith(ACTIONS_BRANCH_PREFIX);
+  if (!fromSprint && !fromActions) {
+    return { action: "ignore", reason: "not a dependency release" };
+  }
+  // The sprint leaves draft only after its review approved the change.
+  if (pull.draft) return { action: "wait", reason: "still a draft" };
+
+  if (fromSprint) {
+    const path = pull.files.find(isProtected);
+    if (path) return { action: "hold", reason: `it changes ${path}` };
+  } else {
+    const path = pull.files.find(
+      (file) => !file.startsWith(".github/workflows/"),
+    );
+    if (path) return { action: "hold", reason: `it changes ${path}` };
+    if (isMajorOrUnknown(pull.title)) {
+      return { action: "hold", reason: "it is a major workflow action update" };
+    }
+  }
+
+  const failed = pull.checks.find(
+    (check) => check.state === "fail" || check.state === "cancel",
+  );
+  if (failed) return { action: "hold", reason: `${failed.name} failed` };
+  const started = pull.checks.some(
+    (check) => check.name === FIRST_CHECK && check.state === "pass",
+  );
+  if (!started || pull.checks.some((check) => check.state === "pending")) {
+    return { action: "wait", reason: "CI has not finished" };
+  }
+  if (pull.mergeable === "CONFLICTING") {
+    return { action: "hold", reason: "it conflicts with main" };
+  }
+  if (pull.mergeable === "UNKNOWN") {
+    return { action: "wait", reason: "GitHub has not computed mergeability" };
+  }
+
+  // A release covers everything on main, so merging now would also ship a
+  // commit whose own release is still waiting for the owner.
+  const waiting = mainRuns.find((run) => run.status === "waiting");
+  if (waiting) {
+    return {
+      action: "hold",
+      reason: `${waiting.name} on main is waiting for approval`,
+    };
+  }
+  const busy = mainRuns.find((run) => run.status !== "completed");
+  if (busy)
+    return { action: "wait", reason: `${busy.name} on main is running` };
+  return { action: "merge" };
+}
+
+export interface ReleaseRun {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  attempt: number;
+  pendingEnvironments: string[];
+}
+
+export type RunDecision =
+  | { action: "done" | "wait" | "approve" }
+  /** Terraform compares against the plan it approved, so only a whole new run can succeed. */
+  | { action: "rerun"; scope: "all" | "failed" }
+  | { action: "failed"; reason: string };
+
+export function decideRun(run: ReleaseRun): RunDecision {
+  if (run.status === "waiting") {
+    const outside = run.pendingEnvironments.find(
+      (name) => !APPROVABLE_ENVIRONMENTS.has(name),
+    );
+    if (outside) {
+      return { action: "failed", reason: `${run.name} waits for ${outside}` };
+    }
+    return { action: run.pendingEnvironments.length > 0 ? "approve" : "wait" };
+  }
+  if (run.status !== "completed") return { action: "wait" };
+  if (["success", "skipped", "neutral"].includes(run.conclusion ?? "")) {
+    return { action: "done" };
+  }
+  if (run.attempt < MAX_ATTEMPTS) {
+    return {
+      action: "rerun",
+      scope: run.name === "Terraform" ? "all" : "failed",
+    };
+  }
+  return {
+    action: "failed",
+    reason: `${run.name} ended as ${run.conclusion ?? "unknown"} ${run.attempt} times`,
+  };
+}
+
+export type FollowOutcome =
+  | { state: "following" }
+  | { state: "verify" }
+  | { state: "failed"; reasons: string[] };
+
+export function followOutcome(
+  decisions: RunDecision[],
+  elapsedMs: number,
+): FollowOutcome {
+  const open = decisions.some(
+    (decision) => decision.action !== "done" && decision.action !== "failed",
+  );
+  const reasons = decisions.flatMap((decision) =>
+    decision.action === "failed" ? [decision.reason] : [],
+  );
+  if (elapsedMs > FOLLOW_LIMIT_MS && (open || decisions.length === 0)) {
+    return {
+      state: "failed",
+      reasons: [...reasons, "the releases did not finish in six hours"],
+    };
+  }
+  // GitHub lists a merge's runs over the first minute or two.
+  if (open || decisions.length === 0 || elapsedMs < SETTLE_MS) {
+    return { state: "following" };
+  }
+  return reasons.length > 0
+    ? { state: "failed", reasons }
+    : { state: "verify" };
+}
+
+interface Release {
+  pr: number;
+  sha: string;
+  mergedAt: string;
+  state: "following" | "done" | "failed";
+}
+
+interface State {
+  releases: Release[];
+  /** Holds already reported, as `<pr>:<reason>`. */
+  reported: string[];
+}
+
+const STATE_FILE = join(
+  homedir(),
+  ".local/state/dependency-release/state.json",
+);
+const dryRun = process.argv.includes("--dry-run");
+
+async function gh(args: string[]): Promise<string> {
+  const proc = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) {
+    throw new Error(`gh ${args.slice(0, 3).join(" ")}: ${stderr.trim()}`);
+  }
+  return stdout;
+}
+
+const log = (message: string) =>
+  console.log(`${new Date().toISOString()} ${message}`);
+
+async function act(description: string, args: string[]) {
+  log(`${dryRun ? "would " : ""}${description}`);
+  if (!dryRun) await gh(args);
+}
+
+async function report(pr: number, title: string, body: string) {
+  await act(`report on #${pr}: ${title}`, [
+    "pr",
+    "comment",
+    String(pr),
+    "-R",
+    REPO,
+    "--body",
+    `**${title}**\n\n${body}`,
+  ]);
+  if (dryRun) return;
+  Bun.spawnSync([
+    "osascript",
+    "-e",
+    "on run argv",
+    "-e",
+    'display notification (item 1 of argv) with title "Dependency release"',
+    "-e",
+    "end run",
+    `#${pr}: ${title}`,
+  ]);
+}
+
+async function loadState(): Promise<State> {
+  const file = Bun.file(STATE_FILE);
+  if (!(await file.exists())) return { releases: [], reported: [] };
+  const state: State = await file.json();
+  return state;
+}
+
+async function saveState(state: State) {
+  if (dryRun) return;
+  await mkdir(dirname(STATE_FILE), { recursive: true });
+  await Bun.write(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2));
+  await rename(`${STATE_FILE}.tmp`, STATE_FILE);
+}
+
+interface ListedPull {
+  number: number;
+  headRefName: string;
+  mergeCommit: { oid: string } | null;
+  mergedAt: string | null;
+}
+
+async function listPulls(state: "open" | "merged"): Promise<ListedPull[]> {
+  const pulls: ListedPull[] = JSON.parse(
+    await gh([
+      "pr",
+      "list",
+      "-R",
+      REPO,
+      "--state",
+      state,
+      "--base",
+      "main",
+      "--limit",
+      "50",
+      "--json",
+      "number,headRefName,mergeCommit,mergedAt",
+    ]),
+  );
+  return pulls.filter(
+    (pull) =>
+      pull.headRefName.startsWith(SPRINT_BRANCH_PREFIX) ||
+      (state === "open" && pull.headRefName.startsWith(ACTIONS_BRANCH_PREFIX)),
+  );
+}
+
+async function readPull(
+  number: number,
+): Promise<{ pull: PullRequest; sha: string }> {
+  const view: {
+    author: { login: string };
+    headRefName: string;
+    headRefOid: string;
+    title: string;
+    isDraft: boolean;
+    mergeable: PullRequest["mergeable"];
+  } = JSON.parse(
+    await gh([
+      "pr",
+      "view",
+      String(number),
+      "-R",
+      REPO,
+      "--json",
+      "author,headRefName,headRefOid,title,isDraft,mergeable",
+    ]),
+  );
+  // `gh pr view` stops at 100 files, which would hide a protected path.
+  const files = (
+    await gh([
+      "api",
+      "--paginate",
+      `repos/${REPO}/pulls/${number}/files?per_page=100`,
+      "--jq",
+      ".[] | .filename, (.previous_filename // empty)",
+    ])
+  )
+    .split("\n")
+    .filter(Boolean);
+  return {
+    sha: view.headRefOid,
+    pull: {
+      author: view.author.login,
+      headRef: view.headRefName,
+      title: view.title,
+      draft: view.isDraft,
+      mergeable: view.mergeable,
+      files,
+      checks: await readChecks(number),
+    },
+  };
+}
+
+async function readChecks(number: number): Promise<Check[]> {
+  // `gh pr checks` exits non-zero while checks are pending or failed.
+  const proc = Bun.spawn(
+    ["gh", "pr", "checks", String(number), "-R", REPO, "--json", "name,bucket"],
+    { stdout: "pipe", stderr: "ignore" },
+  );
+  const stdout = await new Response(proc.stdout).text();
+  await proc.exited;
+  if (!stdout.trim()) return [];
+  const checks: { name: string; bucket: Check["state"] }[] = JSON.parse(stdout);
+  return checks.map(({ name, bucket }) => ({ name, state: bucket }));
+}
+
+interface ListedRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  event: string;
+}
+
+async function listRuns(query: string): Promise<ListedRun[]> {
+  const response: { workflow_runs: ListedRun[] } = JSON.parse(
+    await gh(["api", `repos/${REPO}/actions/runs?per_page=100&${query}`]),
+  );
+  return response.workflow_runs.filter((run) => run.event === "push");
+}
+
+/** Only the newest run of a workflow counts: a later one supersedes an unapproved release. */
+async function mainRuns(): Promise<MainRun[]> {
+  const latest = new Map<string, MainRun>();
+  // Newest first.
+  for (const run of await listRuns("branch=main")) {
+    if (!latest.has(run.name)) latest.set(run.name, run);
+  }
+  return [...latest.values()];
+}
+
+async function pendingEnvironments(runId: number) {
+  const pending: {
+    environment: { id: number; name: string };
+    current_user_can_approve: boolean;
+  }[] = JSON.parse(
+    await gh([
+      "api",
+      `repos/${REPO}/actions/runs/${runId}/pending_deployments`,
+    ]),
+  );
+  return pending.map((entry) => entry.environment);
+}
+
+async function mergePulls(state: State) {
+  for (const { number } of await listPulls("open")) {
+    const { pull, sha } = await readPull(number);
+    const decision = decideMerge(pull, await mainRuns());
+    if (decision.action !== "merge") {
+      log(`#${number}: ${decision.action}, ${decision.reason}`);
+      const key = `${number}:${decision.reason}`;
+      if (decision.action === "hold" && !state.reported.includes(key)) {
+        await report(
+          number,
+          "Not merged",
+          `This needs you: ${decision.reason}.`,
+        );
+        state.reported.push(key);
+        await saveState(state);
+      }
+      continue;
+    }
+    await act(`merge #${number} at ${sha}`, [
+      "pr",
+      "merge",
+      String(number),
+      "-R",
+      REPO,
+      "--merge",
+      "--match-head-commit",
+      sha,
+    ]);
+    if (dryRun) return;
+    const merged: { mergeCommit: { oid: string }; mergedAt: string } =
+      JSON.parse(
+        await gh([
+          "pr",
+          "view",
+          String(number),
+          "-R",
+          REPO,
+          "--json",
+          "mergeCommit,mergedAt",
+        ]),
+      );
+    state.releases.push({
+      pr: number,
+      sha: merged.mergeCommit.oid,
+      mergedAt: merged.mergedAt,
+      state: "following",
+    });
+    await saveState(state);
+    // One release at a time: the next one waits for main to be quiet again.
+    return;
+  }
+}
+
+/** A dependency sprint merged from the dashboard is followed all the same. */
+async function adoptMerged(state: State) {
+  for (const pull of await listPulls("merged")) {
+    if (!pull.mergeCommit || !pull.mergedAt) continue;
+    if (Date.now() - Date.parse(pull.mergedAt) > ADOPT_MS) continue;
+    if (state.releases.some((release) => release.pr === pull.number)) continue;
+    state.releases.push({
+      pr: pull.number,
+      sha: pull.mergeCommit.oid,
+      mergedAt: pull.mergedAt,
+      state: "following",
+    });
+  }
+}
+
+async function unhealthySites(): Promise<string[]> {
+  const results = await Promise.all(
+    Object.entries(SITES).map(async ([name, url]) => {
+      let last = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await Bun.sleep(20_000);
+        try {
+          const response = await fetch(url, {
+            redirect: "manual",
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (response.status < 500) return null;
+          last = String(response.status);
+        } catch (error) {
+          last = String(error);
+        }
+      }
+      return `${name} (${url}): ${last}`;
+    }),
+  );
+  return results.filter((result) => result !== null);
+}
+
+async function follow(release: Release) {
+  const runs = await listRuns(`head_sha=${release.sha}`);
+  const decisions: RunDecision[] = [];
+  for (const run of runs) {
+    const environments =
+      run.status === "waiting" ? await pendingEnvironments(run.id) : [];
+    const decision = decideRun({
+      name: run.name,
+      status: run.status,
+      conclusion: run.conclusion,
+      attempt: run.run_attempt,
+      pendingEnvironments: environments.map((environment) => environment.name),
+    });
+    decisions.push(decision);
+    if (decision.action === "approve") {
+      await act(`approve ${run.name} for #${release.pr}`, [
+        "api",
+        "-X",
+        "POST",
+        `repos/${REPO}/actions/runs/${run.id}/pending_deployments`,
+        ...environments.flatMap(({ id }) => ["-F", `environment_ids[]=${id}`]),
+        "-f",
+        "state=approved",
+        "-f",
+        `comment=Dependency release #${release.pr}`,
+      ]);
+    } else if (decision.action === "rerun") {
+      await act(`rerun ${run.name} for #${release.pr}`, [
+        "run",
+        "rerun",
+        String(run.id),
+        "-R",
+        REPO,
+        ...(decision.scope === "failed" ? ["--failed"] : []),
+      ]);
+    }
+  }
+
+  const outcome = followOutcome(
+    decisions,
+    Date.now() - Date.parse(release.mergedAt),
+  );
+  log(`#${release.pr}: ${outcome.state}, ${runs.length} runs`);
+  if (outcome.state === "following") return;
+
+  const problems =
+    outcome.state === "failed"
+      ? outcome.reasons
+      : (await unhealthySites()).map((site) => `${site} is not answering`);
+  const listed = runs
+    .map(
+      (run) =>
+        `- [${run.name}](https://github.com/${REPO}/actions/runs/${run.id}): ${run.conclusion ?? run.status}`,
+    )
+    .join("\n");
+  if (problems.length > 0) {
+    await report(
+      release.pr,
+      "Release failed",
+      `${problems.map((problem) => `- ${problem}`).join("\n")}\n\n${listed}`,
+    );
+    release.state = "failed";
+  } else {
+    await report(
+      release.pr,
+      "Released",
+      `Every release finished and all ${Object.keys(SITES).length} sites answer.\n\n${listed}`,
+    );
+    release.state = "done";
+  }
+}
+
+async function main() {
+  const state = await loadState();
+  await adoptMerged(state);
+  for (const release of state.releases) {
+    if (release.state !== "following") continue;
+    await follow(release);
+    await saveState(state);
+  }
+  if (!state.releases.some((release) => release.state === "following")) {
+    await mergePulls(state);
+  }
+  await saveState(state);
+}
+
+if (import.meta.main) await main();
