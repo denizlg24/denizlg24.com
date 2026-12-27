@@ -4,6 +4,8 @@ import type { AgentUIMessage, ClaimedRun, RunHarness } from "@repo/schemas";
 export interface HarnessPaths {
   /** The worktree, mounted at its host path. */
   worktree: string;
+  /** The bare repository the worktree is linked to, at its host path. */
+  mirror: string;
   out: string;
   context: string;
   findings: string;

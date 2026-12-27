@@ -413,6 +413,7 @@ export class RunSupervisor {
         run,
         paths: {
           worktree: paths.worktree,
+          mirror: paths.mirror,
           out: CONTAINER_OUT,
           context: `${CONTAINER_OUT}/context/SPRINT.md`,
           findings: `${CONTAINER_OUT}/context/findings.json`,

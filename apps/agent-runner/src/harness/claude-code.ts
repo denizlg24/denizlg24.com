@@ -20,6 +20,7 @@ import {
   type HarnessCommand,
   HarnessConfigError,
   type HarnessLaunch,
+  type HarnessPaths,
   type HarnessSession,
   type HarnessStream,
   STATUS_FILE,
@@ -103,19 +104,24 @@ export function buildSettings(): string {
 }
 
 /**
- * Pre-accepts onboarding, the bypass-permissions warning and the worktree's
- * trust dialog, none of which anyone is there to click through.
+ * Pre-accepts onboarding, the bypass-permissions warning and the trust dialog,
+ * none of which anyone is there to click through. A linked worktree's committed
+ * permission rules are trusted through its main repository, so both are named.
  */
-export function buildSeed(worktree: string): string {
+export function buildSeed(
+  paths: Pick<HarnessPaths, "worktree" | "mirror">,
+): string {
+  const trusted = {
+    hasTrustDialogAccepted: true,
+    hasCompletedProjectOnboarding: true,
+  };
   return JSON.stringify({
     hasCompletedOnboarding: true,
     bypassPermissionsModeAccepted: true,
     theme: "dark",
     projects: {
-      [worktree]: {
-        hasTrustDialogAccepted: true,
-        hasCompletedProjectOnboarding: true,
-      },
+      [paths.worktree]: trusted,
+      [paths.mirror]: trusted,
     },
   });
 }
@@ -230,12 +236,14 @@ export class ClaudeCodeHarness implements HarnessAdapter {
         run.config.effort,
         "--permission-mode",
         run.config.permissionMode,
+        // A committed .mcp.json would stop the run at an approval dialog.
+        "--strict-mcp-config",
         "--append-system-prompt",
         buildSystemPrompt(run),
       ],
       env: {
         HOME,
-        CLAUDE_SEED: buildSeed(paths.worktree),
+        CLAUDE_SEED: buildSeed(paths),
         SPRINT_OUT: paths.out,
         SPRINT_MERGE_BASE: git.mergeBase,
         SPRINT_BASE_SHA: git.head,

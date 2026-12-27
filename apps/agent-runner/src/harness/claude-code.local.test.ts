@@ -47,6 +47,7 @@ function launch(claimed: ClaimedRun): HarnessLaunch {
     run: claimed,
     paths: {
       worktree: "/runs/x",
+      mirror: "/mirrors/denizlg24/sprint-e2e.git",
       out: "/out",
       context: "/out/context/SPRINT.md",
       findings: "/out/context/findings.json",
