@@ -67,9 +67,13 @@ export interface PullRequest {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** Empty when nobody has reviewed. */
   reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "";
+  /** The changes were requested on a commit that is no longer the head. */
+  reviewStale: boolean;
   files: string[];
   checks: Check[];
 }
+
+export const STALE_REVIEW = "the review is about an older commit";
 
 export interface MainRun {
   name: string;
@@ -123,16 +127,21 @@ export function decideMerge(
     }
   }
 
-  const failed = pull.checks.find(
-    (check) => check.state === "fail" || check.state === "cancel",
-  );
-  if (failed) return { action: "hold", reason: `${failed.name} failed` };
+  // A push cancels the checks of the commit before it, so only a finished set
+  // says anything about failure.
   const started = pull.checks.some(
-    (check) => check.name === FIRST_CHECK && check.state === "pass",
+    (check) =>
+      check.name === FIRST_CHECK &&
+      check.state !== "pending" &&
+      check.state !== "skipping",
   );
   if (!started || pull.checks.some((check) => check.state === "pending")) {
     return { action: "wait", reason: "CI has not finished" };
   }
+  const failed = pull.checks.find(
+    (check) => check.state === "fail" || check.state === "cancel",
+  );
+  if (failed) return { action: "hold", reason: `${failed.name} failed` };
   if (pull.mergeable === "CONFLICTING") {
     return { action: "hold", reason: "it conflicts with main" };
   }
@@ -140,7 +149,9 @@ export function decideMerge(
     return { action: "wait", reason: "GitHub has not computed mergeability" };
   }
   if (pull.reviewDecision === "CHANGES_REQUESTED") {
-    return { action: "hold", reason: "a review requested changes" };
+    return pull.reviewStale
+      ? { action: "wait", reason: STALE_REVIEW }
+      : { action: "hold", reason: "a review requested changes" };
   }
 
   // A release covers everything on main, so merging now would also ship a
@@ -267,6 +278,7 @@ const STATE_FILE = join(
   homedir(),
   ".local/state/dependency-release/state.json",
 );
+const REVIEW_INTERVAL_MS = 65 * 60_000;
 const dryRun = process.argv.includes("--dry-run");
 
 async function gh(args: string[]): Promise<string> {
@@ -391,6 +403,17 @@ async function readPull(
       "author,headRefName,headRefOid,title,isDraft,mergeable,reviewDecision",
     ]),
   );
+  const requestedOn = (
+    await gh([
+      "api",
+      "--paginate",
+      `repos/${REPO}/pulls/${number}/reviews?per_page=100`,
+      "--jq",
+      '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id',
+    ])
+  )
+    .split("\n")
+    .filter(Boolean);
   // `gh pr view` stops at 100 files, which would hide a protected path.
   const files = (
     await gh([
@@ -412,6 +435,8 @@ async function readPull(
       draft: view.isDraft,
       mergeable: view.mergeable,
       reviewDecision: view.reviewDecision,
+      reviewStale:
+        requestedOn.length > 0 && !requestedOn.includes(view.headRefOid),
       files,
       checks: await readChecks(number),
     },
@@ -478,12 +503,33 @@ async function reportHold(state: State, number: number, reason: string) {
   await saveState(state);
 }
 
+/** CodeRabbit reviews this repository for free about once an hour. */
+async function requestReview(state: State, number: number, sha: string) {
+  const key = `${number}:review:${sha}:${Math.floor(Date.now() / REVIEW_INTERVAL_MS)}`;
+  if (state.reported.includes(key)) return;
+  const asked = await attempt(`ask for a new review of #${number}`, [
+    "pr",
+    "comment",
+    String(number),
+    "-R",
+    REPO,
+    "--body",
+    "@coderabbitai review",
+  ]);
+  if (!asked || dryRun) return;
+  state.reported.push(key);
+  await saveState(state);
+}
+
 async function mergePulls(state: State) {
   for (const { number } of await listPulls("open")) {
     const { pull, sha } = await readPull(number);
     const decision = decideMerge(pull, await mainRuns());
     if (decision.action !== "merge") {
       log(`#${number}: ${decision.action}, ${decision.reason}`);
+      if (decision.reason === STALE_REVIEW) {
+        await requestReview(state, number, sha);
+      }
       if (decision.action === "hold") {
         await reportHold(state, number, decision.reason);
       }

@@ -11,6 +11,7 @@ import {
   type ReleaseRun,
   type RunDecision,
   SPRINT_BRANCH_PREFIX,
+  STALE_REVIEW,
 } from "./dependency-release";
 
 const MINUTE = 60_000;
@@ -30,6 +31,7 @@ const sprintPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   files: ["package.json", "bun.lock", "apps/web/package.json"],
   checks: green,
   reviewDecision: "",
+  reviewStale: false,
   ...overrides,
 });
 
@@ -42,6 +44,7 @@ const actionsPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   files: [".github/workflows/ci.yml"],
   checks: green,
   reviewDecision: "",
+  reviewStale: false,
   ...overrides,
 });
 
@@ -236,19 +239,70 @@ describe("decideMerge checks", () => {
     },
   );
 
-  it("holds on a failure whichever side of a pending check it is listed", () => {
-    const failed: Check = { name: "Build web", state: "fail" };
-    const pending: Check = { name: "Build api", state: "pending" };
-    for (const checks of [
-      [...green, failed, pending],
-      [...green, pending, failed],
-    ]) {
-      const reason = expectBlocked(
-        decideMerge(sprintPull({ checks }), []),
-        "hold",
-      );
-      expect(reason).toContain("Build web");
-    }
+  it.each(["fail", "cancel"] as const)(
+    "waits on a %s check while another is pending, then holds once it finishes",
+    (state) => {
+      const broken: Check = { name: "Build web", state };
+      const pending: Check = { name: "Build api", state: "pending" };
+      const finished: Check = { name: "Build api", state: "pass" };
+      for (const order of [
+        (other: Check) => [...green, broken, other],
+        (other: Check) => [...green, other, broken],
+        (other: Check) => [other, broken, ...green],
+      ]) {
+        expectBlocked(
+          decideMerge(sprintPull({ checks: order(pending) }), []),
+          "wait",
+        );
+        const reason = expectBlocked(
+          decideMerge(sprintPull({ checks: order(finished) }), []),
+          "hold",
+        );
+        expect(reason).toContain("Build web");
+      }
+    },
+  );
+
+  it("waits when failed and cancelled checks sit beside a single pending one", () => {
+    const checks: Check[] = [
+      ...green,
+      { name: "Build web", state: "fail" },
+      { name: "Build cloud", state: "cancel" },
+      { name: "Build api", state: "pending" },
+    ];
+    expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+  });
+
+  describe("when the selecting check itself breaks", () => {
+    const name = "Select relevant checks";
+
+    it.each(["fail", "cancel"] as const)(
+      "holds on its %s and names it once nothing is pending",
+      (state) => {
+        const first: Check = { name, state };
+        for (const checks of [
+          [first],
+          [first, { name: "Typecheck", state: "skipping" } satisfies Check],
+        ]) {
+          const reason = expectBlocked(
+            decideMerge(sprintPull({ checks }), []),
+            "hold",
+          );
+          expect(reason).toContain(name);
+        }
+      },
+    );
+
+    it.each(["fail", "cancel"] as const)(
+      "waits on its %s while another check is pending",
+      (state) => {
+        const checks: Check[] = [
+          { name, state },
+          { name: "Typecheck", state: "pending" },
+        ];
+        expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+      },
+    );
   });
 
   it("merges past skipped checks", () => {
@@ -274,6 +328,14 @@ describe("decideMerge checks", () => {
     const checks: Check[] = [{ name: "Typecheck", state: "pass" }];
     expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
   });
+
+  it.each(["fail", "cancel"] as const)(
+    "waits when the selecting check is missing beside a %s check",
+    (state) => {
+      const checks: Check[] = [{ name: "Select workspaces", state }];
+      expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+    },
+  );
 
   it("waits when the selecting check was skipped rather than passed", () => {
     const checks: Check[] = [
@@ -320,6 +382,51 @@ describe.each([
       });
     },
   );
+
+  it("waits for a new review when the changes were requested on an older commit", () => {
+    expect(decideMerge(rejected({ reviewStale: true }), [])).toEqual({
+      action: "wait",
+      reason: STALE_REVIEW,
+    });
+  });
+
+  it.each(["", "APPROVED", "REVIEW_REQUIRED"] as const)(
+    "disregards staleness when the review decision is '%s'",
+    (reviewDecision) => {
+      expect(
+        decideMerge(pullOf({ reviewDecision, reviewStale: true }), []),
+      ).toEqual({ action: "merge" });
+    },
+  );
+
+  it.each([true, false])(
+    "holds for a broken check rather than the review when its staleness is %p",
+    (reviewStale) => {
+      for (const state of ["fail", "cancel"] as const) {
+        const checks: Check[] = [...green, { name: "Build web", state }];
+        const decision = decideMerge(rejected({ checks, reviewStale }), []);
+        expect(expectBlocked(decision, "hold")).toContain("Build web");
+        expect(decision).toEqual(decideMerge(pullOf({ checks }), []));
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "holds for a conflict rather than the review when its staleness is %p",
+    (reviewStale) => {
+      const mergeable = "CONFLICTING";
+      const decision = decideMerge(rejected({ mergeable, reviewStale }), []);
+      expectBlocked(decision, "hold");
+      expect(decision).toEqual(decideMerge(pullOf({ mergeable }), []));
+    },
+  );
+
+  it("ignores a stale review on a pull request that is not a dependency release", () => {
+    expectBlocked(
+      decideMerge(rejected({ author: "denizlg24", reviewStale: true }), []),
+      "ignore",
+    );
+  });
 
   it("waits for a pending check before holding for requested changes", () => {
     const checks: Check[] = [...green, { name: "Build web", state: "pending" }];
