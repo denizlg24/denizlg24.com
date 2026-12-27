@@ -1,0 +1,77 @@
+name: Release PiCron
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/picron/**"
+      - "!apps/picron/**/*.md"
+      - "infra/scripts/install-picron.sh"
+      - ".github/workflows/release-picron.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-picron
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/picron/go.mod
+          cache-dependency-path: apps/picron/go.sum
+      - name: Test and build
+        working-directory: apps/picron
+        run: |
+          go vet ./...
+          go test ./...
+          make host
+      - uses: actions/upload-artifact@v7
+        with:
+          name: picron
+          path: apps/picron/picron-linux-amd64
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to Forge
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: forge
+    env:
+      FORGE_HOST: ${{ vars.FORGE_TAILNET_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: picron
+          path: stage
+      - uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Install and check
+        run: |
+          FORGE_ADDR="$(bash infra/scripts/wait-tailnet-ssh.sh "$FORGE_HOST" denizlg24)"
+          cp infra/scripts/install-picron.sh stage/
+          options=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes)
+          remote="$(ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" mktemp -d /tmp/picron.XXXXXX)"
+          [[ "$remote" =~ ^/tmp/picron\.[A-Za-z0-9]+$ ]]
+          trap 'ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" "rm -rf $remote"' EXIT
+          scp "${options[@]}" stage/* "denizlg24@${FORGE_ADDR}:${remote}/"
+          ssh "${options[@]}" "denizlg24@${FORGE_ADDR}" \
+            "sudo -n bash $remote/install-picron.sh $remote"

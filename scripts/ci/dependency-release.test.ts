@@ -1,0 +1,594 @@
+import { describe, expect, it } from "bun:test";
+import {
+  type Check,
+  decideMerge,
+  decideRun,
+  followOutcome,
+  type MainRun,
+  type MergeDecision,
+  type PullRequest,
+  type ReleaseRun,
+  type RunDecision,
+  SPRINT_BRANCH_PREFIX,
+} from "./dependency-release";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const green: Check[] = [
+  { name: "Select relevant checks", state: "pass" },
+  { name: "Typecheck", state: "pass" },
+];
+
+const sprintPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
+  author: "app/denizlg24-forge",
+  headRef: "deps/auto-2026-12-27",
+  title: "Update dependencies",
+  draft: false,
+  mergeable: "MERGEABLE",
+  files: ["package.json", "bun.lock", "apps/web/package.json"],
+  checks: green,
+  ...overrides,
+});
+
+const actionsPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
+  author: "app/dependabot",
+  headRef: "dependabot/github_actions/actions/cache-6.1.0",
+  title: "Bump actions/cache from 6.0.1 to 6.1.0",
+  draft: false,
+  mergeable: "MERGEABLE",
+  files: [".github/workflows/ci.yml"],
+  checks: green,
+  ...overrides,
+});
+
+const releaseRun = (overrides: Partial<ReleaseRun> = {}): ReleaseRun => ({
+  name: "Deploy API",
+  status: "completed",
+  conclusion: "success",
+  attempt: 1,
+  pendingEnvironments: [],
+  ...overrides,
+});
+
+const expectBlocked = (
+  decision: MergeDecision,
+  action: "ignore" | "wait" | "hold",
+): string => {
+  expect(decision.action).toBe(action);
+  const reason = decision.action === "merge" ? "" : decision.reason;
+  expect(reason.trim()).not.toBe("");
+  return reason;
+};
+
+const expectFailedRun = (decision: RunDecision): string => {
+  expect(decision.action).toBe("failed");
+  const reason = decision.action === "failed" ? decision.reason : "";
+  expect(reason.trim()).not.toBe("");
+  return reason;
+};
+
+describe("SPRINT_BRANCH_PREFIX", () => {
+  it("is the automatic dependency branch prefix", () => {
+    expect(SPRINT_BRANCH_PREFIX).toBe("deps/auto-");
+  });
+});
+
+describe("decideMerge eligibility", () => {
+  it("merges a green sprint dependency pull request", () => {
+    expect(decideMerge(sprintPull(), [])).toEqual({ action: "merge" });
+  });
+
+  it("merges a green minor GitHub Actions update from Dependabot", () => {
+    expect(decideMerge(actionsPull(), [])).toEqual({ action: "merge" });
+  });
+
+  const ineligible: [string, PullRequest][] = [
+    ["a person on a sprint branch", sprintPull({ author: "denizlg24" })],
+    [
+      "the forge name without its app prefix",
+      sprintPull({ author: "denizlg24-forge" }),
+    ],
+    ["Dependabot on a sprint branch", sprintPull({ author: "app/dependabot" })],
+    [
+      "the forge app on another branch",
+      sprintPull({ headRef: "feature/something" }),
+    ],
+    [
+      "the forge app with the prefix in the middle of the branch",
+      sprintPull({ headRef: "fix/deps/auto-2026-12-27" }),
+    ],
+    ["a person on a Dependabot branch", actionsPull({ author: "denizlg24" })],
+    [
+      "the forge app on a Dependabot branch",
+      actionsPull({ author: "app/denizlg24-forge" }),
+    ],
+    [
+      "Dependabot updating another ecosystem",
+      actionsPull({ headRef: "dependabot/npm_and_yarn/next-16.3.1" }),
+    ],
+  ];
+
+  it.each(ineligible)("ignores %s", (_label, pull) => {
+    expectBlocked(decideMerge(pull, []), "ignore");
+  });
+
+  it("ignores an ineligible pull request whatever its condition", () => {
+    const pull = sprintPull({
+      author: "denizlg24",
+      draft: true,
+      mergeable: "CONFLICTING",
+      files: ["infra/compose.yml"],
+      checks: [{ name: "Typecheck", state: "fail" }],
+    });
+    expectBlocked(
+      decideMerge(pull, [{ name: "Deploy API", status: "waiting" }]),
+      "ignore",
+    );
+  });
+
+  it("waits on a draft of either kind", () => {
+    expectBlocked(decideMerge(sprintPull({ draft: true }), []), "wait");
+    expectBlocked(decideMerge(actionsPull({ draft: true }), []), "wait");
+  });
+});
+
+describe("decideMerge files in a sprint pull request", () => {
+  it.each([
+    ".github/workflows/ci.yml",
+    ".github/dependabot.yml",
+    "infra/llm/compose.yml",
+    "drizzle/0001_init.sql",
+    "migrations/0001_init.sql",
+    "packages/cloud-core/drizzle/0072_add.sql",
+    "packages/cloud-core/drizzle/meta/_journal.json",
+    "apps/envoy/prisma/migrations/2026/migration.sql",
+  ])("holds for %s and names it", (path) => {
+    const files = ["package.json", path, "bun.lock"];
+    const reason = expectBlocked(
+      decideMerge(sprintPull({ files }), []),
+      "hold",
+    );
+    expect(reason).toContain(path);
+  });
+
+  it.each([
+    "apps/macros/drizzle.config.ts",
+    "packages/cloud-core/src/migrations.ts",
+    "scripts/migrations",
+    "packages/drizzle-helpers/index.ts",
+    "apps/web/lib/old-migrations/index.ts",
+    "infrastructure.md",
+    ".gitignore",
+  ])("merges with %s, which is not in a protected directory", (path) => {
+    expect(decideMerge(sprintPull({ files: [path] }), [])).toEqual({
+      action: "merge",
+    });
+  });
+
+  it("does not apply the major version rule to a sprint pull request", () => {
+    expect(
+      decideMerge(sprintPull({ title: "Bump next from 16.3.0 to 17.0.0" }), []),
+    ).toEqual({ action: "merge" });
+  });
+});
+
+describe("decideMerge GitHub Actions updates", () => {
+  it.each([
+    "package.json",
+    ".github/dependabot.yml",
+    ".github/actions/setup/action.yml",
+    "apps/web/.github/workflows/ci.yml",
+  ])("holds when %s changes beside a workflow", (path) => {
+    const files = [".github/workflows/ci.yml", path];
+    expectBlocked(decideMerge(actionsPull({ files }), []), "hold");
+  });
+
+  it.each([
+    "Bump actions/cache from 6.0.1 to 6.1.0",
+    "Bump actions/cache from v6.0.1 to v6.0.2",
+    "Bump actions/cache from 10.1.0 to 10.2.0",
+    "Bump actions/cache from 6.0.1 to 6.1.0 in the actions group",
+  ])("merges %s", (title) => {
+    expect(decideMerge(actionsPull({ title }), [])).toEqual({
+      action: "merge",
+    });
+  });
+
+  it.each([
+    "Bump actions/cache from 5 to 6",
+    "Bump actions/cache from 5.4.3 to 6.0.0",
+    "Bump actions/cache from v5.4.3 to v6.0.0",
+    "Bump actions/cache from 1.9.0 to 10.0.0",
+    "Bump actions/cache from 9.9.9 to 10.0.0",
+  ])("holds the major update %s", (title) => {
+    expectBlocked(decideMerge(actionsPull({ title }), []), "hold");
+  });
+
+  it.each([
+    "Bump the actions group with 3 updates",
+    "Bump actions/cache",
+    "",
+    "Bump actions/cache from `8f4b7f8` to `11bd719`",
+    "Bump actions/cache from 8f4b7f8 to 8e8c483",
+    "Bump actions/cache from 8f4b7f84864484a7bf31766abe9204da3cbe65b3 to 8e8c483db84b4bee98b60c0593521ed34d9990e8",
+    "Bump actions/cache from abcdef1 to fedcba2",
+  ])("holds when the size cannot be told from '%s'", (title) => {
+    expectBlocked(decideMerge(actionsPull({ title }), []), "hold");
+  });
+});
+
+describe("decideMerge checks", () => {
+  it.each(["fail", "cancel"] as const)(
+    "holds on a %s check and names it",
+    (state) => {
+      const reason = expectBlocked(
+        decideMerge(
+          sprintPull({ checks: [...green, { name: "Build web", state }] }),
+          [],
+        ),
+        "hold",
+      );
+      expect(reason).toContain("Build web");
+    },
+  );
+
+  it("holds on a failure whichever side of a pending check it is listed", () => {
+    const failed: Check = { name: "Build web", state: "fail" };
+    const pending: Check = { name: "Build api", state: "pending" };
+    for (const checks of [
+      [...green, failed, pending],
+      [...green, pending, failed],
+    ]) {
+      const reason = expectBlocked(
+        decideMerge(sprintPull({ checks }), []),
+        "hold",
+      );
+      expect(reason).toContain("Build web");
+    }
+  });
+
+  it("merges past skipped checks", () => {
+    const checks: Check[] = [
+      ...green,
+      { name: "Build ios", state: "skipping" },
+    ];
+    expect(decideMerge(sprintPull({ checks }), [])).toEqual({
+      action: "merge",
+    });
+  });
+
+  it("waits for a pending check", () => {
+    const checks: Check[] = [...green, { name: "Build web", state: "pending" }];
+    expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+  });
+
+  it("waits when no check has been reported", () => {
+    expectBlocked(decideMerge(sprintPull({ checks: [] }), []), "wait");
+  });
+
+  it("waits when the selecting check is missing", () => {
+    const checks: Check[] = [{ name: "Typecheck", state: "pass" }];
+    expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+  });
+
+  it("waits when the selecting check was skipped rather than passed", () => {
+    const checks: Check[] = [
+      { name: "Select relevant checks", state: "skipping" },
+      { name: "Typecheck", state: "pass" },
+    ];
+    expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+  });
+});
+
+describe("decideMerge mergeability", () => {
+  it("holds a conflicting pull request", () => {
+    expectBlocked(
+      decideMerge(sprintPull({ mergeable: "CONFLICTING" }), []),
+      "hold",
+    );
+  });
+
+  it("waits while mergeability is unknown", () => {
+    expectBlocked(
+      decideMerge(sprintPull({ mergeable: "UNKNOWN" }), []),
+      "wait",
+    );
+  });
+});
+
+describe("decideMerge runs on main", () => {
+  const awaiting: MainRun = { name: "Terraform", status: "waiting" };
+  const running: MainRun = { name: "Deploy API", status: "in_progress" };
+  const finished: MainRun = { name: "CI", status: "completed" };
+
+  it("merges when every run on main is completed", () => {
+    expect(decideMerge(sprintPull(), [finished, finished])).toEqual({
+      action: "merge",
+    });
+  });
+
+  it("holds while a release on main awaits approval", () => {
+    expectBlocked(decideMerge(sprintPull(), [finished, awaiting]), "hold");
+  });
+
+  it.each(["queued", "in_progress", "pending", "requested"])(
+    "waits while a run on main is %s",
+    (status) => {
+      expectBlocked(
+        decideMerge(sprintPull(), [finished, { name: "Deploy API", status }]),
+        "wait",
+      );
+    },
+  );
+
+  it("holds rather than waits when both exist, in either order", () => {
+    expectBlocked(decideMerge(sprintPull(), [awaiting, running]), "hold");
+    expectBlocked(decideMerge(sprintPull(), [running, awaiting]), "hold");
+  });
+
+  it("applies to GitHub Actions updates too", () => {
+    expectBlocked(decideMerge(actionsPull(), [awaiting]), "hold");
+    expectBlocked(decideMerge(actionsPull(), [running]), "wait");
+  });
+});
+
+describe("decideRun waiting for approval", () => {
+  const waiting = (pendingEnvironments: string[], attempt = 1) =>
+    decideRun(
+      releaseRun({
+        status: "waiting",
+        conclusion: null,
+        attempt,
+        pendingEnvironments,
+      }),
+    );
+
+  it.each([
+    [["forge"]],
+    [["terraform-production"]],
+    [["forge", "terraform-production"]],
+  ])("approves %j", (environments) => {
+    expect(waiting(environments)).toEqual({ action: "approve" });
+  });
+
+  it("approves on a later attempt as well", () => {
+    expect(waiting(["forge"], 3)).toEqual({ action: "approve" });
+  });
+
+  it("fails on another environment and names it", () => {
+    expect(expectFailedRun(waiting(["jarvis-release"]))).toContain(
+      "jarvis-release",
+    );
+  });
+
+  it("fails when another environment is pending beside an approvable one", () => {
+    expect(expectFailedRun(waiting(["forge", "npm-release"]))).toContain(
+      "npm-release",
+    );
+    expect(expectFailedRun(waiting(["npm-release", "forge"]))).toContain(
+      "npm-release",
+    );
+  });
+
+  it("does not approve an environment that only resembles an approvable one", () => {
+    expect(expectFailedRun(waiting(["forge-preview"]))).toContain(
+      "forge-preview",
+    );
+  });
+
+  it("waits when no pending environment is listed", () => {
+    expect(waiting([])).toEqual({ action: "wait" });
+  });
+});
+
+describe("decideRun in other states", () => {
+  it.each(["queued", "in_progress", "pending", "requested"])(
+    "waits while the run is %s",
+    (status) => {
+      expect(decideRun(releaseRun({ status, conclusion: null }))).toEqual({
+        action: "wait",
+      });
+    },
+  );
+
+  it.each(["success", "skipped", "neutral"])(
+    "is done when completed with %s",
+    (conclusion) => {
+      expect(decideRun(releaseRun({ conclusion }))).toEqual({ action: "done" });
+    },
+  );
+
+  it("is done when the third attempt succeeds", () => {
+    expect(decideRun(releaseRun({ attempt: 3 }))).toEqual({ action: "done" });
+  });
+
+  const unsuccessful = ["failure", "cancelled", "timed_out", null];
+
+  it.each(unsuccessful)(
+    "reruns the failed jobs after conclusion %p on attempts 1 and 2",
+    (conclusion) => {
+      for (const attempt of [1, 2]) {
+        expect(decideRun(releaseRun({ conclusion, attempt }))).toEqual({
+          action: "rerun",
+          scope: "failed",
+        });
+      }
+    },
+  );
+
+  it("reruns all of Terraform on attempts 1 and 2", () => {
+    for (const attempt of [1, 2]) {
+      expect(
+        decideRun(
+          releaseRun({ name: "Terraform", conclusion: "failure", attempt }),
+        ),
+      ).toEqual({ action: "rerun", scope: "all" });
+    }
+  });
+
+  it("reruns only the failed jobs of a run whose name merely includes Terraform", () => {
+    expect(
+      decideRun(releaseRun({ name: "Terraform drift", conclusion: "failure" })),
+    ).toEqual({ action: "rerun", scope: "failed" });
+  });
+
+  it.each(unsuccessful)(
+    "fails naming the run after conclusion %p on attempt 3 or later",
+    (conclusion) => {
+      for (const name of ["Deploy API", "Terraform"]) {
+        for (const attempt of [3, 4]) {
+          const decision = decideRun(releaseRun({ name, conclusion, attempt }));
+          expect(expectFailedRun(decision)).toContain(name);
+        }
+      }
+    },
+  );
+});
+
+describe("followOutcome", () => {
+  const done: RunDecision = { action: "done" };
+  const failedApi: RunDecision = { action: "failed", reason: "API broke" };
+  const failedWeb: RunDecision = { action: "failed", reason: "Web broke" };
+  const open: RunDecision[] = [
+    { action: "wait" },
+    { action: "approve" },
+    { action: "rerun", scope: "failed" },
+    { action: "rerun", scope: "all" },
+  ];
+
+  const expectFailure = (
+    decisions: RunDecision[],
+    elapsedMs: number,
+  ): string[] => {
+    const outcome = followOutcome(decisions, elapsedMs);
+    expect(outcome.state).toBe("failed");
+    return outcome.state === "failed" ? outcome.reasons : [];
+  };
+
+  it("keeps following for the first 3 minutes whatever has settled", () => {
+    for (const elapsed of [0, 3 * MINUTE - 1]) {
+      for (const decisions of [[done], [failedApi], [done, failedApi], []]) {
+        expect(followOutcome(decisions, elapsed)).toEqual({
+          state: "following",
+        });
+      }
+    }
+  });
+
+  it("verifies once everything is done after 3 minutes", () => {
+    expect(followOutcome([done, done], 3 * MINUTE + 1)).toEqual({
+      state: "verify",
+    });
+  });
+
+  it.each(open)("keeps following while a run is at %j", (decision) => {
+    for (const elapsed of [3 * MINUTE + 1, 6 * HOUR - 1]) {
+      expect(followOutcome([done, decision], elapsed)).toEqual({
+        state: "following",
+      });
+    }
+  });
+
+  it.each(open)(
+    "keeps following past a failure while a run is at %j",
+    (decision) => {
+      expect(followOutcome([failedApi, decision], HOUR)).toEqual({
+        state: "following",
+      });
+      expect(followOutcome([decision, failedApi], HOUR)).toEqual({
+        state: "following",
+      });
+    },
+  );
+
+  it("keeps following while there are no runs within 6 hours", () => {
+    for (const elapsed of [3 * MINUTE + 1, 6 * HOUR - 1]) {
+      expect(followOutcome([], elapsed)).toEqual({ state: "following" });
+    }
+  });
+
+  it("fails with every failure's reason when nothing is open", () => {
+    const reasons = expectFailure([failedApi, done, failedWeb], HOUR);
+    expect(reasons.toSorted()).toEqual(["API broke", "Web broke"]);
+  });
+
+  it.each(open)("gives up past 6 hours while a run is at %j", (decision) => {
+    const reasons = expectFailure([done, decision], 6 * HOUR + 1);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]?.trim()).toBeTruthy();
+  });
+
+  it("adds the timeout to the known failures past 6 hours", () => {
+    const reasons = expectFailure(
+      [failedApi, { action: "wait" }, failedWeb],
+      6 * HOUR + 1,
+    );
+    expect(reasons).toContain("API broke");
+    expect(reasons).toContain("Web broke");
+    expect(reasons).toHaveLength(3);
+  });
+
+  it("fails past 6 hours when no run ever appeared", () => {
+    const reasons = expectFailure([], 6 * HOUR + 1);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]?.trim()).toBeTruthy();
+  });
+
+  it("verifies past 6 hours when everything is done", () => {
+    expect(followOutcome([done, done], 6 * HOUR + 1)).toEqual({
+      state: "verify",
+    });
+  });
+
+  it("reports only the failures past 6 hours when nothing is open", () => {
+    expect(expectFailure([done, failedApi], 6 * HOUR + 1)).toEqual([
+      "API broke",
+    ]);
+  });
+});
+
+describe("a release followed from merge to settlement", () => {
+  const settle = (runs: ReleaseRun[], elapsedMs: number) =>
+    followOutcome(runs.map(decideRun), elapsedMs);
+
+  it("follows through approval and a rerun, then verifies", () => {
+    const ci = releaseRun({ name: "CI" });
+    const terraform = releaseRun({ name: "Terraform" });
+
+    expect(
+      settle(
+        [
+          ci,
+          {
+            ...terraform,
+            status: "waiting",
+            conclusion: null,
+            pendingEnvironments: ["terraform-production"],
+          },
+        ],
+        5 * MINUTE,
+      ),
+    ).toEqual({ state: "following" });
+    expect(
+      settle([ci, { ...terraform, conclusion: "failure" }], 10 * MINUTE),
+    ).toEqual({ state: "following" });
+    expect(settle([ci, { ...terraform, attempt: 2 }], 20 * MINUTE)).toEqual({
+      state: "verify",
+    });
+  });
+
+  it("fails naming the run that exhausted its attempts", () => {
+    const outcome = settle(
+      [
+        releaseRun({ name: "CI" }),
+        releaseRun({ name: "Deploy API", conclusion: "failure", attempt: 3 }),
+      ],
+      30 * MINUTE,
+    );
+    expect(outcome).toEqual({
+      state: "failed",
+      reasons: [expect.stringContaining("Deploy API")],
+    });
+  });
+});
