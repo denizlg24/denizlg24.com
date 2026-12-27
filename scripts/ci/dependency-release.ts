@@ -193,6 +193,25 @@ export function decideRun(run: ReleaseRun): RunDecision {
   };
 }
 
+/**
+ * Site deploys go after the host releases: installing a new deploy agent
+ * restarts it, and that cancels every build in progress.
+ */
+export function orderApprovals<T extends { name: string }>(
+  runs: { run: T; decision: RunDecision }[],
+): T[] {
+  const approvable = runs
+    .filter(({ decision }) => decision.action === "approve")
+    .map(({ run }) => run);
+  const hostsBusy = runs.some(
+    ({ run, decision }) =>
+      run.name !== "Terraform" &&
+      decision.action !== "done" &&
+      decision.action !== "failed",
+  );
+  return approvable.filter((run) => !hostsBusy || run.name !== "Terraform");
+}
+
 export type FollowOutcome =
   | { state: "following" }
   | { state: "verify" }
@@ -523,44 +542,50 @@ async function unhealthySites(): Promise<string[]> {
 
 async function follow(release: Release) {
   const runs = await listRuns(`head_sha=${release.sha}`);
-  const decisions: RunDecision[] = [];
-  for (const run of runs) {
-    const environments =
-      run.status === "waiting" ? await pendingEnvironments(run.id) : [];
-    const decision = decideRun({
-      name: run.name,
-      status: run.status,
-      conclusion: run.conclusion,
-      attempt: run.run_attempt,
-      pendingEnvironments: environments.map((environment) => environment.name),
-    });
-    decisions.push(decision);
-    if (decision.action === "approve") {
-      await act(`approve ${run.name} for #${release.pr}`, [
-        "api",
-        "-X",
-        "POST",
-        `repos/${REPO}/actions/runs/${run.id}/pending_deployments`,
-        ...environments.flatMap(({ id }) => ["-F", `environment_ids[]=${id}`]),
-        "-f",
-        "state=approved",
-        "-f",
-        `comment=Dependency release #${release.pr}`,
-      ]);
-    } else if (decision.action === "rerun") {
-      await act(`rerun ${run.name} for #${release.pr}`, [
-        "run",
-        "rerun",
-        String(run.id),
-        "-R",
-        REPO,
-        ...(decision.scope === "failed" ? ["--failed"] : []),
-      ]);
-    }
+  const judged = await Promise.all(
+    runs.map(async (run) => {
+      const environments =
+        run.status === "waiting" ? await pendingEnvironments(run.id) : [];
+      const decision = decideRun({
+        name: run.name,
+        status: run.status,
+        conclusion: run.conclusion,
+        attempt: run.run_attempt,
+        pendingEnvironments: environments.map(({ name }) => name),
+      });
+      return { run: { ...run, environments }, decision };
+    }),
+  );
+  for (const run of orderApprovals(judged)) {
+    await act(`approve ${run.name} for #${release.pr}`, [
+      "api",
+      "-X",
+      "POST",
+      `repos/${REPO}/actions/runs/${run.id}/pending_deployments`,
+      ...run.environments.flatMap(({ id }) => [
+        "-F",
+        `environment_ids[]=${id}`,
+      ]),
+      "-f",
+      "state=approved",
+      "-f",
+      `comment=Dependency release #${release.pr}`,
+    ]);
+  }
+  for (const { run, decision } of judged) {
+    if (decision.action !== "rerun") continue;
+    await act(`rerun ${run.name} for #${release.pr}`, [
+      "run",
+      "rerun",
+      String(run.id),
+      "-R",
+      REPO,
+      ...(decision.scope === "failed" ? ["--failed"] : []),
+    ]);
   }
 
   const outcome = followOutcome(
-    decisions,
+    judged.map(({ decision }) => decision),
     Date.now() - Date.parse(release.mergedAt),
   );
   log(`#${release.pr}: ${outcome.state}, ${runs.length} runs`);

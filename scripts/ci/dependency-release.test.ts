@@ -6,6 +6,7 @@ import {
   followOutcome,
   type MainRun,
   type MergeDecision,
+  orderApprovals,
   type PullRequest,
   type ReleaseRun,
   type RunDecision,
@@ -590,5 +591,129 @@ describe("a release followed from merge to settlement", () => {
       state: "failed",
       reasons: [expect.stringContaining("Deploy API")],
     });
+  });
+});
+
+describe("orderApprovals", () => {
+  const approve: RunDecision = { action: "approve" };
+  const done: RunDecision = { action: "done" };
+  const failed: RunDecision = { action: "failed", reason: "API broke" };
+  const settled: RunDecision[] = [done, failed];
+  const unsettled: RunDecision[] = [
+    { action: "wait" },
+    approve,
+    { action: "rerun", scope: "all" },
+    { action: "rerun", scope: "failed" },
+  ];
+  const notApprovable: RunDecision[] = [
+    ...settled,
+    ...unsettled.filter((decision) => decision !== approve),
+  ];
+
+  const entry = (name: string, decision: RunDecision, id = 1) => ({
+    run: { name, id },
+    decision,
+  });
+
+  const expectApproved = (
+    runs: ReturnType<typeof entry>[],
+    expected: ReturnType<typeof entry>[],
+  ) => {
+    const approved = orderApprovals(runs);
+    expect(approved).toHaveLength(expected.length);
+    expected.forEach(({ run }, index) => {
+      expect(approved[index]).toBe(run);
+    });
+  };
+
+  it("approves nothing when there are no runs", () => {
+    expect(orderApprovals([])).toEqual([]);
+  });
+
+  it("approves Terraform when it is the only run", () => {
+    const terraform = entry("Terraform", approve);
+    expectApproved([terraform], [terraform]);
+  });
+
+  it.each(notApprovable)("never approves a run at %j", (decision) => {
+    expectApproved([entry("Deploy API", decision)], []);
+    expectApproved([entry("Terraform", decision)], []);
+  });
+
+  it.each(settled)("approves Terraform beside a run at %j", (decision) => {
+    const terraform = entry("Terraform", approve);
+    const other = entry("Deploy API", decision);
+    expectApproved([terraform, other], [terraform]);
+    expectApproved([other, terraform], [terraform]);
+  });
+
+  it("approves Terraform once the others are a mix of done and failed", () => {
+    const terraform = entry("Terraform", approve);
+    expectApproved(
+      [entry("CI", done), terraform, entry("Deploy API", failed)],
+      [terraform],
+    );
+  });
+
+  it.each(unsettled)(
+    "leaves Terraform out while one other run is at %j",
+    (decision) => {
+      const terraform = entry("Terraform", approve);
+      const ci = entry("CI", done);
+      const other = entry("Deploy API", decision);
+      const expected = decision === approve ? [other] : [];
+      expectApproved([terraform, ci, other], expected);
+      expectApproved([other, ci, terraform], expected);
+    },
+  );
+
+  it("approves the others in input order while Terraform is left out", () => {
+    const web = entry("Deploy web", approve);
+    const api = entry("Deploy API", approve);
+    const waiting = entry("CI", { action: "wait" });
+    const terraform = entry("Terraform", approve);
+    expectApproved([web, terraform, waiting, api], [web, api]);
+    expectApproved([api, waiting, terraform, web], [api, web]);
+  });
+
+  it.each(notApprovable)(
+    "approves the others while Terraform itself is at %j",
+    (decision) => {
+      const api = entry("Deploy API", approve);
+      expectApproved([entry("Terraform", decision), api], [api]);
+    },
+  );
+
+  it.each(["Terraform drift", "terraform", "Plan Terraform"])(
+    "treats %s as an ordinary run",
+    (name) => {
+      const similar = entry(name, approve);
+      const terraform = entry("Terraform", approve);
+      expectApproved([similar, entry("CI", { action: "wait" })], [similar]);
+      expectApproved([terraform, similar], [similar]);
+    },
+  );
+
+  it("approves separate runs that share a name", () => {
+    const first = entry("Deploy API", approve, 1);
+    const second = entry("Deploy API", approve, 2);
+    expectApproved([second, first], [second, first]);
+  });
+
+  it("approves Terraform last as a release settles", () => {
+    const names = ["Terraform", "Deploy API", "CI"];
+    const at = (...decisions: [RunDecision, RunDecision, RunDecision]) =>
+      orderApprovals(
+        decisions.map((decision, index) => ({
+          run: { name: names[index] ?? "" },
+          decision,
+        })),
+      ).map((run) => run.name);
+
+    expect(at(approve, approve, { action: "wait" })).toEqual(["Deploy API"]);
+    expect(at(approve, { action: "wait" }, done)).toEqual([]);
+    expect(at(approve, { action: "rerun", scope: "failed" }, done)).toEqual([]);
+    expect(at(approve, done, done)).toEqual(["Terraform"]);
+    expect(at(done, done, done)).toEqual([]);
   });
 });
