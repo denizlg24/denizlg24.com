@@ -137,7 +137,11 @@ sprint branch, manages the PR, and reports back. Design:
 - **`CLAUDE_SEED` pre-accepts the dialogs nobody can click.** The entrypoint is
   `/bin/sh`, writing `$CLAUDE_SEED` (one line of JSON in the env file, which
   refuses multi-line values) to `$HOME/.claude.json`: onboarding, the
-  bypass-permissions warning and the worktree's trust dialog. `--settings`
+  bypass-permissions warning and the trust dialog, for the worktree **and** the
+  mirror: permission rules in a repository's `.claude/settings.json` are trusted
+  through the main repository, and without it every run here sat at the dialog
+  until its timeout (2026-12-27). `--strict-mcp-config` keeps a committed
+  `.mcp.json` from asking too. `--settings`
   carries the Stop hook, the statusLine (writes `/out/.status.json`, which is
   where cost comes from; 0 when absent) and `skipDangerousModePermissionPrompt`.
 - **REQUEST_CHANGES on its own PR is refused by GitHub**, and the app both
