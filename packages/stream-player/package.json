@@ -13,7 +13,7 @@
   "dependencies": {
     "@repo/schemas": "workspace:*",
     "hls.js": "^1.7.5",
-    "lucide-react": "^1.85.0"
+    "lucide-react": "^1.95.0"
   },
   "peerDependencies": {
     "react": "19.2.4",
@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "typescript": "^5.9.3"

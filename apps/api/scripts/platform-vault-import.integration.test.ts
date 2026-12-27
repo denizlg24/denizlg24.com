@@ -108,9 +108,15 @@ describeDb("platform-vault-import", () => {
       stderr: "pipe",
       timeout: 60_000,
     });
+    const stderr = result.stderr.toString();
+    if (result.exitCode === null) {
+      throw new Error(
+        `platform-vault-import.ts was killed (signal: ${result.signalCode ?? "unknown"})\n${stderr}`,
+      );
+    }
     return {
       exitCode: result.exitCode,
-      output: `${result.stdout.toString()}\n${result.stderr.toString()}`,
+      output: `${result.stdout.toString()}\n${stderr}`,
     };
   }
 

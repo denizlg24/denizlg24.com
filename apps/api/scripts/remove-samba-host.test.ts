@@ -385,6 +385,11 @@ async function runScript(
   });
   const stdout = result.stdout.toString();
   const stderr = result.stderr.toString();
+  if (result.exitCode === null) {
+    throw new Error(
+      `remove-samba-host.sh was killed (signal: ${result.signalCode ?? "unknown"})\n${stderr}`,
+    );
+  }
   const would = `${stdout}\n${stderr}`
     .split("\n")
     .filter((line) => line.startsWith("would: "));

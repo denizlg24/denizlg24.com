@@ -31,7 +31,7 @@
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5.9.3"
   },
@@ -39,7 +39,7 @@
     "@repo/schemas": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
-    "meilisearch": "^0.63.0",
+    "meilisearch": "^0.64.2",
     "mongodb": "^7.6.0",
     "postgres": "^3.4.9"
   }
