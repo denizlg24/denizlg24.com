@@ -91,7 +91,8 @@ keyword one, keyword two, keyword three
 \end{IEEEkeywords}
 
 \section{Introduction}
-Introduce the problem and state the contribution.
+Introduce the problem and state the contribution. Earlier work~\cite{example2026}
+left this question open.
 
 \section{Method}
 Describe the proposed approach.
@@ -129,7 +130,8 @@ Summarize the motivation, method, main result, and contribution.
 \end{abstract}
 
 \section{Introduction}
-Introduce the problem and contributions.
+Introduce the problem and contributions. Earlier work~\cite{example2026} left
+this question open.
 
 \section{Method}
 Describe the proposed approach.
@@ -164,7 +166,8 @@ Summarize the problem, approach, results, and contribution.
 \maketitle
 
 \section{Introduction}
-Introduce the problem and contributions.
+Introduce the problem and contributions. Earlier work~\cite{example2026} left
+this question open.
 
 \section{Approach}
 Describe the proposed method.
@@ -206,7 +209,8 @@ keyword one \sep keyword two \sep keyword three
 \end{frontmatter}
 
 \section{Introduction}
-Introduce the problem and contributions.
+Introduce the problem and contributions. Earlier work~\cite{example2026} left
+this question open.
 
 \section{Methods}
 Describe the study design and analysis.
@@ -330,7 +334,8 @@ export function createLatexProjectFromTemplate(
       file(
         "chapters/introduction.tex",
         String.raw`\chapter{Introduction}
-Introduce the research problem, questions, and contributions.
+Introduce the research problem, questions, and contributions. Earlier
+work~\cite{example2026} left this question open.
 `,
       ),
       file("references.bib", REFERENCES),

@@ -147,6 +147,10 @@ Owner-only native apps:
   film catalogue (web/TV, phone, desktop).
 - `apps/print/` — Next.js family printing (Forge, `print.denizlg24.com`): the
   queue, an IPP client for the printers at home, files from the drive.
+- `apps/latex/` — the public LaTeX editor (Forge, `latex.denizlg24.com`): live
+  co-editing over Yjs, sandboxed Tectonic, bring-your-own-key or Ollama
+  assistant. Next.js behind its own front process that holds the sockets.
+  Multi-user, product copy allowed but kept short.
 - `apps/tv-launcher/` — the living-room Google TV's launcher (Kotlin),
   sideloaded over adb; not a workspace.
 
@@ -228,6 +232,7 @@ directory archived to the Pi's `BACKUP_DIR` as `decommission-*/deniz-cloud-repo.
 | `mcp.denizlg24.com` | Forge, `apps/mcp` |
 | `nutrition.denizlg24.com` | Forge, `apps/nutrition` — DB, Redis and Meilisearch in the `deniz-cloud` compose project |
 | `print.denizlg24.com` | Forge, `apps/print` — prints to devices on the home LAN |
+| `latex.denizlg24.com` | Forge, `apps/latex` — its own Postgres; compiles strangers' documents, so its sandbox must never be off |
 | `macros-admin.denizlg24.com` | Forge, `apps/macros-admin` — not `admin.macros.…`: Cloudflare's free edge certificate covers one subdomain level only |
 | `speech.denizlg24.com` | Forge, `apps/speech` — ~1.4 GB of models baked into the image, all on CPU |
 | `browser.denizlg24.com` | Forge, `apps/browser` — memory reservation matters: one Chromium plus ~100 MB per open context |
@@ -465,4 +470,5 @@ you are touching before changing it:
 | Location (and superseded Hours, Voice) for iPhone | `apps/{location,hours,voice}-mobile/AGENTS.md` |
 | Envoy CLI releases | `apps/envoy-cli/AGENTS.md` |
 | Print | `apps/print/AGENTS.md` |
+| LaTeX (sync, sandbox, assistant) | `apps/latex/AGENTS.md` |
 | Stream, Stockwatcher, Tally, TV launcher | their own `AGENTS.md` |
