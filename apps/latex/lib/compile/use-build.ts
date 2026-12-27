@@ -51,7 +51,7 @@ export function useBuild(client: SyncClient, project: string) {
   const load = useCallback(async () => {
     try {
       const found = await getJson<Pick<BuildState, "latest" | "good">>(
-        `/api/projects/${project}/build`,
+        `/api/projects/${project}/builds`,
       );
       if (alive.current)
         setState((now) => ({
