@@ -9,8 +9,10 @@ root = "/var/lib/buildkit"
   # size GC never runs. The volume is 200 GB of NVMe shared with checkouts and
   # logs, which `minFreeSpace` leaves room for.
   reservedSpace = "20GB"
-  maxUsedSpace = "130GB"
-  minFreeSpace = "35GB"
+  # The sprint runner shares the volume and refuses to start a run below 50 GB
+  # free (AGENT_RUNNER_MIN_FREE_DISK_GB), so this has to stay well above that.
+  maxUsedSpace = "100GB"
+  minFreeSpace = "70GB"
   # Worker-wide, not per build. forge-agent-install renders it from the number
   # of concurrent builds the slice allows.
   max-parallelism = 9
