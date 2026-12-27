@@ -29,6 +29,7 @@ const sprintPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   mergeable: "MERGEABLE",
   files: ["package.json", "bun.lock", "apps/web/package.json"],
   checks: green,
+  reviewDecision: "",
   ...overrides,
 });
 
@@ -40,6 +41,7 @@ const actionsPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   mergeable: "MERGEABLE",
   files: [".github/workflows/ci.yml"],
   checks: green,
+  reviewDecision: "",
   ...overrides,
 });
 
@@ -295,6 +297,49 @@ describe("decideMerge mergeability", () => {
       decideMerge(sprintPull({ mergeable: "UNKNOWN" }), []),
       "wait",
     );
+  });
+});
+
+describe.each([
+  { kind: "sprint", pullOf: sprintPull },
+  { kind: "GitHub Actions", pullOf: actionsPull },
+])("decideMerge review of a $kind pull request", ({ pullOf }) => {
+  const rejected = (overrides: Partial<PullRequest> = {}) =>
+    pullOf({ reviewDecision: "CHANGES_REQUESTED", ...overrides });
+
+  it("holds when changes are requested and mentions the review", () => {
+    const reason = expectBlocked(decideMerge(rejected(), []), "hold");
+    expect(reason).toMatch(/review/i);
+  });
+
+  it.each(["", "APPROVED", "REVIEW_REQUIRED"] as const)(
+    "merges when the review decision is '%s'",
+    (reviewDecision) => {
+      expect(decideMerge(pullOf({ reviewDecision }), [])).toEqual({
+        action: "merge",
+      });
+    },
+  );
+
+  it("waits for a pending check before holding for requested changes", () => {
+    const checks: Check[] = [...green, { name: "Build web", state: "pending" }];
+    expectBlocked(decideMerge(rejected({ checks }), []), "wait");
+  });
+
+  it("waits on a draft with changes requested", () => {
+    expectBlocked(decideMerge(rejected({ draft: true }), []), "wait");
+  });
+
+  it("ignores requested changes on a pull request that is not a dependency release", () => {
+    expectBlocked(decideMerge(rejected({ author: "denizlg24" }), []), "ignore");
+  });
+
+  it("holds for requested changes while a workflow runs on main", () => {
+    const reason = expectBlocked(
+      decideMerge(rejected(), [{ name: "Deploy API", status: "in_progress" }]),
+      "hold",
+    );
+    expect(reason).toMatch(/review/i);
   });
 });
 

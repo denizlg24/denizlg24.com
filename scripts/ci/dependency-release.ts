@@ -65,6 +65,8 @@ export interface PullRequest {
   title: string;
   draft: boolean;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** Empty when nobody has reviewed. */
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "";
   files: string[];
   checks: Check[];
 }
@@ -136,6 +138,9 @@ export function decideMerge(
   }
   if (pull.mergeable === "UNKNOWN") {
     return { action: "wait", reason: "GitHub has not computed mergeability" };
+  }
+  if (pull.reviewDecision === "CHANGES_REQUESTED") {
+    return { action: "hold", reason: "a review requested changes" };
   }
 
   // A release covers everything on main, so merging now would also ship a
@@ -282,6 +287,17 @@ async function act(description: string, args: string[]) {
   if (!dryRun) await gh(args);
 }
 
+/** One refused action must not stop the others; the next pass tries it again. */
+async function attempt(description: string, args: string[]): Promise<boolean> {
+  try {
+    await act(description, args);
+    return true;
+  } catch (error) {
+    log(`could not ${description}: ${error}`);
+    return false;
+  }
+}
+
 async function report(pr: number, title: string, body: string) {
   await act(`report on #${pr}: ${title}`, [
     "pr",
@@ -360,6 +376,7 @@ async function readPull(
     title: string;
     isDraft: boolean;
     mergeable: PullRequest["mergeable"];
+    reviewDecision: PullRequest["reviewDecision"];
   } = JSON.parse(
     await gh([
       "pr",
@@ -368,7 +385,7 @@ async function readPull(
       "-R",
       REPO,
       "--json",
-      "author,headRefName,headRefOid,title,isDraft,mergeable",
+      "author,headRefName,headRefOid,title,isDraft,mergeable,reviewDecision",
     ]),
   );
   // `gh pr view` stops at 100 files, which would hide a protected path.
@@ -391,6 +408,7 @@ async function readPull(
       title: view.title,
       draft: view.isDraft,
       mergeable: view.mergeable,
+      reviewDecision: view.reviewDecision,
       files,
       checks: await readChecks(number),
     },
@@ -449,25 +467,26 @@ async function pendingEnvironments(runId: number) {
   return pending.map((entry) => entry.environment);
 }
 
+async function reportHold(state: State, number: number, reason: string) {
+  const key = `${number}:${reason}`;
+  if (state.reported.includes(key)) return;
+  await report(number, "Not merged", `This needs you: ${reason}.`);
+  state.reported.push(key);
+  await saveState(state);
+}
+
 async function mergePulls(state: State) {
   for (const { number } of await listPulls("open")) {
     const { pull, sha } = await readPull(number);
     const decision = decideMerge(pull, await mainRuns());
     if (decision.action !== "merge") {
       log(`#${number}: ${decision.action}, ${decision.reason}`);
-      const key = `${number}:${decision.reason}`;
-      if (decision.action === "hold" && !state.reported.includes(key)) {
-        await report(
-          number,
-          "Not merged",
-          `This needs you: ${decision.reason}.`,
-        );
-        state.reported.push(key);
-        await saveState(state);
+      if (decision.action === "hold") {
+        await reportHold(state, number, decision.reason);
       }
       continue;
     }
-    await act(`merge #${number} at ${sha}`, [
+    const accepted = await attempt(`merge #${number} at ${sha}`, [
       "pr",
       "merge",
       String(number),
@@ -477,6 +496,10 @@ async function mergePulls(state: State) {
       "--match-head-commit",
       sha,
     ]);
+    if (!accepted) {
+      await reportHold(state, number, "GitHub refused the merge");
+      continue;
+    }
     if (dryRun) return;
     const merged: { mergeCommit: { oid: string }; mergedAt: string } =
       JSON.parse(
@@ -544,20 +567,26 @@ async function follow(release: Release) {
   const runs = await listRuns(`head_sha=${release.sha}`);
   const judged = await Promise.all(
     runs.map(async (run) => {
-      const environments =
-        run.status === "waiting" ? await pendingEnvironments(run.id) : [];
-      const decision = decideRun({
-        name: run.name,
-        status: run.status,
-        conclusion: run.conclusion,
-        attempt: run.run_attempt,
-        pendingEnvironments: environments.map(({ name }) => name),
-      });
-      return { run: { ...run, environments }, decision };
+      try {
+        const environments =
+          run.status === "waiting" ? await pendingEnvironments(run.id) : [];
+        const decision = decideRun({
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion,
+          attempt: run.run_attempt,
+          pendingEnvironments: environments.map(({ name }) => name),
+        });
+        return { run: { ...run, environments }, decision };
+      } catch (error) {
+        log(`could not read the gates of ${run.name}: ${error}`);
+        const decision: RunDecision = { action: "wait" };
+        return { run: { ...run, environments: [] }, decision };
+      }
     }),
   );
   for (const run of orderApprovals(judged)) {
-    await act(`approve ${run.name} for #${release.pr}`, [
+    await attempt(`approve ${run.name} for #${release.pr}`, [
       "api",
       "-X",
       "POST",
@@ -574,7 +603,7 @@ async function follow(release: Release) {
   }
   for (const { run, decision } of judged) {
     if (decision.action !== "rerun") continue;
-    await act(`rerun ${run.name} for #${release.pr}`, [
+    await attempt(`rerun ${run.name} for #${release.pr}`, [
       "run",
       "rerun",
       String(run.id),
