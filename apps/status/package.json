@@ -11,19 +11,19 @@
     "db:setup": "bun --env-file=../../.env.status scripts/setup-db.ts"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "^4.0.179",
+    "@ai-sdk/gateway": "^4.0.181",
     "@denizlg24/auth": "workspace:*",
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
-    "ai": "^7.1.18",
-    "lucide-react": "^1.95.0",
+    "ai": "^7.1.20",
+    "lucide-react": "^1.96.0",
     "mongodb": "^7.6.0",
     "next": "16.5.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.3",
     "server-only": "^0.0.1",
     "sonner": "^2.0.8",
     "zod": "^4.6.7"

@@ -27,10 +27,10 @@
     }
   },
   "devDependencies": {
-    "@expo/ui": "~57.0.20",
+    "@expo/ui": "~57.0.26",
     "@repo/typescript-config": "workspace:*",
     "@types/react": "19.2.18",
-    "expo": "~57.0.25",
+    "expo": "~57.0.34",
     "expo-haptics": "~57.0.3",
     "expo-symbols": "~57.0.3",
     "react": "*",

@@ -38,9 +38,9 @@
   "dependencies": {
     "@repo/schemas": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
+    "hono": "^5.0.5",
     "meilisearch": "^0.64.2",
     "mongodb": "^7.6.0",
-    "postgres": "^3.4.9"
+    "postgres": "^4.3.0"
   }
 }
