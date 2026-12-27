@@ -47,8 +47,11 @@ export function useBuild(client: SyncClient, project: string) {
   });
   const running = useRef<{ again: boolean } | null>(null);
   const alive = useRef(true);
+  /** Builds that finished here, so an answer asked for earlier can be told apart. */
+  const finished = useRef(0);
 
   const load = useCallback(async () => {
+    const asked = finished.current;
     try {
       const found = await getJson<Pick<BuildState, "latest" | "good">>(
         `/api/projects/${project}/builds`,
@@ -56,7 +59,9 @@ export function useBuild(client: SyncClient, project: string) {
       if (alive.current)
         setState((now) => ({
           ...now,
-          ...found,
+          ...(asked === finished.current
+            ? found
+            : { good: now.good ?? found.good }),
           loaded: true,
           phase: running.current ? now.phase : { kind: "idle" },
         }));
@@ -89,12 +94,14 @@ export function useBuild(client: SyncClient, project: string) {
           show({ phase: { kind: "queued", ahead: event.ahead } });
         else if (event.type === "running") show({ phase: { kind: "running" } });
         else if (event.type === "failed") show({ problem: event.message });
-        else if (event.type === "done")
+        else if (event.type === "done") {
+          finished.current += 1;
           show({
             latest: event.build,
             loaded: true,
             ...(event.build.ok && { good: event.build }),
           });
+        }
       }
     } catch (error) {
       show({ problem: messageOf(error) });
