@@ -341,6 +341,87 @@ jobs:
       - name: Lint (Biome)
         run: bun run format-and-lint
 
+  # The API's own tests skip themselves without a database, so a driver or ORM
+  # update would otherwise pass on what nobody ran.
+  cloud-db:
+    name: Cloud database tests
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      TURBO_SCM_BASE: ${{ needs.changes.outputs.base_sha }}
+      TURBO_SCM_HEAD: ${{ github.sha }}
+      FULL_JS: ${{ needs.changes.outputs.full_js }}
+      SERVER: "postgres://postgres:ci@127.0.0.1:5432"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Cache Bun downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: See whether the API is affected
+        id: scope
+        run: |
+          if [[ "$FULL_JS" == "true" || -z "$TURBO_SCM_BASE" ]]; then
+            echo 'api=true' >> "$GITHUB_OUTPUT"
+          else
+            bunx turbo ls --affected --output=json > affected.json
+            echo "api=$(jq 'any(.packages.items[]; .name == "api")' affected.json)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create and migrate the databases
+        if: steps.scope.outputs.api == 'true'
+        working-directory: apps/api
+        run: |
+          for name in flow_auth_test cloud_auth_test cloud_deploy_test cloud_test platform_test; do
+            psql "$SERVER/postgres" -c "create database $name"
+            DATABASE_URL="$SERVER/$name" bun scripts/apply-migrations.ts --execute
+          done
+
+      - name: Test against the databases
+        if: steps.scope.outputs.api == 'true'
+        env:
+          CLOUD_AUTH_FLOW_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/flow_auth_test"
+          CLOUD_AUTH_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/cloud_auth_test"
+          CLOUD_DEPLOY_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/cloud_deploy_test"
+          CLOUD_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/cloud_test"
+          PLATFORM_TEST_DATABASE_URL: "postgres://postgres:ci@127.0.0.1:5432/platform_test"
+          CLOUD_AUTH_TEST_REDIS_URL: "redis://127.0.0.1:6379"
+          CLOUD_TEST_REDIS_ADMIN_URL: "redis://127.0.0.1:6379"
+        run: |
+          (cd apps/api && bun test --timeout 60000)
+          (cd packages/cloud-core && bun test --timeout 60000)
+
   macros-db:
     name: Macros migrations and schema drift
     needs: changes
