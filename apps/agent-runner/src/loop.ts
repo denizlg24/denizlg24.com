@@ -38,6 +38,7 @@ export class RunnerLoop {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #ticking: Promise<void> | null = null;
   #stopped = true;
+  #refusal = "";
 
   constructor(private readonly options: RunnerLoopOptions) {}
 
@@ -77,9 +78,7 @@ export class RunnerLoop {
     const { web, log } = this.options;
     const live = this.#live.size;
     const decision = await this.options.admission(live);
-    if (!decision.admissible && decision.capacity > 0) {
-      log.debug("not admissible", { reasons: decision.reasons });
-    }
+    this.#reportRefusal(decision);
     const response = await web.claim({
       runnerId: this.options.runnerId,
       capacity: decision.capacity,
@@ -109,6 +108,18 @@ export class RunnerLoop {
       this.#lastWatch.set(watch.sprintId, now);
       this.#once(`watch:${watch.sprintId}`, () => this.options.watchPr(watch));
     }
+  }
+
+  /** Says once why no run can start; the readings in a reason change every tick. */
+  #reportRefusal({ admissible, capacity, reasons }: AdmissionDecision): void {
+    const refusal =
+      admissible || capacity === 0
+        ? ""
+        : reasons.join("; ").replace(/\d+(\.\d+)?/g, "#");
+    if (refusal === this.#refusal) return;
+    this.#refusal = refusal;
+    if (refusal) this.options.log.warn("not taking new runs", { reasons });
+    else this.options.log.info("taking new runs again");
   }
 
   #track(runId: string, supervision: Promise<void>): void {
