@@ -494,8 +494,9 @@ export class RunSupervisor {
       network: config.network,
       user: CONTAINER_USER,
       labels: { [RUN_LABEL]: run.runId },
-      memory: "8g",
-      memorySwap: "8g",
+      // /tmp is a tmpfs and counts against this.
+      memory: "12g",
+      memorySwap: "12g",
       cpus: 4,
       pidsLimit: 4096,
       readOnly: true,
