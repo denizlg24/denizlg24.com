@@ -1,0 +1,330 @@
+.landing nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 16px var(--m);
+}
+.landing nav a:not(.button) {
+  padding: 10px 0;
+  text-decoration: none;
+}
+.landing nav a:not(.button):hover {
+  text-decoration: underline;
+}
+.landing nav a:first-child {
+  margin-right: auto;
+}
+
+.hero {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+.hero-say {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 24px 60px;
+  padding: clamp(14px, 2.6vh, 32px) var(--m) 34px;
+}
+.hero-say h1 {
+  flex: 1 1 620px;
+  max-width: 12.5em;
+  font-size: clamp(44px, 5.9vw, 94px);
+  line-height: 0.96;
+  letter-spacing: -0.025em;
+}
+.hero-say .button {
+  margin-bottom: 0.5vw;
+}
+.pile {
+  --H: clamp(430px, 63svh, 680px);
+  margin-top: auto;
+}
+.pile .spine {
+  height: calc(var(--H) * var(--thick));
+  width: calc(var(--wide) * 100%);
+  margin-left: calc(var(--left) * 100%);
+  padding: 0 4.4%;
+  border: 0;
+  justify-content: space-between;
+  text-align: left;
+  transition: translate 0.55s var(--out);
+}
+.pile .spine:hover,
+.pile .spine:focus-visible,
+.pile .spine[aria-pressed="true"] {
+  translate: clamp(24px, 4vw, 64px) 0;
+}
+.pile .spine-title {
+  font-size: calc(var(--H) * var(--thick) * 0.5 * var(--scale));
+  white-space: nowrap;
+}
+.pile .spine em {
+  font: 400 16px var(--mono);
+}
+.pile .slim > * {
+  display: none;
+}
+
+.spread {
+  padding: clamp(56px, 7vw, 110px) var(--m);
+  background: var(--ground);
+  color: var(--ground-ink);
+  transition:
+    background 0.5s,
+    color 0.5s;
+}
+.spread :focus-visible {
+  outline-color: currentColor;
+}
+.spread-open {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 4.4fr) minmax(0, 3.4fr);
+  gap: clamp(24px, 4vw, 60px);
+  align-items: end;
+}
+.spread-page {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: 0 26px 44px -18px #0009;
+}
+.spread-tell h2 {
+  font-size: clamp(34px, 3.6vw, 56px);
+  line-height: 1;
+}
+.spread-tell p {
+  margin: 16px 0 26px;
+  font-size: 21px;
+}
+.spread-tell .button {
+  background: var(--ground-ink);
+  color: var(--ground);
+}
+.spread-tell .button:hover {
+  background: var(--cloth);
+  color: var(--ink);
+}
+.rack {
+  display: flex;
+  align-items: end;
+  gap: 18px;
+  margin-top: clamp(40px, 5vw, 72px);
+}
+.rack button {
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  transition: translate 0.4s var(--out);
+}
+.rack button:hover,
+.rack button[aria-pressed="true"] {
+  translate: 0 -16px;
+}
+.rack .cover {
+  box-shadow: 0 12px 20px -9px #0008;
+}
+
+.together {
+  padding: clamp(60px, 8vw, 120px) var(--m);
+}
+.together-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px 60px;
+  margin-bottom: clamp(26px, 3.4vw, 48px);
+}
+.together-head h2 {
+  flex: 1 1 520px;
+  max-width: 11em;
+  font-size: clamp(44px, 6.2vw, 96px);
+  line-height: 0.95;
+}
+.desks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(70px, 11vw, 170px) minmax(0, 1fr);
+  align-items: center;
+}
+.desk {
+  color-scheme: light;
+  background: var(--paper);
+  color: var(--type);
+  box-shadow: 0 26px 44px -18px #02140f;
+}
+.desk-name {
+  display: flex;
+  align-items: center;
+  height: 46px;
+  padding: 0 18px;
+  background: var(--who);
+  color: var(--who-ink);
+  font-weight: 500;
+}
+.desk .cm-editor {
+  height: 262px;
+  font-size: 17px;
+}
+.desk .cm-scroller {
+  padding: 8px 6px;
+}
+.cable {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.cable svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.cable path {
+  fill: none;
+  stroke: var(--brass);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+.cable .plug {
+  transition: transform 0.5s var(--out);
+}
+.cable[aria-pressed="false"] .plug.left {
+  transform: translate(-14px, 9px) rotate(9deg);
+}
+.cable[aria-pressed="false"] .plug.right {
+  transform: translate(14px, -9px) rotate(9deg);
+}
+.cable-say {
+  margin: 0;
+  min-width: 11em;
+}
+
+.index {
+  padding: clamp(60px, 8vw, 120px) var(--m);
+  background: var(--paper);
+  color: var(--type);
+}
+.index h2 {
+  margin-bottom: clamp(34px, 4.4vw, 64px);
+  font-size: clamp(52px, 8.4vw, 136px);
+  line-height: 0.9;
+}
+.index dl {
+  columns: 3;
+  column-gap: clamp(30px, 4.4vw, 70px);
+  margin: 0;
+  font: 400 20px / 1.36 var(--serif);
+}
+.index dl > div {
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+.index dt {
+  font-weight: 600;
+}
+.index dd {
+  margin: 0 0 0 1.4em;
+  text-indent: -0.7em;
+  padding-left: 0.7em;
+}
+
+.bring {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 30px 70px;
+  padding: clamp(60px, 8vw, 120px) var(--m);
+}
+.bring h2 {
+  font-size: clamp(40px, 5.2vw, 80px);
+  line-height: 0.96;
+}
+.bring form {
+  display: grid;
+  gap: 12px;
+}
+.bring .row {
+  flex-wrap: wrap;
+}
+.bring .field {
+  flex: 1 1 260px;
+  width: auto;
+  min-height: 56px;
+  border: 0;
+  font-family: var(--mono);
+}
+.bring output {
+  min-height: 1.5em;
+  color: var(--brass);
+}
+.landing footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 30px;
+  padding: 0 var(--m) 34px;
+  font-size: 17px;
+}
+.landing footer a {
+  padding: 10px 0;
+}
+
+@media (max-width: 860px) {
+  .landing nav a:not(.button):not(:first-child) {
+    display: none;
+  }
+  .pile {
+    --H: 430px;
+  }
+  .pile .spine em {
+    display: none;
+  }
+  .pile .spine-title {
+    font-size: min(calc(var(--H) * var(--thick) * 0.5 * var(--scale)), 8.4vw);
+  }
+  .spread-open {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .spread-tell {
+    grid-column: 1 / -1;
+  }
+  .rack {
+    overflow-x: auto;
+    margin-inline: calc(-1 * var(--m));
+    padding: 18px var(--m);
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: var(--m);
+  }
+  .rack button {
+    flex: 0 0 27vw;
+    scroll-snap-align: start;
+  }
+  .desks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .desk .cm-editor {
+    height: 200px;
+    font-size: 16px;
+  }
+  .cable {
+    height: 84px;
+  }
+  .cable svg {
+    width: 90px;
+    rotate: 90deg;
+  }
+  .index dl {
+    columns: 1;
+  }
+  .bring {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

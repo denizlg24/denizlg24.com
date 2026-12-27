@@ -1,0 +1,33 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "passThroughEnv": [
+        "DENIZ_AUTH_CLIENT_ID",
+        "DENIZ_AUTH_CLIENT_SECRET",
+        "DENIZ_AUTH_ISSUER",
+        "DENIZ_AUTH_SECRET",
+        "LATEX_BIND",
+        "LATEX_BUILDS_AT_ONCE",
+        "LATEX_DATABASE_URL",
+        "LATEX_GATEWAY_FALLBACK_IS_OFF",
+        "LATEX_NEXT_SERVER",
+        "LATEX_PRACTICE_SIGN_IN",
+        "LATEX_RESOURCE",
+        "LATEX_SECRET",
+        "LATEX_TECTONIC_CACHE",
+        "LATEX_UNSAFE_NO_SANDBOX",
+        "LATEX_URL",
+        "LATEX_WORK_DIR"
+      ]
+    },
+    "typecheck": {
+      "dependsOn": ["^typecheck", "^build"]
+    },
+    "dev": {
+      "dependsOn": ["^build"]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+@import "@fontsource-variable/jost";
+@import "@fontsource-variable/source-serif-4";
+@import "@fontsource-variable/source-serif-4/wght-italic.css";
+@import "@fontsource-variable/bodoni-moda";
+@import "@fontsource/alfa-slab-one";
+@import "@fontsource/league-gothic";
+@import "@fontsource/poiret-one";
+@import "@fontsource/rozha-one";
+@font-face {
+  font-family: "Libre Caslon Condensed";
+  font-weight: 400 700;
+  src: url("../assets/fonts/caslon.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Latin Modern Mono";
+  src: url("../assets/fonts/lmmono10-regular.woff2") format("woff2");
+  font-display: swap;
+}

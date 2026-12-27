@@ -87,6 +87,10 @@ storage:
 print action="up":
     bash apps/print/scripts/dev.sh "{{ action }}"
 
+# The public LaTeX editor (:3017) with practice sign-in · down · reset (drops its data)
+latex action="up":
+    bash apps/latex/scripts/dev.sh "{{ action }}"
+
 # API + sign-in app (:3008) + MCP server (:3009)
 auth:
     {{ turbo }} --filter=api --filter=auth --filter=mcp

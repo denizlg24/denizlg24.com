@@ -24,6 +24,7 @@ const SITES_BY_GROUP: Record<string, readonly string[]> = {
   stockwatcher: ["stockwatcher", "stockwatcher-worker"],
   stream: ["stream", "stream-relay"],
   print: ["print"],
+  latex: ["latex"],
   envoy: ["envoy-web"],
   llms: ["llms", "ai-gateway"],
 };

@@ -68,15 +68,23 @@ export interface LatexSupportOptions {
   isMainFile: boolean;
   /** Project has more than one .tex file, so labels/refs/cites span buffers. */
   isMultiFile: boolean;
+  /**
+   * The grammar's own popup overrides every other completion source. Turn it
+   * off in an editor that brings `autocompletion()` and sources of its own; the
+   * LaTeX commands stay available as language data.
+   */
+  ownsCompletion?: boolean;
 }
 
 export function latexSupport({
   fileName,
   isMainFile,
   isMultiFile,
+  ownsCompletion = true,
 }: LatexSupportOptions): LanguageSupport {
   const base = latex({
     fileName,
+    enableAutocomplete: ownsCompletion,
     linter: {
       // Only the entry point carries \begin{document}; imports are fragments.
       checkMissingDocumentEnv: isMainFile,

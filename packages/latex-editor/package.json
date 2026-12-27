@@ -6,9 +6,12 @@
   "exports": {
     ".": "./src/latex-editor.tsx",
     "./compile-failure": "./src/compile-failure.ts",
+    "./compile-log": "./src/compile-log.ts",
     "./compile-output": "./src/compile-output.tsx",
     "./diff-view": "./src/diff-view.tsx",
     "./context": "./src/context.ts",
+    "./latex-language": "./src/latex-language.ts",
+    "./overleaf": "./src/overleaf.ts",
     "./project": "./src/project.ts",
     "./templates": "./src/templates.ts",
     "./types": "./src/types.ts"
@@ -28,6 +31,7 @@
     "@uiw/react-codemirror": "^4.25.14",
     "codemirror": "^6.0.2",
     "codemirror-lang-latex": "^0.6.2",
+    "fflate": "^0.8.4",
     "lucide-react": "^1.85.0"
   },
   "peerDependencies": {
