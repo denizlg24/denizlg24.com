@@ -13,7 +13,7 @@ import { Queue } from "./queue";
 import { type BuildInput, build } from "./tectonic";
 import type { BuildSummary, CompileEvent } from "./types";
 
-const queue = new Queue(Number(process.env.LATEX_BUILDS_AT_ONCE ?? 2));
+const queue = new Queue(Number(process.env.LATEX_BUILDS_AT_ONCE) || 2);
 const KEEP = 3;
 
 class CompileError extends Error {}
