@@ -6,7 +6,7 @@ import type {
   RunnerPrWatch,
 } from "@repo/schemas";
 import type { AdmissionDecision } from "./admission";
-import { silentLogger } from "./log";
+import { type Logger, silentLogger } from "./log";
 import { RunnerLoop } from "./loop";
 import { ServiceTokens } from "./oauth";
 import { claimedRun } from "./test-fixtures";
@@ -251,5 +251,185 @@ describe("RunnerLoop", () => {
     loop.start();
     await loop.stop();
     expect(loop.liveCount).toBe(1);
+  });
+});
+
+interface LogEntry {
+  level: keyof Logger;
+  message: string;
+  reasons?: unknown;
+}
+
+const admitted: AdmissionDecision = {
+  capacity: 2,
+  admissible: true,
+  reasons: [],
+};
+const allBusy: AdmissionDecision = {
+  capacity: 0,
+  admissible: false,
+  reasons: [],
+};
+
+function refused(...reasons: string[]): AdmissionDecision {
+  return { capacity: 2, admissible: false, reasons };
+}
+
+function warned(...reasons: string[]): LogEntry {
+  return { level: "warn", message: "not taking new runs", reasons };
+}
+
+const resumed: LogEntry = { level: "info", message: "taking new runs again" };
+
+/** Ticks once per decision and returns what each tick logged above debug. */
+async function tickThrough(decisions: AdmissionDecision[]): Promise<{
+  logged: LogEntry[][];
+  claims: RunnerClaimRequest[];
+}> {
+  let current: LogEntry[] = [];
+  const record =
+    (level: keyof Logger): Logger["info"] =>
+    (message, fields) => {
+      current.push(
+        fields && "reasons" in fields
+          ? { level, message, reasons: fields.reasons }
+          : { level, message },
+      );
+    };
+  let decision = admitted;
+  const claims: RunnerClaimRequest[] = [];
+  const loop = new RunnerLoop({
+    runnerId: "forge:test",
+    web: {
+      claim: async (request) => {
+        claims.push(request);
+        return { runs: [], commands: [], prWatches: [] };
+      },
+    },
+    admission: async () => decision,
+    startRun: async () => {},
+    merge: async () => {},
+    watchPr: async () => {},
+    log: {
+      debug: () => {},
+      info: record("info"),
+      warn: record("warn"),
+      error: record("error"),
+    },
+  });
+  const logged: LogEntry[][] = [];
+  for (const next of decisions) {
+    decision = next;
+    current = [];
+    await loop.tick();
+    logged.push(current);
+  }
+  return { logged, claims };
+}
+
+describe("RunnerLoop admission log", () => {
+  test("warns with every reason when a tick is refused", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB", "egress rules not verified"),
+    ]);
+    expect(logged).toEqual([
+      [warned("free disk 43.9 GB", "egress rules not verified")],
+    ]);
+  });
+
+  test("stays quiet while the same refusal lasts", async () => {
+    const reason = "egress rules not verified";
+    const { logged } = await tickThrough([
+      refused(reason),
+      refused(reason),
+      refused(reason),
+    ]);
+    expect(logged).toEqual([[warned(reason)], [], []]);
+  });
+
+  test("stays quiet when only the numbers inside a reason change", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      refused("free disk 44.1 GB"),
+      refused("free disk 9 GB"),
+      refused("free disk 44 GB"),
+    ]);
+    expect(logged).toEqual([[warned("free disk 43.9 GB")], [], [], []]);
+  });
+
+  test("warns again when the reason is a different one", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      refused("egress rules not verified"),
+    ]);
+    expect(logged).toEqual([
+      [warned("free disk 43.9 GB")],
+      [warned("egress rules not verified")],
+    ]);
+  });
+
+  test("warns again when a reason is added", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      refused("free disk 44.1 GB", "egress rules not verified"),
+    ]);
+    expect(logged).toEqual([
+      [warned("free disk 43.9 GB")],
+      [warned("free disk 44.1 GB", "egress rules not verified")],
+    ]);
+  });
+
+  test("says once that a refusal ended", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      admitted,
+      admitted,
+    ]);
+    expect(logged).toEqual([[warned("free disk 43.9 GB")], [resumed], []]);
+  });
+
+  test("warns again when the same refusal returns after it ended", async () => {
+    const { logged } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      admitted,
+      refused("free disk 43.9 GB"),
+      admitted,
+    ]);
+    expect(logged).toEqual([
+      [warned("free disk 43.9 GB")],
+      [resumed],
+      [warned("free disk 43.9 GB")],
+      [resumed],
+    ]);
+  });
+
+  test("logs nothing when every tick is admissible", async () => {
+    const { logged } = await tickThrough([admitted, admitted]);
+    expect(logged).toEqual([[], []]);
+  });
+
+  test("logs nothing when only the slots are full", async () => {
+    const { logged } = await tickThrough([
+      admitted,
+      allBusy,
+      allBusy,
+      admitted,
+    ]);
+    expect(logged).toEqual([[], [], [], []]);
+  });
+
+  test("still claims on every refused tick, as not admissible", async () => {
+    const { claims } = await tickThrough([
+      refused("free disk 43.9 GB"),
+      refused("free disk 44.1 GB"),
+      refused("egress rules not verified"),
+    ]);
+    expect(
+      claims.map(({ capacity, admissible }) => ({ capacity, admissible })),
+    ).toEqual([
+      { capacity: 2, admissible: false },
+      { capacity: 2, admissible: false },
+      { capacity: 2, admissible: false },
+    ]);
   });
 });
