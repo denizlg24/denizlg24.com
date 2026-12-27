@@ -27,6 +27,7 @@ const credentials = {
 };
 
 const WORKTREE = "/mnt/storage/agent-runs/worktrees/denizlg24/sprint-e2e/run";
+const MIRROR = "/mnt/build/agent-runs/mirrors/denizlg24/sprint-e2e.git";
 
 function launch(
   overrides: Parameters<typeof claimedRun>[0] = {},
@@ -35,6 +36,7 @@ function launch(
     run: claimedRun(overrides),
     paths: {
       worktree: WORKTREE,
+      mirror: MIRROR,
       out: "/out",
       context: "/out/context/SPRINT.md",
       findings: "/out/context/findings.json",
@@ -87,6 +89,14 @@ const seedSchema = z.object({
     z.object({ hasTrustDialogAccepted: z.boolean() }).loose(),
   ),
 });
+
+function trustedPaths(env: Record<string, string>): string[] {
+  const seed = seedSchema.parse(JSON.parse(env.CLAUDE_SEED ?? ""));
+  return Object.entries(seed.projects)
+    .filter(([, project]) => project.hasTrustDialogAccepted)
+    .map(([path]) => path)
+    .sort();
+}
 
 function settingsOf(args: string[]) {
   const raw = flag(args, "--settings");
@@ -242,6 +252,25 @@ describe("ClaudeCodeHarness.command: the interactive CLI", () => {
     ];
     expect(before === undefined || !valueFlags.includes(before)).toBe(true);
   });
+
+  test("the prompt is claude's first argument, before any flag", async () => {
+    const run = launch();
+    const ran = await runEntrypoint(
+      new ClaudeCodeHarness(credentials).command(run),
+    );
+    expect(ran.argv[0]).toBe(buildPrompt(run));
+  });
+
+  test("ignores the repository's MCP servers and names none of its own", async () => {
+    const command = new ClaudeCodeHarness(credentials).command(launch());
+    const ran = await runEntrypoint(command);
+    for (const args of [command.args, ran.argv]) {
+      expect(args.filter((arg) => arg === "--strict-mcp-config")).toHaveLength(
+        1,
+      );
+      expect(args.filter((arg) => /^--mcp-config(=|$)/.test(arg))).toEqual([]);
+    }
+  });
 });
 
 describe("ClaudeCodeHarness: session id", () => {
@@ -380,7 +409,7 @@ describe("ClaudeCodeHarness: --settings", () => {
 });
 
 describe("ClaudeCodeHarness: CLAUDE_SEED", () => {
-  test("is single-line JSON accepting onboarding, bypass mode and the worktree's trust dialog", () => {
+  test("is single-line JSON accepting onboarding, bypass mode and the trust dialogs of the worktree and its mirror", () => {
     const { env } = new ClaudeCodeHarness(credentials).command(launch());
     const raw = env.CLAUDE_SEED;
     expect(raw).toBeDefined();
@@ -388,17 +417,23 @@ describe("ClaudeCodeHarness: CLAUDE_SEED", () => {
     expect(raw).not.toContain("\r");
     const seed = seedSchema.parse(JSON.parse(raw ?? ""));
     expect(seed.projects[WORKTREE]?.hasTrustDialogAccepted).toBe(true);
+    expect(seed.projects[MIRROR]?.hasTrustDialogAccepted).toBe(true);
   });
 
-  test("names the launch's own worktree", () => {
+  test("trusts nothing besides the worktree and the mirror", () => {
+    const { env } = new ClaudeCodeHarness(credentials).command(launch());
+    expect(trustedPaths(env)).toEqual([MIRROR, WORKTREE].sort());
+  });
+
+  test("follows the launch's own worktree and mirror", () => {
     const base = launch();
-    const elsewhere = "/mnt/storage/agent-runs/worktrees/other/repo/run2";
+    const worktree = "/mnt/storage/agent-runs/worktrees/other/repo/run2";
+    const mirror = "/mnt/build/agent-runs/mirrors/other/repo.git";
     const { env } = new ClaudeCodeHarness(credentials).command({
       ...base,
-      paths: { ...base.paths, worktree: elsewhere },
+      paths: { ...base.paths, worktree, mirror },
     });
-    const seed = seedSchema.parse(JSON.parse(env.CLAUDE_SEED ?? ""));
-    expect(seed.projects[elsewhere]?.hasTrustDialogAccepted).toBe(true);
+    expect(trustedPaths(env)).toEqual([mirror, worktree].sort());
   });
 });
 
