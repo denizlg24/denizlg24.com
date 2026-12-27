@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@repo/markets": "workspace:*",
-    "fast-xml-parser": "^5.12.1",
+    "fast-xml-parser": "^5.12.2",
     "unpdf": "2.2.3",
     "zod": "^4.6.7"
   },

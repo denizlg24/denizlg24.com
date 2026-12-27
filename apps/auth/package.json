@@ -16,7 +16,7 @@
     "@repo/console": "workspace:*",
     "@repo/schemas": "workspace:*",
     "@repo/ui": "workspace:*",
-    "lucide-react": "^1.95.0",
+    "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",

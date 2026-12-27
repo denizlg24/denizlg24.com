@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@repo/ui": "workspace:*",
-    "lucide-react": "^1.95.0"
+    "lucide-react": "^1.96.0"
   },
   "peerDependencies": {
     "next": "16.5.3",
