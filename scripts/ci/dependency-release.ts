@@ -219,6 +219,8 @@ export function orderApprovals<T extends { name: string }>(
 
 export type FollowOutcome =
   | { state: "following" }
+  /** Late, but GitHub may still be waiting on it: tell the owner, keep going. */
+  | { state: "overdue" }
   | { state: "verify" }
   | { state: "failed"; reasons: string[] };
 
@@ -232,11 +234,11 @@ export function followOutcome(
   const reasons = decisions.flatMap((decision) =>
     decision.action === "failed" ? [decision.reason] : [],
   );
-  if (elapsedMs > FOLLOW_LIMIT_MS && (open || decisions.length === 0)) {
-    return {
-      state: "failed",
-      reasons: [...reasons, "the releases did not finish in six hours"],
-    };
+  if (elapsedMs > FOLLOW_LIMIT_MS) {
+    if (open) return { state: "overdue" };
+    if (decisions.length === 0) {
+      return { state: "failed", reasons: ["no release ever started"] };
+    }
   }
   // GitHub lists a merge's runs over the first minute or two.
   if (open || decisions.length === 0 || elapsedMs < SETTLE_MS) {
@@ -252,6 +254,7 @@ interface Release {
   sha: string;
   mergedAt: string;
   state: "following" | "done" | "failed";
+  overdueReported?: boolean;
 }
 
 interface State {
@@ -619,6 +622,19 @@ async function follow(release: Release) {
   );
   log(`#${release.pr}: ${outcome.state}, ${runs.length} runs`);
   if (outcome.state === "following") return;
+  if (outcome.state === "overdue") {
+    if (release.overdueReported) return;
+    const open = judged
+      .filter(({ decision }) => !["done", "failed"].includes(decision.action))
+      .map(({ run }) => `- ${run.name}: ${run.status}`);
+    await report(
+      release.pr,
+      "Release is late",
+      `Not finished six hours after the merge. Still following:\n\n${open.join("\n")}`,
+    );
+    release.overdueReported = true;
+    return;
+  }
 
   const problems =
     outcome.state === "failed"

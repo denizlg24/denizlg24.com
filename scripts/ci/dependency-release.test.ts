@@ -559,20 +559,51 @@ describe("followOutcome", () => {
     expect(reasons.toSorted()).toEqual(["API broke", "Web broke"]);
   });
 
-  it.each(open)("gives up past 6 hours while a run is at %j", (decision) => {
-    const reasons = expectFailure([done, decision], 6 * HOUR + 1);
-    expect(reasons).toHaveLength(1);
-    expect(reasons[0]?.trim()).toBeTruthy();
+  it.each(open)("keeps following at exactly 6 hours at %j", (decision) => {
+    for (const decisions of [[decision], [done, decision, failedApi]]) {
+      expect(followOutcome(decisions, 6 * HOUR)).toEqual({
+        state: "following",
+      });
+    }
   });
 
-  it("adds the timeout to the known failures past 6 hours", () => {
-    const reasons = expectFailure(
-      [failedApi, { action: "wait" }, failedWeb],
-      6 * HOUR + 1,
-    );
-    expect(reasons).toContain("API broke");
-    expect(reasons).toContain("Web broke");
-    expect(reasons).toHaveLength(3);
+  it("keeps following at exactly 6 hours when there are no runs", () => {
+    expect(followOutcome([], 6 * HOUR)).toEqual({ state: "following" });
+  });
+
+  it.each(open)("is overdue past 6 hours while a run is at %j", (decision) => {
+    for (const elapsed of [6 * HOUR + 1, 72 * HOUR]) {
+      for (const decisions of [
+        [decision],
+        [done, decision],
+        [decision, done],
+      ]) {
+        expect(followOutcome(decisions, elapsed)).toStrictEqual({
+          state: "overdue",
+        });
+      }
+    }
+  });
+
+  it.each(open)(
+    "is overdue past 6 hours despite failures while a run is at %j",
+    (decision) => {
+      for (const decisions of [
+        [failedApi, decision, failedWeb],
+        [decision, failedApi],
+        [failedApi, done, decision],
+      ]) {
+        expect(followOutcome(decisions, 6 * HOUR + 1)).toStrictEqual({
+          state: "overdue",
+        });
+      }
+    },
+  );
+
+  it("says no release started past 6 hours without runs", () => {
+    const reasons = expectFailure([], 6 * HOUR + 1);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/\b(no|never)\b.*\bstart/i);
   });
 
   it("fails past 6 hours when no run ever appeared", () => {
@@ -591,6 +622,11 @@ describe("followOutcome", () => {
     expect(expectFailure([done, failedApi], 6 * HOUR + 1)).toEqual([
       "API broke",
     ]);
+  });
+
+  it("reports every failure past 6 hours when nothing is open", () => {
+    const reasons = expectFailure([failedApi, done, failedWeb], 6 * HOUR + 1);
+    expect(reasons.toSorted()).toEqual(["API broke", "Web broke"]);
   });
 });
 
@@ -622,6 +658,25 @@ describe("a release followed from merge to settlement", () => {
     expect(settle([ci, { ...terraform, attempt: 2 }], 20 * MINUTE)).toEqual({
       state: "verify",
     });
+  });
+
+  it("goes overdue on a forgotten approval, then verifies once it settles", () => {
+    const ci = releaseRun({ name: "CI" });
+    const api = releaseRun({ name: "Deploy API" });
+    const awaitingApproval = releaseRun({
+      name: "Deploy API",
+      status: "waiting",
+      conclusion: null,
+      pendingEnvironments: ["forge"],
+    });
+
+    expect(settle([ci, awaitingApproval], 6 * HOUR)).toEqual({
+      state: "following",
+    });
+    expect(settle([ci, awaitingApproval], 9 * HOUR)).toStrictEqual({
+      state: "overdue",
+    });
+    expect(settle([ci, api], 10 * HOUR)).toEqual({ state: "verify" });
   });
 
   it("fails naming the run that exhausted its attempts", () => {
