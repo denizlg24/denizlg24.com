@@ -30,14 +30,14 @@ describe("infra/platform/groups.yaml", () => {
     expect(result.success).toBe(true);
   });
 
-  test("declares 46 sites across all groups", async () => {
+  test("declares 47 sites across all groups", async () => {
     const manifest = await loadManifest();
     const sites = Object.values(manifest.groups).reduce(
       (sum, group) => sum + group.sites.length,
       0,
     );
-    expect(sites).toBe(46);
-    expect(manifest.expected.targets).toBe(46);
+    expect(sites).toBe(47);
+    expect(manifest.expected.targets).toBe(47);
   });
 
   test("declares speech as a site of the denizlg24 group", async () => {
@@ -46,20 +46,26 @@ describe("infra/platform/groups.yaml", () => {
     expect(names).toContain("speech");
   });
 
-  test("expects 55 projects and 61 active domains", async () => {
-    const { expected } = await loadManifest();
-    expect(expected.projects).toBe(55);
-    expect(expected.activeDomains).toBe(61);
+  test("declares print as a site of the print group", async () => {
+    const manifest = await loadManifest();
+    const names = manifest.groups.print?.sites.map(siteName) ?? [];
+    expect(names).toContain("print");
   });
 
-  test("declares 34 legacy resources across all groups", async () => {
+  test("expects 56 projects and 62 active domains", async () => {
+    const { expected } = await loadManifest();
+    expect(expected.projects).toBe(56);
+    expect(expected.activeDomains).toBe(62);
+  });
+
+  test("declares 35 legacy resources across all groups", async () => {
     const manifest = await loadManifest();
     const resources = Object.values(manifest.groups).reduce(
       (sum, group) => sum + group.resources.length,
       0,
     );
-    expect(resources).toBe(34);
-    expect(manifest.expected.resources).toBe(34);
+    expect(resources).toBe(35);
+    expect(manifest.expected.resources).toBe(35);
   });
 
   test("includes the shortn-prod, shortn-staging and deep-dives groups", async () => {

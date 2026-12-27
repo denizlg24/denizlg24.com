@@ -31,12 +31,12 @@
 version: 1
 
 expected:
-  projects: 55
+  projects: 56
   databaseOnlyProjects: 10
-  targets: 46
+  targets: 47
   pausedTargets: 6
-  resources: 34
-  activeDomains: 61
+  resources: 35
+  activeDomains: 62
 
 projects: {}
 
