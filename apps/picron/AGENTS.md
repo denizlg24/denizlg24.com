@@ -17,8 +17,10 @@ standalone `denizlg24/picron` repo on 2026-12-10 (archived; history in
   038). It must stay on the host: platform site jobs resolve to
   `127.0.0.1:<published port>`. Its public hostname goes away.
 - **Build:** `make host` gives a static linux/amd64 binary. The SQLite driver
-  is pure Go (`modernc.org/sqlite`), so no CGO is needed. Install the binary
-  by hand; there is no release workflow yet. The host's clock is `Etc/UTC`, so
+  is pure Go (`modernc.org/sqlite`), so no CGO is needed.
+- **Release:** `release-picron.yml` on a push to `main`, behind the `forge`
+  approval. `infra/scripts/install-picron.sh` puts the previous binary back when
+  the new one does not answer. The host's clock is `Etc/UTC`, so
   legacy jobs (column default `UTC`) keep their times.
 
 ## Two kinds of job

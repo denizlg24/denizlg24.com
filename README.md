@@ -131,6 +131,14 @@ without them:
 | `@biomejs/biome` | 2.5 | 2.6 adds lint rules the tree does not yet pass |
 | `playwright` | The exact build `@playwright/mcp` depends on | Two copies of Playwright break the browser pool |
 
+Nobody merges these by hand. The agent task "Dependency updates" opens a sprint
+that folds every open Dependabot pull request into one, tests and reviews it on
+Forge, and `scripts/ci/dependency-release.ts` ships it from the owner's Mac: it
+merges on green CI, approves that merge's release gates, retries a failed
+release twice, checks every site and comments the outcome on the pull request.
+`infra/launchd/install-dependency-release.sh` installs it. What must move
+together is in `.claude/skills/dependency-updates`.
+
 ## Running infrastructure
 
 Forge runs the applications and deployments; the status page is the one
