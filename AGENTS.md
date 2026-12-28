@@ -40,8 +40,8 @@ After big code changes, refresh the graph with `graft build` (deterministic,
 no API key, $0).
 <!-- graft:end -->
 
-## Agent skills
+## Project rules
 
-Reusable skills live in `.claude/skills/<name>/SKILL.md`; read the one that fits
-before starting. For any UI work, or any HTML page or report made for the owner,
-read `.claude/skills/denizlg24-design-system/SKILL.md` first.
+Read `CLAUDE.md` in this directory first: who the UI is for, where things run, and
+which `AGENTS.md` covers the area you are changing. Skills live in
+`.claude/skills/<name>/SKILL.md`; read the one that fits before starting.

@@ -10,17 +10,18 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 # apps/desktop
 
-Tauri + Next.js 16 static export (`output: "export"`). Each route under
-`app/dashboard/*` is a shim over a `packages/admin` feature — read
-`packages/admin/AGENTS.md` for routing, UI and workspace rules.
+Tauri around a Next.js static export (`output: "export"`): no server routes, no
+dynamic segments. Each route under `app/dashboard/*` is a shim over
+`packages/admin`; read its `AGENTS.md` for routing and UI rules.
 
-- **Sign-in is an OAuth public client; config comes from web, not the
-  build** (`GET /api/public/desktop-auth`). Tokens live in `auth.json` under
-  plugin-store; refresh is single-flight in `lib/auth/session.ts`. Gate UI on
-  `useAuthStore` (`status === "signed-in"`), never on a stored credential.
-- `lib/api-wrapper.ts` (`denizApi`) is the direct client for desktop-only
-  code; base URL from `NEXT_PUBLIC_DESKTOP_API_BASE_URL`. Errors are a union
-  — check `"code" in result`.
-- Device settings and release notes are desktop-owned routes handed to the
-  shared settings shell through `slots.settingsExtraSections`, because they
-  need Tauri APIs and the build-time `CHANGELOG.md`.
+- **Sign-in is an OAuth public client configured by web, not the build**
+  (`GET /api/public/desktop-auth`), so rotating the client needs no release.
+- Refresh is single-flight in `lib/auth/session.ts`. Only `invalid_grant` or
+  `invalid_client` signs the device out; a network failure keeps the session.
+- Gate UI on `useAuthStore` (`status === "signed-in"`), never on a stored
+  credential.
+- `lib/api-wrapper.ts` (`denizApi`) is for desktop-only code. It returns errors
+  as a union: check `"code" in result`.
+- Device settings and release notes are desktop routes passed to the shared
+  settings through `slots.settingsExtraSections`, because they need Tauri and the
+  build-time `CHANGELOG.md`.

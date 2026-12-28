@@ -8,19 +8,13 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-## Passkey offer
+## Passkeys
 
-- **The auth app infers "this device has a passkey"; nothing can ask.**
-  `apps/auth/lib/passkey-device.ts` marks the browser (localStorage on the
-  auth origin) when a passkey is registered or used there; the login page
-  then runs the modal ceremony on arrival and clears the mark when it is
-  dismissed. WebAuthn immediate mediation was considered and dropped: it
-  needs a user gesture, so it cannot fire on a redirect landing. After a
-  password sign-in with a plain `returnTo` (never an authorization — the
-  provider resumes those itself), `decidePasskeyOffer` in
-  `lib/passkey-offer.ts` offers to add one unless the mark is set, the
-  account has `passkeyOfferDismissed` (`auth_user`, 0051, set through
-  `updateUser`), the browser snoozed it, or a synced passkey's provider
-  (by `aaguid`) already reaches this platform. Accepting when the device
-  holds one fails with `ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED`, which
-  sets the mark instead of showing an error.
+- **Nothing can ask a browser whether it holds a passkey, so the app remembers.**
+  `lib/passkey-device.ts` marks it in localStorage on registration or use, and the login
+  page starts the ceremony on arrival when the mark is set. Immediate mediation cannot
+  replace this: it needs a user gesture, and a redirect landing has none.
+- `decidePasskeyOffer` runs only after a password sign-in with a plain `returnTo`, never
+  during an authorization, which the provider resumes itself.
+- `ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED` means the device already has one: it sets the
+  mark instead of showing an error.
