@@ -129,7 +129,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "babel-plugin-react-compiler": "^1.0.0",
-    "mongodb-memory-server": "^11.4.0",
+    "mongodb-memory-server": "^12.1.0",
     "tailwindcss": "^4.3.0",
     "tw-animate-css": "^1.5.0",
     "typescript": "^5"
