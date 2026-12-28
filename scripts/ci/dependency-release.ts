@@ -65,8 +65,39 @@ export interface PullRequest {
   title: string;
   draft: boolean;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** Empty when nobody has reviewed. */
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "";
+  /** The changes were requested on a commit that is no longer the head. */
+  reviewStale: boolean;
   files: string[];
   checks: Check[];
+}
+
+export const STALE_REVIEW = "the review is about an older commit";
+
+export interface Review {
+  reviewer: string;
+  state: string;
+  commit: string;
+}
+
+/**
+ * Whether every review that still blocks is about an older commit. `reviews`
+ * is oldest first; a comment leaves its author's earlier verdict standing.
+ */
+export function isReviewStale(reviews: Review[], head: string): boolean {
+  const verdicts = new Map<string, Review>();
+  for (const review of reviews) {
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) {
+      verdicts.set(review.reviewer, review);
+    }
+  }
+  const blocking = [...verdicts.values()].filter(
+    (review) => review.state === "CHANGES_REQUESTED",
+  );
+  return (
+    blocking.length > 0 && blocking.every((review) => review.commit !== head)
+  );
 }
 
 export interface MainRun {
@@ -121,21 +152,31 @@ export function decideMerge(
     }
   }
 
-  const failed = pull.checks.find(
-    (check) => check.state === "fail" || check.state === "cancel",
-  );
-  if (failed) return { action: "hold", reason: `${failed.name} failed` };
+  // A push cancels the checks of the commit before it, so only a finished set
+  // says anything about failure.
   const started = pull.checks.some(
-    (check) => check.name === FIRST_CHECK && check.state === "pass",
+    (check) =>
+      check.name === FIRST_CHECK &&
+      check.state !== "pending" &&
+      check.state !== "skipping",
   );
   if (!started || pull.checks.some((check) => check.state === "pending")) {
     return { action: "wait", reason: "CI has not finished" };
   }
+  const failed = pull.checks.find(
+    (check) => check.state === "fail" || check.state === "cancel",
+  );
+  if (failed) return { action: "hold", reason: `${failed.name} failed` };
   if (pull.mergeable === "CONFLICTING") {
     return { action: "hold", reason: "it conflicts with main" };
   }
   if (pull.mergeable === "UNKNOWN") {
     return { action: "wait", reason: "GitHub has not computed mergeability" };
+  }
+  if (pull.reviewDecision === "CHANGES_REQUESTED") {
+    return pull.reviewStale
+      ? { action: "wait", reason: STALE_REVIEW }
+      : { action: "hold", reason: "a review requested changes" };
   }
 
   // A release covers everything on main, so merging now would also ship a
@@ -193,8 +234,33 @@ export function decideRun(run: ReleaseRun): RunDecision {
   };
 }
 
+/**
+ * Site deploys go after the host releases: installing a new deploy agent
+ * restarts it, and that cancels every build in progress. `otherHostsBusy` is
+ * the same for a merge other than the one these runs belong to.
+ */
+export function orderApprovals<T extends { name: string }>(
+  runs: { run: T; decision: RunDecision }[],
+  otherHostsBusy: boolean,
+): T[] {
+  const approvable = runs
+    .filter(({ decision }) => decision.action === "approve")
+    .map(({ run }) => run);
+  const hostsBusy =
+    otherHostsBusy ||
+    runs.some(
+      ({ run, decision }) =>
+        run.name !== "Terraform" &&
+        decision.action !== "done" &&
+        decision.action !== "failed",
+    );
+  return approvable.filter((run) => !hostsBusy || run.name !== "Terraform");
+}
+
 export type FollowOutcome =
   | { state: "following" }
+  /** Late, but GitHub may still be waiting on it: tell the owner, keep going. */
+  | { state: "overdue" }
   | { state: "verify" }
   | { state: "failed"; reasons: string[] };
 
@@ -208,11 +274,11 @@ export function followOutcome(
   const reasons = decisions.flatMap((decision) =>
     decision.action === "failed" ? [decision.reason] : [],
   );
-  if (elapsedMs > FOLLOW_LIMIT_MS && (open || decisions.length === 0)) {
-    return {
-      state: "failed",
-      reasons: [...reasons, "the releases did not finish in six hours"],
-    };
+  if (elapsedMs > FOLLOW_LIMIT_MS) {
+    if (open) return { state: "overdue" };
+    if (decisions.length === 0) {
+      return { state: "failed", reasons: ["no release ever started"] };
+    }
   }
   // GitHub lists a merge's runs over the first minute or two.
   if (open || decisions.length === 0 || elapsedMs < SETTLE_MS) {
@@ -228,18 +294,22 @@ interface Release {
   sha: string;
   mergedAt: string;
   state: "following" | "done" | "failed";
+  overdueReported?: boolean;
 }
 
 interface State {
   releases: Release[];
   /** Holds already reported, as `<pr>:<reason>`. */
   reported: string[];
+  /** When a new review was last asked for, by pull request number. */
+  reviewAskedAt?: Record<string, number>;
 }
 
 const STATE_FILE = join(
   homedir(),
   ".local/state/dependency-release/state.json",
 );
+const REVIEW_INTERVAL_MS = 65 * 60_000;
 const dryRun = process.argv.includes("--dry-run");
 
 async function gh(args: string[]): Promise<string> {
@@ -261,6 +331,17 @@ const log = (message: string) =>
 async function act(description: string, args: string[]) {
   log(`${dryRun ? "would " : ""}${description}`);
   if (!dryRun) await gh(args);
+}
+
+/** One refused action must not stop the others; the next pass tries it again. */
+async function attempt(description: string, args: string[]): Promise<boolean> {
+  try {
+    await act(description, args);
+    return true;
+  } catch (error) {
+    log(`could not ${description}: ${error}`);
+    return false;
+  }
 }
 
 async function report(pr: number, title: string, body: string) {
@@ -341,6 +422,7 @@ async function readPull(
     title: string;
     isDraft: boolean;
     mergeable: PullRequest["mergeable"];
+    reviewDecision: PullRequest["reviewDecision"];
   } = JSON.parse(
     await gh([
       "pr",
@@ -349,9 +431,21 @@ async function readPull(
       "-R",
       REPO,
       "--json",
-      "author,headRefName,headRefOid,title,isDraft,mergeable",
+      "author,headRefName,headRefOid,title,isDraft,mergeable,reviewDecision",
     ]),
   );
+  const reviews: Review[] = (
+    await gh([
+      "api",
+      "--paginate",
+      `repos/${REPO}/pulls/${number}/reviews?per_page=100`,
+      "--jq",
+      '.[] | {reviewer: (.user.login // ""), state, commit: (.commit_id // "")} | @json',
+    ])
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
   // `gh pr view` stops at 100 files, which would hide a protected path.
   const files = (
     await gh([
@@ -372,6 +466,8 @@ async function readPull(
       title: view.title,
       draft: view.isDraft,
       mergeable: view.mergeable,
+      reviewDecision: view.reviewDecision,
+      reviewStale: isReviewStale(reviews, view.headRefOid),
       files,
       checks: await readChecks(number),
     },
@@ -397,6 +493,7 @@ interface ListedRun {
   status: string;
   conclusion: string | null;
   run_attempt: number;
+  head_sha: string;
   event: string;
 }
 
@@ -417,6 +514,16 @@ async function mainRuns(): Promise<MainRun[]> {
   return [...latest.values()];
 }
 
+/** A run still waiting for approval may never start, so it does not count. */
+async function otherHostsBusy(sha: string): Promise<boolean> {
+  return (await listRuns("branch=main")).some(
+    (run) =>
+      run.head_sha !== sha &&
+      run.name !== "Terraform" &&
+      ["in_progress", "queued"].includes(run.status),
+  );
+}
+
 async function pendingEnvironments(runId: number) {
   const pending: {
     environment: { id: number; name: string };
@@ -430,25 +537,47 @@ async function pendingEnvironments(runId: number) {
   return pending.map((entry) => entry.environment);
 }
 
+async function reportHold(state: State, number: number, reason: string) {
+  const key = `${number}:${reason}`;
+  if (state.reported.includes(key)) return;
+  await report(number, "Not merged", `This needs you: ${reason}.`);
+  state.reported.push(key);
+  await saveState(state);
+}
+
+/** CodeRabbit reviews this repository for free about once an hour. */
+async function requestReview(state: State, number: number) {
+  const askedAt = state.reviewAskedAt?.[number] ?? 0;
+  if (Date.now() - askedAt < REVIEW_INTERVAL_MS) return;
+  const asked = await attempt(`ask for a new review of #${number}`, [
+    "pr",
+    "comment",
+    String(number),
+    "-R",
+    REPO,
+    "--body",
+    "@coderabbitai review",
+  ]);
+  if (!asked || dryRun) return;
+  state.reviewAskedAt = { ...state.reviewAskedAt, [number]: Date.now() };
+  await saveState(state);
+}
+
 async function mergePulls(state: State) {
   for (const { number } of await listPulls("open")) {
     const { pull, sha } = await readPull(number);
     const decision = decideMerge(pull, await mainRuns());
     if (decision.action !== "merge") {
       log(`#${number}: ${decision.action}, ${decision.reason}`);
-      const key = `${number}:${decision.reason}`;
-      if (decision.action === "hold" && !state.reported.includes(key)) {
-        await report(
-          number,
-          "Not merged",
-          `This needs you: ${decision.reason}.`,
-        );
-        state.reported.push(key);
-        await saveState(state);
+      if (decision.reason === STALE_REVIEW) {
+        await requestReview(state, number);
+      }
+      if (decision.action === "hold") {
+        await reportHold(state, number, decision.reason);
       }
       continue;
     }
-    await act(`merge #${number} at ${sha}`, [
+    const accepted = await attempt(`merge #${number} at ${sha}`, [
       "pr",
       "merge",
       String(number),
@@ -458,6 +587,10 @@ async function mergePulls(state: State) {
       "--match-head-commit",
       sha,
     ]);
+    if (!accepted) {
+      await reportHold(state, number, "GitHub refused the merge");
+      continue;
+    }
     if (dryRun) return;
     const merged: { mergeCommit: { oid: string }; mergedAt: string } =
       JSON.parse(
@@ -523,48 +656,74 @@ async function unhealthySites(): Promise<string[]> {
 
 async function follow(release: Release) {
   const runs = await listRuns(`head_sha=${release.sha}`);
-  const decisions: RunDecision[] = [];
-  for (const run of runs) {
-    const environments =
-      run.status === "waiting" ? await pendingEnvironments(run.id) : [];
-    const decision = decideRun({
-      name: run.name,
-      status: run.status,
-      conclusion: run.conclusion,
-      attempt: run.run_attempt,
-      pendingEnvironments: environments.map((environment) => environment.name),
-    });
-    decisions.push(decision);
-    if (decision.action === "approve") {
-      await act(`approve ${run.name} for #${release.pr}`, [
-        "api",
-        "-X",
-        "POST",
-        `repos/${REPO}/actions/runs/${run.id}/pending_deployments`,
-        ...environments.flatMap(({ id }) => ["-F", `environment_ids[]=${id}`]),
-        "-f",
-        "state=approved",
-        "-f",
-        `comment=Dependency release #${release.pr}`,
-      ]);
-    } else if (decision.action === "rerun") {
-      await act(`rerun ${run.name} for #${release.pr}`, [
-        "run",
-        "rerun",
-        String(run.id),
-        "-R",
-        REPO,
-        ...(decision.scope === "failed" ? ["--failed"] : []),
-      ]);
-    }
+  const judged = await Promise.all(
+    runs.map(async (run) => {
+      try {
+        const environments =
+          run.status === "waiting" ? await pendingEnvironments(run.id) : [];
+        const decision = decideRun({
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion,
+          attempt: run.run_attempt,
+          pendingEnvironments: environments.map(({ name }) => name),
+        });
+        return { run: { ...run, environments }, decision };
+      } catch (error) {
+        log(`could not read the gates of ${run.name}: ${error}`);
+        const decision: RunDecision = { action: "wait" };
+        return { run: { ...run, environments: [] }, decision };
+      }
+    }),
+  );
+  const approvals = orderApprovals(judged, await otherHostsBusy(release.sha));
+  for (const run of approvals) {
+    await attempt(`approve ${run.name} for #${release.pr}`, [
+      "api",
+      "-X",
+      "POST",
+      `repos/${REPO}/actions/runs/${run.id}/pending_deployments`,
+      ...run.environments.flatMap(({ id }) => [
+        "-F",
+        `environment_ids[]=${id}`,
+      ]),
+      "-f",
+      "state=approved",
+      "-f",
+      `comment=Dependency release #${release.pr}`,
+    ]);
+  }
+  for (const { run, decision } of judged) {
+    if (decision.action !== "rerun") continue;
+    await attempt(`rerun ${run.name} for #${release.pr}`, [
+      "run",
+      "rerun",
+      String(run.id),
+      "-R",
+      REPO,
+      ...(decision.scope === "failed" ? ["--failed"] : []),
+    ]);
   }
 
   const outcome = followOutcome(
-    decisions,
+    judged.map(({ decision }) => decision),
     Date.now() - Date.parse(release.mergedAt),
   );
   log(`#${release.pr}: ${outcome.state}, ${runs.length} runs`);
   if (outcome.state === "following") return;
+  if (outcome.state === "overdue") {
+    if (release.overdueReported) return;
+    const open = judged
+      .filter(({ decision }) => !["done", "failed"].includes(decision.action))
+      .map(({ run }) => `- ${run.name}: ${run.status}`);
+    await report(
+      release.pr,
+      "Release is late",
+      `Not finished six hours after the merge. Still following:\n\n${open.join("\n")}`,
+    );
+    release.overdueReported = true;
+    return;
+  }
 
   const problems =
     outcome.state === "failed"

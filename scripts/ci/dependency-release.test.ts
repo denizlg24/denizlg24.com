@@ -4,12 +4,16 @@ import {
   decideMerge,
   decideRun,
   followOutcome,
+  isReviewStale,
   type MainRun,
   type MergeDecision,
+  orderApprovals,
   type PullRequest,
   type ReleaseRun,
+  type Review,
   type RunDecision,
   SPRINT_BRANCH_PREFIX,
+  STALE_REVIEW,
 } from "./dependency-release";
 
 const MINUTE = 60_000;
@@ -28,6 +32,8 @@ const sprintPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   mergeable: "MERGEABLE",
   files: ["package.json", "bun.lock", "apps/web/package.json"],
   checks: green,
+  reviewDecision: "",
+  reviewStale: false,
   ...overrides,
 });
 
@@ -39,6 +45,8 @@ const actionsPull = (overrides: Partial<PullRequest> = {}): PullRequest => ({
   mergeable: "MERGEABLE",
   files: [".github/workflows/ci.yml"],
   checks: green,
+  reviewDecision: "",
+  reviewStale: false,
   ...overrides,
 });
 
@@ -233,19 +241,70 @@ describe("decideMerge checks", () => {
     },
   );
 
-  it("holds on a failure whichever side of a pending check it is listed", () => {
-    const failed: Check = { name: "Build web", state: "fail" };
-    const pending: Check = { name: "Build api", state: "pending" };
-    for (const checks of [
-      [...green, failed, pending],
-      [...green, pending, failed],
-    ]) {
-      const reason = expectBlocked(
-        decideMerge(sprintPull({ checks }), []),
-        "hold",
-      );
-      expect(reason).toContain("Build web");
-    }
+  it.each(["fail", "cancel"] as const)(
+    "waits on a %s check while another is pending, then holds once it finishes",
+    (state) => {
+      const broken: Check = { name: "Build web", state };
+      const pending: Check = { name: "Build api", state: "pending" };
+      const finished: Check = { name: "Build api", state: "pass" };
+      for (const order of [
+        (other: Check) => [...green, broken, other],
+        (other: Check) => [...green, other, broken],
+        (other: Check) => [other, broken, ...green],
+      ]) {
+        expectBlocked(
+          decideMerge(sprintPull({ checks: order(pending) }), []),
+          "wait",
+        );
+        const reason = expectBlocked(
+          decideMerge(sprintPull({ checks: order(finished) }), []),
+          "hold",
+        );
+        expect(reason).toContain("Build web");
+      }
+    },
+  );
+
+  it("waits when failed and cancelled checks sit beside a single pending one", () => {
+    const checks: Check[] = [
+      ...green,
+      { name: "Build web", state: "fail" },
+      { name: "Build cloud", state: "cancel" },
+      { name: "Build api", state: "pending" },
+    ];
+    expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+  });
+
+  describe("when the selecting check itself breaks", () => {
+    const name = "Select relevant checks";
+
+    it.each(["fail", "cancel"] as const)(
+      "holds on its %s and names it once nothing is pending",
+      (state) => {
+        const first: Check = { name, state };
+        for (const checks of [
+          [first],
+          [first, { name: "Typecheck", state: "skipping" } satisfies Check],
+        ]) {
+          const reason = expectBlocked(
+            decideMerge(sprintPull({ checks }), []),
+            "hold",
+          );
+          expect(reason).toContain(name);
+        }
+      },
+    );
+
+    it.each(["fail", "cancel"] as const)(
+      "waits on its %s while another check is pending",
+      (state) => {
+        const checks: Check[] = [
+          { name, state },
+          { name: "Typecheck", state: "pending" },
+        ];
+        expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+      },
+    );
   });
 
   it("merges past skipped checks", () => {
@@ -272,6 +331,14 @@ describe("decideMerge checks", () => {
     expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
   });
 
+  it.each(["fail", "cancel"] as const)(
+    "waits when the selecting check is missing beside a %s check",
+    (state) => {
+      const checks: Check[] = [{ name: "Select workspaces", state }];
+      expectBlocked(decideMerge(sprintPull({ checks }), []), "wait");
+    },
+  );
+
   it("waits when the selecting check was skipped rather than passed", () => {
     const checks: Check[] = [
       { name: "Select relevant checks", state: "skipping" },
@@ -294,6 +361,226 @@ describe("decideMerge mergeability", () => {
       decideMerge(sprintPull({ mergeable: "UNKNOWN" }), []),
       "wait",
     );
+  });
+});
+
+describe.each([
+  { kind: "sprint", pullOf: sprintPull },
+  { kind: "GitHub Actions", pullOf: actionsPull },
+])("decideMerge review of a $kind pull request", ({ pullOf }) => {
+  const rejected = (overrides: Partial<PullRequest> = {}) =>
+    pullOf({ reviewDecision: "CHANGES_REQUESTED", ...overrides });
+
+  it("holds when changes are requested and mentions the review", () => {
+    const reason = expectBlocked(decideMerge(rejected(), []), "hold");
+    expect(reason).toMatch(/review/i);
+  });
+
+  it.each(["", "APPROVED", "REVIEW_REQUIRED"] as const)(
+    "merges when the review decision is '%s'",
+    (reviewDecision) => {
+      expect(decideMerge(pullOf({ reviewDecision }), [])).toEqual({
+        action: "merge",
+      });
+    },
+  );
+
+  it("waits for a new review when the changes were requested on an older commit", () => {
+    expect(decideMerge(rejected({ reviewStale: true }), [])).toEqual({
+      action: "wait",
+      reason: STALE_REVIEW,
+    });
+  });
+
+  it.each(["", "APPROVED", "REVIEW_REQUIRED"] as const)(
+    "disregards staleness when the review decision is '%s'",
+    (reviewDecision) => {
+      expect(
+        decideMerge(pullOf({ reviewDecision, reviewStale: true }), []),
+      ).toEqual({ action: "merge" });
+    },
+  );
+
+  it.each([true, false])(
+    "holds for a broken check rather than the review when its staleness is %p",
+    (reviewStale) => {
+      for (const state of ["fail", "cancel"] as const) {
+        const checks: Check[] = [...green, { name: "Build web", state }];
+        const decision = decideMerge(rejected({ checks, reviewStale }), []);
+        expect(expectBlocked(decision, "hold")).toContain("Build web");
+        expect(decision).toEqual(decideMerge(pullOf({ checks }), []));
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "holds for a conflict rather than the review when its staleness is %p",
+    (reviewStale) => {
+      const mergeable = "CONFLICTING";
+      const decision = decideMerge(rejected({ mergeable, reviewStale }), []);
+      expectBlocked(decision, "hold");
+      expect(decision).toEqual(decideMerge(pullOf({ mergeable }), []));
+    },
+  );
+
+  it("ignores a stale review on a pull request that is not a dependency release", () => {
+    expectBlocked(
+      decideMerge(rejected({ author: "denizlg24", reviewStale: true }), []),
+      "ignore",
+    );
+  });
+
+  it("waits for a pending check before holding for requested changes", () => {
+    const checks: Check[] = [...green, { name: "Build web", state: "pending" }];
+    expectBlocked(decideMerge(rejected({ checks }), []), "wait");
+  });
+
+  it("waits on a draft with changes requested", () => {
+    expectBlocked(decideMerge(rejected({ draft: true }), []), "wait");
+  });
+
+  it("ignores requested changes on a pull request that is not a dependency release", () => {
+    expectBlocked(decideMerge(rejected({ author: "denizlg24" }), []), "ignore");
+  });
+
+  it("holds for requested changes while a workflow runs on main", () => {
+    const reason = expectBlocked(
+      decideMerge(rejected(), [{ name: "Deploy API", status: "in_progress" }]),
+      "hold",
+    );
+    expect(reason).toMatch(/review/i);
+  });
+});
+
+describe("isReviewStale", () => {
+  const HEAD = "head-commit";
+  const OLD = "old-commit";
+  const OLDER = "older-commit";
+
+  const review = (reviewer: string, state: string, commit: string): Review => ({
+    reviewer,
+    state,
+    commit,
+  });
+
+  const requested = (reviewer: string, commit: string) =>
+    review(reviewer, "CHANGES_REQUESTED", commit);
+
+  it("is false without reviews", () => {
+    expect(isReviewStale([], HEAD)).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED", "COMMENTED", "PENDING"])(
+    "is false when the only review is %s, on any commit",
+    (state) => {
+      expect(isReviewStale([review("a", state, OLD)], HEAD)).toBe(false);
+      expect(isReviewStale([review("a", state, HEAD)], HEAD)).toBe(false);
+    },
+  );
+
+  it("is true when changes were requested on an older commit", () => {
+    expect(isReviewStale([requested("a", OLD)], HEAD)).toBe(true);
+  });
+
+  it("is false when changes were requested on the head", () => {
+    expect(isReviewStale([requested("a", HEAD)], HEAD)).toBe(false);
+  });
+
+  it("is true when every blocker is on some other commit", () => {
+    expect(
+      isReviewStale([requested("a", OLDER), requested("b", OLD)], HEAD),
+    ).toBe(true);
+  });
+
+  it("is false when one of several blockers is on the head, in either order", () => {
+    const old = requested("a", OLD);
+    const current = requested("b", HEAD);
+    expect(isReviewStale([old, current], HEAD)).toBe(false);
+    expect(isReviewStale([current, old], HEAD)).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "stops counting a reviewer whose request on the head became %s",
+    (state) => {
+      const withdrawn = [requested("b", HEAD), review("b", state, HEAD)];
+      expect(isReviewStale([requested("a", OLD), ...withdrawn], HEAD)).toBe(
+        true,
+      );
+      expect(isReviewStale(withdrawn, HEAD)).toBe(false);
+    },
+  );
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "is false when the only request, on an older commit, became %s",
+    (state) => {
+      for (const commit of [OLD, HEAD]) {
+        expect(
+          isReviewStale(
+            [requested("a", OLD), review("a", state, commit)],
+            HEAD,
+          ),
+        ).toBe(false);
+      }
+    },
+  );
+
+  it("does not let one reviewer's approval clear another's request", () => {
+    expect(
+      isReviewStale([requested("a", OLD), review("b", "APPROVED", HEAD)], HEAD),
+    ).toBe(true);
+    expect(
+      isReviewStale(
+        [requested("a", HEAD), review("b", "APPROVED", HEAD)],
+        HEAD,
+      ),
+    ).toBe(false);
+  });
+
+  it("is false when a reviewer requests changes again on the head", () => {
+    expect(
+      isReviewStale([requested("a", OLD), requested("a", HEAD)], HEAD),
+    ).toBe(false);
+  });
+
+  it.each(["APPROVED", "DISMISSED"])(
+    "counts a request made after an earlier %s verdict",
+    (state) => {
+      const earlier = review("a", state, OLDER);
+      expect(isReviewStale([earlier, requested("a", OLD)], HEAD)).toBe(true);
+      expect(isReviewStale([earlier, requested("a", HEAD)], HEAD)).toBe(false);
+    },
+  );
+
+  it.each(["COMMENTED", "PENDING"])(
+    "keeps a reviewer's verdict through a later %s review",
+    (state) => {
+      const later = review("a", state, HEAD);
+      expect(isReviewStale([requested("a", HEAD), later], HEAD)).toBe(false);
+      expect(isReviewStale([requested("a", OLD), later], HEAD)).toBe(true);
+      expect(
+        isReviewStale(
+          [requested("a", OLD), review("a", "APPROVED", OLD), later],
+          HEAD,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("follows interleaved reviewers until the last blocker on the head approves", () => {
+    const history = [
+      requested("a", OLDER),
+      requested("b", OLD),
+      review("a", "COMMENTED", OLD),
+      requested("c", HEAD),
+      review("b", "APPROVED", HEAD),
+      review("c", "COMMENTED", HEAD),
+    ];
+    expect(isReviewStale(history, HEAD)).toBe(false);
+    const approved = [...history, review("c", "APPROVED", HEAD)];
+    expect(isReviewStale(approved, HEAD)).toBe(true);
+    expect(
+      isReviewStale([...approved, review("a", "APPROVED", HEAD)], HEAD),
+    ).toBe(false);
   });
 });
 
@@ -513,20 +800,51 @@ describe("followOutcome", () => {
     expect(reasons.toSorted()).toEqual(["API broke", "Web broke"]);
   });
 
-  it.each(open)("gives up past 6 hours while a run is at %j", (decision) => {
-    const reasons = expectFailure([done, decision], 6 * HOUR + 1);
-    expect(reasons).toHaveLength(1);
-    expect(reasons[0]?.trim()).toBeTruthy();
+  it.each(open)("keeps following at exactly 6 hours at %j", (decision) => {
+    for (const decisions of [[decision], [done, decision, failedApi]]) {
+      expect(followOutcome(decisions, 6 * HOUR)).toEqual({
+        state: "following",
+      });
+    }
   });
 
-  it("adds the timeout to the known failures past 6 hours", () => {
-    const reasons = expectFailure(
-      [failedApi, { action: "wait" }, failedWeb],
-      6 * HOUR + 1,
-    );
-    expect(reasons).toContain("API broke");
-    expect(reasons).toContain("Web broke");
-    expect(reasons).toHaveLength(3);
+  it("keeps following at exactly 6 hours when there are no runs", () => {
+    expect(followOutcome([], 6 * HOUR)).toEqual({ state: "following" });
+  });
+
+  it.each(open)("is overdue past 6 hours while a run is at %j", (decision) => {
+    for (const elapsed of [6 * HOUR + 1, 72 * HOUR]) {
+      for (const decisions of [
+        [decision],
+        [done, decision],
+        [decision, done],
+      ]) {
+        expect(followOutcome(decisions, elapsed)).toStrictEqual({
+          state: "overdue",
+        });
+      }
+    }
+  });
+
+  it.each(open)(
+    "is overdue past 6 hours despite failures while a run is at %j",
+    (decision) => {
+      for (const decisions of [
+        [failedApi, decision, failedWeb],
+        [decision, failedApi],
+        [failedApi, done, decision],
+      ]) {
+        expect(followOutcome(decisions, 6 * HOUR + 1)).toStrictEqual({
+          state: "overdue",
+        });
+      }
+    },
+  );
+
+  it("says no release started past 6 hours without runs", () => {
+    const reasons = expectFailure([], 6 * HOUR + 1);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/\b(no|never)\b.*\bstart/i);
   });
 
   it("fails past 6 hours when no run ever appeared", () => {
@@ -545,6 +863,11 @@ describe("followOutcome", () => {
     expect(expectFailure([done, failedApi], 6 * HOUR + 1)).toEqual([
       "API broke",
     ]);
+  });
+
+  it("reports every failure past 6 hours when nothing is open", () => {
+    const reasons = expectFailure([failedApi, done, failedWeb], 6 * HOUR + 1);
+    expect(reasons.toSorted()).toEqual(["API broke", "Web broke"]);
   });
 });
 
@@ -578,6 +901,25 @@ describe("a release followed from merge to settlement", () => {
     });
   });
 
+  it("goes overdue on a forgotten approval, then verifies once it settles", () => {
+    const ci = releaseRun({ name: "CI" });
+    const api = releaseRun({ name: "Deploy API" });
+    const awaitingApproval = releaseRun({
+      name: "Deploy API",
+      status: "waiting",
+      conclusion: null,
+      pendingEnvironments: ["forge"],
+    });
+
+    expect(settle([ci, awaitingApproval], 6 * HOUR)).toEqual({
+      state: "following",
+    });
+    expect(settle([ci, awaitingApproval], 9 * HOUR)).toStrictEqual({
+      state: "overdue",
+    });
+    expect(settle([ci, api], 10 * HOUR)).toEqual({ state: "verify" });
+  });
+
   it("fails naming the run that exhausted its attempts", () => {
     const outcome = settle(
       [
@@ -590,5 +932,176 @@ describe("a release followed from merge to settlement", () => {
       state: "failed",
       reasons: [expect.stringContaining("Deploy API")],
     });
+  });
+});
+
+describe("orderApprovals", () => {
+  const approve: RunDecision = { action: "approve" };
+  const done: RunDecision = { action: "done" };
+  const failed: RunDecision = { action: "failed", reason: "API broke" };
+  const settled: RunDecision[] = [done, failed];
+  const unsettled: RunDecision[] = [
+    { action: "wait" },
+    approve,
+    { action: "rerun", scope: "all" },
+    { action: "rerun", scope: "failed" },
+  ];
+  const notApprovable: RunDecision[] = [
+    ...settled,
+    ...unsettled.filter((decision) => decision !== approve),
+  ];
+
+  const entry = (name: string, decision: RunDecision, id = 1) => ({
+    run: { name, id },
+    decision,
+  });
+
+  const expectApproved = (
+    runs: ReturnType<typeof entry>[],
+    expected: ReturnType<typeof entry>[],
+    otherHostsBusy = false,
+  ) => {
+    const approved = orderApprovals(runs, otherHostsBusy);
+    expect(approved).toHaveLength(expected.length);
+    expected.forEach(({ run }, index) => {
+      expect(approved[index]).toBe(run);
+    });
+  };
+
+  it("approves nothing when there are no runs", () => {
+    expect(orderApprovals([], false)).toEqual([]);
+    expect(orderApprovals([], true)).toEqual([]);
+  });
+
+  it("approves Terraform when it is the only run", () => {
+    const terraform = entry("Terraform", approve);
+    expectApproved([terraform], [terraform]);
+  });
+
+  it.each(notApprovable)("never approves a run at %j", (decision) => {
+    expectApproved([entry("Deploy API", decision)], []);
+    expectApproved([entry("Terraform", decision)], []);
+  });
+
+  it.each(settled)("approves Terraform beside a run at %j", (decision) => {
+    const terraform = entry("Terraform", approve);
+    const other = entry("Deploy API", decision);
+    expectApproved([terraform, other], [terraform]);
+    expectApproved([other, terraform], [terraform]);
+  });
+
+  it("approves Terraform once the others are a mix of done and failed", () => {
+    const terraform = entry("Terraform", approve);
+    expectApproved(
+      [entry("CI", done), terraform, entry("Deploy API", failed)],
+      [terraform],
+    );
+  });
+
+  it.each(unsettled)(
+    "leaves Terraform out while one other run is at %j",
+    (decision) => {
+      const terraform = entry("Terraform", approve);
+      const ci = entry("CI", done);
+      const other = entry("Deploy API", decision);
+      const expected = decision === approve ? [other] : [];
+      expectApproved([terraform, ci, other], expected);
+      expectApproved([other, ci, terraform], expected);
+    },
+  );
+
+  it("approves the others in input order while Terraform is left out", () => {
+    const web = entry("Deploy web", approve);
+    const api = entry("Deploy API", approve);
+    const waiting = entry("CI", { action: "wait" });
+    const terraform = entry("Terraform", approve);
+    expectApproved([web, terraform, waiting, api], [web, api]);
+    expectApproved([api, waiting, terraform, web], [api, web]);
+  });
+
+  it.each(notApprovable)(
+    "approves the others while Terraform itself is at %j",
+    (decision) => {
+      const api = entry("Deploy API", approve);
+      expectApproved([entry("Terraform", decision), api], [api]);
+    },
+  );
+
+  it.each(["Terraform drift", "terraform", "Plan Terraform"])(
+    "treats %s as an ordinary run",
+    (name) => {
+      const similar = entry(name, approve);
+      const terraform = entry("Terraform", approve);
+      expectApproved([similar, entry("CI", { action: "wait" })], [similar]);
+      expectApproved([terraform, similar], [similar]);
+    },
+  );
+
+  describe("while a host release of another merge is running", () => {
+    const terraform = entry("Terraform", approve);
+
+    it("leaves Terraform out when it is the only run", () => {
+      expectApproved([terraform], [], true);
+    });
+
+    it.each(settled)(
+      "leaves Terraform out even when every other run is at %j",
+      (decision) => {
+        const others = [entry("CI", decision), entry("Deploy API", decision)];
+        expectApproved([terraform, ...others], [], true);
+        expectApproved([...others, terraform], [], true);
+      },
+    );
+
+    it("approves the other runs in input order", () => {
+      const web = entry("Deploy web", approve);
+      const api = entry("Deploy API", approve);
+      const ci = entry("CI", { action: "wait" });
+      expectApproved([web, terraform, ci, api], [web, api], true);
+      expectApproved([api, web], [api, web], true);
+    });
+
+    it.each(notApprovable)("never approves a run at %j", (decision) => {
+      expectApproved([entry("Deploy API", decision)], [], true);
+      expectApproved([entry("Terraform", decision)], [], true);
+    });
+
+    it.each(["Terraform drift", "terraform", "Plan Terraform"])(
+      "still approves %s, which is an ordinary run",
+      (name) => {
+        const similar = entry(name, approve);
+        expectApproved([terraform, similar], [similar], true);
+      },
+    );
+
+    it("approves Terraform once that release has finished", () => {
+      const runs = [entry("Deploy API", done), terraform];
+      expectApproved(runs, [], true);
+      expectApproved(runs, [terraform], false);
+    });
+  });
+
+  it("approves separate runs that share a name", () => {
+    const first = entry("Deploy API", approve, 1);
+    const second = entry("Deploy API", approve, 2);
+    expectApproved([second, first], [second, first]);
+  });
+
+  it("approves Terraform last as a release settles", () => {
+    const names = ["Terraform", "Deploy API", "CI"];
+    const at = (...decisions: [RunDecision, RunDecision, RunDecision]) =>
+      orderApprovals(
+        decisions.map((decision, index) => ({
+          run: { name: names[index] ?? "" },
+          decision,
+        })),
+        false,
+      ).map((run) => run.name);
+
+    expect(at(approve, approve, { action: "wait" })).toEqual(["Deploy API"]);
+    expect(at(approve, { action: "wait" }, done)).toEqual([]);
+    expect(at(approve, { action: "rerun", scope: "failed" }, done)).toEqual([]);
+    expect(at(approve, done, done)).toEqual(["Terraform"]);
+    expect(at(done, done, done)).toEqual([]);
   });
 });
