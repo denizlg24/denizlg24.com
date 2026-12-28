@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { llmCatalogModelSchema } from "@repo/schemas";
 import { generateText } from "ai";
 import { LlmConfigurationError, LlmTransportError } from "@/lib/llm-errors";
-import { listLocalModels, localLanguageModel } from "./local-gateway";
+import {
+  listLocalModels,
+  localContextWindow,
+  localLanguageModel,
+} from "./local-gateway";
 
 const KEY = "synthetic-gateway-key";
 const originalFetch = globalThis.fetch;
@@ -228,6 +232,89 @@ describe("listing local models", () => {
   test("a body that is not JSON rejects", async () => {
     stubFetch(() => new Response("<html>Bad gateway</html>"));
     expect(await rejection(listLocalModels())).toBeInstanceOf(Error);
+  });
+});
+
+describe("a local model's context window", () => {
+  const FALLBACK = 131_072;
+  const listed = upstreamModel("qwen4-35b", { context_length: 8_192 });
+
+  test.each([
+    ["qwen4-35b", 65_536],
+    ["org/small-model", 8_192],
+  ])("is what the gateway lists for %s", async (name, expected) => {
+    stubFetch(() =>
+      upstreamList(
+        upstreamModel("qwen4-35b", { context_length: 65_536 }),
+        upstreamModel("org/small-model", { context_length: 8_192 }),
+      ),
+    );
+    expect(await localContextWindow(name)).toBe(expected);
+  });
+
+  test("falls back when the model is not listed", async () => {
+    stubFetch(() => upstreamList(listed));
+    expect(await localContextWindow("other-model")).toBe(FALLBACK);
+  });
+
+  test("falls back when nothing is listed", async () => {
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+  });
+
+  test("falls back when the listed model has no context length", async () => {
+    stubFetch(() =>
+      upstreamList(
+        upstreamModel("qwen4-35b"),
+        upstreamModel("org/small-model", { context_length: 8_192 }),
+      ),
+    );
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+  });
+
+  test("falls back when the gateway is unreachable", async () => {
+    stubFetch(() => {
+      throw new TypeError("fetch failed");
+    });
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+  });
+
+  test.each([401, 404, 429, 500, 503])(
+    "falls back on a %d answer, even with a valid list in it",
+    async (status) => {
+      stubFetch(() =>
+        Response.json({ object: "list", data: [listed] }, { status }),
+      );
+      expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+    },
+  );
+
+  test.each([
+    ["no data", { object: "list" }],
+    ["data that is not a list", { object: "list", data: {} }],
+    ["a bare array", [listed]],
+    ["null", null],
+    [
+      "a context length that is not a number",
+      { object: "list", data: [{ ...listed, context_length: "8192" }] },
+    ],
+  ])("falls back on a body with %s", async (_case, body) => {
+    stubFetch(() => Response.json(body));
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+  });
+
+  test("falls back on a body that is not JSON", async () => {
+    stubFetch(() => new Response("<html>Bad gateway</html>"));
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
+  });
+
+  test.each([
+    ["unset", undefined],
+    ["empty", ""],
+    ["whitespace", "   "],
+  ])("falls back when the key is %s", async (_case, key) => {
+    restoreEnv("LLM_GATEWAY_API_KEY", key);
+    stubFetch(() => upstreamList(listed));
+    expect(await localContextWindow("qwen4-35b")).toBe(FALLBACK);
   });
 });
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import type {
   AiProvidersResponse,
   AiSubscriptionsResponse,
@@ -187,6 +187,10 @@ describe("agent provider model selection", () => {
 });
 
 describe("local models", () => {
+  afterEach(() => {
+    setSystemTime();
+  });
+
   test("lists what the local-models endpoint returns", async () => {
     const seen: { method: string; url: string }[] = [];
     const client = createAdminClient({
@@ -260,6 +264,7 @@ describe("local models", () => {
   test.each(["gateway", "chatgpt", "claude-code"] as const)(
     "a failing local listing leaves the %s catalog intact",
     async (provider) => {
+      setSystemTime(new Date("2026-12-28T12:00:00Z"));
       const healthy = fixture();
       const broken = fixture({ failing: ["local-models"] });
       healthy.status.activeProvider = provider;
@@ -296,6 +301,118 @@ describe("local models", () => {
       ),
     ).toBe("local/qwen4-35b");
   });
+});
+
+describe("reconciling a local model that is not listed", () => {
+  const paid = gateway.models;
+  const listings: [string, LlmCatalogModel[]][] = [
+    ["empty", []],
+    ["paid models only", paid],
+  ];
+
+  test.each(listings)("keeps the current one (%s)", (_case, models) => {
+    expect(
+      reconcileAgentModel(
+        "local/qwen4-35b",
+        "example/gateway-model",
+        models,
+        "example/gateway-model",
+      ),
+    ).toBe("local/qwen4-35b");
+  });
+
+  test.each(listings)(
+    "keeps a current one whose name has a slash (%s)",
+    (_case, models) => {
+      expect(
+        reconcileAgentModel(
+          "local/org/small-model",
+          "example/gateway-model",
+          models,
+        ),
+      ).toBe("local/org/small-model");
+    },
+  );
+
+  test.each(listings)(
+    "uses the preferred one when there is no current model (%s)",
+    (_case, models) => {
+      expect(
+        reconcileAgentModel(
+          null,
+          "local/qwen4-35b",
+          models,
+          "example/gateway-model",
+        ),
+      ).toBe("local/qwen4-35b");
+    },
+  );
+
+  test.each(listings)(
+    "uses the provider default when nothing else is set (%s)",
+    (_case, models) => {
+      expect(reconcileAgentModel(null, null, models, "local/qwen4-35b")).toBe(
+        "local/qwen4-35b",
+      );
+    },
+  );
+
+  test.each(listings)(
+    "an unlisted paid current model falls through to a local preferred one (%s)",
+    (_case, models) => {
+      expect(
+        reconcileAgentModel("example/retired", "local/qwen4-35b", models),
+      ).toBe("local/qwen4-35b");
+    },
+  );
+
+  test("unlisted paid current and preferred models fall through to a local default", () => {
+    expect(
+      reconcileAgentModel(
+        "example/retired",
+        "example/also-retired",
+        paid,
+        "local/qwen4-35b",
+      ),
+    ).toBe("local/qwen4-35b");
+  });
+
+  test("a listed current model wins over a local preferred one", () => {
+    expect(
+      reconcileAgentModel(
+        "example/gateway-model",
+        "local/qwen4-35b",
+        paid,
+        "local/org/small-model",
+      ),
+    ).toBe("example/gateway-model");
+  });
+
+  test("a listed preferred model wins over a local default", () => {
+    expect(
+      reconcileAgentModel(
+        "example/retired",
+        "example/gateway-model",
+        paid,
+        "local/qwen4-35b",
+      ),
+    ).toBe("example/gateway-model");
+  });
+
+  test("the current local model wins over another local preferred one", () => {
+    expect(
+      reconcileAgentModel("local/qwen4-35b", "local/org/small-model", []),
+    ).toBe("local/qwen4-35b");
+  });
+
+  test.each(["localhost/qwen4-35b", "example/local/qwen4-35b"])(
+    "%s is not a local id and falls through",
+    (current) => {
+      expect(reconcileAgentModel(current, "example/gateway-model", paid)).toBe(
+        "example/gateway-model",
+      );
+    },
+  );
 });
 
 describe("agent tool support", () => {

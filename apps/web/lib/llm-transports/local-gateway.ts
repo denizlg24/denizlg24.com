@@ -9,7 +9,7 @@ import { LlmConfigurationError, LlmTransportError } from "@/lib/llm-errors";
 const DEFAULT_URL = "https://llms.denizlg24.com";
 const LIST_TIMEOUT_MS = 5_000;
 
-export const LOCAL_CONTEXT_WINDOW = 131_072;
+const DEFAULT_CONTEXT_WINDOW = 131_072;
 export const LOCAL_MAX_OUTPUT_TOKENS = 16_384;
 
 function config(): { url: string; apiKey: string } | null {
@@ -51,8 +51,17 @@ export async function listLocalModels(): Promise<LlmCatalogModel[]> {
     id: localModelId(model.id),
     name: model.id,
     creator: "local",
-    contextWindow: model.context_length ?? LOCAL_CONTEXT_WINDOW,
+    contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
     maxTokens: LOCAL_MAX_OUTPUT_TOKENS,
     tags: ["tool-use", "reasoning"],
   }));
+}
+
+/** Only sizes the usage meter, so a failed listing must not fail the turn. */
+export async function localContextWindow(model: string): Promise<number> {
+  const models = await listLocalModels().catch(() => []);
+  return (
+    models.find((entry) => entry.id === localModelId(model))?.contextWindow ??
+    DEFAULT_CONTEXT_WINDOW
+  );
 }

@@ -62,9 +62,9 @@ import {
   runJevEvaluation,
 } from "@/lib/llm-transports/jev-evaluate";
 import {
-  LOCAL_CONTEXT_WINDOW,
   LOCAL_MAX_OUTPUT_TOKENS,
   listLocalModels,
+  localContextWindow,
   localLanguageModel,
 } from "@/lib/llm-transports/local-gateway";
 import {
@@ -2050,6 +2050,7 @@ export async function streamAgentTurn({
   // does not recognise.
   const local = parseLocalModel(model);
   if (local) {
+    const contextWindow = await localContextWindow(local);
     const describeUsage = (usage: LanguageModelUsage): AgentTurnUsage => ({
       inputTokens: usage.inputTokens ?? 0,
       outputTokens: usage.outputTokens ?? 0,
@@ -2057,7 +2058,7 @@ export async function streamAgentTurn({
       cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
       reasoningTokens: usage.outputTokenDetails.reasoningTokens ?? 0,
       costUsd: 0,
-      contextWindow: LOCAL_CONTEXT_WINDOW,
+      contextWindow,
     });
     const result = streamTextTurn<ToolSet>({
       model: localLanguageModel(local),
@@ -2098,7 +2099,7 @@ export async function streamAgentTurn({
     return {
       result,
       modelId: model,
-      contextWindow: LOCAL_CONTEXT_WINDOW,
+      contextWindow,
       describeUsage,
     };
   }

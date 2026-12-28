@@ -100,6 +100,9 @@ export function reconcileAgentModel(
   providerDefault: string | null = null,
 ): string | null {
   for (const id of [current, preferred, providerDefault]) {
+    // Kept even when unlisted: replacing it after a failed listing would move
+    // the chat to a model that costs money.
+    if (id && parseLocalModel(id)) return id;
     if (id && models.some((entry) => entry.id === id)) return id;
   }
   return pickDefaultModel(models, ["tool-use"]);
