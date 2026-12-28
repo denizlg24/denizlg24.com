@@ -41,6 +41,11 @@ resource "deniz_site_settings" "app" {
     DENIZ_AUTH_CLIENT_ID     = "@vault(latex-kv/auth-client-id)"
     DENIZ_AUTH_CLIENT_SECRET = "@vault(latex-kv/auth-client-secret)"
     DENIZ_AUTH_SECRET        = "@vault(latex-kv/auth-session-secret)"
+    # Each is needed, or credits are not offered.
+    LATEX_CREDITS_GATEWAY_KEY = "@vault(latex-kv/credits-gateway-key)"
+    STRIPE_SECRET_KEY         = "@vault(latex-kv/stripe-secret-key)"
+    STRIPE_WEBHOOK_SECRET     = "@vault(latex-kv/stripe-webhook-secret)"
+    STRIPE_PUBLISHABLE_KEY    = "@vault(latex-kv/stripe-publishable-key)"
   }
 }
 

@@ -107,17 +107,9 @@ matched to it by identity.
    for the team, add a gateway key to `latex-kv`, then set `AI_GATEWAY_API_KEY` to
    it and `LATEX_GATEWAY_FALLBACK_IS_OFF=1` in `infra/main.tf`.
 6. For credits: apply `drizzle/0002`, run `scripts/stripe-setup.ts` and do what it
-   prints. Store `credits-gateway-key`, `stripe-secret-key` and
-   `stripe-webhook-secret` with `dz vault secret set latex-kv <name> --stdin -g latex`.
-   Then add to `values` in `infra/main.tf`, and apply it locally before merging (CI
-   may not add a reference):
-
-   ```hcl
-   LATEX_CREDITS_GATEWAY_KEY = "@vault(latex-kv/credits-gateway-key)"
-   STRIPE_SECRET_KEY         = "@vault(latex-kv/stripe-secret-key)"
-   STRIPE_WEBHOOK_SECRET     = "@vault(latex-kv/stripe-webhook-secret)"
-   STRIPE_PUBLISHABLE_KEY    = "pk_live_…"
-   ```
+   prints. `credits-gateway-key`, `stripe-secret-key`, `stripe-webhook-secret` and
+   `stripe-publishable-key` are stored in `latex-kv` with `dz vault secret set`. A new
+   reference to one is applied locally before merging, as CI may not add it.
 
 `/privacy` and `/terms` state what is stored and who receives it. A new column
 about people, a new outside service or a new cookie changes them too.
