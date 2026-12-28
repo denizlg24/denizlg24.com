@@ -2,6 +2,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import type Anthropic from "@anthropic-ai/sdk";
 import {
   isLocalSpeechModel,
+  parseLocalModel,
   parseSubscriptionModel,
   type SpeechFormat,
   type SpeechRealtimeSessionRequest,
@@ -60,6 +61,12 @@ import {
   jevModelId,
   runJevEvaluation,
 } from "@/lib/llm-transports/jev-evaluate";
+import {
+  LOCAL_MAX_OUTPUT_TOKENS,
+  listLocalModels,
+  localContextWindow,
+  localLanguageModel,
+} from "@/lib/llm-transports/local-gateway";
 import {
   type RealtimeClientSecret,
   requestRealtimeClientSecret,
@@ -2039,6 +2046,63 @@ export async function streamAgentTurn({
   logPrompt,
   onTurnEnd,
 }: AgentTurnRequest): Promise<AgentTurn> {
+  // Before the subscription check: an active subscription takes over any id it
+  // does not recognise.
+  const local = parseLocalModel(model);
+  if (local) {
+    const contextWindow = await localContextWindow(local);
+    const describeUsage = (usage: LanguageModelUsage): AgentTurnUsage => ({
+      inputTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      cacheReadTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
+      cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
+      reasoningTokens: usage.outputTokenDetails.reasoningTokens ?? 0,
+      costUsd: 0,
+      contextWindow,
+    });
+    const result = streamTextTurn<ToolSet>({
+      model: localLanguageModel(local),
+      instructions,
+      messages,
+      tools,
+      ...(toolApproval
+        ? {
+            toolApproval: ({
+              toolCall,
+            }: {
+              toolCall: { toolName: string; input: unknown };
+            }) =>
+              toolApproval({
+                toolName: toolCall.toolName,
+                input: toolCall.input,
+              }),
+          }
+        : {}),
+      stopWhen: () => false,
+      maxOutputTokens: LOCAL_MAX_OUTPUT_TOKENS,
+      maxRetries: 2,
+      abortSignal,
+      onEnd: async ({ totalUsage, finishReason }) => {
+        const usage = describeUsage(totalUsage);
+        await logLlmUsage({
+          llmModel: model,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          costUsd: 0,
+          systemPrompt: logInstructions ?? instructions,
+          userPrompt: logPrompt ?? "",
+          source,
+        });
+        await onTurnEnd?.({ usage, finishReason });
+      },
+    });
+    return {
+      result,
+      modelId: model,
+      contextWindow,
+      describeUsage,
+    };
+  }
   // An explicit subscription id picks its provider. A Gateway id while a
   // subscription is active runs on that subscription, so a stale selection
   // never starts charging Gateway credits.
@@ -2257,4 +2321,4 @@ export async function streamAgentTurn({
 }
 
 // Catalog listing is re-exported so API routes depend only on the service.
-export { type GatewayModel, listModels, type ModelFilter };
+export { type GatewayModel, listLocalModels, listModels, type ModelFilter };

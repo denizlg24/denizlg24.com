@@ -108,7 +108,7 @@ export function TaskEditorDialog({
   onSaved: () => Promise<void> | void;
 }) {
   const { client } = useAdmin();
-  const catalog = useModelCatalog("tool-use");
+  const catalog = useModelCatalog("tool-use", { local: true });
   const [form, setForm] = useState<TaskForm>(emptyForm);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
