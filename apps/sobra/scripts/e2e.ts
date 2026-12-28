@@ -905,6 +905,22 @@ async function categories(t: Section) {
   );
 }
 
+/**
+ * What a bill that differs every month should be expected at. Written from the
+ * rule, not taken from the app. Oldest first; none may be over 35% from the
+ * middle, which the practice electricity never is.
+ */
+function usualOf(amounts: readonly number[]): number {
+  const recent = amounts.slice(-6);
+  const changes = recent.filter((amount, index) => {
+    const before = recent[index - 1];
+    return before !== undefined && Math.abs(amount - before) > before * 0.05;
+  });
+  return changes.length > 1
+    ? Math.round(sum(recent) / recent.length)
+    : (recent.at(-1) ?? 0);
+}
+
 async function recurring(t: Section) {
   const person = await Person.arrive("recurring");
   t.same(
@@ -917,26 +933,40 @@ async function recurring(t: Section) {
   const latest = (text: string) =>
     Math.abs(named(payments, text)[0]?.amountMinor ?? 0);
 
-  for (const [what, detail, name, direction] of [
-    ["the rent", "RENDA CASA", "sol", "out"],
-    ["the phone", "VODAFONE", "vodafone", "out"],
-    ["electricity", "EDP", "edp", "out"],
-    ["Netflix", "NETFLIX", "netflix", "out"],
-    ["the gym", "FITNESS", "fitness", "out"],
-    ["the salary", "ACME", "acme", "in"],
+  const electricity = named(payments, "EDP")
+    .toSorted((left, right) => left.date.localeCompare(right.date))
+    .map((item) => -item.amountMinor);
+  const [least, most] = [Math.min(...electricity), Math.max(...electricity)];
+  const usual = usualOf(electricity);
+  t.check(
+    "there are six electricity bills or more, of 46.00 to 53.00",
+    electricity.length >= 6 && least >= 4_600 && most <= 5_300,
+    electricity,
+  );
+  console.log(
+    `      recurring: electricity ${electricity.join(", ")}; ${usual} expected`,
+  );
+
+  for (const [what, name, direction, price, amount] of [
+    ["the rent", "sol", "out", "latest", latest("RENDA CASA")],
+    ["the phone", "vodafone", "out", "latest", latest("VODAFONE")],
+    ["electricity", "edp", "out", "usual", usual],
+    ["Netflix", "netflix", "out", "latest", latest("NETFLIX")],
+    ["the gym", "fitness", "out", "latest", latest("FITNESS")],
+    ["the salary", "acme", "in", "latest", latest("ACME")],
   ] as const) {
     const found = items.filter((item) =>
       item.name.toLowerCase().includes(name),
     );
     t.same(
-      `${what} is found, monthly, at its latest price`,
+      `${what} is found, monthly, at its ${price} price`,
       found.map((item) => [
         item.direction,
         item.cadence,
         item.amountMinor,
         item.found,
       ]),
-      [[direction, "monthly", latest(detail), true]],
+      [[direction, "monthly", amount, true]],
     );
     t.check(
       `${what} is next due in the future`,
@@ -944,6 +974,15 @@ async function recurring(t: Section) {
       found.map((item) => item.nextDate),
     );
   }
+  const expected = items
+    .filter((item) => item.name.toLowerCase().includes("edp"))
+    .map((item) => item.amountMinor);
+  t.check(
+    "electricity is expected between its smallest and largest bill",
+    expected.length === 1 &&
+      expected.every((amount) => amount >= least && amount <= most),
+    expected,
+  );
   const netflixAgo = daysAgo(
     t.need("Netflix", named(payments, "NETFLIX")[0]).date,
   );
