@@ -225,6 +225,57 @@ describe("jarvis-ios gate", () => {
   });
 });
 
+describe("sobra-mobile gate", () => {
+  it("has one target, sobra-mobile", () => {
+    expect(targetIds("sobra-mobile")).toEqual(["sobra-mobile"]);
+  });
+
+  it.each([
+    "apps/sobra-mobile/src/app/index.tsx",
+    "apps/sobra-mobile/app.config.ts",
+    "apps/sobra-mobile/package.json",
+    "apps/sobra-mobile/assets/icon.png",
+    "packages/auth-sdk/src/index.ts",
+    "packages/auth-sdk/package.json",
+    "packages/expo-ios-targets/index.js",
+    "packages/schemas/src/sobra.ts",
+  ])("selects sobra-mobile for a change to %s", (path) => {
+    expect(ids("sobra-mobile", [path], [])).toEqual(["sobra-mobile"]);
+  });
+
+  it.each([
+    "packages/schemas/src/finance.ts",
+    "packages/schemas/src/index.ts",
+    "apps/sobra/app/page.tsx",
+    "apps/sobra/package.json",
+    "apps/jarvis-mobile/src/app/index.tsx",
+    "apps/sobra-mobile/AGENTS.md",
+    "apps/sobra-mobile/CHANGELOG.md",
+    "packages/auth-sdk/README.md",
+  ])("selects nothing for a change to %s", (path) => {
+    expect(ids("sobra-mobile", [path], [])).toEqual([]);
+  });
+
+  it("rebuilds for a lockfile change only when turbo reports sobra-mobile", () => {
+    expect(
+      ids("sobra-mobile", ["bun.lock"], ["stockwatcher", "sobra-mobile"]),
+    ).toEqual(["sobra-mobile"]);
+    expect(ids("sobra-mobile", ["bun.lock"], ["stockwatcher"])).toEqual([]);
+    expect(ids("sobra-mobile", ["bun.lock"], ["sobra"])).toEqual([]);
+    expect(ids("sobra-mobile", ["bun.lock"], [])).toEqual([]);
+  });
+
+  it("selects sobra-mobile when its code changes among the website's", () => {
+    expect(
+      ids(
+        "sobra-mobile",
+        ["apps/sobra/app/page.tsx", "packages/schemas/src/sobra.ts"],
+        ["sobra"],
+      ),
+    ).toEqual(["sobra-mobile"]);
+  });
+});
+
 describe("dr-contracts gate", () => {
   it("has exactly the recovery and inventory targets", () => {
     expect(targetIds("dr-contracts")).toEqual(["inventory", "recovery"]);

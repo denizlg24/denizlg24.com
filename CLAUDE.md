@@ -19,7 +19,7 @@ self-hosted platform everything runs on, and a few products other people use.
 
 | App | Audience |
 |---|---|
-| `apps/storage`, `apps/print`, `apps/stream*` | Family. Owner-only detail (tier, checksum, ids) stays behind a superuser pane. The owner adds family devices to the tailnet, so never tell a family member to do it. Print is black and white only |
+| `apps/storage`, `apps/print`, `apps/sobra*`, `apps/stream*` | Family. Owner-only detail (tier, checksum, ids) stays behind a superuser pane. The owner adds family devices to the tailnet, so never tell a family member to do it. Print is black and white only |
 | `apps/auth` | Family and tenants' users. See `apps/auth/PRODUCT.md` and `DESIGN.md` |
 | `apps/macros*`, `apps/stockwatcher`, `apps/latex`, `apps/envoy` | The public; multi-user. LaTeX keeps its copy short |
 | `apps/site`, `apps/status` | The public, read-only |
@@ -40,7 +40,7 @@ self-hosted platform everything runs on, and a few products other people use.
 - **This repo is public.** No tailnet addresses, client ids, personal data or
   secrets in code or docs. `docs/internal/` (plans, runbooks) and `_archive/` are
   gitignored and exist only in the owner's main checkout, not in worktrees.
-- **Versions:** `just bump <desktop|macros|tally|agents> <patch|minor|major>` starts a
+- **Versions:** `just bump <desktop|macros|sobra|tally|agents> <patch|minor|major>` starts a
   release once it is on `main`, and opens the `CHANGELOG.md` entry.
   `@repo/utils/changelog` parses those files; keep to its Markdown subset.
 - A path the desktop app starts to bundle belongs in `--paths` in
@@ -102,6 +102,7 @@ your area before changing it.** Files marked + index further files in subdirecto
 | Status page and incident triage | `apps/status` |
 | Macros: API and moderation, phone app, food catalogue | `apps/macros` +, `apps/macros-mobile` +, `apps/macros-admin`, `apps/nutrition` |
 | Stockwatcher | `apps/stockwatcher` + |
+| Family budgets: web and API, phones | `apps/sobra`, `apps/sobra-mobile` |
 | LaTeX, print, storage UI, Envoy CLI | `apps/{latex,print,storage,envoy-cli}` |
 | Stream: web and TV, phones | `apps/stream` +, `apps/stream-mobile` + |
 | iPhone and other native apps | `apps/{jarvis,location,hours,voice}-mobile`, `apps/tally-macos`, `apps/tv-launcher` |

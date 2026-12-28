@@ -1,0 +1,17 @@
+export const keys = {
+  me: ["me"],
+  overview: ["overview"],
+  accounts: ["accounts"],
+  bankAccess: ["bank-access"],
+  bankRequests: ["bank-requests"],
+  budgets: ["budgets"],
+  suggestions: ["suggestions"],
+  categories: ["categories"],
+  recurring: ["recurring"],
+  family: ["family"],
+  alerts: ["alerts"],
+  budget: (id: string) => ["budget", id],
+  payment: (id: string) => ["payment", id],
+  payments: (request: string) => ["payments", request],
+  banks: (country: string) => ["banks", country],
+} as const;

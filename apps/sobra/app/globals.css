@@ -1,0 +1,189 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-schibsted), "Helvetica Neue", sans-serif;
+  --color-ground: var(--ground);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-surface: var(--surface);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-track: var(--track);
+  --color-before: var(--before);
+  --color-over: var(--over);
+  --radius: 6px;
+  --default-transition-duration: var(--moving, 0ms);
+}
+
+:root {
+  color-scheme: light dark;
+  --ground: #ffffff;
+  --ink: #171b19;
+  --muted: #5b645f;
+  --line: #d5dad7;
+  --surface: #f1f4f2;
+  --primary: #00785c;
+  --on-primary: #ffffff;
+  --track: #dcebe5;
+  --before: #98a39d;
+  --over: #c23d0c;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23171b19' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #121513;
+    --ink: #f1f4f2;
+    --muted: #a3ada7;
+    --line: #363e3a;
+    --surface: #1d2220;
+    --primary: #2f9e80;
+    --on-primary: #0b0f0d;
+    --track: #1b3a31;
+    --before: #77827c;
+    --over: #e5673a;
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23f1f4f2' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+  }
+}
+
+@layer base {
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-size: 16px;
+    line-height: 1.35;
+  }
+  .grid > *,
+  .flex > * {
+    min-width: 0;
+  }
+  h1,
+  h2,
+  p,
+  th {
+    overflow-wrap: anywhere;
+  }
+  button:not(:disabled),
+  summary,
+  select,
+  label:has(input[type="checkbox"], input[type="radio"]) {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  ::selection {
+    background: var(--track);
+    color: var(--ink);
+  }
+  input,
+  textarea {
+    caret-color: var(--primary);
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--primary);
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+  dialog {
+    color: inherit;
+  }
+  dialog::backdrop {
+    background: rgb(11 15 13 / 0.5);
+  }
+  th {
+    text-align: inherit;
+    font-weight: inherit;
+  }
+}
+
+@utility wrap {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: clamp(16px, 5.1vw, 20px);
+  @media (width >= 768px) {
+    padding-inline: clamp(24px, 3.4vw, 44px);
+  }
+}
+
+@utility control {
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  border: 1px solid var(--before);
+  border-radius: 6px;
+  background-color: var(--ground);
+  color: var(--ink);
+  font-size: 16px;
+  padding-inline: 14px;
+  &::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  &:is(select) {
+    appearance: none;
+    padding-right: 32px;
+    background-image: var(--chevron);
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    text-overflow: ellipsis;
+  }
+  &:is(textarea) {
+    padding-block: 11px;
+  }
+}
+
+@utility scrollless {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@layer components {
+  .legal {
+    padding-block: 32px;
+    line-height: 1.55;
+    & h1 {
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+    & h2 {
+      margin-top: 36px;
+      font-size: 19px;
+      font-weight: 700;
+    }
+    & p,
+    & ul {
+      margin-top: 12px;
+    }
+    & ul {
+      display: grid;
+      gap: 10px;
+      padding-left: 20px;
+      list-style: disc;
+    }
+    & a {
+      text-decoration: underline;
+      text-decoration-color: var(--before);
+      text-underline-offset: 3px;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --moving: 150ms;
+  }
+}

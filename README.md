@@ -92,6 +92,7 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | `apps/stream-relay` | Server-side browser that relays sports players over WebRTC | Family |
 | `apps/tv-launcher` | Home screen for the living-room Google TV | Family |
 | `apps/print` | Shared printing queue for the printers at home | Family |
+| `apps/sobra`, `apps/sobra-mobile` | Budgets for each person, fed by their banks; web, iPhone and Android | Family |
 
 ### Platform
 

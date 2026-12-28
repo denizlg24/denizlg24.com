@@ -89,6 +89,18 @@ export const gates: Record<string, GateTarget[]> = {
       ],
     },
   ],
+  "sobra-mobile": [
+    {
+      id: "sobra-mobile",
+      packages: ["sobra-mobile"],
+      paths: [
+        "apps/sobra-mobile/**",
+        "packages/auth-sdk/**",
+        "packages/expo-ios-targets/**",
+        "packages/schemas/src/sobra.ts",
+      ],
+    },
+  ],
   stream: [
     {
       id: "stream",
