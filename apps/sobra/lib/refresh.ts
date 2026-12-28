@@ -82,7 +82,8 @@ export async function findBills(member: MemberRow): Promise<number | null> {
   await inTurn(subject, async () => {
     saved = await saveBills(subject, rules);
   });
-  await settle(subject);
+  // What was found is saved, whatever becomes of the rest.
+  await settleQuietly(subject);
   return saved;
 }
 

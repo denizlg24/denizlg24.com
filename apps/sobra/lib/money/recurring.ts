@@ -25,6 +25,8 @@ export interface PaymentLike {
   currency: string;
   shopKey: string;
   shop: string;
+  /** The rule it settled when last looked at. */
+  recurringId?: string | null;
 }
 
 /** How many times a year, for rolling bills up to one month. */
@@ -90,8 +92,14 @@ export interface Occurrence {
 function pays(rule: Rule, payment: PaymentLike): boolean {
   if (payment.amountMinor < 0 !== (rule.direction === "out")) return false;
   if (payment.currency !== rule.currency) return false;
+  // What a rule expects moves with its payments, and must not unpay them.
   const gap = Math.abs(Math.abs(payment.amountMinor) - rule.amountMinor);
-  if (gap > rule.amountMinor * AMOUNT_SHARE) return false;
+  if (
+    payment.recurringId !== rule.id &&
+    gap > rule.amountMinor * AMOUNT_SHARE
+  ) {
+    return false;
+  }
   // The amount alone never identifies a payee.
   return rule.shopKey
     ? sameParty(rule.shopKey, payment.shopKey)
@@ -184,14 +192,17 @@ const near = (value: number, other: number) =>
  */
 export function usualAmount(amounts: readonly number[]): number {
   const recent = amounts.slice(-6);
-  const latest = recent.at(-1) ?? 0;
-  const before = recent.slice(0, -1);
-  const previous = before.at(-1);
-  if (previous === undefined || near(latest, previous)) return latest;
-  if (before.length > 1 && before.every((amount) => near(amount, previous))) {
-    return Math.abs(latest - previous) <= previous * AMOUNT_SHARE
-      ? latest
-      : previous;
+  const first = recent[0] ?? 0;
+  const latest = recent.at(-1) ?? first;
+  const changes = recent.flatMap((amount, index) =>
+    index > 0 && !near(amount, recent[index - 1] ?? amount) ? [index] : [],
+  );
+  if (changes.length === 0) return latest;
+  if (changes.length === 1 && recent.length > 2) {
+    const oneOff =
+      changes[0] === recent.length - 1 &&
+      Math.abs(latest - first) > first * AMOUNT_SHARE;
+    return oneOff ? (recent.at(-2) ?? latest) : latest;
   }
   const middle = median(recent);
   const ordinary = recent.filter(

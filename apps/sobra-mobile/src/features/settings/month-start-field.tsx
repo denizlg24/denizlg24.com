@@ -1,7 +1,9 @@
+import { router } from "expo-router";
+import { StyleSheet, View } from "react-native";
 import { useEditMe } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
 import { alertError } from "@/lib/describe-error";
-import { PickerField } from "@/ui";
+import { PickerField, Text, TextAction } from "@/ui";
 
 const PAYDAY = "payday";
 
@@ -24,24 +26,43 @@ const STARTS = [
 
 /** The day every budget starts again. */
 export function MonthStartField() {
-  const { monthStart } = useMember();
+  const { monthStart, salaryKnown } = useMember();
   const edit = useEditMe();
   return (
-    <PickerField
-      label="Month starts on"
-      options={STARTS}
-      value={monthStart.kind === "payday" ? PAYDAY : String(monthStart.day)}
-      onChange={(value) =>
-        edit.mutate(
-          {
-            monthStart:
-              value === PAYDAY
-                ? { kind: "payday" }
-                : { kind: "day", day: Number(value) },
-          },
-          { onError: alertError },
-        )
-      }
-    />
+    <View>
+      <PickerField
+        label="Month starts on"
+        options={STARTS}
+        value={monthStart.kind === "payday" ? PAYDAY : String(monthStart.day)}
+        onChange={(value) =>
+          edit.mutate(
+            {
+              monthStart:
+                value === PAYDAY
+                  ? { kind: "payday" }
+                  : { kind: "day", day: Number(value) },
+            },
+            { onError: alertError },
+          )
+        }
+      />
+      {monthStart.kind === "payday" && !salaryKnown ? (
+        <View style={styles.salary}>
+          <Text size="small" tone="over" style={styles.grow}>
+            No salary found
+          </Text>
+          <TextAction
+            label="Choose it"
+            hint="Choose the salary"
+            onPress={() => router.push("/budgets/bills")}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  salary: { flexDirection: "row", alignItems: "center", gap: 12 },
+  grow: { flex: 1 },
+});

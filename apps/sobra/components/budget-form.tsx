@@ -137,7 +137,10 @@ export function BudgetForm({
             addLabel="New category"
             chosen={chosen}
             onChange={setChosen}
-            onAdd={(typedName) => make.mutate(typedName)}
+            adding={make}
+            onAdd={(typedName, added) =>
+              make.mutate(typedName, { onSuccess: added })
+            }
             error={tried ? wrong.categories : null}
             options={categories.map((category) => {
               const holder =
@@ -152,7 +155,6 @@ export function BudgetForm({
               };
             })}
           />
-          <Failure error={make.error} />
         </div>
         <div className="grid items-start gap-x-8 gap-y-5 md:grid-cols-2">
           <Field label="Name" error={tried ? wrong.name : null}>

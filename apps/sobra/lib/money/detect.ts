@@ -1,8 +1,10 @@
 import type { SobraCadence } from "@repo/schemas/sobra";
 
-import { daysBetween } from "./dates";
+import { addDays, daysBetween } from "./dates";
 import {
   type FoundRule,
+  graceDays,
+  matchOccurrences,
   median,
   type PaymentLike,
   usualAmount,
@@ -72,7 +74,7 @@ export function recurringCandidates(
       const last = group.at(-1);
       if (!last) return false;
       if (group.length === 1) return daysBetween(last.date, today) <= ONCE_DAYS;
-      return group.length === 2 || gapOf(group) >= HABIT_DAYS;
+      return gapOf(group) >= HABIT_DAYS;
     })
     .toSorted(
       (one, other) =>
@@ -100,7 +102,7 @@ export function detectedRule(
   // Stopped: two beats missed.
   if (daysBetween(last.date, today) > period * 2) return null;
   const direction = first.amountMinor < 0 ? "out" : "in";
-  return {
+  const rule: DetectedRule = {
     accountId: first.accountId,
     shopKey: first.shopKey,
     name: (verdict.name.trim() || last.shop.trim()).slice(0, 60).trimEnd(),
@@ -115,4 +117,13 @@ export function detectedRule(
     salary:
       verdict.salary && direction === "in" && verdict.cadence === "monthly",
   };
+  // The dates it would expect must be the dates it was paid on.
+  const id = "detected";
+  const kept = matchOccurrences({
+    rules: [{ ...rule, id, endDate: null }],
+    payments: payments.map((payment) => ({ ...payment, recurringId: id })),
+    from: first.date,
+    to: addDays(last.date, graceDays(verdict.cadence)),
+  }).filter((slot) => slot.paid).length;
+  return kept > payments.length / 2 || payments.length === 1 ? rule : null;
 }

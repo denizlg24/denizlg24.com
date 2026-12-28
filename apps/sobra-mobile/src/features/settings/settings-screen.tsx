@@ -19,7 +19,6 @@ import {
   Row,
   SwitchRow,
   Text,
-  TextAction,
 } from "@/ui";
 import { CURRENCIES } from "./currencies";
 import { MonthStartField } from "./month-start-field";
@@ -72,21 +71,7 @@ export function SettingsScreen() {
           value={me.currency}
           onChange={(currency) => save({ currency })}
         />
-        <View>
-          <MonthStartField />
-          {me.monthStart.kind === "payday" && !me.salaryKnown ? (
-            <View style={styles.salary}>
-              <Text size="small" tone="over" style={styles.grow}>
-                No salary found
-              </Text>
-              <TextAction
-                label="Choose it"
-                hint="Choose the salary"
-                onPress={() => router.push("/budgets/bills")}
-              />
-            </View>
-          ) : null}
-        </View>
+        <MonthStartField />
       </View>
 
       <Heading title="Family" />
@@ -163,8 +148,6 @@ export function SettingsScreen() {
 
 const styles = StyleSheet.create({
   fields: { gap: 16, marginTop: 8 },
-  salary: { flexDirection: "row", alignItems: "center", gap: 12 },
-  grow: { flex: 1 },
   off: { marginTop: 10 },
   out: { marginTop: 28 },
 });

@@ -4,7 +4,7 @@ import { type ReactNode, useDeferredValue, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Dialog } from "./dialog";
-import { Button, Chip, Field } from "./ui";
+import { Button, Chip, Failure, Field } from "./ui";
 
 export interface PickerOption {
   value: string;
@@ -118,7 +118,8 @@ export function Picker({
   const [name, setName] = useState("");
   const taken = (text: string) =>
     options.some((option) => folded(option.label) === folded(text));
-  const typed = long ? q : name.trim();
+  // What is offered is exactly what is added.
+  const typed = (long ? q : name).trim().slice(0, 60).trim();
   // On the body: Enter in here must not send the form this was opened from.
   return createPortal(
     <Dialog title={title} onClose={onClose} tall={tall || long}>
@@ -172,7 +173,7 @@ export function Picker({
           {!long || (typed && !taken(typed)) ? (
             <Button
               disabled={!typed || taken(typed)}
-              onClick={() => onAdd(typed.slice(0, 60))}
+              onClick={() => onAdd(typed)}
             >
               {long ? `${addLabel} “${typed}”` : addLabel}
             </Button>
@@ -261,6 +262,7 @@ export function ManyPickerField({
   chosen,
   onChange,
   onAdd,
+  adding,
   addLabel = "Add",
   error,
 }: {
@@ -268,7 +270,9 @@ export function ManyPickerField({
   options: readonly ManyOption[];
   chosen: readonly string[];
   onChange: (chosen: string[]) => void;
-  onAdd: (name: string) => void;
+  /** Calls `added` once it exists. */
+  onAdd: (name: string, added: () => void) => void;
+  adding: { isPending: boolean; error: Error | null };
   addLabel?: string;
   error?: string | null;
 }) {
@@ -291,7 +295,7 @@ export function ManyPickerField({
       </Field>
       {open ? (
         <ManyPicker
-          {...{ options, chosen, onChange, onAdd, addLabel }}
+          {...{ options, chosen, onChange, onAdd, adding, addLabel }}
           title={label}
           onClose={() => setOpen(false)}
         />
@@ -306,6 +310,7 @@ function ManyPicker({
   chosen,
   onChange,
   onAdd,
+  adding,
   addLabel,
   onClose,
 }: {
@@ -313,7 +318,8 @@ function ManyPicker({
   options: readonly ManyOption[];
   chosen: readonly string[];
   onChange: (chosen: string[]) => void;
-  onAdd: (name: string) => void;
+  onAdd: (name: string, added: () => void) => void;
+  adding: { isPending: boolean; error: Error | null };
   addLabel: string;
   onClose: () => void;
 }) {
@@ -323,6 +329,8 @@ function ManyPicker({
   const taken = options.some(
     (option) => folded(option.label) === folded(typed),
   );
+  const ready = typed !== "" && !taken && !adding.isPending;
+  const add = () => onAdd(typed, () => setName(""));
   return createPortal(
     <Dialog
       title={title}
@@ -384,18 +392,16 @@ function ManyPicker({
             maxLength={60}
             value={name}
             onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && ready) add();
+            }}
           />
         </Field>
-        <Button
-          disabled={!typed || taken}
-          onClick={() => {
-            onAdd(typed);
-            setName("");
-          }}
-        >
+        <Button disabled={!ready} onClick={add}>
           Add
         </Button>
       </div>
+      <Failure error={adding.error} />
     </Dialog>,
     document.body,
   );

@@ -119,13 +119,23 @@ describe("recurringCandidates", () => {
     }
   });
 
-  test("always includes two payments, however old or close", () => {
+  test("includes two payments, however old", () => {
     expect(
       datesOf(recurringCandidates(series(["2024-01-05", "2025-01-05"]), TODAY)),
     ).toEqual([["2024-01-05", "2025-01-05"]]);
-    expect(
-      recurringCandidates(series(["2026-03-01", "2026-03-02"]), TODAY),
-    ).toHaveLength(1);
+  });
+
+  test("unless they are less than 5 days apart", () => {
+    for (const [second, expected] of [
+      ["2026-12-10", 0],
+      ["2026-12-11", 0],
+      ["2026-12-14", 0],
+      ["2026-12-15", 1],
+    ] as const) {
+      expect(
+        recurringCandidates(series(["2026-12-10", second]), TODAY),
+      ).toHaveLength(expected);
+    }
   });
 
   test("leaves out everyday shops, typically less than 5 days apart", () => {
@@ -373,6 +383,50 @@ describe("detectedRule", () => {
       ];
       expect(detect(series(missed))).not.toBeNull();
       expect(detect(series(extra))).not.toBeNull();
+    });
+
+    test("must keep to the calendar it would follow", () => {
+      expect(
+        detect(series(["2026-10-01", "2026-11-09", "2026-12-18"])),
+      ).toBeNull();
+    });
+
+    test("is lost when half of the payments fall away from it", () => {
+      const halfOff = ["2026-09-10", "2026-10-10", "2026-11-20", "2026-12-20"];
+      const oneOff = ["2026-09-10", "2026-10-20", "2026-11-10", "2026-12-10"];
+      expect(detect(series(halfOff))).toBeNull();
+      expect(detect(series(oneOff))).not.toBeNull();
+    });
+
+    test("fits a salary a day to four around its date, a skipped month and a bonus", () => {
+      const around = [
+        "2026-07-28",
+        "2026-08-27",
+        "2026-09-25",
+        "2026-10-30",
+        "2026-11-27",
+        "2026-12-24",
+      ];
+      const salary = { salary: true };
+      expect(detect(series(around, 185_000), salary)).toMatchObject({
+        salary: true,
+        amountMinor: 185_000,
+        anchorDate: "2026-07-28",
+      });
+      const skipped = around.filter((date) => date !== "2026-09-25");
+      expect(detect(series(skipped, 185_000), salary)).not.toBeNull();
+      const bonus = around.map((date) =>
+        paid(date, date === "2026-11-27" ? 370_000 : 185_000),
+      );
+      expect(detect(bonus, salary)).not.toBeNull();
+    });
+
+    test("on the 31st keeps to the ends of shorter months", () => {
+      expect(
+        detect(
+          series(["2026-08-31", "2026-09-30", "2026-10-31", "2026-11-30"]),
+        ),
+      ).not.toBeNull();
     });
 
     test.each(cadences)("of one payment is whatever is said: %s", (cadence) => {
