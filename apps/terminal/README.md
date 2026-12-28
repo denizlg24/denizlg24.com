@@ -1,58 +1,64 @@
-# Cloud terminal service
+# Web terminal
 
-`apps/terminal` is the loopback-only, unprivileged terminal daemon for Deniz
-Cloud. It runs on the host as `pi-terminal`; it must never run in the API
-container, as root, with `privileged`, or with `pid: host`. Startup rejects
-UID 0 even outside systemd.
+A compiled Bun daemon that gives the admin dashboard a shell on the Forge host. It
+runs under systemd (`infra/systemd/cloud-terminal.service`), not in a container.
 
-The service uses `bun-pty` rather than `node-pty`. Its Rust `portable-pty`
-backend ships Linux ARM64 binaries that Bun embeds into the compiled artifact,
-avoiding a Node native-addon boundary while retaining a real PTY. Each
-connection attaches a PTY to a tmux session named `cloud-<sessionId>`. Closing
-the WebSocket only detaches that tmux client.
+**It is a root shell, on purpose**: it is the main way to administer the server
+from elsewhere. Two things protect it:
+
+- **Sign-in.** The API opens a session only for a superuser with TOTP, and passes a
+  single-use, signed ticket to the daemon.
+- **The address.** The daemon refuses wildcard and public addresses.
+
+It also refuses to run as root without `TERMINAL_ALLOW_ROOT=1`, which the unit
+sets.
 
 ## Configuration
 
-- `TERMINAL_TICKET_SECRET`: required, at least 32 bytes, and identical to the
-  API value.
-- `HOST`: `127.0.0.1` by default; only `127.0.0.1` and `::1` are accepted.
-- `PORT`: `3003` by default.
-- `SESSION_IDLE_HOURS`: `24` by default (1–168).
-- `TMUX_SOCKET_NAME`: `cloud-terminal` by default.
+`/etc/deniz-cloud/terminal.env` on the host:
 
-Build and test:
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `TERMINAL_TICKET_SECRET` | required | Must equal the API's value |
+| `HOST` | `127.0.0.1` | In production the Tailscale address: a container cannot reach the host's loopback. The API's `TERMINAL_SERVER_URL` must name the same one |
+| `PORT` | `3003` | |
+| `SESSION_IDLE_HOURS` | `24` | 1 to 168 |
+| `TMUX_SOCKET_NAME` | `cloud-terminal` | |
+
+The host's firewall must let the Docker networks reach the port. See
+[network](../../infra/network/SETUP.md#firewall).
+
+## Build and release
 
 ```sh
 bun run --cwd apps/terminal build
 bun run --cwd apps/terminal test
 ```
 
-Plan 011 cross-compiles the release artifact with
-`--target=bun-linux-arm64` and installs it as
-`/usr/local/bin/cloud-terminal`.
+`release-cloud-terminal.yml` builds the daemon for x64 and arm64, together with
+`apps/storage-metadata`, and installs it on Forge. The unit and `terminal.env` are
+installed by hand with `infra/scripts/install-host-units.sh`.
 
-## Protocol and lifecycle
+## How sessions work
 
-Binary WebSocket messages are raw PTY bytes. Text messages are the JSON control
-frames defined by `@repo/schemas/cloud`: resize, ping/pong, session listing,
-and attach. The service sends a heartbeat every 15 seconds and closes a client
-after two missed heartbeats.
+Each connection attaches to a tmux session named `cloud-<sessionId>`. Closing the
+browser only detaches. tmux keeps running when the daemon restarts, so a release
+does not end sessions. Sessions with nobody attached end after
+`SESSION_IDLE_HOURS`; the check runs hourly.
 
-PTY output pauses above 1 MiB of WebSocket buffering and resumes below 256 KiB.
-The API proxy applies the same watermarks to its upstream read. This prevents a
-slow browser from moving an unbounded output buffer into either server.
+Binary WebSocket messages are raw terminal bytes. Text messages are the JSON
+control frames in `@repo/schemas/cloud`. The daemon sends a heartbeat every 15
+seconds and drops a client after two misses. Output pauses above 1 MiB of buffer
+and resumes below 256 KiB, and the API does the same, so a slow browser cannot fill
+either server's memory.
 
-The service checks tmux's session activity hourly and kills unattached sessions
-idle for `SESSION_IDLE_HOURS`. tmux history is configured to 100,000 lines.
-The systemd unit keeps the tmux server process and its state-directory socket
-across daemon restarts, so sessions can be reattached after either a browser or
-service reconnect. Operators can also list and kill sessions through the
-superuser-only API endpoints.
+The terminal uses `bun-pty`, because its native part can be embedded in the
+compiled binary.
 
-## Manual end-to-end check
+## Check it end to end
 
-Start the API and terminal service with the same ticket secret, authenticate a
-superuser, then pass the session cookie without printing or committing it:
+Start the API and the daemon with the same ticket secret, sign in as a superuser,
+and pass the session cookie. Never print or commit it:
 
 ```sh
 TERMINAL_API_URL=http://127.0.0.1:3010 \
@@ -60,5 +66,5 @@ TERMINAL_COOKIE='better-auth.session_token=...' \
 bun apps/terminal/scripts/terminal-e2e.ts
 ```
 
-The check streams 10 MB through the PTY, disconnects, mints a fresh ticket for
-the same session, and verifies that shell state survives reattachment.
+It streams 10 MB, disconnects, reconnects to the same session and checks that the
+shell kept its state.

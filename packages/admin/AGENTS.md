@@ -1,18 +1,12 @@
 # packages/admin — admin UI shared by web and desktop
 
-Every admin feature (contacts, finance, workspace, study, …) is a component
-here. The hosts only mount it:
+Every admin feature is a component here; the hosts only mount it. Web wraps it
+in `AdminFeatureShell`, desktop builds the provider value with
+`useDesktopAdmin()` and renders the feature's exported skeleton while settings
+load.
 
-- web: `apps/web/app/admin/dashboard/*` wraps it in `AdminFeatureShell`.
-- desktop: `apps/desktop/app/dashboard/*` builds the provider value with
-  `useDesktopAdmin()` (an admin client bearing the OAuth session's token, the
-  Tauri platform bridge, the sidebar trigger slot) and renders the feature's
-  exported skeleton while settings load.
-
-The context (`provider.tsx`) carries `client`, `platform`, `routes` and
-`slots`. Wire types are `@repo/schemas` (`z.infer`); change the schema first
-and let `turbo typecheck` surface both hosts. Never reintroduce local wire
-types.
+Wire types are `@repo/schemas`. Change the schema first and let
+`turbo typecheck` surface both hosts; never add local wire types.
 
 ## Routing
 
@@ -42,32 +36,13 @@ types.
   (`ContactsSkeleton` in `contacts/contacts-page.tsx`).
 - **React Compiler is on in both hosts, so render-time reads of mutable
   module state are memoized on their inputs.** `cache.get(ref)` in a hook body
-  is cached on `ref` and never re-read when the cache fills; that left record
-  cards and widgets on skeletons for good. Read external caches through
+  is cached on `ref` and never re-read when the cache fills, so the skeleton
+  stays for good. Read external caches through
   `useSyncExternalStore` with the data itself as the snapshot (`useRecord`,
   `useSource`), or keep the state in a zustand store.
 
 ## Workspace
 
-The admin is a Notion-style workspace. Server-side rules (ops, revisions,
-rebase, markdown, views, templates, triggers, themes, surfaces) are in
-`apps/web/AGENTS.md`.
-
-- `workspace/modules.ts` is the one registry of modules (sidebar sections,
-  ⌘P search, default-page options). `workspace/sidebar.tsx` shows favorites,
-  the page tree and the modules; `workspace/sidebar-trigger.tsx` is every
-  page header's leading slot, visible only while the sidebar is collapsed or
-  in its mobile sheet. Module labels, icons and order come from appearance
-  through `useWorkspaceNav()` — list sections from the nav, not
-  `MODULE_SECTIONS`.
-- **Pages are documents.** `/dashboard` is Home and `/dashboard/page?id=`
-  any other; `workspace/page-view.tsx` renders a page as one TipTap editor
-  (`editor/`), a flow of nested blocks with `columns` for layout and live
-  widgets (`blocks.tsx`) as atoms. A new block type means a `blockSchema`
-  entry in `@repo/schemas` `workspace`, a `block-catalog.ts` entry (also the
-  "/" menu), a `createBlock` case, a case in `editor/doc.ts` if it is not an
-  atom, and a renderer (`blocks.tsx` for widgets, else
-  `editor/node-views.tsx`).
-- **`workspace/store.ts` is the client store for both hosts.** Desktop's
-  `workspace.json` is a read cache for an instant launch, never a source of
-  truth. Live blocks share fetches through `use-workspace-data.ts`.
+Pages, editor, themes, components and surfaces: `src/workspace/AGENTS.md`. The
+server side is `apps/web/lib/workspace/AGENTS.md`, and the other domains are
+listed in `apps/web/AGENTS.md`.

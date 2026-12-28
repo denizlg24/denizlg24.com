@@ -8,7 +8,7 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
-    # Held on purpose; README.md "Dependency updates" says why.
+    # Held on purpose; docs/ci-cd.md "Dependency updates" says why.
     ignore:
       - dependency-name: "react-native"
       - dependency-name: "react-native-reanimated"

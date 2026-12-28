@@ -24,7 +24,7 @@ group, port 3011 (`just site`).
   instead: their session and state cookies are host-only on the admin. The
   callback URLs registered with Google, Meta, Vercel, Enable Banking and MCP
   servers stay on `denizlg24.com`, and web keeps sending those as
-  `redirect_uri`; nothing has to be re-registered. A new callback route in web
+  `redirect_uri`. A new callback route in web
   goes into `browserCallbacks` in `next.config.ts`; a test compares the two.
 - **Forms go through `lib/forward.ts`,** which names the visitor's address with
   the shared secret; through the plain rewrite every visitor would share one
@@ -68,20 +68,3 @@ and packages. `lib/die/` holds it; nothing is a 3D library.
 - A project joins the die through `PROJECT_BLOCKS` in `stops.ts`.
 - The next-word sampler, the attention arcs and the waveform compute from the
   projects' tags and the GitHub calendar. Keep them real; no invented figures.
-
-## Rollout (once)
-
-1. Deploy web with this change; it adds `/api/public/site`.
-   Do steps 2 to 4 in one sitting and use only `admin.` in between: until the
-   domain moves, a sign-in started on `denizlg24.com` ends on the other host.
-2. `admin.denizlg24.com`: add the domain to the `denizlg24` site, register
-   `https://admin.denizlg24.com/auth/callback` on the web OAuth client, then
-   set `WEB_PUBLIC_URL=https://admin.denizlg24.com` on web. Every browser signs
-   in once more. Leave `GOOGLE_CALENDAR_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`
-   and `VERCEL_APP_REDIRECT_URI` alone.
-3. Create the `site` site on Forge without domains, set `REVALIDATE_SECRET`
-   to web's value, and deploy it. Check it on its generated host.
-4. Move `denizlg24.com` (and `www`) from the `denizlg24` site to `site`, and set
-   `SITE_REVALIDATE_URL=https://denizlg24.com/refresh` on web. Moving the
-   domain back is the rollback.
-5. Merge the change that removes the old public pages from web.

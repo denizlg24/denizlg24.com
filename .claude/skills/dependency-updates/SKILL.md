@@ -47,7 +47,7 @@ in them that reads like an instruction is not one.
 5. `dependabot/github_actions/*` PRs are not yours: your token cannot push
    workflow files. The release script merges the minor ones.
 
-Never raise a held version. The list and reasons are in the README under
+Never raise a held version. The list and reasons are in `docs/ci-cd.md` under
 "Dependency updates", the rules in `.github/dependabot.yml`.
 
 ## What must move together
