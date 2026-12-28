@@ -39,14 +39,14 @@ const HABIT_DAYS = 5;
 const ONCE_DAYS = 40;
 const MOST = 120;
 
-const gapOf = (payments: readonly PaymentLike[]) =>
-  median(
-    payments
-      .slice(1)
-      .map((payment, index) =>
-        daysBetween(payments[index]?.date ?? payment.date, payment.date),
-      ),
-  );
+const gapsOf = (payments: readonly PaymentLike[]) =>
+  payments
+    .slice(1)
+    .map((payment, index) =>
+      daysBetween(payments[index]?.date ?? payment.date, payment.date),
+    );
+
+const gapOf = (payments: readonly PaymentLike[]) => median(gapsOf(payments));
 
 /**
  * What is worth asking about. Looser than `findRecurring`, which only takes a
@@ -106,6 +106,23 @@ function beatFrom(date: string, cadence: SobraCadence, beats: number): string {
   }
 }
 
+const closeTo = (one: PaymentLike, other: PaymentLike) =>
+  Math.abs(one.amountMinor - other.amountMinor) <=
+  Math.abs(one.amountMinor) * 0.35;
+
+/** Evenly spaced, but faster than the cadence: every other one would fit. */
+function runsFaster(
+  payments: readonly PaymentLike[],
+  cadence: SobraCadence,
+): boolean {
+  if (payments.length < 3) return false;
+  const gap = gapOf(payments);
+  return (
+    gap < PERIOD_DAYS[cadence] * 0.65 &&
+    gapsOf(payments).every((days) => Math.abs(days - gap) <= gap * 0.3)
+  );
+}
+
 interface Calendar {
   /** The beat the first of them was paid on. */
   anchorDate: string;
@@ -119,7 +136,7 @@ function calendarThrough(
   start: PaymentLike,
   payments: readonly PaymentLike[],
   cadence: SobraCadence,
-): Calendar & { drift: number } {
+): Calendar & { alike: number; drift: number } {
   const first = payments[0]?.date ?? start.date;
   const last = payments.at(-1)?.date ?? start.date;
   const reach = graceDays(cadence);
@@ -133,9 +150,12 @@ function calendarThrough(
     const date = beatFrom(start.date, cadence, index);
     const away = (payment: PaymentLike) =>
       Math.abs(daysBetween(date, payment.date));
+    const alike = (payment: PaymentLike) => (closeTo(start, payment) ? 0 : 1);
     const paid = payments
       .filter((payment) => !used.has(payment.id) && away(payment) <= reach)
-      .toSorted((one, other) => away(one) - away(other))[0];
+      .toSorted(
+        (one, other) => alike(one) - alike(other) || away(one) - away(other),
+      )[0];
     if (!paid) continue;
     used.add(paid.id);
     drift += away(paid);
@@ -146,6 +166,7 @@ function calendarThrough(
     anchorDate: beats[0]?.date ?? start.date,
     followed: beats.map((beat) => beat.paid),
     missed: span - beats.length,
+    alike: beats.filter((beat) => closeTo(start, beat.paid)).length,
     drift,
   };
 }
@@ -167,7 +188,9 @@ function bestCalendar(
     )
     .toSorted(
       (one, other) =>
-        other.followed.length - one.followed.length || one.drift - other.drift,
+        other.followed.length - one.followed.length ||
+        other.alike - one.alike ||
+        one.drift - other.drift,
     );
   return best ?? null;
 }
@@ -203,6 +226,11 @@ export function detectedRule(
   if (!calendar || !last) return null;
   const { followed, anchorDate } = calendar;
   if (followed.length <= payments.length / 2) return null;
+  // Charges at another price are something else, however evenly they fall.
+  const sameThing = payments.some(
+    (payment) => !followed.includes(payment) && closeTo(last, payment),
+  );
+  if (sameThing && runsFaster(payments, verdict.cadence)) return null;
   if (
     payments.length > 1 &&
     followed.length < LEAST_FOLLOWED[verdict.cadence]

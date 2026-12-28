@@ -60,9 +60,10 @@ export async function askForBills(
     throw new Refusal(503, "finder_unavailable");
   });
   return candidates.flatMap((candidate) => {
-    const verdict = verdicts.get(candidate.id);
-    const rule = verdict && detectedRule(candidate, verdict, today);
-    return rule ? [rule] : [];
+    const rules = (verdicts.get(candidate.id) ?? []).flatMap(
+      (verdict) => detectedRule(candidate, verdict, today) ?? [],
+    );
+    return rules.slice(0, 1);
   });
 }
 

@@ -56,13 +56,30 @@ function namingWords(value: string): string[] {
     .filter((word, index, all) => word !== all[index - 1]);
 }
 
+const KEY_WORDS = 4;
+
 /**
  * A stable key for who was paid. The bank's reference numbers and dates change
  * on every payment, so they are not part of it; text made of nothing else
  * keeps them, or every such payment would share one key.
  */
 export function shopKey(text: string): string {
-  return namingWords(text).slice(0, 4).join(" ") || plain(text) || "unknown";
+  return (
+    namingWords(text).slice(0, KEY_WORDS).join(" ") || plain(text) || "unknown"
+  );
+}
+
+/**
+ * Whether `next` is what the text behind an older key reads as today: words
+ * may have gone from it, and others moved up into the room they left.
+ */
+export function rereadAs(old: string, next: string): boolean {
+  const bare = shopKey(old);
+  return (
+    bare === next ||
+    bare.startsWith(`${next} `) ||
+    (old.split(" ").length === KEY_WORDS && next.startsWith(`${bare} `))
+  );
 }
 
 const SMALL_WORDS = new Set(["de", "do", "da", "dos", "das", "e", "and", "of"]);

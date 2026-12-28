@@ -1,10 +1,15 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import { db } from "@/db";
 import { payments, recurring, shops } from "@/db/schema";
-import { shopKey, shopName } from "@/lib/money/identity";
+import { rereadAs, shopKey, shopName } from "@/lib/money/identity";
 
 const stale = (key: string) => shopKey(key) !== key;
+
+const rawText = and(
+  eq(payments.renamed, false),
+  sql`${payments.shop} = left(btrim(${payments.detail}), 60)`,
+);
 
 /**
  * Payments keep the key they were read with. When the rules for reading a name
@@ -12,82 +17,104 @@ const stale = (key: string) => shopKey(key) !== key;
  * confirmed or dismissed, and where the member said a shop belongs.
  */
 export async function renameShops(subject: string): Promise<void> {
-  const [paid, rules, places] = await Promise.all([
+  const [paid, rules, places, unread] = await Promise.all([
     db
       .selectDistinct({ key: payments.shopKey })
       .from(payments)
       .where(eq(payments.subject, subject)),
     db
-      .select({ id: recurring.id, key: recurring.shopKey })
+      .select({ key: recurring.shopKey })
       .from(recurring)
       .where(eq(recurring.subject, subject)),
-    db.select().from(shops).where(eq(shops.subject, subject)),
+    db.select({ key: shops.key }).from(shops).where(eq(shops.subject, subject)),
+    // No name was found in these, so they show the bank's text.
+    db
+      .selectDistinct({ shop: payments.shop })
+      .from(payments)
+      .where(and(eq(payments.subject, subject), rawText)),
   ]);
-  const oldKeys = paid.map((row) => row.key).filter(stale);
-  const oldRules = rules.flatMap(({ id, key }) =>
-    key && stale(key) ? [{ id, key }] : [],
-  );
-  const oldPlaces = places.filter((place) => stale(place.key));
-  if (oldKeys.length + oldRules.length + oldPlaces.length === 0) return;
+  if (
+    ![...paid, ...rules, ...places].some(({ key }) => key && stale(key)) &&
+    !unread.some(({ shop }) => shopName(shop) !== shop)
+  ) {
+    return;
+  }
 
+  // Read again under a lock: a sync or the member may be changing them.
   await db.transaction(async (tx) => {
-    const renamed = new Map<string, string>();
-    const rows =
-      oldKeys.length === 0
-        ? []
-        : await tx
-            .select({
-              id: payments.id,
-              key: payments.shopKey,
-              shop: payments.shop,
-              detail: payments.detail,
-              renamed: payments.renamed,
-            })
-            .from(payments)
-            .where(
-              and(
-                eq(payments.subject, subject),
-                inArray(payments.shopKey, oldKeys),
-              ),
-            );
+    const rows = await tx
+      .select({
+        id: payments.id,
+        key: payments.shopKey,
+        shop: payments.shop,
+        detail: payments.detail,
+        renamed: payments.renamed,
+      })
+      .from(payments)
+      .where(eq(payments.subject, subject))
+      .orderBy(payments.date, payments.id)
+      .for("update");
+    /** One old key can turn out to be several shops; the latest is last. */
+    const moved = new Map<string, Set<string>>();
     for (const row of rows) {
-      const bare = shopKey(row.key);
       const read = shopKey(row.detail);
       // The bank may have named the party apart from the text.
-      const fromDetail = read.split(" ")[0] === bare.split(" ")[0];
-      const key = fromDetail ? read : bare;
-      renamed.set(row.key, key);
+      const fromDetail = rereadAs(row.key, read);
+      const key = !stale(row.key)
+        ? row.key
+        : fromDetail
+          ? read
+          : shopKey(row.key);
+      const raw = row.shop === row.detail.trim().slice(0, 60);
+      const shop =
+        row.renamed || (key === row.key && !raw)
+          ? row.shop
+          : shopName(fromDetail ? row.detail : row.shop);
+      if (key !== row.key) {
+        const keys = moved.get(row.key) ?? new Set();
+        keys.delete(key);
+        moved.set(row.key, keys.add(key));
+      }
+      if (key === row.key && shop === row.shop) continue;
       await tx
         .update(payments)
-        .set({
-          shopKey: key,
-          ...(row.renamed
-            ? {}
-            : { shop: shopName(fromDetail ? row.detail : row.shop) }),
-        })
+        .set({ shopKey: key, shop })
         .where(eq(payments.id, row.id));
     }
-    const newKey = (key: string) => renamed.get(key) ?? shopKey(key);
+    const newKeys = (key: string) => [...(moved.get(key) ?? [shopKey(key)])];
 
-    for (const rule of oldRules) {
+    const held = await tx
+      .select({ id: recurring.id, key: recurring.shopKey })
+      .from(recurring)
+      .where(eq(recurring.subject, subject))
+      .for("update");
+    for (const { id, key } of held) {
+      if (!key || !stale(key)) continue;
       await tx
         .update(recurring)
-        .set({ shopKey: newKey(rule.key) })
-        .where(eq(recurring.id, rule.id));
+        .set({ shopKey: newKeys(key).at(-1) })
+        .where(eq(recurring.id, id));
     }
-    for (const place of oldPlaces) {
-      const moved = tx
-        .insert(shops)
-        .values({ ...place, key: newKey(place.key) });
+
+    const known = await tx
+      .select()
+      .from(shops)
+      .where(eq(shops.subject, subject))
+      .for("update");
+    for (const place of known) {
+      if (!stale(place.key)) continue;
       const { name, categoryId, source, confidence, unsure, updatedAt } = place;
-      // Two old names can become one; what a person said wins.
-      await (place.source === "user"
-        ? moved.onConflictDoUpdate({
-            target: [shops.subject, shops.key],
-            set: { name, categoryId, source, confidence, unsure, updatedAt },
-            setWhere: ne(shops.source, "user"),
-          })
-        : moved.onConflictDoNothing());
+      for (const key of newKeys(place.key)) {
+        const copy = tx.insert(shops).values({ ...place, key });
+        // Two old names can become one; what a person said wins.
+        await (source === "user"
+          ? copy.onConflictDoUpdate({
+              target: [shops.subject, shops.key],
+              set: { name, categoryId, source, confidence, unsure, updatedAt },
+              setWhere: ne(shops.source, "user"),
+            })
+          : copy.onConflictDoNothing());
+      }
       await tx
         .delete(shops)
         .where(and(eq(shops.subject, subject), eq(shops.key, place.key)));

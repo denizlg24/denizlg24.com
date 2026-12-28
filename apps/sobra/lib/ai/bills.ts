@@ -15,10 +15,11 @@ export interface AskedParty {
   steady?: string;
 }
 
+/** Every reading of each party: the dates settle a disagreement. */
 export type BillFinder = (
   parties: readonly AskedParty[],
   today: string,
-) => Promise<Map<string, Verdict>>;
+) => Promise<Map<string, Verdict[]>>;
 
 const TIMEOUT_MS = 45_000;
 
@@ -39,7 +40,7 @@ const answerSchema = z.object({
 export function gatewayBillFinder(): BillFinder | null {
   const gateway = gatewayClient();
   if (!gateway) return null;
-  const ask: BillFinder = async (parties, today) => {
+  const ask = async (parties: readonly AskedParty[], today: string) => {
     const { output } = await generateText({
       model: gateway(NAMER),
       abortSignal: AbortSignal.timeout(TIMEOUT_MS),
@@ -59,12 +60,10 @@ export function gatewayBillFinder(): BillFinder | null {
       ].join("\n"),
       prompt: JSON.stringify({ today, parties }),
     });
-    return new Map(
-      output.recurring.map(({ id, name, kind, cadence }) => [
-        id,
-        { name, cadence, salary: kind === "salary" },
-      ]),
-    );
+    return output.recurring.map(({ id, name, kind, cadence }) => ({
+      id,
+      verdict: { name, cadence, salary: kind === "salary" },
+    }));
   };
   // One reading of a long list skips a party now and then.
   return async (parties, today) => {
@@ -78,6 +77,10 @@ export function gatewayBillFinder(): BillFinder | null {
     if (heard.length === 0) {
       throw answers.find((answer) => answer.status === "rejected")?.reason;
     }
-    return new Map(heard.flatMap((answer) => [...answer]));
+    const verdicts = new Map<string, Verdict[]>();
+    for (const { id, verdict } of heard.flat()) {
+      verdicts.set(id, [...(verdicts.get(id) ?? []), verdict]);
+    }
+    return verdicts;
   };
 }

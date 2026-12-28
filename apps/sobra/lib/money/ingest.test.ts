@@ -373,6 +373,63 @@ describe("a payment stored under an older name", () => {
   });
 });
 
+describe("two shops with the same words from the bank", () => {
+  const by = (party: string, overrides: Partial<Incoming> = {}) =>
+    payment({ providerId: null, party, detail: "Card payment", ...overrides });
+  const held = by("Netflix", { state: "pending" });
+
+  test.each(["pending", "booked"] as const)(
+    "are two payments when the second is %s",
+    (state) => {
+      const stored = ledger(held);
+      expect(stored[0]?.shopKey).toBe("netflix");
+      const spotify = by("Spotify", { state });
+      const alone = planIngest({ incoming: [spotify], stored, window: null });
+      expect(counts(alone)).toEqual({ insert: 1, update: 0, gone: 0 });
+      expect(alone.insert[0]?.party).toBe("Spotify");
+      for (const incoming of [
+        [held, spotify],
+        [spotify, held],
+      ]) {
+        const plan = planIngest({ incoming, stored, window: WINDOW });
+        expect(counts(plan)).toEqual({ insert: 1, update: 0, gone: 0 });
+        expect(plan.insert[0]?.party).toBe("Spotify");
+      }
+    },
+  );
+
+  test("are two payments when both are booked", () => {
+    const plan = planIngest({
+      incoming: [by("Spotify")],
+      stored: ledger(by("Netflix")),
+      window: WINDOW,
+    });
+    expect(counts(plan)).toEqual({ insert: 1, update: 0, gone: 0 });
+  });
+});
+
+test.each([
+  ["estrang hostinger", "COMPRA ESTRANG 0136 hostinger.com", "hostinger"],
+  [
+    "estrang paypal microsoft ireland",
+    "COMPRA ESTRANG 2395 PAYPAL MICROSOFT IRELAND DUBLIN",
+    "paypal microsoft ireland dublin",
+  ],
+])(
+  "a payment stored as %p is read again, not added again",
+  (old, detail, next) => {
+    const incoming = [payment({ providerId: null, party: null, detail })];
+    const stored = ledger(...incoming).map((item) => ({
+      ...item,
+      shopKey: old,
+      contentKey: "older",
+    }));
+    const plan = planIngest({ incoming, stored, window: WINDOW });
+    expect(counts(plan)).toEqual({ insert: 0, update: 1, gone: 0 });
+    expect(plan.update[0]?.row.shopKey).toBe(next);
+  },
+);
+
 describe("a refund", () => {
   test("never matches a booked purchase of the same amount", () => {
     const plan = planIngest({

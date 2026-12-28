@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { sameParty, shopKey, shopName } from "./identity";
+import { rereadAs, sameParty, shopKey, shopName } from "./identity";
 
 describe("shopKey", () => {
   test.each([
@@ -203,5 +203,36 @@ describe("sameParty", () => {
   test("does not depend on the order", () => {
     const [a, b] = [shopKey("LIDL LYNGBY"), shopKey("LIDL HERLEV")];
     expect(sameParty(a, b)).toBe(sameParty(b, a));
+  });
+});
+
+describe("rereadAs", () => {
+  test.each([
+    ["netflix", "netflix"],
+    ["estrang hostinger", "hostinger"],
+    ["estrang paypal spotify fdb", "paypal spotify"],
+    ["spotify spotify", "spotify"],
+    ["estrang paypal microsoft ireland", "paypal microsoft ireland dublin"],
+    ["estrang paypal microsoft ireland", "paypal microsoft ireland"],
+  ])("%p reads as %p today", (old, next) => {
+    expect(rereadAs(old, next)).toBe(true);
+  });
+
+  test.each([
+    ["netflix", "spotify"],
+    ["spotify spotify", "spotify stockholm"],
+    ["paypal spotify", "paypal spotify stockholm"],
+    ["estrang microsoft ireland", "microsoft ireland dublin"],
+    ["hostinger", "estrang hostinger"],
+    ["paypal spotify", "paypal ebay"],
+    ["estrang paypal microsoft ireland", "lidl lyngby hovedgade danmark"],
+  ])("%p does not read as %p", (old, next) => {
+    expect(rereadAs(old, next)).toBe(false);
+  });
+
+  test("is true of any key and itself", () => {
+    for (const text of ["PINGO DOCE LISBOA", "4821", "", "Føtex", "東京"]) {
+      expect(rereadAs(shopKey(text), shopKey(text))).toBe(true);
+    }
   });
 });

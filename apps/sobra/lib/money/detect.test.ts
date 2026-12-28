@@ -402,11 +402,32 @@ describe("detectedRule", () => {
       // No day of the month is within 7 of both the 1st and the 16th.
       const half = ["2026-09-01", "2026-10-01", "2026-11-16", "2026-12-16"];
       expect(detect(series(half))).toBeNull();
-      const tenths = ["2026-10-10", "2026-11-10", "2026-12-10"];
-      const beside = ["2026-10-25", "2026-11-25"];
-      const mixed = (extra: string[]) => series([...tenths, ...extra].sort());
-      expect(detect(mixed(beside))).not.toBeNull();
-      expect(detect(mixed([...beside, "2026-12-25"]))).toBeNull();
+      const own = series(["2026-10-10", "2026-11-10", "2026-12-10"]);
+      const beside = (dates: string[]) =>
+        [...own, ...series(dates, -5_000)].sort((a, b) =>
+          a.date.localeCompare(b.date),
+        );
+      expect(detect(beside(["2026-10-25", "2026-11-25"]))).toMatchObject({
+        amountMinor: 1_000,
+      });
+      expect(
+        detect(beside(["2026-10-25", "2026-11-25", "2026-12-25"])),
+      ).toBeNull();
+    });
+
+    test("is not monthly when the same price comes midway as well", () => {
+      const dates = [
+        "2026-10-10",
+        "2026-10-25",
+        "2026-11-10",
+        "2026-11-25",
+        "2026-12-10",
+      ];
+      expect(detect(series(dates))).toBeNull();
+      const nearly = dates.map((date, index) =>
+        paid(date, -1_000 - index * 10),
+      );
+      expect(detect(nearly)).toBeNull();
     });
 
     test("needs two payments on it, not two on one beat", () => {
@@ -424,6 +445,28 @@ describe("detectedRule", () => {
       expect(
         weekly(["2026-12-08", "2026-12-15", "2026-12-18", "2026-12-22"]),
       ).toBeNull();
+    });
+
+    test("is not slower than payments that come evenly", () => {
+      const every = (gap: number, count: number) =>
+        series(
+          Array.from({ length: count }, (_, index) =>
+            daysAgo(2 + (count - 1 - index) * gap),
+          ),
+        );
+      expect(
+        detect(series(["2026-11-28", "2026-12-12", "2026-12-26"])),
+      ).toBeNull();
+      for (const count of [3, 4, 5, 6, 9, 14]) {
+        expect(detect(every(14, count)), `fortnightly ${count}`).toBeNull();
+        expect(detect(every(7, count)), `weekly ${count}`).toBeNull();
+        expect(
+          detect(every(30, count), { cadence: "quarterly" }),
+          `monthly ${count}`,
+        ).toBeNull();
+      }
+      expect(detect(every(7, 9), { cadence: "weekly" })).not.toBeNull();
+      expect(detect(every(30, 9))).not.toBeNull();
     });
 
     test("may miss one beat when two gaps speak for it", () => {
@@ -571,6 +614,33 @@ describe("detectedRule", () => {
         paid(date, [-200_000, -220_000, -190_000, -215_000][index]),
       );
       expect(detect(withBeside(varying))?.amountMinor).toBe(206_250);
+    });
+
+    test.each([
+      ["nearer to the day than", ["2026-12-10", "2026-12-12"]],
+      ["just after", ["2026-12-12", "2026-12-10"]],
+      ["just before", ["2026-12-08", "2026-12-10"]],
+    ])("is told by its amount from a charge %s it", (_, [other, own]) => {
+      const payments = [
+        paid("2026-11-10", -1_000),
+        paid(other ?? "", -5_000),
+        paid(own ?? "", -1_000),
+      ].sort((a, b) => a.date.localeCompare(b.date));
+      expect(detect(payments)?.amountMinor).toBe(1_000);
+      expect(settled(payments)).toEqual(["2026-11-10", own ?? ""]);
+    });
+
+    test("is told by its amount every month, not only the last", () => {
+      const payments = [
+        paid("2026-09-10", -5_000),
+        paid("2026-09-12", -1_000),
+        paid("2026-10-10", -1_000),
+        paid("2026-11-10", -5_000),
+        paid("2026-11-12", -1_000),
+        paid("2026-12-10", -1_000),
+        paid("2026-12-12", -5_000),
+      ];
+      expect(detect(payments)?.amountMinor).toBe(1_000);
     });
 
     test("is found when weekly too", () => {

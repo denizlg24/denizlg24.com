@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { daysBetween } from "./dates";
-import { shopKey } from "./identity";
+import { rereadAs, shopKey } from "./identity";
 
 export interface Incoming {
   providerId: string | null;
@@ -65,7 +65,8 @@ function sameContent(stored: Stored, row: Row): boolean {
     stored.date === row.date &&
     stored.amountMinor === row.amountMinor &&
     stored.currency === row.currency &&
-    (stored.shopKey === row.shopKey || stored.detail === row.detail)
+    (stored.shopKey === row.shopKey ||
+      (stored.detail === row.detail && rereadAs(stored.shopKey, row.shopKey)))
   );
 }
 
