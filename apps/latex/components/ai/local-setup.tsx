@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CheckIcon, CopyIcon, OutIcon } from "@/components/icons";
-import { choose, useChoice } from "@/lib/ai/choice";
+import { choose, type Job, useChoice } from "@/lib/ai/choice";
 import {
   allowCommand,
   currentSystem,
@@ -41,7 +41,7 @@ const REACHED: Record<OllamaState["kind"], number> = {
 
 const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
-export function LocalSetup({ onDone }: { onDone: () => void }) {
+export function LocalSetup({ job, onDone }: { job: Job; onDone: () => void }) {
   const [state, setState] = useState<OllamaState | null>(null);
   const reached = state ? REACHED[state.kind] : -1;
 
@@ -109,7 +109,7 @@ export function LocalSetup({ onDone }: { onDone: () => void }) {
           <Allow />
         </Step>
         <Step at={2} reached={reached} title="Choose a model" stay>
-          <Models state={state} onPulled={look} onDone={onDone} />
+          <Models job={job} state={state} onPulled={look} onDone={onDone} />
         </Step>
       </ol>
     </>
@@ -202,15 +202,17 @@ function Allow() {
 }
 
 function Models({
+  job,
   state,
   onPulled,
   onDone,
 }: {
+  job: Job;
   state: OllamaState | null;
   onPulled: () => Promise<void>;
   onDone: () => void;
 }) {
-  const choice = useChoice();
+  const choice = useChoice(job);
   const [pull, setPull] = useState<{ id: string; share: number } | null>(null);
   const [problem, setProblem] = useState("");
   const stop = useRef<AbortController | null>(null);
@@ -233,7 +235,7 @@ function Models({
           setPull((now) => ({ id, share: Math.max(now?.share ?? 0, share) })),
         controller.signal,
       );
-      choose({ where: "local", id, name: id });
+      choose(job, { where: "local", id, name: id });
       await onPulled();
     } catch (error) {
       if (!controller.signal.aborted) setProblem(messageOf(error));
@@ -251,7 +253,7 @@ function Models({
               type="button"
               aria-pressed={model.id === chosen}
               onClick={() =>
-                choose({ where: "local", id: model.id, name: model.id })
+                choose(job, { where: "local", id: model.id, name: model.id })
               }
             >
               {model.id}
@@ -259,41 +261,43 @@ function Models({
             </button>
           </li>
         ))}
-        {SUGGESTED_LOCAL.filter((model) => !has.has(model.id)).map((model) => (
-          <li key={model.id} className="offer">
-            <span>
-              {model.id}
-              <small>
-                {model.size}, needs {model.needs}
-              </small>
-            </span>
-            {pull?.id === model.id ? (
-              <>
-                <progress
-                  value={pull.share}
-                  aria-label={`Downloading ${model.id}`}
-                />
-                <span className="share">{Math.round(pull.share * 100)}%</span>
+        {SUGGESTED_LOCAL[job]
+          .filter((model) => !has.has(model.id))
+          .map((model) => (
+            <li key={model.id} className="offer">
+              <span>
+                {model.id}
+                <small>
+                  {model.size}, needs {model.needs}
+                </small>
+              </span>
+              {pull?.id === model.id ? (
+                <>
+                  <progress
+                    value={pull.share}
+                    aria-label={`Downloading ${model.id}`}
+                  />
+                  <span className="share">{Math.round(pull.share * 100)}%</span>
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    onClick={() => stop.current?.abort()}
+                  >
+                    Stop
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
                   className="quiet-button"
-                  onClick={() => stop.current?.abort()}
+                  disabled={pull !== null}
+                  onClick={() => get(model.id)}
                 >
-                  Stop
+                  Download
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="quiet-button"
-                disabled={pull !== null}
-                onClick={() => get(model.id)}
-              >
-                Download
-              </button>
-            )}
-          </li>
-        ))}
+              )}
+            </li>
+          ))}
       </ul>
       {problem && (
         <p className="problem" role="alert">

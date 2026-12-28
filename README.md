@@ -125,11 +125,20 @@ without them:
 | Dependency | Held at | Why |
 | --- | --- | --- |
 | `react-native`, `react-native-reanimated`, `-worklets`, `-screens`, `-safe-area-context`, `-svg` | The Expo SDK's versions | Expo SDK 57 builds against those native versions; they move with the SDK |
+| `expo`, `expo-*`, `@expo/*`, `react-native-gesture-handler` majors | Each app's SDK | An SDK moves as one change with its native versions, prebuild and a store build |
 | `react`, `react-dom` and their types | The root `overrides` | Every Next.js and Expo app shares one React |
 | `mongodb` | 7.6 | 7.7 pulls `bson` 7.3, which calls a `node:v8` API Bun does not implement and throws on import |
 | `mongoose` | 9.10 | 9.11 requires `mongodb` 7.7 |
 | `@biomejs/biome` | 2.5 | 2.6 adds lint rules the tree does not yet pass |
 | `playwright` | The exact build `@playwright/mcp` depends on | Two copies of Playwright break the browser pool |
+
+Nobody merges these by hand. The agent task "Dependency updates" opens a sprint
+that folds every open Dependabot pull request into one, tests and reviews it on
+Forge, and `scripts/ci/dependency-release.ts` ships it from the owner's Mac: it
+merges on green CI, approves that merge's release gates, retries a failed
+release twice, checks every site and comments the outcome on the pull request.
+`infra/launchd/install-dependency-release.sh` installs it. What must move
+together is in `.claude/skills/dependency-updates`.
 
 ## Running infrastructure
 

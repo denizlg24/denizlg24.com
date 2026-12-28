@@ -1,12 +1,14 @@
 import diff from "fast-diff";
 import * as Y from "yjs";
 
+import { emptyFolders, setEmptyFolders } from "./folders";
 import { extension, normalizePath, numbered } from "./paths";
 
 /**
  * The shape of a project's shared document.
  *
  *   files      Y.Map<fileId, Y.Map>   path · text | asset · trashed
+ *   folders    Y.Map<path, true>      ones that may have no file (folders.ts)
  *   settings   Y.Map                  main (fileId)
  *   proposals  Y.Map<id, Proposal>    edits the assistant offered
  *
@@ -194,10 +196,14 @@ export interface ManifestFile {
 export interface Manifest {
   main: string | null;
   files: ManifestFile[];
+  /** Only those without a file; left out when there are none. */
+  folders?: string[];
 }
 
 export function toManifest(doc: Y.Doc): Manifest {
+  const folders = emptyFolders(doc);
   return {
+    ...(folders.length ? { folders } : {}),
     main: mainFile(doc)?.path ?? null,
     files: listFiles(doc).map((file) =>
       file.kind === "text"
@@ -216,6 +222,7 @@ export function fromManifest(manifest: Manifest): Y.Doc {
         : addText(doc, file.path, file.text ?? "");
       if (file.path === manifest.main) settings(doc).set("main", id);
     }
+    setEmptyFolders(doc, manifest.folders ?? []);
   });
   return doc;
 }
@@ -246,6 +253,7 @@ export function restoreManifest(
         rewrite(text, file.text);
       else if (file.asset) entry.set("asset", file.asset);
     }
+    setEmptyFolders(doc, manifest.folders ?? []);
     const main = manifest.files.find((file) => file.path === manifest.main);
     if (main) settings(doc).set("main", main.id);
   }, origin);

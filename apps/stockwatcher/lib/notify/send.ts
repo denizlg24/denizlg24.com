@@ -1,6 +1,6 @@
 import "server-only";
 import { createHmac } from "node:crypto";
-import webpush from "web-push";
+import { sendNotification, WebPushError } from "web-push";
 import { appUrl } from "./compose";
 import type { ChannelConfig } from "./config";
 import { publicPost } from "./public-post";
@@ -177,7 +177,7 @@ export async function deliver(config: ChannelConfig, message: Message) {
       const vapid = vapidKeys();
       if (!vapid) throw new Error("Browser push is not configured.");
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: config.endpoint,
             keys: { p256dh: config.p256dh, auth: config.auth },
@@ -191,7 +191,7 @@ export async function deliver(config: ChannelConfig, message: Message) {
           },
         );
       } catch (error) {
-        if (error instanceof webpush.WebPushError)
+        if (error instanceof WebPushError)
           throw new Error(
             error.statusCode === 404 || error.statusCode === 410
               ? "This browser unsubscribed. Turn browser push on again."

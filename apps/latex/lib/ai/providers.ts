@@ -124,4 +124,16 @@ export interface AiStatus {
   /** Providers whose own key can be used without a Vercel key beside it. */
   direct: boolean;
   models: ModelInfo[];
+  /** Our own models, or null where they are not offered. */
+  credits: CreditsStatus | null;
+}
+
+/** What a request names instead of a model to have ours answer it. */
+export const CREDITS = "credits";
+
+export interface CreditsStatus {
+  balance: number;
+  /** The model behind each job. */
+  assistant: string;
+  completions: string;
 }

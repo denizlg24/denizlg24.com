@@ -100,4 +100,4 @@ export function describeContext(context: EditorContext): string {
     : where;
 }
 
-export const CONTINUE_INSTRUCTIONS = `Continue the LaTeX text at the point marked <cursor/>. Reply with only the words to insert: at most one sentence, no commentary, no code fence. Match the language, tone and notation. Do not repeat what is already there. Never invent a citation or a number. If nothing sensible follows, reply with nothing.`;
+export const CONTINUE_INSTRUCTIONS = `Continue the LaTeX text at the point marked <cursor/>. Reply with only the words to insert: at most one sentence, no commentary, no code fence. Match the language, tone and notation. Do not repeat what is already there. Begin with a space when the text before the cursor needs one. Never invent a citation or a number. If nothing sensible follows, reply with nothing.`;

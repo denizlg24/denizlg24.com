@@ -24,6 +24,10 @@ export function normalizePath(value: string): string | null {
 export const baseName = (path: string): string =>
   path.slice(path.lastIndexOf("/") + 1);
 
+/** The folder a path is in; empty for the top of the project. */
+export const folderOf = (path: string): string =>
+  path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
 export const extension = (path: string): string => {
   const name = baseName(path);
   const dot = name.lastIndexOf(".");

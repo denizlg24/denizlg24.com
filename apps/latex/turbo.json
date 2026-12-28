@@ -11,6 +11,8 @@
         "DENIZ_AUTH_SECRET",
         "LATEX_BIND",
         "LATEX_BUILDS_AT_ONCE",
+        "LATEX_CREDITS_GATEWAY_KEY",
+        "LATEX_CREDITS_MARKUP",
         "LATEX_DATABASE_URL",
         "LATEX_GATEWAY_FALLBACK_IS_OFF",
         "LATEX_NEXT_SERVER",
@@ -20,7 +22,10 @@
         "LATEX_TECTONIC_CACHE",
         "LATEX_UNSAFE_NO_SANDBOX",
         "LATEX_URL",
-        "LATEX_WORK_DIR"
+        "LATEX_WORK_DIR",
+        "STRIPE_PUBLISHABLE_KEY",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET"
       ]
     },
     "typecheck": {

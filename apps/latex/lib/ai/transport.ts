@@ -19,6 +19,7 @@ import {
   INSTRUCTIONS,
 } from "./assistant";
 import type { Choice } from "./choice";
+import { tidyCompletion } from "./completion";
 import { OLLAMA_URL } from "./ollama";
 
 const ollama = createOpenAICompatible({
@@ -79,13 +80,13 @@ export async function continueText(
   signal: AbortSignal,
 ): Promise<string> {
   const near = { before: before.slice(-4_000), after: after.slice(0, 1_500) };
-  if (choice.where === "hosted") {
+  if (choice.where !== "local") {
     const { text } = await getJson<{ text: string }>("/api/ai/continue", {
       method: "POST",
       json: { model: choice.id, ...near },
       signal,
     });
-    return text;
+    return tidyCompletion(text, near.before, near.after);
   }
   const { text } = await generateText({
     model: ollama(choice.id),
@@ -94,7 +95,7 @@ export async function continueText(
     maxRetries: 0,
     abortSignal: signal,
   });
-  return text;
+  return tidyCompletion(text, near.before, near.after);
 }
 
 /** The server refuses with JSON, which the transport passes on as text. */

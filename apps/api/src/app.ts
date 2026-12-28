@@ -1303,8 +1303,9 @@ export function createCloudApiApp(options: CloudApiOptions) {
     ),
   );
   app.post("/api/auth/admin/remove-user", async (context) => {
-    const body: object | null = await context.req.json().catch(() => null);
+    const body = await context.req.json().catch(() => null);
     if (
+      typeof body !== "object" ||
       body === null ||
       !("userId" in body) ||
       typeof body.userId !== "string"
@@ -1330,8 +1331,9 @@ export function createCloudApiApp(options: CloudApiOptions) {
     }
   });
   app.post("/api/auth/admin/set-user-password", async (context) => {
-    const body: object | null = await context.req.json().catch(() => null);
+    const body = await context.req.json().catch(() => null);
     if (
+      typeof body !== "object" ||
       body === null ||
       !("userId" in body) ||
       typeof body.userId !== "string" ||

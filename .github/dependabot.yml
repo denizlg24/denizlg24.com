@@ -16,6 +16,14 @@ updates:
       - dependency-name: "react-native-screens"
       - dependency-name: "react-native-safe-area-context"
       - dependency-name: "react-native-svg"
+      - dependency-name: "react-native-gesture-handler"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "expo"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "expo-*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@expo/*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "react"
       - dependency-name: "react-dom"
       - dependency-name: "@types/react"

@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 
 export default function Privacy() {
   return (
-    <Legal title="Privacy" updated="27 December 2026">
+    <Legal title="Privacy" updated="28 December 2026">
       <p>
         This editor is built and run by one developer, Deniz Lopes Güneş (
         <a href="https://denizlg24.com">denizlg24.com</a>), in Portugal. It has
@@ -37,6 +37,11 @@ export default function Privacy() {
           its last four characters are ever shown.
         </li>
         <li>
+          <strong>Credits, if you buy them.</strong> Your balance, what you paid
+          and when, how many answers you used each day and what they cost, and
+          your customer number at Stripe.
+        </li>
+        <li>
           <strong>Request logs.</strong> Your IP address, your browser and the
           page asked for, kept for a short time to find faults and stop abuse.
         </li>
@@ -59,14 +64,25 @@ export default function Privacy() {
       <h2>Who else receives something</h2>
       <ul>
         <li>
-          <strong>The assistant, with your own key.</strong> Your messages and
-          the parts of the project it reads go through Vercel AI Gateway to the
-          model you picked, under your agreement with them. Conversations are
-          not stored here. Until you add a key, nothing is sent.
+          <strong>The assistant and completions, with your own key.</strong>{" "}
+          Your messages, the parts of the project the assistant reads, and the
+          text around your cursor when you pause go through Vercel AI Gateway to
+          the model you picked, under your agreement with them.
         </li>
         <li>
-          <strong>The assistant, with Ollama.</strong> Your browser talks to
-          your own computer. The text does not pass through this server.
+          <strong>The assistant and completions, with credits.</strong> The same
+          text goes through Vercel AI Gateway to Anthropic for the assistant and
+          OpenAI for completions. They are not told who you are.
+        </li>
+        <li>
+          <strong>With Ollama.</strong> Your browser talks to your own computer.
+          The text does not pass through this server.
+        </li>
+        <li>
+          <strong>Stripe</strong> sells the credits, through Link. It collects
+          your email, billing address and card itself and keeps them under{" "}
+          <a href="https://link.com/privacy">its own policy</a>. None of them
+          reach this server, and Stripe gets only your account id from it.
         </li>
         <li>
           <strong>OpenAlex</strong> receives the words you search citations for,
@@ -82,15 +98,20 @@ export default function Privacy() {
         </li>
       </ul>
       <p>
-        Vercel, Cloudflare and model providers may handle data outside the
-        European Economic Area.
+        Conversations are not stored here. Each of the two is off until you pick
+        a model for it, and nothing is sent before that.
+      </p>
+      <p>
+        Vercel, Cloudflare, Stripe and model providers may handle data outside
+        the European Economic Area.
       </p>
 
       <h2>How long</h2>
       <p>
         Projects stay until their owner deletes them, which removes their files,
-        history and pages at once. A key goes when you remove it. Deleted data
-        remains in backups until those are replaced.
+        history and pages at once. A key goes when you remove it. Records of
+        payments are kept as long as tax law asks. Deleted data remains in
+        backups until those are replaced.
       </p>
 
       <h2>Your rights</h2>

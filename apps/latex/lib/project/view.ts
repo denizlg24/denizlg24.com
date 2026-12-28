@@ -13,6 +13,7 @@ import {
   proposals,
   settings,
 } from "./doc";
+import { listFolders } from "./folders";
 
 // Written by other people's browsers, so read as input.
 const proposalSchema = z.object({
@@ -43,6 +44,7 @@ export function listProposals(doc: Y.Doc): ListedProposal[] {
 
 export interface ProjectSnapshot {
   files: ProjectFile[];
+  folders: string[];
   trash: ProjectFile[];
   main: string | null;
   proposals: ListedProposal[];
@@ -51,6 +53,7 @@ export interface ProjectSnapshot {
 function read(doc: Y.Doc): ProjectSnapshot {
   return {
     files: listFiles(doc),
+    folders: listFolders(doc),
     trash: listTrash(doc),
     main: mainFile(doc)?.id ?? null,
     proposals: listProposals(doc),
@@ -68,6 +71,7 @@ export class ProjectView {
       if (events.some((event) => !(event.target instanceof Y.Text)))
         this.refresh();
     });
+    doc.getMap("folders").observe(this.refresh);
     settings(doc).observe(this.refresh);
     proposals(doc).observe(this.refresh);
   }

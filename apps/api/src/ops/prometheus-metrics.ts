@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import type { MiddlewareHandler } from "hono";
-import { routePath } from "hono/route";
+import type { Context, MiddlewareHandler } from "hono";
+import { matchedRoutes } from "hono/route";
 
 /** Seconds; covers fast JSON routes up to long storage transfers. */
 export const HTTP_DURATION_BUCKETS = [
@@ -99,6 +99,18 @@ export class HttpMetrics {
 export const httpMetrics = new HttpMetrics();
 
 /**
+ * The matched route that names a method; `use` and `all` register as ALL. With
+ * none, the last wildcard. Hono 5's `routePath` answers the calling
+ * middleware's own pattern once `next()` has returned.
+ */
+function respondingPattern(context: Context): string {
+  const matched = matchedRoutes(context);
+  const route =
+    matched.find((entry) => entry.method !== "ALL") ?? matched.at(-1);
+  return route?.path ?? "";
+}
+
+/**
  * The route pattern, never the raw path: `/api/projects/:id` is one series, and
  * a 404 scan of random paths must not mint unbounded series.
  */
@@ -110,7 +122,7 @@ export const httpMetricsMiddleware: MiddlewareHandler = async (
   try {
     await next();
   } finally {
-    const pattern = routePath(context);
+    const pattern = respondingPattern(context);
     httpMetrics.observe(
       {
         method: KNOWN_METHODS.has(context.req.method)

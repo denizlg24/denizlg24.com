@@ -41,6 +41,9 @@ function connectTimeoutSeconds(options?: PostgresClientOptions): number {
 function postgresOptions(options?: PostgresClientOptions) {
   return {
     connect_timeout: connectTimeoutSeconds(options),
+    // Parameters typed from their JS values, as v3 did: v4 otherwise reads and
+    // writes `timestamp` as UTC and returns an uncast boolean as text.
+    infer: true,
     max: options?.max ?? DEFAULT_APP_POOL_MAX,
     idle_timeout: options?.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECONDS,
   };

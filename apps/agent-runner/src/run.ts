@@ -413,6 +413,7 @@ export class RunSupervisor {
         run,
         paths: {
           worktree: paths.worktree,
+          mirror: paths.mirror,
           out: CONTAINER_OUT,
           context: `${CONTAINER_OUT}/context/SPRINT.md`,
           findings: `${CONTAINER_OUT}/context/findings.json`,
@@ -493,8 +494,9 @@ export class RunSupervisor {
       network: config.network,
       user: CONTAINER_USER,
       labels: { [RUN_LABEL]: run.runId },
-      memory: "8g",
-      memorySwap: "8g",
+      // /tmp is a tmpfs and counts against this.
+      memory: "12g",
+      memorySwap: "12g",
       cpus: 4,
       pidsLimit: 4096,
       readOnly: true,

@@ -1,0 +1,65 @@
+.credits main {
+  max-width: 820px;
+}
+.credits h1 {
+  font-size: clamp(38px, 5vw, 60px);
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.credits h1 + p {
+  max-width: 38em;
+  margin-top: 12px;
+}
+.credits h2 {
+  margin: 40px 0 10px;
+  font-size: 25px;
+}
+.packs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 110px;
+  align-items: center;
+  gap: 20px;
+  min-height: 68px;
+  border-top: 1px solid var(--paper-line);
+}
+.packs strong {
+  font-size: 20px;
+  font-weight: 500;
+}
+.packs + .note {
+  padding-top: 14px;
+  border-top: 1px solid var(--paper-line);
+}
+.packs span,
+.entries td {
+  font-variant-numeric: tabular-nums;
+}
+.entries {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.entries td {
+  overflow-wrap: anywhere;
+  padding: 10px 14px 10px 0;
+  border-top: 1px solid var(--paper-line);
+}
+.entries td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+.arriving {
+  margin-top: 22px;
+  padding: 14px 16px;
+  background: var(--paper-shade);
+}
+.checkout-frame {
+  min-height: 560px;
+  margin-top: 26px;
+}
+.credits > header > a:last-child {
+  margin-right: 0;
+}
+.credits .problem + .note {
+  margin-top: 12px;
+}
