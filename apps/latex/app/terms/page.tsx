@@ -10,11 +10,12 @@ export const metadata: Metadata = {
 
 export default function Terms() {
   return (
-    <Legal title="Terms" updated="27 December 2026">
+    <Legal title="Terms" updated="28 December 2026">
       <p>
         These terms are between you and Deniz Lopes Güneş (
         <a href="https://denizlg24.com">denizlg24.com</a>), who builds and runs
-        this editor. By using it you accept them. It is free.
+        this editor. By using it you accept them. It is free, except for the
+        credits you may choose to buy.
       </p>
 
       <h2>Your work is yours</h2>
@@ -49,9 +50,39 @@ export default function Terms() {
       <h2>The assistant</h2>
       <p>
         Models make mistakes, and invent sources. Every edit waits for you to
-        accept it, and what you accept is your responsibility. With your own
-        key, the provider charges you and its terms apply.
+        accept it, and what you accept is your responsibility. The same goes for
+        completions. With your own key, the provider charges you and its terms
+        apply.
       </p>
+
+      <h2>Credits</h2>
+      <ul>
+        <li>
+          Credits pay for answers from the models offered here. An answer uses
+          what it cost, with a margin; your{" "}
+          <Link href="/credits">credits page</Link> shows the use of each day.
+          An answer you stop part way is still finished by the model, and uses
+          what the whole of it cost. One that fails uses nothing.
+        </li>
+        <li>
+          A pack is paid once. It does not expire, and cannot be passed on or
+          exchanged for money.
+        </li>
+        <li>
+          Packs are sold through Link, Stripe’s checkout. It is the seller on
+          your receipt, handles tax, and helps with payments.
+        </li>
+        <li>
+          Credits are digital content you can use at once, so you agree at
+          checkout that the 14-day right of withdrawal ends when you start using
+          them. A pack you have not used is refunded if you ask within 14 days.
+          A refund takes back the credits it paid for.
+        </li>
+        <li>
+          Prices and models can change. Credits you already have stay yours. If
+          the editor shuts down, unused ones are refunded.
+        </li>
+      </ul>
 
       <h2>Templates</h2>
       <p>

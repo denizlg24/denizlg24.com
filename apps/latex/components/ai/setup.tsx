@@ -4,39 +4,63 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Dialog } from "@/components/dialog";
 import { CheckIcon, OutIcon } from "@/components/icons";
-import { choose, useChoice } from "@/lib/ai/choice";
+import {
+  choose,
+  type Job,
+  pauseCompletions,
+  useChoice,
+  useCompletionsPaused,
+} from "@/lib/ai/choice";
 import {
   type AiStatus,
+  CREDITS,
   type CredentialProvider,
   type CredentialStatus,
+  type CreditsStatus,
   type ModelInfo,
   PROVIDERS,
   providerInfo,
   recognizeKey,
 } from "@/lib/ai/providers";
 import { call, getJson, messageOf } from "@/lib/api";
+import { creditCount } from "@/lib/billing/words";
 import { ago } from "@/lib/time";
 import { LocalSetup } from "./local-setup";
 import "./setup.css";
 
-type Place = CredentialProvider | "local";
+type Place = CredentialProvider | "credits" | "local";
+
+const JOBS: { id: Job; name: string }[] = [
+  { id: "assistant", name: "Assistant" },
+  { id: "completions", name: "Completions" },
+];
 
 export function AssistantSetup({
   open,
+  job = "assistant",
   onClose,
 }: {
   open: boolean;
+  /** Which of the two to begin with. */
+  job?: Job;
   onClose: () => void;
 }) {
   return (
-    <Dialog open={open} onClose={onClose} title="Assistant">
-      <Setup onDone={onClose} />
+    <Dialog open={open} onClose={onClose} title="Writing help">
+      <Setup start={job} onDone={onClose} />
     </Dialog>
   );
 }
 
-function Setup({ onDone }: { onDone: () => void }) {
-  const choice = useChoice();
+function Setup({ start, onDone }: { start: Job; onDone: () => void }) {
+  const [job, setJob] = useState(start);
+  const choices = {
+    assistant: useChoice("assistant"),
+    completions: useChoice("completions"),
+  };
+  const choice = choices[job];
+  const paused = useCompletionsPaused();
+  const off = job === "completions" && paused;
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [problem, setProblem] = useState("");
   const [place, setPlace] = useState<Place | null>(null);
@@ -55,6 +79,12 @@ function Setup({ onDone }: { onDone: () => void }) {
   }, []);
   useEffect(() => {
     void load();
+    // Credits are bought in another tab.
+    const back = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
   }, [load]);
 
   if (!status)
@@ -70,11 +100,13 @@ function Setup({ onDone }: { onDone: () => void }) {
     );
 
   const saved = new Map(status.credentials.map((row) => [row.provider, row]));
-  const shown: Place =
-    place ??
-    (choice?.where === "local"
-      ? "local"
-      : (status.credentials[0]?.provider ?? "gateway"));
+  const begin = (): Place => {
+    if (choice?.where === "local") return "local";
+    if (choice?.where === "credits" && status.credits) return "credits";
+    const own = status.credentials[0]?.provider;
+    return own ?? (status.credits ? "credits" : "gateway");
+  };
+  const shown = place ?? begin();
   const state = (id: CredentialProvider) => {
     const row = saved.get(id);
     if (!row) return "";
@@ -82,57 +114,177 @@ function Setup({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <div className="setup">
-      <nav aria-label="Where the assistant runs">
-        <h3>Your API key</h3>
-        {PROVIDERS.map((provider) => (
+    <>
+      <div className="jobs">
+        <div role="tablist" aria-label="What to set up">
+          {JOBS.map(({ id, name }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={job === id}
+              onClick={() => {
+                setJob(id);
+                setPlace(null);
+                setCarried("");
+              }}
+            >
+              {name}
+              <small>
+                {(id === "completions" && paused ? null : choices[id]?.name) ??
+                  "Off"}
+              </small>
+            </button>
+          ))}
+        </div>
+        <p>
+          {job === "assistant"
+            ? "Reads the project when you ask it something, and offers edits."
+            : "Offers the next words when you pause. Tab takes them."}
+        </p>
+        {choice && (
           <button
-            key={provider.id}
             type="button"
-            aria-current={shown === provider.id}
-            onClick={() => {
-              setPlace(provider.id);
-              setCarried("");
-            }}
+            className="quiet-button"
+            onClick={() =>
+              job === "completions"
+                ? pauseCompletions(!paused)
+                : choose(job, null)
+            }
           >
-            {provider.name}
-            {state(provider.id) && <small>{state(provider.id)}</small>}
+            {off ? "Turn on" : "Turn off"}
           </button>
-        ))}
-        <h3>Your computer</h3>
-        <button
-          type="button"
-          aria-current={shown === "local"}
-          onClick={() => setPlace("local")}
-        >
-          Ollama
-          {choice?.where === "local" && <small>{choice.name}</small>}
-        </button>
-      </nav>
-      <div className="setup-panel">
-        {shown === "local" ? (
-          <LocalSetup onDone={onDone} />
-        ) : (
-          <KeyPanel
-            key={shown}
-            provider={shown}
-            status={status}
-            saved={saved.get(shown) ?? null}
-            carried={carried}
-            onOther={(provider, key) => {
-              setCarried(key);
-              setPlace(provider);
-            }}
-            onChange={load}
-            onDone={onDone}
-          />
         )}
       </div>
-    </div>
+      <div className="setup">
+        <nav aria-label="Where it runs">
+          {status.credits && (
+            <>
+              <h3>Ready to use</h3>
+              <button
+                type="button"
+                aria-current={shown === "credits"}
+                onClick={() => setPlace("credits")}
+              >
+                Credits
+                <small>{creditCount(status.credits.balance)}</small>
+              </button>
+            </>
+          )}
+          <h3>Your API key</h3>
+          {PROVIDERS.map((provider) => (
+            <button
+              key={provider.id}
+              type="button"
+              aria-current={shown === provider.id}
+              onClick={() => {
+                setPlace(provider.id);
+                setCarried("");
+              }}
+            >
+              {provider.name}
+              {state(provider.id) && <small>{state(provider.id)}</small>}
+            </button>
+          ))}
+          <h3>Your computer</h3>
+          <button
+            type="button"
+            aria-current={shown === "local"}
+            onClick={() => setPlace("local")}
+          >
+            Ollama
+            {choice?.where === "local" && <small>{choice.name}</small>}
+          </button>
+        </nav>
+        <div className="setup-panel">
+          {shown === "local" ? (
+            <LocalSetup key={job} job={job} onDone={onDone} />
+          ) : shown === "credits" ? (
+            status.credits && (
+              <CreditsPanel
+                job={job}
+                credits={status.credits}
+                onDone={onDone}
+              />
+            )
+          ) : (
+            <KeyPanel
+              key={`${job}-${shown}`}
+              job={job}
+              provider={shown}
+              status={status}
+              saved={saved.get(shown) ?? null}
+              carried={carried}
+              onOther={(provider, key) => {
+                setCarried(key);
+                setPlace(provider);
+              }}
+              onChange={load}
+              onDone={onDone}
+            />
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function CreditsPanel({
+  job,
+  credits,
+  onDone,
+}: {
+  job: Job;
+  credits: CreditsStatus;
+  onDone: () => void;
+}) {
+  const choice = useChoice(job);
+  const paused = useCompletionsPaused();
+  const off = job === "completions" && paused;
+  const name = credits[job];
+  const has = credits.balance > 0;
+  return (
+    <>
+      <h3>{name}</h3>
+      <p>
+        Nothing to set up. You buy credits once, and each answer uses what it
+        costs. They do not expire.
+      </p>
+      <p>
+        <strong>{creditCount(credits.balance)}</strong> left
+      </p>
+      <div className="row">
+        {has &&
+          (choice?.where === "credits" && !off ? (
+            <button type="button" className="button" onClick={onDone}>
+              Done
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button"
+              onClick={() =>
+                choose(job, { where: "credits", id: CREDITS, name })
+              }
+            >
+              Use {name}
+            </button>
+          ))}
+        <a
+          className={has ? "quiet-button" : "button"}
+          href="/credits"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Buy credits <OutIcon />
+        </a>
+      </div>
+    </>
   );
 }
 
 function KeyPanel({
+  job,
   provider,
   status,
   saved,
@@ -141,6 +293,7 @@ function KeyPanel({
   onChange,
   onDone,
 }: {
+  job: Job;
   provider: CredentialProvider;
   status: AiStatus;
   saved: CredentialStatus | null;
@@ -155,7 +308,10 @@ function KeyPanel({
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
   const [replacing, setReplacing] = useState(false);
-  const choice = useChoice();
+  const choices = {
+    assistant: useChoice("assistant"),
+    completions: useChoice("completions"),
+  };
 
   const gateway = status.credentials.find((row) => row.provider === "gateway");
   const needsGateway =
@@ -208,8 +364,11 @@ function KeyPanel({
     try {
       await call(`/api/ai/credentials/${provider}`, { method: "DELETE" });
       const next = await onChange();
-      if (choice?.where === "hosted" && next && !usable(next, choice.id))
-        choose(null);
+      for (const { id } of JOBS) {
+        const held = choices[id];
+        if (held?.where === "hosted" && next && !usable(next, held.id))
+          choose(id, null);
+      }
     } catch (error) {
       setProblem(messageOf(error));
     }
@@ -263,6 +422,7 @@ function KeyPanel({
           </p>
         )}
         <ModelPicker
+          job={job}
           models={status.models.filter(
             (model) => provider === "gateway" || model.provider === provider,
           )}
@@ -374,22 +534,33 @@ const price = (value: number | null) =>
   value === null ? "–" : `$${value < 1 ? value.toFixed(2) : +value.toFixed(2)}`;
 
 function ModelPicker({
+  job,
   models,
   onDone,
 }: {
+  job: Job;
   models: ModelInfo[];
   onDone: () => void;
 }) {
-  const choice = useChoice();
+  const choice = useChoice(job);
   const [query, setQuery] = useState("");
   const found = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return models.filter((model) => {
+    // Completions are asked for all the time, so the cheap ones come first.
+    const ordered =
+      job === "completions"
+        ? [...models].sort(
+            (a, b) =>
+              (a.input ?? Number.POSITIVE_INFINITY) -
+              (b.input ?? Number.POSITIVE_INFINITY),
+          )
+        : models;
+    return ordered.filter((model) => {
       const text =
         `${model.name} ${model.id} ${providerInfo(model.provider).name}`.toLowerCase();
       return words.every((word) => text.includes(word));
     });
-  }, [models, query]);
+  }, [job, models, query]);
   const chosen = choice?.where === "hosted" ? choice.id : null;
 
   if (!models.length)
@@ -423,7 +594,11 @@ function ModelPicker({
               type="button"
               aria-pressed={model.id === chosen}
               onClick={() =>
-                choose({ where: "hosted", id: model.id, name: model.name })
+                choose(job, {
+                  where: "hosted",
+                  id: model.id,
+                  name: model.name,
+                })
               }
             >
               <span>

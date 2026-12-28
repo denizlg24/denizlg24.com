@@ -238,7 +238,10 @@ export function Dashboard({
           label="Account"
           className="quiet-button"
           trigger={viewer.name}
-          items={[{ label: "Sign out", href: signOutUrl }]}
+          items={[
+            { label: "Credits", href: "/credits" },
+            { label: "Sign out", href: signOutUrl },
+          ]}
         />
       </header>
 

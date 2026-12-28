@@ -40,7 +40,7 @@ export function Assistant({
   onAccept: (id: string) => Promise<void>;
   onReject: (id: string) => void;
 }) {
-  const choice = useChoice();
+  const choice = useChoice("assistant");
   const now = useRef({ host, context, choice });
   useEffect(() => {
     now.current = { host, context, choice };
@@ -104,7 +104,7 @@ export function Assistant({
           Set up the assistant
         </button>
         <p className="note">
-          With your own API key, or a model on this computer.
+          With credits, your own API key, or a model on this computer.
         </p>
       </div>
     );
@@ -148,7 +148,12 @@ export function Assistant({
         {status === "submitted" && <p className="step">Thinking…</p>}
         {error && (
           <p className="problem" role="alert">
-            {chatProblem(error)}
+            {chatProblem(error)}{" "}
+            {choice.where === "credits" && (
+              <a href="/credits" target="_blank" rel="noreferrer">
+                Your credits
+              </a>
+            )}
           </p>
         )}
         {open.length > 0 && (

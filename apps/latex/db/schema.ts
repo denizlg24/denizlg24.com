@@ -14,6 +14,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { CredentialProvider } from "@/lib/ai/providers";
+import type { CreditDetails, CreditKind } from "@/lib/billing/types";
 import type { Diagnostic } from "@/lib/compile/types";
 import type { Role } from "@/lib/project/roles";
 import type { TemplateId } from "@/lib/templates";
@@ -172,6 +173,54 @@ export const claims = pgTable(
     createdAt: at("created_at").notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.projectId, table.key] })],
+);
+
+/** Thousandths of a credit. The ledger below says how it came to be this. */
+export const creditAccounts = pgTable("credit_accounts", {
+  personId: text("person_id")
+    .primaryKey()
+    .references(() => people.id),
+  balance: bigint("balance", { mode: "number" }).notNull().default(0),
+  /** Their customer at Stripe, once they have opened a checkout. */
+  customerId: text("customer_id").unique(),
+  createdAt: at("created_at").notNull().defaultNow(),
+});
+
+/** Set aside while a model answers, so two answers cannot spend the same. */
+export const creditHolds = pgTable(
+  "credit_holds",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    expiresAt: at("expires_at").notNull(),
+  },
+  (table) => [index("credit_holds_person_idx").on(table.personId)],
+);
+
+/** One row for each payment and refund, and one a day for each kind of use. */
+export const creditEntries = pgTable(
+  "credit_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id),
+    kind: text("kind").$type<CreditKind>().notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    /** What makes it happen only once, however often Stripe says so. */
+    ref: text("ref").notNull().unique(),
+    /** The checkout session a payment or refund belongs to. */
+    orderId: text("order_id"),
+    details: jsonb("details").$type<CreditDetails>().notNull(),
+    createdAt: at("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("credit_entries_person_idx").on(table.personId, table.createdAt),
+    index("credit_entries_order_idx").on(table.orderId),
+  ],
 );
 
 export const credentials = pgTable(

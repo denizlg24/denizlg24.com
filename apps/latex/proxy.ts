@@ -12,6 +12,7 @@ export const config = {
     "/",
     "/dashboard/:path*",
     "/doc/:path*",
+    "/credits/:path*",
     "/api/:path*",
     "/auth/session",
   ],

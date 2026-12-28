@@ -218,6 +218,15 @@ ol {
   color: var(--type);
   box-shadow: 0 18px 40px -12px #02140fcc;
 }
+.menu-at {
+  position: fixed;
+  z-index: 40;
+}
+.menu-at > .menu-list {
+  position: static;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+}
 .menu-list > * {
   display: flex;
   align-items: center;

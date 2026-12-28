@@ -21,7 +21,12 @@ import { whoStyle } from "@/components/faces";
 import { BackIcon, MoreIcon } from "@/components/icons";
 import { Menu } from "@/components/menu";
 import { Toaster, toast } from "@/components/toast";
-import { useChoice } from "@/lib/ai/choice";
+import {
+  type Job,
+  pauseCompletions,
+  useChoice,
+  useCompletionsPaused,
+} from "@/lib/ai/choice";
 import { continueText } from "@/lib/ai/transport";
 import { call, messageOf } from "@/lib/api";
 import { useBuild } from "@/lib/compile/use-build";
@@ -52,6 +57,7 @@ import {
 import type { TemplateId } from "@/lib/templates";
 import { Cite } from "./cite";
 import { FileTree } from "./file-tree";
+import type { GhostSource } from "./ghost";
 import { History } from "./history";
 import { type PdfHandle, PdfView } from "./pdf-view";
 import { Problems } from "./problems";
@@ -201,7 +207,9 @@ function Desk({
   const router = useRouter();
   const snapshot = useProjectView(session.view);
   const peers = usePeers(session.peers);
-  const choice = useChoice();
+  const assistant = useChoice("assistant");
+  const completions = useChoice("completions");
+  const paused = useCompletionsPaused();
   const writes = canWrite(sync.role);
   const { build, typeset } = useBuild(client, project.id);
   const map = useSourceMap(project.id, build.good?.id);
@@ -213,7 +221,7 @@ function Desk({
   const [pane, setPane] = useState<Pane>("source");
   const [history, setHistory] = useState(false);
   const [dialog, setDialog] = useState<
-    "share" | "assistant" | "rename" | "template" | null
+    "share" | Job | "rename" | "template" | null
   >(null);
   const [following, setFollowing] = useState<number | null>(null);
   const [auto, setAuto] = useRemembered("latex:auto", 0);
@@ -306,6 +314,31 @@ function Desk({
     return () => removeEventListener("keydown", listen, true);
   }, []);
 
+  // After a failure, completions wait before asking by themselves again.
+  const resting = useRef(0);
+  useEffect(() => {
+    if (completions) resting.current = 0;
+  }, [completions]);
+
+  // A file dropped beside the list would otherwise replace the page.
+  useEffect(() => {
+    const hold = (event: DragEvent) => {
+      if (
+        event.defaultPrevented ||
+        !event.dataTransfer?.types.includes("Files")
+      )
+        return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    };
+    addEventListener("dragover", hold);
+    addEventListener("drop", hold);
+    return () => {
+      removeEventListener("dragover", hold);
+      removeEventListener("drop", hold);
+    };
+  }, []);
+
   const later = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(later.current), []);
   const onTyped = () => {
@@ -357,6 +390,29 @@ function Desk({
       setPane("source");
       source.current?.reveal(line.length);
     } else show(proposal.file, line.length);
+  };
+
+  const onContinue: GhostSource["ask"] = async (
+    before,
+    after,
+    signal,
+    asked,
+  ) => {
+    const choice = completions ?? (asked ? assistant : null);
+    if (!choice) {
+      if (asked) setDialog("completions");
+      return null;
+    }
+    if (!asked && Date.now() < resting.current) return null;
+    try {
+      return await continueText(choice, before, after, signal);
+    } catch (error) {
+      if (signal.aborted) return null;
+      // Said once, then left alone: it would fail again at the next pause.
+      if (asked || Date.now() > resting.current) toast(messageOf(error));
+      resting.current = Date.now() + 60_000;
+      return null;
+    }
   };
 
   const phase = build.phase;
@@ -447,6 +503,14 @@ function Desk({
               run: () => setDialog("template"),
             },
             { label: "Assistant settings", run: () => setDialog("assistant") },
+            completions && {
+              label: paused ? "Turn on completions" : "Turn off completions",
+              run: () => pauseCompletions(!paused),
+            },
+            {
+              label: "Completion settings",
+              run: () => setDialog("completions"),
+            },
           ]}
         />
         <button
@@ -581,18 +645,8 @@ function Desk({
                 kept={kept}
                 landing={landing}
                 onTyped={onTyped}
-                onContinue={async (before, after, signal) => {
-                  if (!choice) {
-                    setDialog("assistant");
-                    return null;
-                  }
-                  try {
-                    return await continueText(choice, before, after, signal);
-                  } catch (error) {
-                    if (!signal.aborted) toast(messageOf(error));
-                    return null;
-                  }
-                }}
+                completes={completions !== null && !paused}
+                onContinue={onContinue}
               />
             ) : (
               <Figure project={project.id} file={file} />
@@ -656,10 +710,11 @@ function Desk({
         client={client}
       />
       <AssistantSetup
-        open={dialog === "assistant"}
+        open={dialog === "assistant" || dialog === "completions"}
+        job={dialog === "completions" ? "completions" : "assistant"}
         onClose={() => {
+          if (dialog === "assistant") setSide("Assistant");
           setDialog(null);
-          setSide("Assistant");
         }}
       />
       <RenameProject

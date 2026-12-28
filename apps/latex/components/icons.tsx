@@ -83,6 +83,25 @@ export const ImageIcon = () => (
     <path d="M4 4h12v12H4zM4 13l3.500-3.500 3 3 2-2L16 14M12.500 7.500h.01" />
   </Icon>
 );
+export const FolderIcon = () => (
+  <Icon>
+    <path d="M3 5h5l2 2h7v9H3z" />
+  </Icon>
+);
+export const NewFolderIcon = () => (
+  <Icon>
+    <path d="M10 16H3V5h5l2 2h7v3M14.500 12v5M12 14.500h5" />
+  </Icon>
+);
+export const ChevronIcon = ({ open }: { open: boolean }) => (
+  <Icon>
+    <path
+      d={
+        open ? "m5.500 8 4.500 4.500L14.500 8" : "m8 5.500 4.500 4.500L8 14.500"
+      }
+    />
+  </Icon>
+);
 export const SendIcon = () => (
   <Icon strokeWidth="2">
     <path d="M10 16V4M5 9l5-5 5 5" />
