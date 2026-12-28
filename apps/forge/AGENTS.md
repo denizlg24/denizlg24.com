@@ -8,40 +8,24 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-# apps/forge — the infrastructure console
+# apps/forge: the infrastructure console
 
-forge.denizlg24.com is the host's console (plan 038 "forge.denizlg24.com —
-infrastructure console"): Overview, Health, Engines, Storage, Containers,
-and Operations (Tasks, Activity, Alerts) plus Terminal. Users link out to the
-auth console's directory (`NEXT_PUBLIC_AUTH_APP_URL/users`).
-Sites, deployments, keys and resources belong to the resource console
-(apps/cloud); Forge links there and never manages an app container beyond a
-restart.
+The host's console: health, engines, storage, containers, operations and the terminal.
+Sites, deployments, keys and resources belong to `apps/cloud`. Link there, and never
+manage an app container here beyond a restart.
 
-- **Built on `@repo/console`** (shell, ⌘K, filter bars, sort headers, inline
-  edits). House rules: no dialogs (destructive actions arm on first click and
-  run on the second), every list over a handful of rows gets search, facets
-  and sort in the URL, inputs are prefilled or suggest real values.
-- **Reads go through `lib/queries.ts`** (`QueryFamily`, a copy of apps/cloud's
-  `platform-store`): cached per key, `useSyncExternalStore` snapshots, so the
-  React Compiler never memoizes a stale read.
-- **Two sources describe the host.** The host agent (`/api/forge/overview`)
-  reports the machine and app containers (labelled `forge.deployment`); the
-  control plane (`/api/ops/*`) reports engines, storage and every container
-  its Docker sees. `lib/containers.ts` merges them; the agent's record wins.
-- **Tasks** edit config field by field from `TASK_CONFIG_SCHEMAS[type]`
-  (`lib/tasks.ts`); a PATCH replaces the whole config, so every write sends
-  the full parsed config.
-- **Terminal** never mints a session by visiting: it reattaches to the most
-  recent one, and only New session creates one.
-- **Health** prefers the forge-health sentinel's snapshot
-  (`/api/ops/health/snapshot`) and falls back to the control plane's checks
-  when no sentinel is configured.
-- **Old links:** `/deployments/[id]` resolves through
-  `GET /platform/v1/deployments/:id` to the deployment in Cloud (GitHub check
-  runs link here). `/login` stays as the break-glass sign-in.
-- **Local:** `just platform-dev` (API on 3001 with a real sentinel and agent
-  telemetry), then `NEXT_PUBLIC_CLOUD_URL=http://localhost:3002 bunx next dev -p 3006`;
-  sign in through http://localhost:3011. On macOS block devices, PSI and host
-  memory are empty (no /proc) and platform containers are unavailable (the dev
-  API has no Docker), by design of the dev stack.
+- **No dialogs.** A destructive action arms on the first click and runs on the second.
+  Longer lists get search, facets and sort in the URL. Inputs are prefilled or suggest
+  real values.
+- **Read through `lib/queries.ts`**, a copy of `apps/cloud/lib/platform-store.ts`. The
+  React Compiler memoizes a plain cache read and shows stale data.
+- **Two sources describe the host**: the deploy agent (machine and app containers) and
+  the control plane (engines, storage, every container). `lib/containers.ts` merges
+  them, and the agent wins.
+- **A task PATCH replaces the whole config**, so send every field.
+- **Opening the terminal must not create a session.** Only New session does.
+- **Keep two old paths**: `/deployments/[id]`, which GitHub check runs link to, and
+  `/login`, the break-glass sign-in for when `apps/auth` is broken.
+- **Local**: `just platform-dev`, then
+  `NEXT_PUBLIC_CLOUD_URL=http://localhost:3002 bunx next dev -p 3006`, signing in at
+  http://localhost:3011. On macOS block devices, pressure and memory are empty.

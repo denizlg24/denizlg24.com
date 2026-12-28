@@ -2,182 +2,165 @@
 
 [![CI](https://github.com/denizlg24/denizlg24.com/actions/workflows/ci.yml/badge.svg)](https://github.com/denizlg24/denizlg24.com/actions/workflows/ci.yml)
 
-This is the monorepo behind [denizlg24.com](https://denizlg24.com), my public
-website, personal applications, and self-hosted infrastructure.
+The monorepo behind [denizlg24.com](https://denizlg24.com): my public site, the
+products I publish, the private apps I run my life with, and the platform that
+deploys and hosts all of them on one server at home.
 
-Most applications here are purpose-built for my own workflows; storage and
-Stream also serve my family. The public projects are Envoy with its Rust CLI,
-and Macros.
+The repository is public for transparency and as a record of what I build and
+operate. The personal apps are tailored to my setup and are not meant to be
+reused.
 
 ## Public projects
 
-### Envoy
-
-[Envoy](https://envoy.denizlg24.com) is encrypted, Git-style version control
-for environment files. It stores encrypted blobs and commit history while
-keeping plaintext secrets and encryption keys on the user's machine.
-
-- [Envoy service source](apps/envoy)
-- [Envoy CLI source and documentation](apps/envoy-cli)
-- [Envoy CLI on crates.io](https://crates.io/crates/envoy-cli)
-
-### Macros
-
-[Macros](https://macros.denizlg24.com) is a nutrition tracker for iPhone and
-Android: food logging from a shared catalogue, barcode and label scanning,
-weight trends and energy-expenditure estimates.
-
-- [iPhone and Android app source](apps/macros-mobile)
-- [API and website source](apps/macros)
-- [Nutrition catalogue API](apps/nutrition)
-- [Changelog](https://macros.denizlg24.com/changelog)
-
-## Repository map
-
-### Applications
-
-| Path | Description | Audience |
+| Project | What it is | Source |
 | --- | --- | --- |
-| `apps/web` | Public website, writing, projects, and private administration | Personal |
-| `apps/desktop` | Native life-dashboard client built with Tauri | Personal |
-| `apps/dashboard-mobile` | The administration dashboard as a native iPhone app, with widgets and pushes | Personal |
-| `apps/hours-mobile` | Work-hours clock for iPhone with widgets and Live Activities | Personal |
-| `apps/voice-mobile` | Voice-note recorder for iPhone | Personal |
-| `apps/location-mobile` | Location recorder for iPhone: visits, geofences and an explored map | Personal |
-| `apps/tally-macos` | SwiftUI menu-bar app for Claude and Codex usage, seat switching and LLM spend | Personal |
-| `apps/authenticator-extension` | Chrome and Firefox extension holding an offline authenticator vault | Personal |
-| `apps/macros` | Macros API and website | Public |
-| `apps/macros-mobile` | Macros for iPhone and Android, built with Expo | Public |
-| `apps/macros-admin` | Moderation console for foods shared to the Macros catalogue | Personal |
-| `apps/macros-vision` | Python service for nutrition-label OCR and food-photo classification | Public |
-| `apps/nutrition` | Food catalogue API combining USDA, national composition tables and OpenFoodFacts | Public |
-| `apps/api` | API and OAuth 2.1 authorization server for my self-hosted cloud | Personal |
-| `apps/auth` | Sign-in, consent and OAuth client management for every application | Personal |
-| `apps/mcp` | MCP server exposing the infrastructure's administration as tools | Personal |
-| `apps/browser` | MCP server giving the in-app agent a headless Chromium | Personal |
-| `apps/sandbox` | Short-lived containers that run the agent's generated code | Personal |
-| `apps/status` | Public status page with incident detection and triage | Personal |
-| `apps/cloud` | Administration interface for cloud services | Personal |
-| `apps/forge` | Deployment dashboard: build history, containers, logs, and host telemetry | Personal |
-| `apps/deploy-agent` | Executor on the deploy host that builds images and runs containers | Personal |
-| `apps/email-classifier` | Python Logistic Regression Email Classifier API | Personal |
-| `apps/markets-relay` | Bun + Python relay serving Yahoo Finance quotes, history and FRED macro data | Personal |
-| `apps/storage` | Browser-based file manager | Family |
-| `apps/storage-metadata` | Privileged metadata, checksum, and tiering service for the storage namespace | Personal |
-| `apps/terminal` | Web-terminal daemon for the cloud host | Personal |
-| `apps/stream` | Film and series catalogue: web and TV interface, API and ingest jobs | Family |
-| `apps/stream-mobile` | Stream for iPhone and Android, built with Expo | Family |
-| `apps/stream-desktop` | Stream desktop player built with Tauri | Family |
-| `apps/print` | Printing for the household: printers, a shared queue, files from the drive | Family |
-| `apps/latex` | Collaborative LaTeX editor with live typesetting | Public |
-| `apps/envoy` | Envoy website and encrypted-storage API | Public |
-| `apps/envoy-cli` | Rust command-line client for Envoy | Public |
-| `apps/ssh-server` | Go based ssh-server that powers my business card | Personal |
-| `infra/*` | Deployment definitions for self-hosted services | Personal |
-
-### Packages
-
-| Path | Description |
-| --- | --- |
-| `packages/schemas` | Canonical wire contracts as Zod schemas; every application type is inferred from here |
-| `packages/ui` | Design system and component library shared by every browser interface |
-| `packages/admin` | Shared administration feature screens rendered by both the website and the desktop client |
-| `packages/markets` | Portfolio engine, pricing logic, and market data contracts |
-| `packages/latex-editor` | Reusable multi-file LaTeX editing workspace with compile log and preview |
-| `packages/whiteboard-render` | Server-side rendering of whiteboard documents to SVG |
-| `packages/cloud-core` | Self-hosted cloud logic: database schema, S3 storage, projects, operations, sync |
-| `packages/cloud-ui` | Shared interface pieces for the cloud and storage applications |
-| `packages/cloud-auth-client` | Client-side authentication for the cloud applications |
-| `packages/macros-core` | Macros domain logic shared by its API and app: nutrients, servings, weight trend, expenditure |
-| `packages/auth-ui` | Sign-in and consent flow screens for the auth application |
-| `packages/auth-sdk` | `@denizlg24/auth`, the published SDK for applications that sign in with deniz auth |
-| `packages/native-ui` | UI primitives shared by the personal iPhone apps |
-| `packages/native-auth` | Sign-in and the administration API client for the personal iPhone apps |
-| `packages/expo-ios-targets` | Expo config plugins for widget extensions, App Intents and the iOS scene life cycle |
-| `packages/stream-player` | Playback session, controls and embed player shared by the Stream clients |
-| `packages/tts` | Text-to-speech model catalogue and narration chunking |
-| `packages/utils` | Shared helpers for money, recurrence, payroll, tree structures, and changelog parsing |
-| `packages/typescript-config` | Shared TypeScript configuration presets |
+| [Stockwatcher](https://stockwatcher.denizlg24.com) | Market and research workspace with terminal-style functions, options analytics and an AI analyst | [`apps/stockwatcher`](apps/stockwatcher) |
+| [Macros](https://macros.denizlg24.com) | Nutrition tracker for iPhone and Android: food logging, label scanning, weight trends and energy-expenditure estimates ([changelog](https://macros.denizlg24.com/changelog)) | [`apps/macros-mobile`](apps/macros-mobile), [`apps/macros`](apps/macros), [`apps/nutrition`](apps/nutrition) |
+| [LaTeX](https://latex.denizlg24.com) | Collaborative LaTeX editor with live typesetting and an assistant | [`apps/latex`](apps/latex) |
+| [Envoy](https://envoy.denizlg24.com) | Encrypted, Git-style version control for environment files. Secrets and keys never leave your machine in plaintext | [`apps/envoy`](apps/envoy), [`apps/envoy-cli`](apps/envoy-cli), [crates.io](https://crates.io/crates/envoy-cli) |
+| [deniz auth SDK](packages/auth-sdk) | `@denizlg24/auth`, for apps that sign people in with deniz auth | [`packages/auth-sdk`](packages/auth-sdk) |
 
 ## Architecture
 
-The TypeScript applications are organized as Bun workspaces and coordinated by
-Turborepo. Next.js and React power the browser interfaces, Tauri packages the
-desktop applications, Expo builds the iPhone and Android apps, and shared packages keep
-contracts and UI consistent across applications.
-
-One identity covers everything: the cloud API is also the OAuth 2.1
-authorization server, `apps/auth` is its interface, and every other
-application is a client or a resource server of it.
-
-The self-hosted cloud runs a Bun and Hono API backed by PostgreSQL, MongoDB,
-Redis, and S3-compatible storage. Forge is the deployment platform on top of
-it: the API holds the control plane and `deploy-agent` builds images and runs
-containers on the host. Envoy combines a Next.js service with a Rust CLI and
-shares versioned API fixtures across both implementations.
-
-## Dependency updates
-
-Dependabot groups minor and patch updates into one weekly pull request. Some
-versions are held on purpose, and a grouped update that moves them is merged
-without them:
-
-| Dependency | Held at | Why |
-| --- | --- | --- |
-| `react-native`, `react-native-reanimated`, `-worklets`, `-screens`, `-safe-area-context`, `-svg` | The Expo SDK's versions | Expo SDK 57 builds against those native versions; they move with the SDK |
-| `expo`, `expo-*`, `@expo/*`, `react-native-gesture-handler` majors | Each app's SDK | An SDK moves as one change with its native versions, prebuild and a store build |
-| `react`, `react-dom` and their types | The root `overrides` | Every Next.js and Expo app shares one React |
-| `mongodb` | 7.6 | 7.7 pulls `bson` 7.3, which calls a `node:v8` API Bun does not implement and throws on import |
-| `mongoose` | 9.10 | 9.11 requires `mongodb` 7.7 |
-| `@biomejs/biome` | 2.5 | 2.6 adds lint rules the tree does not yet pass |
-| `playwright` | The exact build `@playwright/mcp` depends on | Two copies of Playwright break the browser pool |
-
-Nobody merges these by hand. The agent task "Dependency updates" opens a sprint
-that folds every open Dependabot pull request into one, tests and reviews it on
-Forge, and `scripts/ci/dependency-release.ts` ships it from the owner's Mac: it
-merges on green CI, approves that merge's release gates, retries a failed
-release twice, checks every site and comments the outcome on the pull request.
-`infra/launchd/install-dependency-release.sh` installs it. What must move
-together is in `.claude/skills/dependency-updates`.
-
-## Running infrastructure
-
-Forge runs the applications and deployments; the status page is the one
-application left on Vercel. Pi-Cloud hosts the cloud API, databases, storage
-and search, with Pi-One and Pi-Two connected to it. Cloudflare
-provides public access; Tailscale provides the private management network.
-
 ```mermaid
 flowchart TB
-    public@{ shape: cloud, label: "Public access" }
-    public --> cloudflare["Cloudflare<br/>DNS, TLS and tunnels"]
-    cloudflare --> forge["Forge<br/>Applications and deployments"]
-    cloudflare --> pi["Pi-Cloud<br/>API, databases and storage"]
-    tailscale["Tailscale<br/>Private management network"] <--> forge
-    tailscale <--> pi
-    forge <-->|Control plane| pi
-    pi --- one[Pi-One]
-    pi --- two[Pi-Two]
+    people["Browsers, phones and desktop apps"] --> cloudflare["Cloudflare: DNS, TLS and tunnels"]
+    cloudflare --> caddy
+    cloudflare --> api
+    subgraph forge["Forge: one x86 server at home"]
+        caddy["Caddy"] --> sites["Sites: one container per app"]
+        api["Cloud API: identity, resources, storage and deployments"]
+        agent["Deploy agent"] -->|builds and runs| sites
+        api <--> agent
+        sites --> data["PostgreSQL, MongoDB, Redis and Meilisearch"]
+        api --> data
+        api --> files["Files: NVMe tier and hard-disk tier"]
+        sites --> llm["Local language model"]
+    end
+    tailscale["Tailscale: private management"] --- forge
+    actions["GitHub Actions"] -->|Terraform and releases| api
 ```
 
-See [disaster recovery](docs/dr/README.md) for what is protected, how the
-backup and recovery flow works, and the retention policy behind it.
+- **One identity.** The cloud API is also the OAuth 2.1 authorization server.
+  `apps/auth` is its interface, and every other app is a client or a resource
+  server of it.
+- **One platform.** Sites, databases, buckets, caches, search indexes, vaults and
+  scheduled jobs are resources of the cloud API. A console, the `dz` command
+  line, a Terraform provider and an MCP server all manage the same resources.
+- **One contract.** `packages/schemas` holds the wire types as Zod schemas, and
+  the web, desktop and phone apps infer theirs from it.
 
-## Technology
+The TypeScript code is a set of Bun workspaces run by Turborepo. Next.js and
+React make the browser apps, Tauri the desktop apps, and Expo most phone apps.
+Go, Rust, Python, Swift and Kotlin are used where they fit better.
 
-- Bun, TypeScript, Turborepo
-- Next.js, React, Tailwind CSS
-- Expo and React Native for the mobile apps, with Swift for HealthKit, widgets,
-  Live Activities and App Intents
-- SwiftUI for the macOS menu-bar app
-- Vite and Manifest V3 for the browser extension
-- Rust and Tauri
-- Go, Python, FastAPI
-- Hono, Elysia, PostgreSQL, MongoDB, Redis, Meilisearch
-- Better Auth, OAuth 2.1, Model Context Protocol
-- Prisma and Drizzle
-- Docker, GitHub Actions, Forge, Vercel
+## Applications
 
-This repository is public for transparency and as a record of the systems I
-build and operate. Personal applications are tailored to my environment and
-are not presented as reusable products.
+### Site and life dashboard
+
+| Path | Description | For |
+| --- | --- | --- |
+| `apps/site` | Portfolio, blog and contact form at denizlg24.com | Public |
+| `apps/web` | Private dashboard, and the API its other clients use | Personal |
+| `apps/desktop` | The dashboard as a desktop app | Personal |
+| `apps/jarvis-mobile` | iPhone voice assistant with the dashboard and work hours built in | Personal |
+| `apps/location-mobile` | iPhone location recorder with visits, geofences and an explored map | Personal |
+| `apps/hours-mobile`, `apps/voice-mobile` | Earlier iPhone apps for work hours and voice notes, replaced by Jarvis | Personal |
+| `apps/tally-macos` | Menu-bar app for AI subscription usage and LLM spend | Personal |
+| `apps/authenticator-extension` | Chrome and Firefox extension with an offline authenticator vault | Personal |
+| `apps/ssh-server` | The business card behind `ssh me.denizlg24.com` | Public |
+
+### Products
+
+| Path | Description | For |
+| --- | --- | --- |
+| `apps/stockwatcher` | Market and research workspace | Public |
+| `apps/markets-relay` | Quotes, history, macro data and broker connections for the market apps | Internal |
+| `apps/macros`, `apps/macros-mobile` | Macros API and website; iPhone and Android app | Public |
+| `apps/macros-admin` | Moderation of foods shared to the Macros catalogue | Personal |
+| `apps/macros-vision` | Nutrition-label OCR and food-photo classification | Internal |
+| `apps/nutrition` | Food catalogue API over USDA, national tables and OpenFoodFacts | Public |
+| `apps/latex` | Collaborative LaTeX editor | Public |
+| `apps/envoy`, `apps/envoy-cli` | Envoy website and encrypted-storage API; Rust command line | Public |
+
+### Family
+
+| Path | Description | For |
+| --- | --- | --- |
+| `apps/storage` | File browser for the family drive | Family |
+| `apps/stream`, `apps/stream-mobile`, `apps/stream-desktop` | Film and series catalogue for web and TV, phones and desktop | Family |
+| `apps/stream-relay` | Server-side browser that relays sports players over WebRTC | Family |
+| `apps/tv-launcher` | Home screen for the living-room Google TV | Family |
+| `apps/print` | Shared printing queue for the printers at home | Family |
+
+### Platform
+
+| Path | Description |
+| --- | --- |
+| `apps/api` | Cloud API: identity, resources, storage, S3 and the deployment control plane |
+| `apps/cloud`, `apps/forge` | Consoles for the cloud's resources and for the deployment host |
+| `apps/deploy-agent` | Builds images, runs containers and publishes routes on the host |
+| `apps/auth` | Sign-in, consent and OAuth client management |
+| `apps/dz`, `apps/terraform-provider` | Command line and Terraform provider for the platform |
+| `apps/mcp` | MCP server for the whole infrastructure |
+| `apps/status` | [Public status page](https://status.denizlg24.com) with incident detection and triage |
+| `apps/forge-health` | Health sentinel that checks the host's services |
+| `apps/picron` | Cron scheduler |
+| `apps/storage-metadata`, `apps/terminal` | Host services for file metadata and tiering, and for the web terminal |
+| `apps/recovery-drive` | Tray app that serves the encrypted backup drive from another computer |
+
+### AI services
+
+| Path | Description |
+| --- | --- |
+| `apps/llm-gateway`, `apps/ai-gateway` | OpenAI- and Anthropic-compatible gateway to the local model, and its console |
+| `apps/speech` | Transcription, speech synthesis and realtime voice |
+| `apps/agent-runner` | Runs coding agents on tasks in a sandbox and opens pull requests |
+| `apps/agent-canvas` | macOS app for working with several coding agents |
+| `apps/sandbox`, `apps/browser` | Isolated code execution and a browser for the in-app agent |
+| `apps/email-classifier` | Email classifier used by triage |
+
+## Packages
+
+| Path | Description |
+| --- | --- |
+| `packages/schemas` | Wire contracts as Zod schemas |
+| `packages/utils` | Pure helpers: money, recurrence, payroll, documents, changelogs |
+| `packages/ui` | Design system and components |
+| `packages/admin` | Dashboard features shared by the web and desktop apps |
+| `packages/console` | Frame, tables and filters shared by the consoles |
+| `packages/cloud-core` | Cloud logic: database schema, storage, resources, deployments |
+| `packages/cloud-ui`, `packages/cloud-auth-client` | Shared interface and authentication pieces for cloud apps |
+| `packages/auth-ui`, `packages/auth-sdk` | Sign-in screens, and the public SDK |
+| `packages/llm-core` | Schema and contract of the LLM platform |
+| `packages/agent-terminal` | Terminal view for live agent runs |
+| `packages/markets` | Portfolio engine, pricing and market data contracts |
+| `packages/macros-core` | Nutrients, servings, weight trend and expenditure |
+| `packages/latex-editor`, `packages/whiteboard-render` | LaTeX editing workspace; whiteboards to SVG |
+| `packages/stream-player`, `packages/tts` | Playback session and controls; narration models and chunking |
+| `packages/native-ui`, `packages/native-auth`, `packages/expo-ios-targets` | UI, sign-in and Expo config plugins for the personal iPhone apps |
+| `packages/typescript-config` | Shared TypeScript settings |
+
+## Working on it
+
+You need [Bun](https://bun.sh), [just](https://just.systems) and Docker.
+
+```sh
+bun install
+just                  # list every recipe
+just site             # the public site with sample content
+just platform-dev     # the cloud API on throwaway databases
+just check            # typecheck; also: lint, test, format
+```
+
+Most apps need environment variables that are not in the repository.
+
+## Operations
+
+| Document | Covers |
+| --- | --- |
+| [Infrastructure](infra/README.md) | The host, its services and how they are released |
+| [Disaster recovery](docs/dr/README.md) | What is backed up, how a restore works and what is not covered |
+| [CI and releases](docs/ci-cd.md) | Checks, deployments, approvals and dependency updates |
+| [App deployments with Terraform](apps/dz/TERRAFORM.md) | Workspaces, plans and the release gate |
+| [Postmortem: November 2026 outage](docs/postmortems/2026-11-16-cloud-outage.md) | What failed, what was lost and what changed |

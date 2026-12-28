@@ -32,8 +32,12 @@ The token is cached in memory until 30 s before it expires (60 s when the endpoi
 
 ```bash
 make build                  # local binary
-make pi                     # cross-compile for Raspberry Pi Zero W (ARMv6)
+make host                   # linux/amd64, the binary the server runs
 ```
+
+In production it runs on the Forge host as `picron.service`, not in a container.
+`release-picron.yml` builds the `make host` binary, installs it and goes back to the
+previous one if it does not answer.
 
 ---
 

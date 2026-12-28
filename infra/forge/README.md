@@ -1,45 +1,51 @@
 # Forge host
 
-The host that builds and runs the application deployments. Its public boundary
-is a Cloudflare Tunnel; neither the reverse proxy nor the deploy agent is
-exposed on the server's public interface.
+How the server builds applications and serves them.
 
-## Traffic shape
+## Traffic
 
 ```text
-*.denizlg24.com               -> cloudflared -> loopback -> Caddy
-Cloud API (DEPLOY_AGENT_URL)  -> Tailscale  -> deploy-agent
-deploy-agent (CONTROL_PLANE_URL) -> https://api.denizlg24.com
+*.denizlg24.com      -> Cloudflare Tunnel -> loopback -> Caddy -> application
+api.denizlg24.com    -> Cloudflare Tunnel -> loopback -> cloud API
+cloud API            -> private network   -> deploy agent (DEPLOY_AGENT_URL)
+deploy agent         -> CONTROL_PLANE_URL -> cloud API
 ```
 
-The deploy agent is bearer-authenticated and reachable only over the tailnet;
-its configured URL is a tailnet address and must never be a public hostname. It
-collects the host and Forge-scoped container telemetry the dashboard renders.
-Caddy's admin API stays on loopback.
+- **The tunnel dials out**, so HTTP and HTTPS need no inbound rule. The databases
+  do have public ports: see [network](../network/SETUP.md).
+- **The deploy agent is never public.** It needs a bearer token and listens on the
+  Tailscale address.
+- **Caddy's admin API stays on loopback.** The agent owns its whole configuration;
+  a hand edit is lost at the next deploy.
+- A tunnel's display name does not matter. DNS points at its ID under
+  `cfargotunnel.com`.
 
-## Firewall
+If outbound traffic is ever restricted, allow DNS, HTTPS and the tunnel's own port
+first.
 
-The host runs default-deny inbound. The only inbound rules are SSH and the
-deploy agent, both restricted to the tailnet interface, plus the UDP port
-Tailscale uses to establish direct connections. Nothing inbound is opened for
-HTTP, HTTPS, the proxy's own port or the proxy admin API: `cloudflared`
-initiates outbound connections, so the tunnel needs no inbound rule at all.
+## Builds
 
-Because the tailnet is the management path, the SSH rule has to exist before
-default-deny is enabled, or the session enabling it locks itself out. If
-outbound traffic is ever restricted too, the tunnel needs DNS plus its own
-transport port and HTTPS allowed before tightening.
+BuildKit runs as `forge-buildkit.service`. Its cache is on the NVMe build volume,
+`/mnt/build/buildkit`, and is disposable.
 
-## Cloudflare Tunnel naming
+| File | Sets |
+| --- | --- |
+| `infra/systemd/forge-buildkitd.toml` | Cache limits and parallel steps |
+| `/etc/forge/buildkit-storage.env` | Overrides for this host: data path, config file and slice. Agent releases never touch it |
+| `infra/systemd/forge-build.slice` | CPU and memory for all builds; the agent derives how many run at once |
 
-A tunnel's display name and the public hostnames it serves are separate
-Cloudflare objects. The tunnel can keep any display name while serving
-`forge.denizlg24.com`, because the DNS record points at the tunnel's UUID under
-`cfargotunnel.com` rather than at its name.
+The cache limit is a target, not a quota. A running build can pass it, so the
+configuration also keeps free space for the sprint runner, which shares the
+volume.
 
-## Upgrade ordering
+`scripts/forge-buildkit-ssd-migrate.sh` and `forge-buildkitd-ssd.toml` belong to an
+older disk layout. Do not run the script: its paths no longer match.
 
-The deploy agent and the cloud API are versioned independently, and the newer
-agent response is backwards-compatible with the older API while the newer API
-expects a host snapshot only the newer agent sends. The agent therefore goes
-out first, then the API and the dashboard.
+## Releasing the agent
+
+Release the agent before the API and the dashboard when a change spans them. The
+new agent works with the old API, but the new API expects data only the new agent
+sends. The installer refuses to run while a deployment is queued or building.
+
+More rules for this code are in
+[`apps/deploy-agent/AGENTS.md`](../../apps/deploy-agent/AGENTS.md).

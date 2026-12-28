@@ -1,25 +1,18 @@
-# apps/storage-metadata — host metadata service
+# apps/storage-metadata: the host metadata service
 
-## Release and restarts
+The only writer of the protected storage attributes. Its operations live in
+`packages/cloud-core/src/storage/metadata-*.ts`; the rules are in the `AGENTS.md`
+there.
 
-- **`apps/storage-metadata` rides `release-cloud-terminal.yml` with the terminal, and its ordering matters.**
-  It is a compiled binary at `/usr/local/bin/cloud-storage-metadata` under
-  `deniz-cloud-storage-metadata.service`; the workflow installs it and restarts
-  the unit while preserving the storage boundary target. It needs no approval,
-  whereas the `Release cloud API` workflow's **Deploy to Pi job waits on a manual
-  environment approval** — so a push that changes both lands the host binary
-  first, which is the order a new socket op needs. Because the API keeps working
-  against an old service, nothing reports a metadata release that failed: check
-  the workflow, not `/healthz`. For a hotfix without a push: `bun run build:pi`,
-  then `dd` the binary over (a shell `cat` corrupts it), `install -m 0755`,
-  `systemctl restart`.
-- **Restarting the metadata service takes the whole storage boundary down.**
-  `deniz-cloud-storage.target` `Requires=` it, so a restart stops the target,
-  and a restart whose start fails leaves it stopped: `Restart=` brings metadata
-  back alone, and the watchdog only waits for the target, never starts it. On
-  2026-10-01 that left the API crash-looping on the broker witness for 2.5 h.
-  The workflow therefore installs and restarts only binaries whose bytes
-  changed (the build is reproducible), starts the target again whenever it was
-  up before, even when the metadata restart fails, and fails verification if
-  metadata runs under a stopped target. When restarting by hand, follow it with
-  `systemctl start deniz-cloud-storage.target`.
+- **It ships in `release-cloud-terminal.yml`, without an approval.** The API release
+  waits for one, so when both change the host binary lands first. A new socket
+  operation needs that order: do not approve the API before this job is green. An
+  older service keeps the API working, so nothing else reports a failed release.
+- **Restarting it takes storage down.** `deniz-cloud-storage.target` requires it, and
+  nothing starts the target again. After a manual restart run
+  `systemctl start deniz-cloud-storage.target`, then restart the API container: it
+  still holds the old mergerfs mount and answers "Socket not connected".
+- **The release restarts it only when the binary's bytes changed**, so keep the build
+  reproducible.
+- **Exit 20 from the watchdog is a deliberate stop.** Nothing may undo it but an
+  explicit storage recovery (`posix-storage-host.sh`).

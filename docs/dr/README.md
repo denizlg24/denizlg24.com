@@ -1,237 +1,174 @@
 # Disaster recovery
 
-For the physical Pi recovery, three-way data merge and homeward cutover, follow [Return production to Forge](return-to-forge.md).
+What is protected, how a backup becomes trustworthy, and what recovery can and
+cannot do. [infra/dr](../../infra/dr/README.md) documents the scripts.
 
-The recovery scope is Pi-Cloud's cloud data and Forge's application
-deployments. Each host keeps its own quarterly restic repositories, and the
-offsite copy lives on a travelling recovery drive served by the
-[Recovery Drive app](../../apps/recovery-drive/README.md). Recovery can target
-the Pi profile, the Forge profile, or both together on a single x86_64 Ubuntu
-server.
+Everything runs on one x86_64 server at home, **Forge**. Recovery still splits it
+into two **profiles**, each with its own repository, passwords and signing key:
 
-This page documents what is protected, how the backup and recovery flow fits
-together, and why the retention and compatibility rules are shaped the way they
-are. [infra/dr](../../infra/dr/README.md) documents the implementation. The
-operating procedures themselves are private.
+| Profile | Means | Backed up |
+| --- | --- | --- |
+| `pi` | The cloud data plane: the `deniz-cloud` compose project (API, databases, search), the storage namespace and their configuration | Daily, 05:17 UTC |
+| `forge` | The deployed applications, the proxy, the deploy agent and host configuration | Every six hours |
 
-## Backup and verification flow
+`pi` is only a name. It dates from when the data plane had its own machine, and
+survives in `.env.pi`, `docker-compose.pi.yml` and `deniz-dr-backup@pi`.
+
+## Where the copies are
+
+| Copy | Where | Protects against |
+| --- | --- | --- |
+| Local repositories | Encrypted restic repositories on Forge's 8 TB disk | Mistakes, corruption, loss of another disk |
+| Recovery drive | A separate 4 TB drive, copied to hourly | Loss of the server or the 8 TB disk |
+
+**Known limitation: every copy of the data is in one building.** The recovery
+drive is attached to Forge itself, so fire, flood, theft or a power surge can
+take the server and both copies together. This stays true until the drive moves
+elsewhere. Application images are the exception: they are in a private container
+registry.
+
+The drive is built to live somewhere else. Plugged into another computer, the
+[Recovery Drive app](../../apps/recovery-drive/README.md) serves it over the
+private network, append-only. While it is mounted on Forge that protection does
+not apply, because root on the server can write to the disk directly.
+
+## Backup flow
 
 ```mermaid
 flowchart TB
-    subgraph pi[Pi-Cloud · daily]
-        pg[(PostgreSQL)] --> pgdump[Snapshot-consistent dumps and roles]
-        mongo[(MongoDB)] --> mongodump[Dump with oplog]
-        redis[(Redis)] --> rdb[RDB with absolute TTL evidence]
-        pgdump --> dbproof[Disposable isolated restores and semantic comparisons]
-        mongodump --> dbproof
-        rdb --> dbproof
-        trees[SSD and HDD namespaces plus project object tree] --> archive[Exact file inventory, ACLs, xattrs, ownership and hashes]
-        config[Allowlisted configuration and host binaries] --> configarchive[Encrypted configuration artifacts]
-        dbproof --> pistage[Pi staging directory]
-        archive --> pistage
-        configarchive --> pistage
+    subgraph forge[Forge server]
+        subgraph pi[Profile pi, daily]
+            db[(PostgreSQL, MongoDB, Redis)] --> proof[Dump, restore in isolation, compare]
+            files[Storage namespace and object tree] --> archive[Archive with hashes, ACLs and xattrs]
+            piconf[Allowlisted configuration] --> piconfig[Configuration archive]
+        end
+        subgraph apps[Profile forge, every six hours]
+            images[Running deployments] --> pinned[Images pinned by registry digest]
+            env[Deployment environments] --> cipher[Encrypted environments]
+            conf[Proxy, agent and host configuration] --> config[Configuration archive]
+        end
+        proof --> localpi[(pi repository, 8 TB disk)]
+        archive --> localpi
+        piconfig --> localpi
+        pinned --> localforge[(forge repository, 8 TB disk)]
+        cipher --> localforge
+        config --> localforge
+        localpi --> signed[Check and signed completion record]
+        localforge --> signed
     end
-    subgraph forge[Forge · every six hours]
-        deployment[Live deployment inventory] --> pin[Images pinned by registry digest]
-        env[Resolved deployment environments] --> ciphertext[Authenticated encrypted environments]
-        forgeconfig[Proxy, agent and host configuration] --> forgestage[Forge staging directory]
-        pin --> forgestage
-        ciphertext --> forgestage
-    end
-    control[Forge control-plane digest] --> pistage
-    control --> forgestage
-    pistage --> localpi[(Pi quarterly restic repository)]
-    forgestage --> localforge[(Forge quarterly restic repository)]
-    localpi --> ready[Restic check, active-site lease and signed completion]
-    localforge --> ready
-    ready --> sync[Hourly offsite copy · verified signature]
-    sync --> drive[(Recovery drive · one repository per profile, append-only)]
-    sync --> publication[Publish signature first, then completion record]
-    publication --> drive
-    sync --> heartbeat[Per-host offsite heartbeat]
-    localpi -.-> bridge[Optional Mac and iCloud bridge]
-    localforge -.-> bridge
-    bridge -.-> icloud[(Independent Apple copy)]
-    registry[(Private container registry)] --> pin
+    registry[(Private container registry)] --- pinned
+    signed -->|hourly| drive[(Recovery drive, one repository per profile)]
 ```
 
-A backup is offsite only when the drive holds both its restic snapshot and its
-signed completion record. The originating host's repository is staging, because
-it lives on the machine it protects. The drive is often unplugged or its host
-asleep; the hourly job then skips, and the heartbeat alerts once its grace
-period passes.
+A backup counts as copied only when the drive holds both the restic snapshot and
+its signed completion record. If the drive is not there, the hourly job skips
+and its heartbeat goes quiet until the monitor alerts.
 
-Restic copies receive new snapshot IDs in the destination repository, so
-recovery resolves the signed source ID through the destination's `original`
-field and validates the embedded snapshot manifest against the signed hash. The
-completion record's pack inventory describes the source repository, not the
-drive's repacked copy — a distinction that matters because verifying the copy against
-the wrong inventory would fail for a healthy backup.
+Copied snapshots get new IDs in the drive's repository. Recovery finds the
+source ID through restic's `original` field and checks the embedded manifest
+against the signed hash. The record's pack list describes the source repository,
+so checking it against the drive would fail a healthy copy.
 
-| Protected state | Captured and verified by |
+## What is protected
+
+| State | How |
 | --- | --- |
-| Pi PostgreSQL, including the cloud and Forge control plane | Logical dumps, global roles, isolated semantic restore |
-| Pi MongoDB | Oplog dump and isolated semantic restore |
-| Pi Redis | RDB, key/type/value and absolute-expiration evidence |
-| SSD and HDD namespace branches | Exact archives, allocation inventory, ACLs, xattrs and full hashes |
-| Independent project S3 object tree | Included with the two physical namespace branches |
-| Cloud, relay and optional nutrition configuration | Explicit configuration allowlist |
-| Forge production applications | Immutable registry digests, encrypted environments, deployment and domain inventory |
-| Forge proxy and agent state | Configuration allowlist and service definitions |
-| DNS, tailnet and monitoring providers | Redacted daily external-state export and reviewed infrastructure-as-code contracts |
-| Recovery credentials | Independent restic passwords, signing keys and an offline break-glass inventory |
+| PostgreSQL, including the Forge control plane | Logical dumps and roles, restored in isolation and compared |
+| MongoDB | Dump with oplog, restored in isolation and compared |
+| Redis | RDB, compared by key, type, value and absolute expiry |
+| Files on the NVMe and hard-disk tiers, and the project object tree | Exact archives with ownership, ACLs, xattrs and full hashes |
+| Cloud, relay, cron and monitoring configuration | [`pi.allowlist`](../../infra/dr/config/pi.allowlist) |
+| Applications | Registry digests, encrypted environments, deployment and domain inventory |
+| Proxy, agent and host configuration | [`forge.allowlist`](../../infra/dr/config/forge.allowlist) |
+| DNS, private network and monitoring providers | Daily redacted export, reviewed infrastructure as code |
 
-Search indexes are rebuilt rather than backed up. Build caches, generated
-archives, partial uploads and disposable container state are deliberately not
-treated as authoritative.
+[`inventory.yaml`](../../infra/dr/inventory.yaml) classifies every writable path.
+Not protected, on purpose: search indexes (rebuilt), build caches, partial
+uploads, container state and language-model weights. Anything outside the two
+allowlists and the inventory has no recovery path here. That includes a new
+stateful host service until someone adds it, and the status page's database,
+which is separate.
 
-The scope is the two production hosts, so a few adjacent things sit outside it
-by design and would need their own recovery contract before anything here could
-be called whole-machine coverage: a separate game-server workload on the
-storage disk, auxiliary cron and agent installations, the hosted Atlas database
-that holds the public site's status history, and the remaining low-power Pi that
-runs only a resource agent.
+PostgreSQL also has optional point-in-time recovery through WAL-G. It is opt-in
+per host, and this repository cannot show whether it is on: see
+[enabling it](../../infra/dr/README.md#postgres-point-in-time-recovery-wal-g).
 
 ## Retention
 
-Each host's local quarterly repository keeps every snapshot within 14 days, 90
-daily points and 12 monthly points, pruned by the backup run itself and grouped
-by host only: every capture has a different staging path and every quarter a
-different tag, so grouping by either would never converge.
+The local repositories keep every snapshot from the last 14 days, 90 daily and 12
+monthly ones. Each backup prunes as it finishes. Snapshots are grouped by host
+only: staging paths differ on every run, so grouping by path would never
+prune anything.
 
-The drive is append-only to the hosts, so neither a compromised host nor a bad
-prune can destroy the offsite copy. Removing data needs a maintenance grant
-signed with the owner's key (`infra/dr/drive-maintenance`), after which the
-owner runs `restic forget` and `prune` against the drive's repositories. A lock
-left by an interrupted push is a condition to look at before clearing.
+Nothing prunes the drive automatically. Through the app, deleting needs a grant
+signed with the owner's key (`infra/dr/drive-maintenance`), so a compromised
+server cannot erase the copy. The owner then runs `restic forget` and `prune`.
+Look into a leftover lock before clearing it.
 
-Recovery installs the offsite units and the trusted signing keys on a recovered
-host but leaves their timers disabled until cutover transfers ownership. Cutover
-stops the source's uploads; rollback transfers them back. The drive settings
-(`/etc/deniz-dr/offsite.env` and the drive passwords) are not captured in
-snapshots, so a rebuilt host pushes offsite only after they are installed.
+A recovered host gets the copy units but not the drive's settings or passwords,
+which no snapshot contains. It copies nothing to the drive until those are
+installed.
 
-## Recovery without a VPS or large local disk
+## Checking a recovery without a server
 
-Two metadata-only modes — plan and simulate — answer "could this be recovered,
-and what would it need" without provisioning anything. They read the offsite
-completion records, restic metadata, the signed snapshot manifest, the version
-lock and the package inventory. They do not restore the namespace, databases,
-configuration archives or images, and they do not load break-glass secrets or
-require a signing private key, iCloud, access to a target, a provider account
-or a target-sized local disk.
+`recover --plan` and `recover --simulate` answer "could this be recovered, and
+what would it need". They read only the drive's metadata: no restore, no
+break-glass secrets, no target.
 
-The resulting report carries snapshot ages, the matched deployment inventory,
-the signed expanded footprint, the selected recovery packages, target disk
-requirements, blockers and every phase that was not executed. A representative
-combined pair requires roughly 300 GB of *target* disk; local transfer and
-temporary space scale only with metadata, including restic indexes.
+The report lists snapshot ages, the matched deployments, the disk space a target
+needs, the package versions it would install, blockers and every phase that did
+not run. Old snapshots are reported, not refused.
 
-Exit behaviour is part of the contract. A successful metadata plan exits zero.
-A valid plan carrying a known compatibility blocker exits with a distinct code
-and still prints its report, because a blocked plan is a useful answer.
-Authentication, corruption and missing-snapshot failures stop with a nonzero
-exit. The report sets explicit false flags for writes, restore verification and
-live rehearsal so that a simulation cannot be mistaken for recovery proof, and
-a stale snapshot is reported rather than prompted for, since nothing here has
-accepted it.
+| Result | Exit |
+| --- | --- |
+| Plan is clean | Zero |
+| Plan is valid but has a compatibility blocker | A distinct nonzero code, and the report is still printed |
+| Bad signature, corruption or missing snapshot | Nonzero, stops |
+
+A simulation is not proof of recovery, and the report says so in its own fields.
+Only a real restore onto a target proves that data comes back, and only a live
+rehearsal gives a recovery time.
 
 ```mermaid
 flowchart TD
-    request[Profile and snapshot selection] --> catalog[Offsite snapshot and completion catalog]
-    catalog --> signatures[Verify host signatures and copied snapshot IDs]
-    signatures --> pair[Select compatible Pi and Forge control-plane inventories]
-    pair --> metadata[Read only the embedded snapshot manifest and small metadata]
-    metadata --> verify[Validate signed hashes, expanded capacity and package policy]
-    verify --> report[JSON plan: measured facts, blockers and pending steps]
-    report -.-> target[Actual recovery: provision or use a clean target]
-    target -.-> bootstrap[Install exact target baseline and join the recovery tag]
-    bootstrap -.-> restore[Restore databases, namespace and services]
-    restore -.-> images[Pull pinned images and restore encrypted environments]
-    images -.-> local[Semantic, filesystem and local health verification]
-    local -.-> fence[Fence sources and validate recovery tunnel probes]
-    fence -.-> cutover[Change reviewed DNS, profile leases and backup ownership]
-    cutover -.-> public[External health verification and signed recovery report]
-    public -.-> rollback[Reverse patch and verified return to home]
+    request[Choose profile and snapshot] --> verify[Verify signatures and copied snapshots]
+    verify --> pair[Match the pi and forge deployment inventories]
+    pair --> report[Report capacity, packages and blockers]
+    report -.->|real recovery| target[Prepare a clean target]
+    target -.-> restore[Restore databases, files and applications]
+    restore -.-> check[Verify semantics, files and services]
+    check -.-> cutover[Fence the source, then move DNS and backup ownership]
+    cutover -.-> public[Verify from outside]
+    public -.->|if needed| rollback[Roll back to the source]
 ```
 
-Metadata simulation replaces neither the full local preflight, which restores
-payloads locally, nor a real target restore, nor the live rehearsal workflow
-with its isolation and rollback proof. Recovery-time objectives and full
-restore correctness are established by those exercises alone.
+## Package versions on a recovered host
 
-## Recovery package compatibility
+Recovery installs exact package versions on Ubuntu 24.04 x86_64 and never
+upgrades the source host. Where the profiles recorded different versions,
+[`recovery-packages.json`](../../infra/dr/config/recovery-packages.json) names
+the winner. An unknown version or an unlisted disagreement stops recovery.
 
-The source hosts intentionally keep their running package versions; nothing in
-the recovery path upgrades a live machine to make a restore fit. Instead
-[recovery-packages.json](../../infra/dr/config/recovery-packages.json) resolves
-the observed container runtime, build tooling, tunnel client and firewall
-versions into one exact Ubuntu 24.04 x86_64 baseline. Where the two hosts
-disagree the policy names which side wins and why: the container runtime and
-tunnel client follow Forge's running versions, the firewall tooling follows
-what the target distribution's shared library supports, and
-Pi-specific tools retain their captured versions.
+Simulation and real recovery share this resolver, and its hash is part of the
+signed preflight, so a changed policy cannot reuse an older checkpoint. Whether
+the package repositories still carry those versions is only known at install
+time.
 
-Simulation and real recovery use the same resolver. An unknown source version
-or a disagreement outside that explicit policy stops recovery rather than
-resolving itself silently. The policy hash and the resolved package hashes are
-bound into the signed recovery preflight, so a changed baseline cannot quietly
-reuse an older checkpoint, and newer snapshots additionally bind a hash of
-their captured host-package inventory.
+## Health monitoring
 
-The combined baseline is validated by simulated dependency resolution against
-the target distribution's repositories before it is trusted, and the real
-bootstrap still checks availability and installs those exact versions. Actual
-repository availability and a complete boot remain live rehearsal gates rather
-than things this policy can assert.
+| Source | Role |
+| --- | --- |
+| `forge-health` sentinel | The active prober on the host ([`apps/forge-health`](../../apps/forge-health)) |
+| Prometheus and Alertmanager | Metrics and alerts, including backup age and drive space ([observability](../../infra/observability/README.md)) |
+| Status page | Collects once a minute and opens incidents ([`apps/status`](../../apps/status)) |
+| Better Stack | The view from outside, plus heartbeats that go quiet when the host does |
 
-## Resource monitoring
+The first three run on the server they watch, so only Better Stack can report
+that the whole server is gone. The API's deep-health endpoint tests real database
+and storage transactions. It answers 404 without its token, so probing does not
+reveal it.
 
-```mermaid
-flowchart LR
-    timer[Pi systemd timer] --> checker[Compiled website resource checker]
-    manual[Website manual checks] --> checkerlogic[Same checker source]
-    checker --> hosts[Host resource agents]
-    checker --> deep[Authenticated Cloud API deep-health endpoint]
-    checkerlogic --> deep
-    better[External monitoring provider] --> deep
-    deep --> components[PostgreSQL, MongoDB, Redis, POSIX, object storage, search and storage protocol]
-    checker --> routes[Cloud API, nutrition, relay, Forge dashboard and production routing]
-    checker --> atlas[(Status inventory and health history)]
-    checkerlogic --> atlas
-    atlas --> status[Website resource and sub-resource status]
-    credential[Encrypted named credential] --> checker
-    credential --> checkerlogic
-```
+## History
 
-The public site's status page, the admin dashboard's manual checks and the
-external monitoring provider all read the same deep-health endpoint, and the
-scheduled checker on the Pi runs the web application's own checking code
-compiled to a standalone binary rather than a second implementation that could
-drift from it.
-
-The deep endpoint returns 404 without its synthetic token, so it is not
-discoverable by probing. Stored checks reference the credential by name only;
-the token itself is encrypted with the existing server key and is sent only to
-the exact endpoint, never followed through a redirect. One response feeds every
-component row, so a single request covers the whole dependency set. When the
-aggregate reports a failure, healthy components are still evaluated from their
-own status in that response instead of all being marked down together — an
-aggregate failure means something is wrong, not that everything is.
-
-Database checks assert real dependency transactions rather than a TCP
-connection, and the dashboard and production route checks mirror the external
-provider's, so the two sources of truth can be compared directly. Retired hosts
-keep their history and stop being checked.
-
-## Validation
-
-The offline test suite exercises real, tiny restic repositories and signing
-keys, metadata-only reads, tampering rejection, stale and future snapshots,
-compatible-pair selection and package
-mismatch handling. Web tests cover credential destinations, redirect
-protection, shared probes and component-specific failures.
-
-Those tests are evidence about the implementation, not about the system. Full
-data-read verification and live restore and rehearsal evidence are separate
-gates, and nothing in this document claims they have been passed.
+- [Outage of November 2026](../postmortems/2026-11-16-cloud-outage.md)
+- [Return to Forge, December 2026](return-to-forge.md)

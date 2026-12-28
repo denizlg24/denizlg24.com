@@ -9,10 +9,8 @@ database rather than sharing the personal one.
 
 ## Configuration
 
-App values live in the monorepo root `.env`, prefixed so they cannot collide
-with the other applications: a database URL, the auth secret, base URL and
-cookie mode, a cron secret, and credentials for transactional email and the
-nutrition data API. `.env.example` lists the full set.
+Values live in `.env.macros` at the monorepo root, with a `MACROS_` prefix so they
+cannot collide with other applications. `.env.example` lists the names.
 
 ## Development
 
@@ -24,11 +22,16 @@ just macros web
 Per-app tasks run through turbo with a `--filter=macros` scope: `typecheck`,
 `test`, `lint` and `build`.
 
-The application never migrates its database at startup, and nothing in the
-deployment pipeline applies migrations either. A disposable local database is
-brought up to date with `bunx drizzle-kit migrate`, and `bunx drizzle-kit check`
-validates the committed history. A fresh database also needs the `pgcrypto`
-extension for UUID generation.
+### Migrations
+
+The application never migrates its database at startup. On a push to `main` that
+touches `drizzle/`, `.github/workflows/macros-migrations.yml` migrates production.
+Terraform (`infra/`) deploys the app from the same push and either can finish
+first, so migrations must be additive: drop a column in a later release.
+
+Update a local database with `bunx drizzle-kit migrate`, and check the committed
+history with `bunx drizzle-kit check`. A fresh database also needs the `pgcrypto`
+extension.
 
 ## Scheduled jobs
 
@@ -79,8 +82,7 @@ through `inlinesToMarkdown` / `markdownToInlines`.
 
 Recipes start private; publishing makes the article discoverable in browse and
 reachable by link. Unpublishing, archiving or suspending the owner removes
-public article and image access. Apply migration `0020_recipe_articles` before
-deploying.
+public article and image access.
 
 Recipe photos are JPEGs (at most 3 MB) at `users/<userId>/recipes/<uuid>.jpg`
 in the private Macros bucket. The app gets a presigned PUT from an empty
