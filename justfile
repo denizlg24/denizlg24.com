@@ -82,6 +82,10 @@ cloud action="up":
 storage:
     {{ turbo }} --filter=api --filter=storage
 
+# Family budgets (:3018) with a practice bank (:3019) and its own Postgres
+sobra action="up":
+    bash apps/sobra/scripts/dev.sh "{{ action }}"
+
 # Family printing (:3015) with two practice printers that save to .data/print.
 # "Family drive" also needs `just storage` · down · reset (drops its data)
 print action="up":
@@ -190,7 +194,7 @@ check what="typecheck":
       *) echo "usage: just check [typecheck|lint|test|format|fix|dr]" >&2; exit 2 ;;
     esac
 
-# Version bump with a changelog entry: desktop | macros | tally | agents, then patch | minor | major
+# Version bump with a changelog entry: desktop | macros | sobra | tally | agents, then patch | minor | major
 bump app level="patch":
     bun run bump:{{ app }} {{ level }}
 

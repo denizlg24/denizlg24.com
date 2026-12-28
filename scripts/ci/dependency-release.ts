@@ -46,6 +46,7 @@ const SITES: Record<string, string> = {
   nutrition: "https://nutrition.denizlg24.com/health",
   print: "https://print.denizlg24.com/healthz",
   sandbox: "https://sandbox.denizlg24.com/",
+  sobra: "https://sobra.denizlg24.com/healthz",
   speech: "https://speech.denizlg24.com/",
   status: "https://status.denizlg24.com/",
   stockwatcher: "https://stockwatcher.denizlg24.com/",

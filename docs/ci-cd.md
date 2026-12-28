@@ -65,14 +65,15 @@ without starting a container.
 
 ## Publishing apps
 
-A version change on `main` publishes these. For `desktop`, `macros`, `tally` and
-`agents`, `just bump <app> <patch|minor|major>` changes the version and opens
+A version change on `main` publishes these. For `desktop`, `macros`, `sobra`,
+`tally` and `agents`, `just bump <app> <patch|minor|major>` changes the version and opens
 the changelog entry.
 
 | Workflow | Publishes |
 | --- | --- |
 | `release-desktop.yml`, `agent-canvas.yml`, `release-tally.yml` | The dashboard, Agents and Tally desktop apps |
 | `macros-mobile.yml` | Macros to TestFlight, and a signed Android APK |
+| `sobra-mobile.yml` | Sobra to TestFlight, and a signed Android APK for its download button |
 | `jarvis-ios.yml` | Jarvis to TestFlight; also nightly when it changed |
 | `release-stream-mobile.yml`, `release-stream-desktop.yml` | Stream for Android and desktop |
 | `release-recovery-drive.yml` | Recovery Drive |

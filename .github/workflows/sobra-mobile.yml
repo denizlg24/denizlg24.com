@@ -1,0 +1,551 @@
+name: Sobra mobile
+
+# Pull requests typecheck the app and build both phones with no secret in
+# reach. A new version in apps/sobra-mobile/package.json on main uploads an
+# iPhone build to TestFlight and publishes the signed APK as
+# `sobra-android-v<version>`, which the website's download button serves.
+# A manual run on main uploads to TestFlight again, and publishes the APK if
+# its version is not out yet. Signing secrets live in the approved
+# `sobra-release` environment, which only main can deploy to.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "apps/sobra-mobile/package.json"
+      - ".github/workflows/sobra-mobile.yml"
+  pull_request:
+    paths:
+      - "apps/sobra-mobile/**"
+      - "packages/auth-sdk/**"
+      - "packages/expo-ios-targets/**"
+      - "packages/schemas/src/sobra.ts"
+      - "bun.lock"
+      - ".github/workflows/sobra-mobile.yml"
+      - "!**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Outside pull requests every run has its own group: a shared one would let a
+# newer push replace a release that is waiting for approval.
+concurrency:
+  group: sobra-mobile-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    name: Select affected code and release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      any: ${{ steps.gate.outputs.any }}
+      version: ${{ steps.release.outputs.version }}
+      ios: ${{ steps.release.outputs.ios }}
+      android: ${{ steps.release.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Select affected code
+        id: gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bun scripts/ci/gate.ts sobra-mobile "$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Detect a release
+        id: release
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          version="$(jq -r '.version' apps/sobra-mobile/package.json)"
+          published=false
+          if git ls-remote --exit-code --tags origin "refs/tags/sobra-android-v$version" >/dev/null; then
+            published=true
+          fi
+          ios=false
+          android=false
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              ios=true
+              if [[ "$published" == false ]]; then android=true; fi
+            elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              previous="$(git show "$BEFORE_SHA:apps/sobra-mobile/package.json" 2>/dev/null | jq -r '.version' || true)"
+              if [[ "$version" != "$previous" ]]; then
+                if [[ "$published" == true ]]; then
+                  echo "::error::sobra-android-v$version already exists. Run just bump sobra."
+                  exit 1
+                fi
+                ios=true
+                android=true
+              fi
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "ios=$ios"
+            echo "android=$android"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Typecheck
+    needs: prepare
+    if: >-
+      (github.event_name == 'pull_request' && needs.prepare.outputs.any == 'true') ||
+      needs.prepare.outputs.ios == 'true' || needs.prepare.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # Through turbo, so the auth SDK's dist/ is built first (`^build`).
+      - name: Typecheck
+        run: bunx turbo run typecheck --filter=sobra-mobile
+
+  build-ios:
+    name: Build for iPhone (unsigned)
+    needs: verify
+    if: github.event_name == 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      SOBRA_IOS_APS_ENVIRONMENT: production
+    defaults:
+      run:
+        working-directory: apps/sobra-mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+
+      # Xcode's "Bundle React Native code and images" phase runs the Expo CLI
+      # under node.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Bun and CocoaPods downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/Library/Caches/CocoaPods
+          key: ios-downloads-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: ios-downloads-${{ runner.os }}-
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      - name: Generate the native project
+        run: bun run auth-sdk && bunx expo prebuild --platform ios --clean
+
+      - name: Archive
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace ios/Sobra.xcworkspace \
+            -scheme Sobra \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Sobra.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+
+      - name: Check the archive
+        run: |
+          app="$RUNNER_TEMP/Sobra.xcarchive/Products/Applications/Sobra.app"
+          test -s "$app/main.jsbundle"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' ios/Sobra/Sobra.entitlements)" = production
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sobra-ios-xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-android:
+    name: Build APK
+    needs: [prepare, verify]
+    if: github.event_name == 'pull_request' || needs.prepare.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Monotonic across releases, which is all Android asks of it.
+      SOBRA_ANDROID_VERSION_CODE: ${{ github.run_number }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run:
+        working-directory: apps/sobra-mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      # Gradle's "bundle JS" task runs the Expo CLI under node.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      # Pull requests restore main's Gradle cache without writing their own.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      # A variable, not a secret: every APK carries this file's contents.
+      - name: Add Firebase
+        shell: bash
+        env:
+          GOOGLE_SERVICES_B64: ${{ vars.SOBRA_GOOGLE_SERVICES_B64 }}
+        run: |
+          if [[ -z "$GOOGLE_SERVICES_B64" ]]; then
+            echo "::warning::SOBRA_GOOGLE_SERVICES_B64 is not set, so this APK cannot receive alerts."
+            exit 0
+          fi
+          echo "$GOOGLE_SERVICES_B64" | base64 --decode > "$RUNNER_TEMP/google-services.json"
+          echo "SOBRA_GOOGLE_SERVICES_FILE=$RUNNER_TEMP/google-services.json" >> "$GITHUB_ENV"
+
+      - name: Generate the native project
+        run: bun run auth-sdk && bunx expo prebuild --platform android --clean --no-install
+
+      # Signed with the debug key here; release-android replaces it.
+      - name: Assemble
+        working-directory: apps/sobra-mobile/android
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease \
+            --no-daemon \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -Dorg.gradle.jvmargs=-Xmx4g \
+            | tee "$RUNNER_TEMP/gradle.log"
+
+      - name: Package APK
+        shell: bash
+        run: |
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          if ! unzip -l "$apk" | grep -q 'assets/index.android.bundle'; then
+            echo "::error::The APK carries no embedded JS bundle"
+            exit 1
+          fi
+          mkdir -p build
+          cp "$apk" "build/Sobra-$VERSION.apk"
+          ls -l build
+
+      - name: Write release notes
+        working-directory: .
+        shell: bash
+        run: |
+          bun scripts/ci/release-notes.ts \
+            --version "$VERSION" \
+            --tag-prefix sobra-android-v \
+            --changelog apps/sobra-mobile/CHANGELOG.md \
+            --paths apps/sobra-mobile,packages/schemas/src/sobra.ts \
+            --head "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" > apps/sobra-mobile/build/release-notes.md
+          cat apps/sobra-mobile/build/release-notes.md
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: sobra-android-${{ needs.prepare.outputs.version }}
+          path: |
+            apps/sobra-mobile/build/*.apk
+            apps/sobra-mobile/build/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sobra-android-gradle-log
+          path: ${{ runner.temp }}/gradle.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  release-ios:
+    name: Upload to TestFlight
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.ios == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    environment: sobra-release
+    env:
+      SOBRA_IOS_BUILD_NUMBER: ${{ github.run_number }}
+      SOBRA_IOS_APS_ENVIRONMENT: production
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    defaults:
+      run:
+        working-directory: apps/sobra-mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      # The profile names the certificate, so both are replaced together when
+      # the certificate expires.
+      - name: Import the certificate and profile
+        shell: bash
+        env:
+          P12_BASE64: ${{ secrets.SOBRA_IOS_DIST_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.SOBRA_IOS_DIST_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.SOBRA_IOS_PROFILE }}
+        run: |
+          p12="$RUNNER_TEMP/distribution.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/sobra-signing.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "$P12_BASE64" | base64 --decode > "$p12"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$keychain_password" "$KEYCHAIN_PATH"
+          security import "$p12" -P "$P12_PASSWORD" -A -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$KEYCHAIN_PATH" >/dev/null
+          read -r -a existing_keychains <<< "$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+
+          profile="$RUNNER_TEMP/sobra.mobileprovision"
+          echo "$PROFILE_BASE64" | base64 --decode > "$profile"
+          plist="$RUNNER_TEMP/profile.plist"
+          security cms -D -i "$profile" > "$plist"
+          uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$plist")"
+          echo "PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$plist")" >> "$GITHUB_ENV"
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$profile" "$dir/$uuid.mobileprovision"
+          done
+          rm -f "$profile" "$plist"
+
+      - name: Generate the native project
+        run: bun run auth-sdk && bunx expo prebuild --platform ios --clean
+
+      # Only the app takes the profile; naming one on the xcodebuild command
+      # line would apply it to every Pods target too.
+      - name: Sign the app target manually
+        shell: bash
+        run: |
+          ruby -e 'require "xcodeproj"' 2>/dev/null || gem install xcodeproj --no-document
+          ruby -r xcodeproj -e '
+            project = Xcodeproj::Project.open("ios/Sobra.xcodeproj")
+            target = project.targets.find { |t| t.name == "Sobra" } or abort "No Sobra target"
+            target.build_configurations.each do |config|
+              settings = config.build_settings
+              settings["CODE_SIGN_STYLE"] = "Manual"
+              settings["DEVELOPMENT_TEAM"] = ENV.fetch("APPLE_TEAM_ID")
+              settings["PROVISIONING_PROFILE_SPECIFIER"] = ENV.fetch("PROFILE_NAME")
+              settings["CODE_SIGN_IDENTITY"] = "Apple Distribution"
+              settings["CODE_SIGN_IDENTITY[sdk=iphoneos*]"] = "Apple Distribution"
+            end
+            project.save
+          '
+
+      - name: Archive
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace ios/Sobra.xcworkspace \
+            -scheme Sobra \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Sobra.xcarchive" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN_PATH" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+
+      - name: Check signed entitlements before upload
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/Sobra.xcarchive/Products/Applications/Sobra.app"
+          codesign -d --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$RUNNER_TEMP/entitlements.plist")" = production
+          test "$(/usr/libexec/PlistBuddy -c 'Print :get-task-allow' "$RUNNER_TEMP/entitlements.plist")" = false
+
+      - name: Upload to App Store Connect
+        shell: bash
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_PRIVATE_KEY: ${{ secrets.APPLE_ASC_PRIVATE_KEY }}
+        run: |
+          set -o pipefail
+          auth_key="$RUNNER_TEMP/AuthKey_$APPLE_ASC_KEY_ID.p8"
+          printf '%s\n' "$APPLE_ASC_PRIVATE_KEY" > "$auth_key"
+          chmod 600 "$auth_key"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.denizlg24.sobra</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Sobra.xcarchive" \
+            -exportPath build/export \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -authenticationKeyPath "$auth_key" \
+            -authenticationKeyID "$APPLE_ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID" \
+            | tee -a "$RUNNER_TEMP/xcodebuild.log" \
+            | xcbeautify --renderer github-actions
+
+      - name: Save debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: sobra-ios-dsyms-${{ github.run_number }}
+          path: ${{ runner.temp }}/Sobra.xcarchive/dSYMs/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sobra-ios-testflight-xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        working-directory: .
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/sobra.mobileprovision" "$RUNNER_TEMP/"AuthKey_*.p8
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision
+          rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision
+
+  release-android:
+    name: Sign and publish APK
+    needs: [prepare, build-android]
+    if: needs.prepare.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: sobra-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: sobra-android-v${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sobra-android-${{ needs.prepare.outputs.version }}
+          path: dist
+
+      # zipalign before apksigner: rewriting the archive after signing would
+      # invalidate it. -P 16 keeps native libraries on 16 KB pages.
+      - name: Sign with the release key
+        shell: bash
+        env:
+          SOBRA_ANDROID_KEYSTORE: ${{ secrets.SOBRA_ANDROID_KEYSTORE }}
+          SOBRA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SOBRA_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          keystore="$RUNNER_TEMP/sobra-release.keystore"
+          echo "$SOBRA_ANDROID_KEYSTORE" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          "$build_tools/zipalign" -f -P 16 4 "dist/Sobra-$VERSION.apk" "$RUNNER_TEMP/aligned.apk"
+          "$build_tools/apksigner" sign \
+            --ks "$keystore" \
+            --ks-key-alias sobra \
+            --ks-pass env:SOBRA_ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:SOBRA_ANDROID_KEYSTORE_PASSWORD \
+            --out "dist/Sobra-$VERSION.apk" \
+            "$RUNNER_TEMP/aligned.apk"
+          rm -f "$keystore" "$RUNNER_TEMP/aligned.apk"
+
+          "$build_tools/apksigner" verify --print-certs "dist/Sobra-$VERSION.apk" | tee "$RUNNER_TEMP/signature.txt"
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/signature.txt"; then
+            echo "::error::The release APK is still signed with the debug key."
+            exit 1
+          fi
+
+      # Never "latest": the Envoy CLI's updater reads this repository's latest
+      # release.
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Sobra Android v$VERSION" \
+            --notes-file dist/release-notes.md \
+            --latest=false \
+            "dist/Sobra-$VERSION.apk"
