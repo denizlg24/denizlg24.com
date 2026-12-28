@@ -5,6 +5,8 @@ import {
   type AiSubscriptionsResponse,
   type LlmCatalogModel,
   type LlmModelsResponse,
+  type LocalModelsResponse,
+  parseLocalModel,
   parseSubscriptionModel,
 } from "@repo/schemas";
 import { pickDefaultModel } from "@repo/utils";
@@ -50,8 +52,27 @@ function subscriptionCatalog(entry: AiProviderModels): AgentModelCatalog {
   };
 }
 
-/** The agent picker lists the active provider's models only. */
+/** An unreachable gateway only leaves its models out of the picker. */
+export async function getLocalModels(
+  client: AdminClient,
+): Promise<LlmCatalogModel[]> {
+  try {
+    return (await client.get<LocalModelsResponse>("llm/local-models")).models;
+  } catch {
+    return [];
+  }
+}
+
+/** The active provider's models, then the self-hosted ones. */
 export async function getAgentModelCatalog(
+  client: AdminClient,
+): Promise<AgentModelCatalog> {
+  const catalog = await activeProviderCatalog(client);
+  const local = await getLocalModels(client);
+  return { ...catalog, models: [...catalog.models, ...local] };
+}
+
+async function activeProviderCatalog(
   client: AdminClient,
 ): Promise<AgentModelCatalog> {
   const status = await client.get<AiSubscriptionsResponse>("ai-subscriptions");
@@ -93,6 +114,8 @@ export function unsupportedAgentTools(
   modelId: string | null,
   models: LlmCatalogModel[] | null,
 ): Set<keyof AgentToolToggles> {
+  if (modelId && parseLocalModel(modelId))
+    return new Set(["webSearch", "webFetch", "thinkLonger"]);
   const unsupported = new Set<keyof AgentToolToggles>();
   const subscription = modelId ? parseSubscriptionModel(modelId) : null;
   if (!subscription) return unsupported;

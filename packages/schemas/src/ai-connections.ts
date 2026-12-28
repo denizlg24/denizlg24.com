@@ -149,6 +149,31 @@ export function parseSubscriptionModel(
   return null;
 }
 
+/** `local/<model>` runs on the self-hosted gateway and costs nothing. */
+const LOCAL_MODEL_PREFIX = "local/";
+
+export function localModelId(model: string): string {
+  return `${LOCAL_MODEL_PREFIX}${model}`;
+}
+
+export function parseLocalModel(id: string): string | null {
+  return id.startsWith(LOCAL_MODEL_PREFIX) &&
+    id.length > LOCAL_MODEL_PREFIX.length
+    ? id.slice(LOCAL_MODEL_PREFIX.length)
+    : null;
+}
+
+export const localModelsUpstreamSchema = z.object({
+  data: z.array(
+    z.object({ id: z.string(), context_length: z.number().optional() }),
+  ),
+});
+
+export const localModelsResponseSchema = z.object({
+  models: z.array(llmCatalogModelSchema),
+});
+export type LocalModelsResponse = z.infer<typeof localModelsResponseSchema>;
+
 export function modelProvider(id: string): SubscriptionProvider {
   return parseSubscriptionModel(id)?.provider ?? "gateway";
 }

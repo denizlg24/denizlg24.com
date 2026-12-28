@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@repo/ui/select";
 import { useCallback, useEffect, useState } from "react";
+import { getLocalModels } from "../agent/provider-models";
 import { useAdmin } from "../provider";
 
 /**
@@ -20,7 +21,11 @@ export type CatalogModel = LlmCatalogModel;
 
 const DEFAULT_SENTINEL = "__default__";
 
-export function useModelCatalog(requiredCapability?: string) {
+/** `local` adds the self-hosted models, which only the agent loop can run. */
+export function useModelCatalog(
+  requiredCapability?: string,
+  { local = false }: { local?: boolean } = {},
+) {
   const { client } = useAdmin();
   const [models, setModels] = useState<CatalogModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
@@ -36,9 +41,12 @@ export function useModelCatalog(requiredCapability?: string) {
     setModelsLoading(true);
     (async () => {
       try {
-        const raw = await client.get<Partial<LlmModelsResponse>>(query);
+        const [raw, localModels] = await Promise.all([
+          client.get<Partial<LlmModelsResponse>>(query),
+          local ? getLocalModels(client) : [],
+        ]);
         if (cancelled) return;
-        setModels(raw.models ?? []);
+        setModels([...(raw.models ?? []), ...localModels]);
         setStale(raw.stale === true);
         setModelsError(null);
       } catch (error) {
@@ -55,7 +63,7 @@ export function useModelCatalog(requiredCapability?: string) {
     return () => {
       cancelled = true;
     };
-  }, [client, requiredCapability, reloadToken]);
+  }, [client, requiredCapability, local, reloadToken]);
 
   const retry = useCallback(() => setReloadToken((token) => token + 1), []);
 
