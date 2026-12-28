@@ -65,7 +65,7 @@ function sameContent(stored: Stored, row: Row): boolean {
     stored.date === row.date &&
     stored.amountMinor === row.amountMinor &&
     stored.currency === row.currency &&
-    stored.shopKey === row.shopKey
+    (stored.shopKey === row.shopKey || stored.detail === row.detail)
   );
 }
 

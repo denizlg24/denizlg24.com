@@ -29,6 +29,11 @@ unless they turn it off, and only the balances they choose to share. Web here, p
 - **Bills:** `reconcileRecurring` takes only what is steady. "Find bills" asks the
   small model about the rest (`lib/ledger/detect.ts`), and everything it says waits
   for the member's yes. Dates and amounts come from the payments, never the model.
+- **The model says what a party is; the calendar only confirms it.** `detectedRule`
+  looks for the dates most payments keep to and ignores charges beside them. A check
+  that wants every payment to fit rejects real subscriptions.
+- **Changing how `shopKey` reads a name moves saved keys** (`lib/ledger/rename.ts`), so
+  it must give the same answer for its own result.
 - **An amount that varies expects its average**, without a bonus month (`usualAmount`).
 - **No `<select>`:** a choice from a list is `PickerField`, a dialog that searches and
   filters once the list is long.

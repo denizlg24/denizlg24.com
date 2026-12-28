@@ -8,6 +8,7 @@ import {
   type DetectedRule,
   detectedRule,
   recurringCandidates,
+  steadyBeat,
 } from "@/lib/money/detect";
 import { money } from "@/lib/money/format";
 import { Refusal } from "@/lib/session";
@@ -37,6 +38,7 @@ export async function askForBills(
     const text =
       last && askable({ shop: last.shop, detail: details.get(last.id) ?? "" });
     if (!last || !text) return [];
+    const steady = steadyBeat(payments, today);
     return [
       {
         id,
@@ -48,6 +50,7 @@ export async function askForBills(
             (payment) =>
               `${payment.date} ${money(Math.abs(payment.amountMinor), payment.currency, { cents: true })}`,
           ),
+        ...(steady && { steady }),
       },
     ];
   });

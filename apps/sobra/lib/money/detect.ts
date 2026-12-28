@@ -1,10 +1,9 @@
 import type { SobraCadence } from "@repo/schemas/sobra";
 
-import { addDays, daysBetween } from "./dates";
+import { addDays, addMonths, daysBetween } from "./dates";
 import {
   type FoundRule,
   graceDays,
-  matchOccurrences,
   median,
   type PaymentLike,
   usualAmount,
@@ -85,45 +84,145 @@ export function recurringCandidates(
     .map((group, index) => ({ id: `p${index}`, payments: group }));
 }
 
+/** Two purchases a week apart are a coincidence, not a rhythm. */
+const LEAST_FOLLOWED: Record<SobraCadence, number> = {
+  weekly: 4,
+  monthly: 2,
+  quarterly: 2,
+  yearly: 2,
+};
+
+/** The date `beats` before or after another, at a cadence. */
+function beatFrom(date: string, cadence: SobraCadence, beats: number): string {
+  switch (cadence) {
+    case "weekly":
+      return addDays(date, beats * 7);
+    case "monthly":
+      return addMonths(date, beats);
+    case "quarterly":
+      return addMonths(date, beats * 3);
+    case "yearly":
+      return addMonths(date, beats * 12);
+  }
+}
+
+interface Calendar {
+  /** The beat the first of them was paid on. */
+  anchorDate: string;
+  /** Oldest first. */
+  followed: PaymentLike[];
+  missed: number;
+}
+
+/** What follows the calendar that runs through one of the payments. */
+function calendarThrough(
+  start: PaymentLike,
+  payments: readonly PaymentLike[],
+  cadence: SobraCadence,
+): Calendar & { drift: number } {
+  const first = payments[0]?.date ?? start.date;
+  const last = payments.at(-1)?.date ?? start.date;
+  const reach = graceDays(cadence);
+  const period = PERIOD_DAYS[cadence];
+  const back = Math.ceil((daysBetween(first, start.date) + reach) / period);
+  const ahead = Math.ceil((daysBetween(start.date, last) + reach) / period);
+  const beats: { date: string; paid: PaymentLike; index: number }[] = [];
+  const used = new Set<string>();
+  let drift = 0;
+  for (let index = -back; index <= ahead; index++) {
+    const date = beatFrom(start.date, cadence, index);
+    const away = (payment: PaymentLike) =>
+      Math.abs(daysBetween(date, payment.date));
+    const paid = payments
+      .filter((payment) => !used.has(payment.id) && away(payment) <= reach)
+      .toSorted((one, other) => away(one) - away(other))[0];
+    if (!paid) continue;
+    used.add(paid.id);
+    drift += away(paid);
+    beats.push({ date, paid, index });
+  }
+  const span = (beats.at(-1)?.index ?? 0) - (beats[0]?.index ?? 0) + 1;
+  return {
+    anchorDate: beats[0]?.date ?? start.date,
+    followed: beats.map((beat) => beat.paid),
+    missed: span - beats.length,
+    drift,
+  };
+}
+
+/** The calendar most payments keep to, whatever else was charged beside it. */
+function bestCalendar(
+  payments: readonly PaymentLike[],
+  cadence: SobraCadence,
+  today: string,
+): Calendar | null {
+  const [best] = payments
+    .map((payment) => calendarThrough(payment, payments, cadence))
+    .filter(
+      ({ followed, missed }) =>
+        missed * 2 <= followed.length - 1 &&
+        // Stopped: two beats missed.
+        daysBetween(followed.at(-1)?.date ?? "", today) <=
+          PERIOD_DAYS[cadence] * 2,
+    )
+    .toSorted(
+      (one, other) =>
+        other.followed.length - one.followed.length || one.drift - other.drift,
+    );
+  return best ?? null;
+}
+
+/** The cadence every payment keeps to, when none is missing or beside it. */
+export function steadyBeat(
+  payments: readonly PaymentLike[],
+  today: string,
+): SobraCadence | null {
+  if (payments.length < 2) return null;
+  const sorted = payments.toSorted((a, b) => a.date.localeCompare(b.date));
+  const cadences: SobraCadence[] = ["weekly", "monthly", "quarterly", "yearly"];
+  return (
+    cadences.find((cadence) => {
+      const calendar = bestCalendar(sorted, cadence, today);
+      return (
+        calendar?.missed === 0 &&
+        calendar.followed.length === sorted.length &&
+        sorted.length >= LEAST_FOLLOWED[cadence]
+      );
+    }) ?? null
+  );
+}
+
 /** The dates and amounts have the last word: null when they disagree. */
 export function detectedRule(
   { payments }: Candidate,
   verdict: Verdict,
   today: string,
 ): DetectedRule | null {
-  const first = payments[0];
-  const last = payments.at(-1);
-  if (!first || !last) return null;
-  const period = PERIOD_DAYS[verdict.cadence];
-  if (payments.length > 1) {
-    const gap = gapOf(payments);
-    if (gap < period * 0.65 || gap > period * 1.5) return null;
+  const calendar = bestCalendar(payments, verdict.cadence, today);
+  const last = calendar?.followed.at(-1);
+  if (!calendar || !last) return null;
+  const { followed, anchorDate } = calendar;
+  if (followed.length <= payments.length / 2) return null;
+  if (
+    payments.length > 1 &&
+    followed.length < LEAST_FOLLOWED[verdict.cadence]
+  ) {
+    return null;
   }
-  // Stopped: two beats missed.
-  if (daysBetween(last.date, today) > period * 2) return null;
-  const direction = first.amountMinor < 0 ? "out" : "in";
-  const rule: DetectedRule = {
-    accountId: first.accountId,
-    shopKey: first.shopKey,
+  const direction = last.amountMinor < 0 ? "out" : "in";
+  return {
+    accountId: last.accountId,
+    shopKey: last.shopKey,
     name: (verdict.name.trim() || last.shop.trim()).slice(0, 60).trimEnd(),
     direction,
     amountMinor: usualAmount(
-      payments.map((payment) => Math.abs(payment.amountMinor)),
+      followed.map((payment) => Math.abs(payment.amountMinor)),
     ),
-    currency: first.currency,
+    currency: last.currency,
     cadence: verdict.cadence,
-    anchorDate: first.date,
+    anchorDate,
     sure: false,
     salary:
       verdict.salary && direction === "in" && verdict.cadence === "monthly",
   };
-  // The dates it would expect must be the dates it was paid on.
-  const id = "detected";
-  const kept = matchOccurrences({
-    rules: [{ ...rule, id, endDate: null }],
-    payments: payments.map((payment) => ({ ...payment, recurringId: id })),
-    from: first.date,
-    to: addDays(last.date, graceDays(verdict.cadence)),
-  }).filter((slot) => slot.paid).length;
-  return kept > payments.length / 2 || payments.length === 1 ? rule : null;
 }

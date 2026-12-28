@@ -3,9 +3,10 @@ import {
   type Candidate,
   detectedRule,
   recurringCandidates,
+  steadyBeat,
   type Verdict,
 } from "./detect";
-import type { PaymentLike } from "./recurring";
+import { matchOccurrences, type PaymentLike } from "./recurring";
 
 const TODAY = "2026-12-28";
 
@@ -44,6 +45,12 @@ const MONTHLY = ["2026-09-10", "2026-10-10", "2026-11-10", "2026-12-10"];
 const WEEKLY = ["2026-12-01", "2026-12-08", "2026-12-15", "2026-12-22"];
 const QUARTERLY = ["2026-03-10", "2026-06-10", "2026-09-10", "2026-12-10"];
 const YEARLY = ["2024-12-10", "2025-12-10", "2026-12-10"];
+
+const apart = (left: string, right: string) =>
+  Math.abs(Date.parse(left) - Date.parse(right)) / 86_400_000;
+
+/** The first is off; the other three are a month apart. */
+const FIRST_OFF = ["2026-09-14", "2026-10-03", "2026-11-02", "2026-12-03"];
 
 describe("recurringCandidates", () => {
   const datesOf = (candidates: readonly Candidate[]) =>
@@ -391,12 +398,65 @@ describe("detectedRule", () => {
       ).toBeNull();
     });
 
-    test("is lost when half of the payments fall away from it", () => {
-      const halfOff = ["2026-09-10", "2026-10-10", "2026-11-20", "2026-12-20"];
-      const oneOff = ["2026-09-10", "2026-10-20", "2026-11-10", "2026-12-10"];
-      expect(detect(series(halfOff))).toBeNull();
-      expect(detect(series(oneOff))).not.toBeNull();
+    test("needs more than half of the payments on its calendar", () => {
+      // No day of the month is within 7 of both the 1st and the 16th.
+      const half = ["2026-09-01", "2026-10-01", "2026-11-16", "2026-12-16"];
+      expect(detect(series(half))).toBeNull();
+      const tenths = ["2026-10-10", "2026-11-10", "2026-12-10"];
+      const beside = ["2026-10-25", "2026-11-25"];
+      const mixed = (extra: string[]) => series([...tenths, ...extra].sort());
+      expect(detect(mixed(beside))).not.toBeNull();
+      expect(detect(mixed([...beside, "2026-12-25"]))).toBeNull();
     });
+
+    test("needs two payments on it, not two on one beat", () => {
+      expect(detect(series(["2026-12-01", "2026-12-14"]))).toBeNull();
+    });
+
+    test("needs four payments on it when weekly", () => {
+      const weekly = (dates: string[]) =>
+        detect(series(dates), { cadence: "weekly" });
+      expect(weekly(["2026-12-17", "2026-12-22"])).toBeNull();
+      expect(weekly(WEEKLY.slice(-2))).toBeNull();
+      expect(weekly(WEEKLY.slice(-3))).toBeNull();
+      expect(weekly(WEEKLY)).not.toBeNull();
+      // Four in all, but the 18th is on no beat of the other three.
+      expect(
+        weekly(["2026-12-08", "2026-12-15", "2026-12-18", "2026-12-22"]),
+      ).toBeNull();
+    });
+
+    test("may miss one beat when two gaps speak for it", () => {
+      const late = ["2026-09-10", "2026-11-10", "2026-12-10"];
+      expect(detect(series(late))).not.toBeNull();
+      expect(detect(series(["2026-08-10", ...late]))).not.toBeNull();
+      expect(detect(series(["2026-10-10", "2026-12-10"]))).toBeNull();
+    });
+
+    test("is not monthly when paid every second month", () => {
+      expect(
+        detect(
+          series(["2026-06-10", "2026-08-10", "2026-10-10", "2026-12-10"]),
+        ),
+      ).toBeNull();
+    });
+
+    test.each([
+      ["weekly", 2],
+      ["monthly", 7],
+      ["quarterly", 10],
+      ["yearly", 15],
+    ] as const)(
+      "anchors a regular %s one within %i days of its first payment",
+      (cadence, window) => {
+        const payments = series(rhythms[cadence]);
+        const anchor = detect(payments, { cadence })?.anchorDate;
+        expect(anchor).toBeDefined();
+        expect(
+          apart(anchor ?? "", payments[0]?.date ?? ""),
+        ).toBeLessThanOrEqual(window);
+      },
+    );
 
     test("fits a salary a day to four around its date, a skipped month and a bonus", () => {
       const around = [
@@ -408,11 +468,11 @@ describe("detectedRule", () => {
         "2026-12-24",
       ];
       const salary = { salary: true };
-      expect(detect(series(around, 185_000), salary)).toMatchObject({
-        salary: true,
-        amountMinor: 185_000,
-        anchorDate: "2026-07-28",
-      });
+      const rule = detect(series(around, 185_000), salary);
+      expect(rule).toMatchObject({ salary: true, amountMinor: 185_000 });
+      expect(apart(rule?.anchorDate ?? "", "2026-07-28")).toBeLessThanOrEqual(
+        7,
+      );
       const skipped = around.filter((date) => date !== "2026-09-25");
       expect(detect(series(skipped, 185_000), salary)).not.toBeNull();
       const bonus = around.map((date) =>
@@ -457,8 +517,197 @@ describe("detectedRule", () => {
     expect(detect(payments, {}, "2026-10-28")).not.toBeNull();
   });
 
+  describe("a bill with other charges beside it", () => {
+    /** The dates of the payments this rule would settle. */
+    const settled = (
+      payments: PaymentLike[],
+      overrides: Partial<Verdict> = {},
+    ) => {
+      const found = detect(payments, overrides);
+      if (!found) return null;
+      return matchOccurrences({
+        rules: [{ ...found, id: "rule-1", endDate: null }],
+        payments,
+        from: "2023-01-01",
+        to: "2026-12-31",
+      }).flatMap(({ paid: payment }) => (payment ? [payment.date] : []));
+    };
+
+    test("is found when only the first payment is off", () => {
+      const dates = settled(series(FIRST_OFF, -1_299));
+      expect(dates).toEqual(expect.arrayContaining(FIRST_OFF.slice(1)));
+    });
+
+    test("is found among them, at its own price", () => {
+      const payments = [
+        paid("2026-10-19", -39_720),
+        paid("2026-10-20", -19_151),
+        paid("2026-11-05", -8_991),
+        paid("2026-11-19", -79_435),
+        paid("2026-12-19", -79_430),
+      ];
+      expect(detect(payments)).toMatchObject({
+        amountMinor: 79_430,
+        direction: "out",
+        cadence: "monthly",
+      });
+      expect(settled(payments)).toEqual(
+        expect.arrayContaining(["2026-11-19", "2026-12-19"]),
+      );
+    });
+
+    test("is found when an equal charge came days before it began", () => {
+      expect(
+        detect(series(["2026-10-27", "2026-11-02", "2026-12-01"], -109_800)),
+      ).toMatchObject({ amountMinor: 109_800 });
+    });
+
+    test("takes its price from its own payments only", () => {
+      const beside = [paid("2026-11-25", -5_000), paid("2026-12-25", -5_000)];
+      const withBeside = (own: PaymentLike[]) =>
+        [...own, ...beside].sort((a, b) => a.date.localeCompare(b.date));
+      expect(detect(withBeside(series(MONTHLY)))?.amountMinor).toBe(1_000);
+      const varying = MONTHLY.map((date, index) =>
+        paid(date, [-200_000, -220_000, -190_000, -215_000][index]),
+      );
+      expect(detect(withBeside(varying))?.amountMinor).toBe(206_250);
+    });
+
+    test("is found when weekly too", () => {
+      const dates = [...WEEKLY, "2026-12-11"].sort();
+      expect(settled(series(dates), { cadence: "weekly" })).toEqual(
+        expect.arrayContaining(WEEKLY),
+      );
+    });
+
+    test("has stopped when its own payments have, whatever came later", () => {
+      const own = ["2026-07-10", "2026-08-10", "2026-09-10"];
+      expect(detect(series([...own, "2026-12-25"]))).toBeNull();
+      expect(
+        detect(series([...own, "2026-10-25"]), {}, "2026-10-28"),
+      ).not.toBeNull();
+    });
+
+    test("always yields a rule that settles its own payments", () => {
+      let state = 23;
+      const pick = (below: number) => {
+        state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+        return Math.floor((state / 2 ** 32) * below);
+      };
+      const on = (month: number, date: number) =>
+        new Date(Date.UTC(2026, month, date)).toISOString().slice(0, 10);
+      for (let round = 0; round < 300; round++) {
+        const date = 8 + pick(12);
+        const count = 3 + pick(7);
+        const months = Array.from(
+          { length: count },
+          (_, at) => 12 - count + at,
+        );
+        const own = months.map((month) => on(month, date + pick(3) - 1));
+        // Half a month away, so on no calendar that fits the bill.
+        const beside = months
+          .slice(0, -1)
+          .filter(() => pick(2) === 0)
+          .map((month) => on(month, date + 15));
+        const payments = [
+          ...series(own, -1_000),
+          ...series(beside, -5_000),
+        ].sort((a, b) => a.date.localeCompare(b.date));
+        const hint = JSON.stringify({ own, beside });
+        expect(detect(payments)?.amountMinor, hint).toBe(1_000);
+        expect(settled(payments), hint).toEqual(own);
+      }
+    });
+  });
+
   test("no payments make no rule", () => {
     expect(detect([])).toBeNull();
+  });
+});
+
+describe("steadyBeat", () => {
+  const beat = (dates: readonly string[], today = TODAY) =>
+    steadyBeat(series(dates), today);
+
+  test.each([
+    ["weekly", WEEKLY],
+    ["monthly", MONTHLY],
+    ["quarterly", QUARTERLY],
+    ["yearly", YEARLY],
+  ] as const)("is %s when every payment keeps to it", (cadence, dates) => {
+    expect(beat(dates)).toBe(cadence);
+  });
+
+  test.each([
+    ["monthly", MONTHLY],
+    ["quarterly", QUARTERLY],
+    ["yearly", YEARLY],
+  ] as const)("is %s from two payments on", (cadence, dates) => {
+    expect(beat(dates.slice(-2))).toBe(cadence);
+  });
+
+  test("is weekly from four payments on", () => {
+    expect(beat(WEEKLY.slice(-2))).toBeNull();
+    expect(beat(WEEKLY.slice(-3))).toBeNull();
+    expect(beat(["2026-12-17", "2026-12-22"])).toBeNull();
+    expect(beat(["2026-11-24", ...WEEKLY])).toBe("weekly");
+  });
+
+  test("allows a few days' drift", () => {
+    expect(beat(["2026-11-01", "2026-12-02"])).toBe("monthly");
+    expect(beat(FIRST_OFF.slice(1))).toBe("monthly");
+    expect(beat(["2026-09-01", "2026-10-03", "2026-10-30", "2026-12-02"])).toBe(
+      "monthly",
+    );
+  });
+
+  test("does not mind the amounts", () => {
+    const payments = MONTHLY.map((date, index) =>
+      paid(date, -100 * 9 ** index),
+    );
+    expect(steadyBeat(payments, TODAY)).toBe("monthly");
+  });
+
+  test.each([
+    ["the first is off", FIRST_OFF],
+    ["one falls beside it", [...MONTHLY, "2026-12-24"]],
+    [
+      "one falls between",
+      ["2026-10-10", "2026-10-25", "2026-11-10", "2026-12-10"],
+    ],
+    [
+      "a beat was missed",
+      ["2026-08-10", "2026-09-10", "2026-11-10", "2026-12-10"],
+    ],
+    ["they are two months apart", ["2026-10-10", "2026-12-10"]],
+    ["they are 39 days apart", ["2026-10-01", "2026-11-09", "2026-12-18"]],
+    ["they are days apart", ["2026-12-10", "2026-12-13"]],
+    ["it has stopped", ["2026-07-10", "2026-08-10", "2026-09-10"]],
+    ["there is one", ["2026-12-10"]],
+    ["there are none", []],
+  ])("is null when %s", (_, dates) => {
+    expect(beat(dates)).toBeNull();
+  });
+
+  test("judges stopping by the day it is asked", () => {
+    const dates = ["2026-07-10", "2026-08-10", "2026-09-10"];
+    expect(beat(dates, "2026-10-01")).toBe("monthly");
+  });
+
+  test("never names a cadence detectedRule would refuse", () => {
+    for (const dates of [WEEKLY, MONTHLY, QUARTERLY, YEARLY]) {
+      const payments = series(dates);
+      const cadence = steadyBeat(payments, TODAY);
+      expect(cadence).not.toBeNull();
+      if (!cadence) continue;
+      expect(
+        detectedRule(
+          { id: "c-1", payments },
+          { name: "", cadence, salary: false },
+          TODAY,
+        ),
+      ).not.toBeNull();
+    }
   });
 });
 
