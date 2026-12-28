@@ -67,6 +67,18 @@ const PROJECT_BLOCKS: Record<string, readonly string[]> = {
   ],
   "6b13c4eb225db381c6d4f2ea": ["apps/stockwatcher", "apps/markets-relay"],
   "695f7aeb06e8928f825e5ffd": ["apps/envoy-cli", "apps/envoy"],
+  "6b3224f1fe7b2dc80c6abc79": [
+    "apps/macros-mobile",
+    "apps/macros",
+    "apps/nutrition",
+    "packages/macros-core",
+  ],
+  "6b3224fcfe7b2dc80c6abc7f": ["apps/latex", "packages/latex-editor"],
+  "6b322507fe7b2dc80c6abc84": [
+    "apps/llm-gateway",
+    "apps/ai-gateway",
+    "packages/llm-core",
+  ],
 };
 
 type Die = readonly PlacedBlock[];
