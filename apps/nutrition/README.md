@@ -30,7 +30,7 @@ The API serves searchable food item summaries, barcode lookup, full nutrition da
 ## Requirements
 
 - Bun 1.4+ (monorepo workspace `apps/nutrition`, package `nutrition`)
-- PostgreSQL, Redis and Meilisearch — all on the Pi cloud in production
+- PostgreSQL, Redis and Meilisearch. In production they are the cloud platform's, on the same server as the app
 
 ## Environment
 
@@ -56,10 +56,10 @@ bun run --cwd apps/nutrition/frontend dev   # the query UI, proxied to :3000
 
 ## Deployment
 
-Forge builds `apps/nutrition/Dockerfile` on every push to `main` and serves
-`nutrition.denizlg24.com`. **Forge never applies migrations**: run
-`bun run db:migrate` against production before merging anything that needs a
-new schema. The bundle (`bun build`) and the frontend's `dist` are the only
+Forge builds `apps/nutrition/Dockerfile` and serves `nutrition.denizlg24.com`.
+Terraform (`infra/`) releases it on a push to `main`. **Nothing applies migrations
+to production**: run `bun run db:migrate` before merging a change that needs a new
+schema. It uses `.env.nutrition`. The bundle (`bun build`) and the frontend's `dist` are the only
 things in the runtime image.
 
 ## Scripts
@@ -294,7 +294,8 @@ The default checkpoint path is `.import-state/openfoodfacts-import-checkpoint.js
 ## Search Index
 
 PostgreSQL is the source of truth; Meilisearch only ranks. After any import or
-quality audit the index must be resynced or search will return stale ids:
+quality audit, resync the index (`bun run search:sync`) or search returns stale ids.
+
 ### Relevance
 
 Two document fields exist purely for ranking:

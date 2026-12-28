@@ -1,76 +1,89 @@
-# Pi network and database hardening
+# Network and database access
 
-Current state and the rules that matter. Apply changes from a Tailscale session
-with a second session open.
+How traffic reaches Forge and what protects the public database ports. Apply
+changes from a Tailscale session, with a second session open in case the first one
+locks you out.
 
 ## Cloudflare Tunnel
 
-Token-based (`cloudflared tunnel run --token …`), so **ingress lives in the
-Cloudflare Zero Trust dashboard, not on the Pi** — there is no local
-`config.yml`. Current routing:
+The platform's tunnel uses a token, so its routes live in the Cloudflare
+dashboard. There is no local `config.yml`.
 
 | Hostname | Origin |
-|---|---|
+| --- | --- |
 | `api.denizlg24.com` | `http://localhost:3001` |
-| `search.denizlg24.com` | `http://localhost:7700` (Meilisearch, legacy consumers) |
+| `search.denizlg24.com` | `http://localhost:7700` (Meilisearch) |
+| `grafana.denizlg24.com` | `http://127.0.0.1:3300` |
+| `*.denizlg24.com` | Caddy, which serves the applications |
 
-`cloud.` and `storage.` are Vercel and do not pass through the tunnel. The old
-`storage.`/`cloud.` origin rules were removed at cutover.
+Keep specific names before the wildcard.
 
-`cloudflared`'s own metrics listener is on `127.0.0.1:20241` — host loopback, so
-unreachable from containers. `TUNNEL_HEALTH_URL` therefore points at the public
-`https://api.denizlg24.com/healthz`, which also proves the tunnel is serving.
+`cloudflared` publishes its metrics on the host's loopback, which containers
+cannot reach. `TUNNEL_HEALTH_URL` therefore points at the public
+`https://api.denizlg24.com/healthz`, which also proves the tunnel works.
 
-## UFW
+## Firewall
 
 ```sh
 sudo bash infra/network/apply-firewall.sh
 sudo ufw status numbered
 ```
 
-Policy:
+| Traffic | Rule |
+| --- | --- |
+| Tailscale interface | Allowed |
+| SSH, port 22 | Allowed from anywhere, rate limited: the way in when Tailscale is down |
+| PostgreSQL 5433, MongoDB 27018, Redis 6380 | Public |
+| Redis with TLS, 6381 | Public only with `ENABLE_REDIS_TLS_PORT=true` |
+| API 3001, terminal 3003 | Denied from outside |
 
-- `tailscale0` allowed entirely;
-- WAN SSH 22 rate-limited (break-glass);
-- public database ports 5433, 27018, 6380 open;
-- 3001 and 3003 denied from WAN;
-- Redis TLS 6381 only with `ENABLE_REDIS_TLS_PORT=true`.
+The script does not enable UFW or change its default policy. Before enabling it
+for the first time, confirm that SSH works both over Tailscale and from outside.
 
-**`INPUT` policy is `DROP` and the docker bridges are not exempt**, so a
-container cannot reach any host service without an explicit rule. This is
-required for the API to reach the terminal:
+**Containers cannot reach host services without a rule**, because UFW drops
+incoming traffic from the Docker networks too. The API needs this one for the web
+terminal:
 
 ```sh
 sudo ufw allow from 172.16.0.0/12 to any port 3003 proto tcp
 ```
 
-Symptom when missing: `TimeoutError` from the API. `ConnectionRefused` instead
-means the rule is fine and the host service is down.
+A timeout in the API means the rule is missing. A refused connection means the
+rule works and the terminal service is down.
 
-The script does not enable UFW or change the default policy. If enabling it for
-the first time, confirm both Tailscale and WAN SSH still work first.
+## Public database ports
+
+Projects hosted elsewhere connect to the databases directly. On Forge the
+containers bind only to loopback (`DB_BIND_ADDRESS` in
+`/etc/deniz-platform/platform.env`). Two host units open the public side:
+
+| Unit | Does |
+| --- | --- |
+| `dz-db-ports.service` | Exposes the database ports |
+| `dz-db-upnp.timer` | Keeps the router's port forwards alive |
+
+Their files exist only on the host and in its backup, not in this repository.
+`cloud-ddns.timer` keeps the DNS names on the current home address. It stops
+updating when the `pi` active-site lease belongs to another host.
 
 ## fail2ban
 
-**Ubuntu 24.04 ships fail2ban 1.0.2, which cannot run on Python 3.12** — it
-imports `asynchat`, removed from the stdlib in 3.12, and dies with
-`No module named 'asynchat'`. Apt has no newer version. Install the upstream
-1.1.0 `_all.deb` (architecture-independent):
+**Ubuntu 24.04 ships fail2ban 1.0.2, which cannot run on its Python 3.12**
+(`No module named 'asynchat'`). Install the upstream 1.1.0 package:
 
 ```sh
-sudo dpkg -i /opt/deniz-cloud/cutover/fail2ban_1.1.0-1.upstream1_all.deb
+sudo dpkg -i fail2ban_1.1.0-1.upstream1_all.deb
 sudo systemctl enable --now fail2ban
 sudo fail2ban-client status
 ```
 
-**Bans against the database ports must be written to `DOCKER-USER`, not INPUT.**
-Traffic to a Docker-published port is DNAT'd in PREROUTING and traverses
-FORWARD, so a ban in INPUT — which is where UFW and every stock fail2ban action
-write — is recorded and never sees the packets. `action.d/deniz-docker-user.conf`
-exists for this; the three database jails set `banaction = deniz-docker-user`
-while sshd stays on `ufw`, because SSH is a host service and does reach INPUT.
+**Database bans must go to the `DOCKER-USER` chain.** Traffic to a port that
+Docker publishes never passes through `INPUT`, where UFW and the stock actions
+write, so such a ban is recorded and blocks nothing. The database jails use
+`action.d/deniz-docker-user.conf`; SSH stays on `ufw`.
 
-Verify a ban actually lands in the right chain:
+After any change to how the ports are exposed, check that a ban still blocks a
+real connection from outside, and that it lands in the right chain:
 
 ```sh
 sudo fail2ban-client set deniz-cloud-redis banip 203.0.113.5
@@ -78,16 +91,15 @@ sudo iptables -n -L DOCKER-USER
 sudo fail2ban-client set deniz-cloud-redis unbanip 203.0.113.5
 ```
 
-Database security logs go to journald. Redis does not emit failed AUTH to
-stderr, so the unprivileged `redis-acl-audit` sidecar converts Redis `ACL LOG`
-entries into journal events without touching the Docker socket. Jails and
-filters are in `infra/fail2ban/`; the tailnet range and home LAN are
-whitelisted.
+Redis does not log failed sign-ins, so the `redis-acl-audit` container copies them
+from its ACL log to the journal. Jails and filters are in `infra/fail2ban/`.
 
-## Database TLS (optional, accept-both)
+## Database TLS
 
-Not currently enabled — all three modes are off. To enable, add
-`LETSENCRYPT_EMAIL` to `/etc/deniz-cloud/ddns.env`, then:
+TLS is optional: the databases accept both encrypted and plain connections. It is
+off by default, and only the host's `.env.pi` says whether it is on.
+
+To enable it, add `LETSENCRYPT_EMAIL` to `/etc/deniz-cloud/ddns.env`, then:
 
 ```sh
 sudo apt install certbot python3-certbot-dns-cloudflare
@@ -95,8 +107,8 @@ sudo /usr/local/lib/deniz-cloud/provision-db-certs.sh
 sudo systemctl enable --now cloud-db-cert-renew.timer
 ```
 
-One SAN certificate covers the three public database hostnames, written under
-`/etc/deniz-cloud/tls` and renewed twice daily. Then set in `.env.pi`:
+One certificate covers the three database names. Set the modes in `.env.pi` and
+run `sudo deniz-platform-ctl up`:
 
 ```dotenv
 POSTGRES_TLS_MODE=on
@@ -104,8 +116,8 @@ MONGO_TLS_MODE=allowTLS
 REDIS_TLS_MODE=allow
 ```
 
-Postgres and Mongo negotiate TLS on their existing ports while still accepting
-plaintext; Redis keeps 6380 and adds 6381. Client opt-in:
+PostgreSQL and MongoDB keep their ports. Redis adds 6381. Clients opt in, and the
+system's certificate store is enough:
 
 ```text
 postgresql://USER:PASSWORD@postgres.denizlg24.com:5433/DB?sslmode=verify-full
@@ -113,9 +125,5 @@ mongodb://USER:PASSWORD@mongodb.denizlg24.com:27018/DB?authSource=admin&tls=true
 rediss://default:PASSWORD@redis.denizlg24.com:6381
 ```
 
-Let's Encrypt is publicly trusted, so the OS CA store suffices. Strict TLS-only
-enforcement stays deferred until dependents have migrated.
-
-After any change here, verify from a non-tailnet network that existing plaintext
-clients still connect on 5433, 27018 and 6380. Keep credentials out of shell
-history.
+Afterwards, check from outside the private network that plain clients still
+connect on all three ports.

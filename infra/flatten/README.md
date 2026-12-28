@@ -1,28 +1,49 @@
-# Flatten tooling (plan 039 section 7.0)
+# Moving the databases between hosts
 
-Moves the data plane from the `cloud-home` guest onto the Forge host with
-replication, so writes are fenced only for catch-up and promotion. Copy
-`flatten.env.example` to `/etc/deniz-flatten/flatten.env` (0600). Mutating
-commands are dry-run until `--execute`; every command prints `GATE PASS|FAIL|SKIP`
-lines and a final `RESULT`. Executed step durations accumulate in `$STATE_DIR/timings.tsv`.
+Moves the live data plane from one host to another by replication, so writes stop
+only while the last changes catch up. It moved the platform out of a virtual
+machine onto Forge in December 2026. **That move is done; nothing here runs in
+normal operation.**
 
-`rehearse.sh` runs the whole sequence, plus both rollbacks, against Docker
-stand-ins named `flatten-rehearsal-*` and removes them.
+The names are from that move: `guest` is the old side and `host` the new one.
+Settings, including both sides' addresses, are in `flatten.env.example`. Copy it to
+`/etc/deniz-flatten/flatten.env` with mode 0600.
 
-## Window runbook (run on the host, in this order)
+- Commands that change something are a dry run until `--execute`.
+- Each prints `GATE PASS`, `FAIL` or `SKIP` lines and a final `RESULT`.
+- Step times add up in `$STATE_DIR/timings.tsv`.
 
-Before the window
-1. `forge-platform-install lvm-plan` (physical; run the printed LVM/mkfs/fstab lines by hand), then `forge-platform-install install`.
-2. `flatten/pin-images --execute` (writes `/etc/deniz-platform/images.env`, pulls the digests). Copy `.env.pi`, the Mongo keyfile, binaries for `cloud-storage-metadata` and `picron` from the guest.
-3. Set `PLATFORM_REPL_BIND_ADDRESS` (libvirt bridge IP) in `/etc/deniz-platform/platform.env`.
-4. `flatten/preflight` gate: tools, engines, image pins, empty host data dirs, capacity, client inventory.
-5. `flatten/replicate all --execute`, then `flatten/replicate status` until every engine reports lag near zero. Repeat `flatten/sync-files --execute` until a pass is quick.
+`rehearse.sh` runs the whole sequence and both rollbacks against throwaway Docker
+containers. Run it before planning another move.
 
-The window
-6. `flatten/fence --execute` (gate: PG/Mongo/Redis refuse writes). Clock starts.
-7. `flatten/snapshot-counts --execute`, `flatten/catchup-check`, `flatten/sync-files --final --execute` (gates: caught up, every tree identical).
-8. `flatten/promote --execute` (gates, then prints the step 5 re-point and step 6 DR checklists; the physical parts are by hand).
-9. `flatten/verify-counts --on host` must be all PASS.
-10. `flatten/unfence --on host --execute`, `forge-platform-install fold-env`, `forge-platform-install activate`, `deniz-platform-ctl up`, then the re-point and DR steps printed by promote, then plan 7.0 step 7 verification, then enable one picron.
+## Order
 
-Rollback: before the tunnel connector moves, `flatten/rollback --before-writes --wipe-host --execute`. After writes, `flatten/rollback --after-writes --execute` re-seeds the guest as a replica; a later rollback is `promote --from host --to guest`.
+Before the window, on the new host:
+
+1. `infra/systemd/forge-platform-install lvm-plan` prints the volume commands. Run
+   them by hand, then run `forge-platform-install install`.
+2. `pin-images --execute` records and pulls the exact images. Copy `.env.pi`, the
+   MongoDB key file and the `cloud-storage-metadata` and `picron` binaries.
+3. Set `PLATFORM_REPL_BIND_ADDRESS` in `/etc/deniz-platform/platform.env`.
+4. `preflight` checks tools, engines, images, empty data directories and space.
+5. `replicate all --execute`, then `replicate status` until the lag is near zero.
+   Repeat `sync-files --execute` until a pass is quick.
+
+In the window:
+
+6. `fence --execute` stops writes. The outage starts here.
+7. `snapshot-counts --execute`, `catchup-check`, then
+   `sync-files --final --execute`.
+8. `promote --execute` makes the new side primary and prints the manual steps.
+9. `verify-counts --on host` must pass completely.
+10. `unfence --on host --execute`, then `forge-platform-install fold-env`,
+    `forge-platform-install activate` and `deniz-platform-ctl up`.
+11. Do the manual steps from `promote`, check the services, then enable **one**
+    copy of PiCron.
+
+## Rollback
+
+| When | Command |
+| --- | --- |
+| Before any public write reached the new host | `rollback --before-writes --wipe-host --execute` |
+| After | `rollback --after-writes --execute` copies the data back as a replica. To switch, `promote --from host --to guest` |

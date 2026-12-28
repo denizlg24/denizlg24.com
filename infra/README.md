@@ -1,174 +1,142 @@
 # Infrastructure
 
-This directory holds the deployment definitions for the self-hosted cloud: the
-Raspberry Pi that runs the API, databases and storage, and the host units that
-support it. It documents what runs and how the pieces are arranged; the
-operating procedures and the private environment files live outside the
-repository.
+Deployment definitions for one x86_64 server at home, **Forge**. It runs the cloud
+platform (API, databases, storage, search), builds and serves the applications,
+and holds its own local backups.
 
-The stack is live. `api.denizlg24.com` is served from the Pi behind a
-Cloudflare tunnel; the cloud, storage and deployment dashboards run on Forge
-from their own container images.
+Many names still say `pi`: `.env.pi`, `docker-compose.pi.yml`, the backup profile
+`pi`. They mean the platform's data plane, which once had its own machine.
+
+Operating notes and private environment files live outside this repository.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `compose/` | Production compose files, environment examples, database entrypoints |
-| `systemd/` | Terminal, reboot sentinel, DDNS, certificate renewal and health-check units |
-| `scripts/` | Host install, DDNS and TLS helpers, and the migration safety tooling |
-| `network/`, `fail2ban/` | Firewall rules, Cloudflare Tunnel config, database and SSH jails |
-| `tailscale/` | Private management network configuration |
-| `flatten/` | The [guest-to-host flatten tooling](flatten/README.md) and its Docker rehearsal |
-| `dr/` | The [disaster-recovery system](dr/README.md) |
-| `llm/` | The [local language model](llm/README.md) on the Forge GPU |
-| `forge/` | The [Forge host](forge/README.md) definitions |
+| `compose/` | Compose files, environment examples and database entrypoints |
+| `systemd/` | Units, slices and the installers for them |
+| `scripts/` | Host installers and storage tools |
+| [`forge/`](forge/README.md) | Traffic, builds and the deploy agent |
+| [`network/`](network/SETUP.md), `fail2ban/`, `tailscale/` | Firewall, tunnel, database exposure, bans, private network policy |
+| [`dr/`](dr/README.md) | Backups and recovery |
+| [`observability/`](observability/README.md) | Metrics, logs and alerts |
+| [`llm/`](llm/README.md) | The local language model |
+| `samba/`, `posix-storage/` | Network drives and storage settings |
+| `platform/` | Resource groups and Terraform for platform resources |
+| `status/` | The agent that reports backup jobs to the status page |
+| `launchd/` | The dependency-release job on the owner's Mac |
+| [`flatten/`](flatten/README.md), [`recovery/`](recovery/README.md) | Tools for moving or merging live data |
 
-A copy of this tree is deployed on the Pi. The production environment file
-exists only there, and only the container image ships through continuous
-integration — compose changes are a separate deployment step, which is the most
-common way for the host to end up running a definition that no longer matches
-this directory.
+## Disks
 
-## How a deploy works
+| Mount | Disk | Holds |
+| --- | --- | --- |
+| `/mnt/ssd` | NVMe | Recently used files, databases (`/mnt/ssd/db`), S3 read cache, Prometheus |
+| `/mnt/hdd` | Hard disks, pooled with mergerfs | Files not used recently |
+| `/mnt/build` | NVMe | Build cache, checkouts and logs |
+| `/mnt/disks/hdd8` | The 8 TB hard disk | A pool member; also local backups, WAL archive and Loki |
 
-Pushing to the default branch builds an arm64 image and publishes it to the
-container registry. The host then pulls and recreates the affected services.
-Compose files are validated against the example environment before deployment,
-so a syntax or interpolation error is caught in the repository rather than on
-the host.
+The pool has no redundancy: a dead disk loses its files until they are restored.
+**Never run `mount -a` on the host.** It stacks a second pool on `/mnt/hdd` and
+the storage service shuts itself down. Mount one path at a time.
 
-Rollback re-runs the release with a known-good image tag. Bind mounts are
-untouched by that path, which is what makes it non-destructive and why images
-and volumes are left alone while a failed deploy is being diagnosed.
+## Running the platform
 
-**A healthy container is not a ready one.** The runtime is constructed lazily on
-the first API request, and the health endpoint sits outside the API prefix. A
-container can therefore report healthy having seeded no scheduled tasks,
-reconciled no cache ACLs and started no workers. Readiness is confirmed by an
-authenticated request reaching the API and by the scheduled-task table holding
-the expected schedules — not by the container's own health status.
+The `deniz-cloud` compose project runs on the host, not as a Forge deployment.
+Drive it only through its control script:
+
+```sh
+sudo deniz-platform-ctl up
+sudo deniz-platform-ctl compose ps
+```
+
+It supplies the env files and every compose layer, and a boot uses the same ones.
+Plain `docker compose` can start the wrong image and drop the storage mounts, and
+the health endpoint still answers.
+
+At boot the platform must be healthy before the proxy, the deploy agent and the
+application containers start. At shutdown the applications stop first.
+
+## Releasing the API
+
+`release-cloud.yml` runs on a push to `main` that touches the API, its packages or
+the platform's infrastructure:
+
+1. Build and check the image for amd64 and arm64. The host uses amd64.
+2. Wait for approval of the `forge` environment.
+3. Copy `compose/`, `systemd/`, `scripts/`, `network/`, `fail2ban/` and `dr/` to
+   `/opt/deniz-cloud/infra`.
+4. Validate the compose files against the real environment.
+5. Apply database migrations while the old container still serves.
+6. Pin the image tag, start the stack and wait for the new version to answer.
+
+**Rollback:** run the workflow by hand with an older commit SHA in `image_tag`. It
+does not undo migrations, so those must be additive.
+
+**Copied is not installed.** The release installs the platform and backup units.
+Run these by hand after changing what they install:
+
+| Changed | Run on the host |
+| --- | --- |
+| Terminal, reboot, DDNS or certificate units | `infra/scripts/install-host-units.sh` |
+| Storage units or their validator | `infra/scripts/install-posix-storage-host.sh --execute install` |
+| Network drives | `infra/scripts/install-posix-smb-host.sh --execute install` |
+| Firewall rules | `infra/network/apply-firewall.sh` |
+
+**Healthy does not mean ready.** The API builds its runtime on the first request
+that needs it, so the health endpoint answers before tasks and workers exist.
+After a release, send a request to `/api/me` and expect 401.
 
 ## Host services
 
-Some things deliberately do not run in containers.
+| Service | Why it is not a container |
+| --- | --- |
+| Web terminal | It is a root shell on the host by design. See [its README](../apps/terminal/README.md) |
+| Storage metadata | It alone may write the protected file attributes |
+| PiCron | Its jobs call applications on the host's loopback |
+| Reboot watcher | The API writes a file and the host reboots, so no container holds that power |
+| Deploy agent and Caddy | See [Forge host](forge/README.md) |
 
-**The terminal daemon** is a compiled binary installed on the host and is not
-shipped by continuous integration, so it is replaced by hand and a code change
-is not live until that happens. It runs as root because it is the primary
-remote administration path, which the daemon refuses to do without an explicit
-opt-in in its unit; it still rejects wildcard and publicly routable binds. Its
-process-scoped kill mode keeps the multiplexer server alive across daemon
-restarts, and sessions are reaped after an idle period.
+- **The API reaches Docker only through a proxy** that allows listing, inspecting,
+  stats, exec and restart. The proxy's root filesystem cannot be read-only,
+  because it writes its own configuration at start.
+- **Files must belong to uid 1000**, the API's user. Files written as root still
+  read, but deleting, renaming and uploading fail.
+- **The reboot directory `/var/lib/deniz-cloud` needs the same owner**, or every
+  reboot request fails.
+- **The MongoDB key file must match the data directory's replica set**, or MongoDB
+  does not start.
 
-The API reaches it over the host's tailnet address rather than the container
-bridge gateway: Docker's inter-bridge isolation makes that gateway unroutable
-from the compose network, and the host firewall's default-deny input policy
-requires an explicit rule for the container subnets in any case.
+## Memory and CPU
 
-**The reboot sentinel** is a file the API writes and a host path unit consumes,
-so a container never holds the ability to reboot the machine directly. The
-directory it writes into must be owned by the same unprivileged user the
-container runs as, or every reboot request fails on permissions.
+Systemd slices decide who gives way when the server is busy:
 
-**Docker access** is only ever through a proxy that permits container list,
-inspect, stats, exec and restart — no images, networks, volumes or secrets. The
-proxy cannot run with a read-only root filesystem because it renders its own
-configuration at start, and a temporary filesystem over that directory would
-hide the template.
+| Slice | CPU weight | Memory |
+| --- | --- | --- |
+| `platform.slice` | 1000 | 24 GB protected |
+| `forge-apps.slice` | 200, at most 10 threads | Per application |
+| `observability.slice` | 200 | At most 4 GB |
+| `llm.slice` | 40, at most 6 threads | At most 24 GB |
+| `forge-build.slice` | 10, at most 8 threads | At most 20 GB |
 
-**The MongoDB keyfile** is host-owned and read-only to root, and must match the
-data directory's replica set or the daemon will not start.
+PostgreSQL connections are shared by the API and every project that connects
+directly. If they run out, add a pooler in transaction mode; each extra
+connection costs several megabytes.
 
-**Storage files must be owned by the API's unprivileged user.** Anything written
-as root makes deletes, renames and uploads fail with permission errors while
-reads keep working, which makes the failure look like an application bug rather
-than an ownership one.
+## Database admin tools
 
-## Memory
+Adminer and Mongo Express run only in the `tools` compose profile, on loopback,
+behind the admin application's proxy. Never publish them.
 
-The Pi has just under 4 GB, and the full stack sits at roughly 1.5 GB in steady
-state. The API is capped at 1200 MiB; everything else runs uncapped but
-internally bounded through its own configuration — PostgreSQL shared buffers,
-the MongoDB storage-engine cache, the search process heap, and the Redis memory
-ceiling.
+## Storage migration scripts
 
-Bun is the only genuinely unbounded runtime here, which is why it is the one
-carrying a cgroup limit. An unbounded response buffer previously triggered a
-global out-of-memory condition in which the kernel chose Redis as its victim —
-the failure appeared in a service that had done nothing wrong.
-
-Out-of-memory score adjustments bias the killer away from data and toward
-replaceable processes: negative on the databases, positive on the API, highest
-on sidecars and tools.
-
-The PostgreSQL connection ceiling is shared between the API's pool and every
-dependent project connecting directly. Each backend costs several megabytes, so
-a saturated ceiling is a commitment of most of a gigabyte. The intended answer
-to growth there is a connection pooler in transaction mode, not a higher
-ceiling. The planner's cache-size setting allocates nothing and is tuned
-independently of that budget.
-
-## Migration safety tooling
-
-`scripts/` contains the tooling built for the POSIX storage migration. It is
-recorded here because the safety properties are the interesting part.
-
-The pre-migration snapshot is deliberately separate from the scheduled
-database backups. It freezes and archives both physical storage branches,
-including the object-storage and upload internals, and captures the databases
-and the cache ACL file, preserving extended attributes, POSIX ACLs, sparse
-allocation, ownership, modes and timestamps. It records content and tree
-manifests and only the deployed image identifiers — container environments and
-their secrets are never copied into evidence. By default it refuses to run
-while the API is live; an explicit exception records itself in the manifest
-rather than being silent, and the archive still fails verification if namespace
-bytes change during capture.
-
-The matching verifier restores into disposable loopback filesystems and
-isolated database containers with networking disabled, compares the restored
-trees and every file checksum, writes a proof document, then removes its own
-mounts, loop devices, containers and volumes. Because the completed snapshot
-contains database role hashes and the cache ACL, it is private rollback
-material rather than a backup artifact.
-
-The Samba and mergerfs spike never mounts a production branch. It builds sparse
-loopback images, joins only those with mergerfs, and starts an isolated file
-server. Samba cannot restrict itself to the tailnet interface directly, because
-that interface is a non-broadcast tunnel device, so a dedicated firewall chain
-rejects the SMB port unless the connection arrived on it, with a narrow
-loopback exception for encrypted health checks. The firewall is installed
-before the file server, retained until listener withdrawal is proven, and
-removed on verified failure or teardown. The production units stay masked
-throughout.
-
-Every gate in that spike is fail-closed and reports partial results honestly:
-distinct exit codes separate "safely withdrawn, or a required stop remains"
-from "fail-closed behaviour could not be proven", a reboot check stays
-quarantined until the loopback branches are remounted and their markers
-verified rather than inferring preservation from absence, and the checks report
-an explicit failed overall result so that no subset of them can be mistaken for
-having passed the gate. The adversarial extended-attribute probe is separate
-for the same reason: an accepted reserved stream name is a failure even when
-the file server stores it under an alias instead of overwriting the protected
-attribute.
-
-## Tools
-
-The database administration interfaces run in an optional profile, bound to
-loopback only, and are reached through the admin application's authenticated
-proxy. They are never published.
+`scripts/posix-gate0-*`, `posix-storage-migrate.sh` and `posix-storage-reverse.sh`
+moved files from the old layout to the current one. They default to a dry run. A
+snapshot they take contains database role hashes and cache credentials, so treat
+it as a secret.
 
 ## Health
 
-The public health endpoint returns a JSON status, alongside TCP checks on the
-public database hostnames.
-
-Component detail is available to an authenticated superuser session and covers
-PostgreSQL, MongoDB, Redis, search, disk and the tunnel. The website's
-dependency sub-resources use a deep-health endpoint with a named, encrypted
-credential and per-component JSON assertions, matching what the external
-monitoring provider checks, while the public aggregate and remaining service
-checks continue alongside it. Credentials never appear in a check URL. See
-[resource monitoring](../docs/dr/README.md#resource-monitoring) for how those
-sources fit together.
+`https://api.denizlg24.com/healthz` returns the status and the running version.
+Component detail needs a superuser session or a token. See
+[health monitoring](../docs/dr/README.md#health-monitoring) for what watches what.
