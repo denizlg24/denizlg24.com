@@ -11,6 +11,7 @@ import {
   useRecurring,
 } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
+import { categoryOption } from "@/features/spending/category-picker";
 import { localDay } from "@/lib/dates";
 import { alertError, describeError } from "@/lib/describe-error";
 import { currencySign, editable, parseMoney } from "@/lib/money";
@@ -164,7 +165,7 @@ function Form({ item }: { item: SobraRecurring | null }) {
         label="Category"
         options={[
           { value: NONE, label: "None" },
-          ...categories.map(({ id, name: label }) => ({ value: id, label })),
+          ...categories.map(categoryOption),
         ]}
         value={categoryId ?? NONE}
         onChange={(id) => setCategoryId(id === NONE ? null : id)}

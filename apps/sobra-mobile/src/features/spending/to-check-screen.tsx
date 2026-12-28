@@ -14,6 +14,7 @@ import { alertError } from "@/lib/describe-error";
 import { money } from "@/lib/money";
 import {
   Empty,
+  Field,
   FormScreen,
   goBack,
   HAIRLINE,
@@ -74,6 +75,8 @@ function Question({
   const budgets = useBudgets();
   const edit = useEditPayment();
   const [always, setAlways] = useState(true);
+  const [search, setSearch] = useState("");
+  const wanted = search.trim().toLowerCase();
 
   const answer = (patch: { categoryId: string } | { excluded: true }) => {
     void Haptics.selectionAsync();
@@ -123,7 +126,18 @@ function Question({
       <Loaded query={categories}>
         {(list) => (
           <>
-            {[...list]
+            {list.length >= 9 ? (
+              <Field
+                label="Search categories"
+                hideLabel
+                placeholder="Search"
+                value={search}
+                onChangeText={setSearch}
+                style={styles.where}
+              />
+            ) : null}
+            {list
+              .filter(({ name }) => name.toLowerCase().includes(wanted))
               .sort(
                 (one, two) =>
                   Number(two.id === guess) - Number(one.id === guess) ||

@@ -94,6 +94,16 @@ const withoutNumbers = (text: string) =>
     .trim()
     .slice(0, 120);
 
+/** What may leave here about a payment: no account number, no reference. */
+export function askable(payment: { shop: string; detail: string }) {
+  const detail = withoutNumbers(payment.detail);
+  const shop = withoutNumbers(payment.shop);
+  if (!/\p{L}{2}/u.test(shop || detail)) return null;
+  return shop && detail && detail.toLowerCase() !== shop.toLowerCase()
+    ? `${shop}: ${detail}`
+    : shop || detail;
+}
+
 async function unknownShops(subject: string): Promise<AskedShop[]> {
   const rows = await db
     .selectDistinctOn([payments.shopKey], {
@@ -117,17 +127,12 @@ async function unknownShops(subject: string): Promise<AskedShop[]> {
     .toSorted((left, right) => right.date.localeCompare(left.date))
     .slice(0, ASK_IN_ALL)
     .flatMap((row) => {
-      // An account number must not leave here, wherever the bank put it.
-      const detail = withoutNumbers(row.detail);
-      const shop = withoutNumbers(row.shop);
-      if (!/\p{L}{2}/u.test(shop || detail)) return [];
+      const text = askable(row);
+      if (!text) return [];
       return [
         {
           key: row.key,
-          text:
-            shop && detail && detail.toLowerCase() !== shop.toLowerCase()
-              ? `${shop}: ${detail}`
-              : shop || detail,
+          text,
           amount: money(Math.abs(row.amountMinor), row.currency),
         },
       ];

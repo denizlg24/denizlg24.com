@@ -19,18 +19,10 @@ import {
   Row,
   SwitchRow,
   Text,
-  TextAction,
 } from "@/ui";
 import { CURRENCIES } from "./currencies";
+import { MonthStartField } from "./month-start-field";
 
-const PAYDAY = "payday";
-const STARTS = [
-  { value: PAYDAY, label: "When the salary arrives" },
-  ...Array.from({ length: 28 }, (_, index) => ({
-    value: String(index + 1),
-    label: `Day ${index + 1}`,
-  })),
-];
 const NOTIFICATIONS = [
   { key: "budgets", label: "Budgets" },
   { key: "bills", label: "Bills" },
@@ -57,8 +49,6 @@ export function SettingsScreen() {
   };
   // A switch shows where it was put while the server is still answering.
   const pending = edit.isPending ? edit.variables : null;
-  const start =
-    me.monthStart.kind === "payday" ? PAYDAY : String(me.monthStart.day);
 
   return (
     <PushedScreen title="Settings">
@@ -81,33 +71,7 @@ export function SettingsScreen() {
           value={me.currency}
           onChange={(currency) => save({ currency })}
         />
-        <View>
-          <PickerField
-            label="Month starts"
-            options={STARTS}
-            value={start}
-            onChange={(value) =>
-              save({
-                monthStart:
-                  value === PAYDAY
-                    ? { kind: "payday" }
-                    : { kind: "day", day: Number(value) },
-              })
-            }
-          />
-          {start === PAYDAY && !me.salaryKnown ? (
-            <View style={styles.salary}>
-              <Text size="small" tone="over" style={styles.grow}>
-                No salary found
-              </Text>
-              <TextAction
-                label="Choose it"
-                hint="Choose the salary"
-                onPress={() => router.push("/budgets/bills")}
-              />
-            </View>
-          ) : null}
-        </View>
+        <MonthStartField />
       </View>
 
       <Heading title="Family" />
@@ -184,8 +148,6 @@ export function SettingsScreen() {
 
 const styles = StyleSheet.create({
   fields: { gap: 16, marginTop: 8 },
-  salary: { flexDirection: "row", alignItems: "center", gap: 12 },
-  grow: { flex: 1 },
   off: { marginTop: 10 },
   out: { marginTop: 28 },
 });

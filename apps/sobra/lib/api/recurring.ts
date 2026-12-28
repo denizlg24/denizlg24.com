@@ -134,6 +134,7 @@ export async function editRecurring(
       .update(recurring)
       .set({
         ...patch,
+        ...(patch.status === "dismissed" ? { salary: false } : {}),
         ...(patch.amountMinor === undefined
           ? {}
           : { pricedOn: todayIn(member.timezone) }),
@@ -170,6 +171,7 @@ export async function salaryKnown(subject: string): Promise<boolean> {
     where: and(
       eq(recurring.subject, subject),
       eq(recurring.salary, true),
+      ne(recurring.status, "suggested"),
       isNull(recurring.endDate),
     ),
   });

@@ -1,6 +1,20 @@
+import type { SobraCategory } from "@repo/schemas/sobra";
 import type { ReactNode } from "react";
 import { useCategories } from "@/api/sobra";
-import { Picker } from "@/ui";
+import { type Option, Picker } from "@/ui";
+
+export const categoryOption = (category: SobraCategory): Option => ({
+  value: category.id,
+  label: category.name,
+  detail: category.payments > 0 ? String(category.payments) : undefined,
+  tags: [
+    category.kind === "income"
+      ? "Money in"
+      : category.budgetId
+        ? "In a budget"
+        : "No budget",
+  ],
+});
 
 export function CategoryPicker({
   open,
@@ -24,7 +38,7 @@ export function CategoryPicker({
       header={header}
       value={value}
       onChange={onChange}
-      options={categories.map(({ id, name }) => ({ value: id, label: name }))}
+      options={categories.map(categoryOption)}
     />
   );
 }

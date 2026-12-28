@@ -81,9 +81,11 @@ export default function PrivacyPage() {
         <li>
           <strong>Models that sort payments.</strong> The text and amount of a
           payment, and the names of your categories, go through Vercel AI
-          Gateway to TypeSafe AI and Anthropic. The text is what your bank
-          wrote, so it can hold the name of a person you paid. They are not told
-          who you are.
+          Gateway to TypeSafe AI and Anthropic. When you press Find bills, so do
+          the dates and amounts of payments that may repeat, your salary
+          included. The text is what your bank or you wrote, so it can hold the
+          name of a person you paid or who paid you. They are not told who you
+          are.
         </li>
         <li>
           <strong>Apple, Google or your browser’s maker</strong> deliver alerts,

@@ -12,6 +12,7 @@ export function Dialog({
   footer,
   action,
   onSubmit,
+  tall = false,
   children,
 }: {
   title: string;
@@ -20,6 +21,8 @@ export function Dialog({
   /** Sits beside the close button. */
   action?: ReactNode;
   onSubmit?: () => void;
+  /** Its full height however little it holds, so a search does not move it. */
+  tall?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -48,13 +51,15 @@ export function Dialog({
       aria-label={title}
       tabIndex={-1}
       onCancel={(event) => {
+        // React passes on the cancel of a dialog opened from this one.
+        if (event.target !== ref.current) return;
         event.preventDefault();
         onClose();
       }}
       onMouseDown={(event) => {
         if (event.target === ref.current) onClose();
       }}
-      className="m-auto h-dvh max-h-none w-full max-w-none overflow-hidden outline-none bg-ground md:h-auto md:max-h-[88dvh] md:max-w-3xl md:rounded-[6px] md:shadow-[0_24px_60px_-12px_rgb(0_0_0/0.35)]"
+      className={`m-auto h-dvh max-h-none w-full max-w-none overflow-hidden outline-none bg-ground ${tall ? "md:h-[88dvh]" : "md:h-auto"} md:max-h-[88dvh] md:max-w-3xl md:rounded-[6px] md:shadow-[0_24px_60px_-12px_rgb(0_0_0/0.35)]`}
     >
       <Body
         className="flex h-full flex-col md:max-h-[88dvh]"

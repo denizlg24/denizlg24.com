@@ -6,7 +6,6 @@ import type {
   SobraPayment,
 } from "@repo/schemas/sobra";
 import { useEffect, useRef, useState } from "react";
-
 import { shortAndYear } from "@/lib/client/dates";
 import { euros, paid, parseMoney, typed } from "@/lib/client/money";
 import {
@@ -34,6 +33,7 @@ import { DayBars } from "./day-bars";
 import { Figures } from "./figures";
 import { AmountField, DateField, FilterDialog } from "./filter-dialog";
 import { PaymentDialog } from "./payment-dialog";
+import { PickerField } from "./picker";
 import { AddButton, Button, Chip, Empty, Field, Waiting } from "./ui";
 
 const TITLES: Record<SpendingView["flow"], string> = {
@@ -363,26 +363,19 @@ function Filters({
   const box = "hidden md:block md:flex-[1_1_30%] lg:flex-[1_1_130px]";
   return (
     <>
-      <Field label="Period" className={box}>
-        <select
-          className="control"
-          value={view.period}
-          onChange={(event) =>
-            patch({
-              period: PERIODS.find(({ value }) => value === event.target.value)
-                ?.value,
-              from: undefined,
-              to: undefined,
-            })
-          }
-        >
-          {PERIODS.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </Field>
+      <PickerField
+        label="Period"
+        className={box}
+        options={PERIODS}
+        value={view.period}
+        onChange={(picked) =>
+          patch({
+            period: PERIODS.find(({ value }) => value === picked)?.value,
+            from: undefined,
+            to: undefined,
+          })
+        }
+      />
       {view.period === "custom" ? (
         <>
           <DateField
@@ -399,87 +392,82 @@ function Filters({
           />
         </>
       ) : null}
-      <Field label={budgets.length > 0 ? "Budget" : "Category"} className={box}>
-        <select
-          className="control"
-          value={
-            view.budget
-              ? `budget:${view.budget}`
-              : view.category
-                ? `category:${view.category}`
-                : ""
-          }
-          onChange={(event) => {
-            const [kind, id] = event.target.value.split(":");
+      <PickerField
+        label={budgets.length > 0 ? "Budget" : "Category"}
+        className={box}
+        value={
+          view.budget
+            ? `budget:${view.budget}`
+            : view.category
+              ? `category:${view.category}`
+              : ""
+        }
+        onChange={(picked) => {
+          const [kind, id] = picked.split(":");
+          patch({
+            budget: kind === "budget" ? id : undefined,
+            category: kind === "category" ? id : undefined,
+          });
+        }}
+        options={[
+          {
+            value: "",
+            label: budgets.length > 0 ? "All budgets" : "All categories",
+          },
+          ...(budgets.length > 0
+            ? [...budgets, { id: "none", name: "No budget" }]
+            : []
+          ).map(({ id, name }) => ({
+            value: `budget:${id}`,
+            label: name,
+            detail: "Budget",
+            tags: ["Budgets"],
+          })),
+          ...categories.map((category) => ({
+            value: `category:${category.id}`,
+            label: category.name,
+            detail: budgets.length > 0 ? "Category" : undefined,
+            tags: ["Categories"],
+          })),
+          {
+            value: "category:none",
+            label: "No category",
+            tags: ["Categories"],
+          },
+        ]}
+      />
+      <PickerField
+        label="Account"
+        className={box}
+        value={view.account ?? ""}
+        onChange={(account) => patch({ account: account || undefined })}
+        options={[
+          { value: "", label: "All accounts" },
+          ...accounts.map(({ id, name }) => ({ value: id, label: name })),
+        ]}
+      />
+      <PickerField
+        label="Amount"
+        className={box}
+        value={typing ? "custom" : String(view.min ?? "")}
+        onChange={(picked) => {
+          setCustom(picked === "custom");
+          if (picked !== "custom") {
             patch({
-              budget: kind === "budget" ? id : undefined,
-              category: kind === "category" ? id : undefined,
+              min: picked === "" ? undefined : Number(picked),
+              max: undefined,
             });
-          }}
-        >
-          <option value="">
-            {budgets.length > 0 ? "All budgets" : "All categories"}
-          </option>
-          {budgets.length > 0 ? (
-            <optgroup label="Budgets">
-              {budgets.map((budget) => (
-                <option key={budget.id} value={`budget:${budget.id}`}>
-                  {budget.name}
-                </option>
-              ))}
-              <option value="budget:none">No budget</option>
-            </optgroup>
-          ) : null}
-          <optgroup label="Categories">
-            {categories.map((category) => (
-              <option key={category.id} value={`category:${category.id}`}>
-                {category.name}
-              </option>
-            ))}
-            <option value="category:none">No category</option>
-          </optgroup>
-        </select>
-      </Field>
-      <Field label="Account" className={box}>
-        <select
-          className="control"
-          value={view.account ?? ""}
-          onChange={(event) =>
-            patch({ account: event.target.value || undefined })
           }
-        >
-          <option value="">All accounts</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>
-              {account.name}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="Amount" className={box}>
-        <select
-          className="control"
-          value={typing ? "custom" : (view.min ?? "")}
-          onChange={(event) => {
-            const { value } = event.target;
-            setCustom(value === "custom");
-            if (value !== "custom") {
-              patch({
-                min: value === "" ? undefined : Number(value),
-                max: undefined,
-              });
-            }
-          }}
-        >
-          <option value="">Any amount</option>
-          {steps.map((step) => (
-            <option key={step} value={step}>
-              {euros(step, currency)} or more
-            </option>
-          ))}
-          <option value="custom">Custom</option>
-        </select>
-      </Field>
+        }}
+        options={[
+          { value: "", label: "Any amount" },
+          ...steps.map((step) => ({
+            value: String(step),
+            label: `${euros(step, currency)} or more`,
+          })),
+          { value: "custom", label: "Custom" },
+        ]}
+      />
       {typing ? (
         <AmountRange
           view={view}
@@ -488,24 +476,15 @@ function Filters({
           patch={patch}
         />
       ) : null}
-      <Field label="Show" className={box}>
-        <select
-          className="control"
-          value={view.flow}
-          onChange={(event) =>
-            patch({
-              flow: FLOWS.find(({ value }) => value === event.target.value)
-                ?.value,
-            })
-          }
-        >
-          {FLOWS.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </Field>
+      <PickerField
+        label="Show"
+        className={box}
+        options={FLOWS}
+        value={view.flow}
+        onChange={(picked) =>
+          patch({ flow: FLOWS.find(({ value }) => value === picked)?.value })
+        }
+      />
     </>
   );
 }

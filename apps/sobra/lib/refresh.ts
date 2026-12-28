@@ -6,6 +6,7 @@ import { refreshAlerts } from "@/lib/alerts";
 import type { Attended } from "@/lib/bank/enable-banking";
 import { isSyncing, type SyncOutcome, syncConnection } from "@/lib/bank/sync";
 import { categorise } from "@/lib/ledger/categorise";
+import { askForBills, saveBills } from "@/lib/ledger/detect";
 import { fillBase } from "@/lib/ledger/rates";
 import { linkTransfers, reconcileRecurring } from "@/lib/ledger/reconcile";
 import { reason } from "@/lib/log";
@@ -65,6 +66,25 @@ export async function settleQuietly(subject: string): Promise<void> {
   await settle(subject).catch((error: unknown) =>
     console.error("[settle]", reason(error)),
   );
+}
+
+/**
+ * Looks for bills and salaries the rules miss, for the member to confirm, and
+ * says how many there were. Null while a bank is still being read.
+ */
+export async function findBills(member: MemberRow): Promise<number | null> {
+  const { subject } = member;
+  if (await isSyncing(subject)) return null;
+  const today = todayIn(member.timezone);
+  // Asked outside the queue, which a slow model would hold up.
+  const rules = await askForBills(subject, today);
+  let saved = 0;
+  await inTurn(subject, async () => {
+    saved = await saveBills(subject, rules);
+  });
+  // What was found is saved, whatever becomes of the rest.
+  await settleQuietly(subject);
+  return saved;
 }
 
 /** Alerts alone: bills come due on days when nothing else changes. */

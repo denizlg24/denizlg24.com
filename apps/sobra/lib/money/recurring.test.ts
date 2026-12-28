@@ -7,6 +7,7 @@ import {
   occurrences,
   type PaymentLike,
   type Rule,
+  usualAmount,
 } from "./recurring";
 
 function rule(overrides: Partial<Rule> = {}): Rule {
@@ -197,6 +198,50 @@ describe("matchOccurrences", () => {
     expect(paidIdFor(payment)).toBeNull();
   });
 
+  describe("a payment already tied to the rule", () => {
+    const tied = (
+      payment: PaymentLike,
+      recurringId: string | null = "rule-1",
+    ) => ({
+      ...payment,
+      recurringId,
+    });
+
+    test.each([-30_000, -500, -13_501])("settles it at %i", (amountMinor) => {
+      const payment = tied(paid("2026-12-15", amountMinor));
+      expect(paidIdFor(payment)).toBe(payment.id);
+    });
+
+    test("still has to fit in every other way", () => {
+      const far = -30_000;
+      for (const payment of [
+        paid("2026-12-15", 30_000),
+        paid("2026-12-07", far),
+        paid("2026-12-23", far),
+        paid("2026-12-15", far, "SPOTIFY"),
+        { ...paid("2026-12-15", far), currency: "DKK" },
+      ]) {
+        expect(paidIdFor(tied(payment))).toBeNull();
+      }
+    });
+
+    test.each(["rule-2", null])("to %p instead needs a near amount", (id) => {
+      expect(paidIdFor(tied(paid("2026-12-15", -13_501), id))).toBeNull();
+      const near = tied(paid("2026-12-15", -13_500), id);
+      expect(paidIdFor(near)).toBe(near.id);
+    });
+
+    test("settles only one occurrence", () => {
+      const found = matchOccurrences({
+        rules: [rule({ cadence: "weekly", anchorDate: "2026-12-01" })],
+        payments: [tied(paid("2026-12-08", -30_000))],
+        ...december,
+      });
+      expect(found.length).toBe(5);
+      expect(found.filter((item) => item.paid)).toHaveLength(1);
+    });
+  });
+
   test("without a shop key goes by a word of the rule's name", () => {
     const named = { name: "Netflix family", shopKey: null };
     const right = paid("2026-12-15", -10_000, "NETFLIX AMSTERDAM");
@@ -376,5 +421,131 @@ describe("findRecurring", () => {
 
   test("finds nothing in nothing", () => {
     expect(findRecurring([], today)).toEqual([]);
+  });
+});
+
+describe("usualAmount", () => {
+  test("is the only amount there is", () => {
+    expect(usualAmount([1_099])).toBe(1_099);
+  });
+
+  test("is a steady price", () => {
+    expect(usualAmount([1_099, 1_099])).toBe(1_099);
+    expect(usualAmount(Array.from({ length: 9 }, () => 1_099))).toBe(1_099);
+  });
+
+  test.each([
+    ["rises", [1_299, 1_299, 1_299, 1_599], 1_599],
+    ["rises after only two", [1_000, 1_000, 1_200], 1_200],
+    ["rises by 35%", [1_000, 1_000, 1_000, 1_350], 1_350],
+    ["falls", [1_000, 1_000, 1_000, 800], 800],
+    ["falls by 35%", [1_000, 1_000, 1_000, 650], 650],
+  ])("is the new price when a steady one %s", (_, amounts, expected) => {
+    expect(usualAmount(amounts)).toBe(expected);
+  });
+
+  test.each([
+    ["a double salary", [185_000, 185_000, 185_000, 370_000], 185_000],
+    ["one after only two", [185_000, 185_000, 370_000], 185_000],
+    ["one just past 35%", [1_000, 1_000, 1_000, 1_351], 1_000],
+    ["a far smaller one", [1_000, 1_000, 1_000, 200], 1_000],
+  ])("stays at the steady price after %s", (_, amounts, expected) => {
+    expect(usualAmount(amounts)).toBe(expected);
+  });
+
+  test("averages a salary that differs every time", () => {
+    // (2000 + 2200 + 1900 + 2150) / 4 = 2062.50
+    expect(usualAmount([200_000, 220_000, 190_000, 215_000])).toBe(206_250);
+    expect(usualAmount([1_000, 1_200])).toBe(1_100);
+  });
+
+  test("rounds the average to the nearest cent", () => {
+    // 3310 / 3 = 1103.33 and 3311 / 3 = 1103.67
+    expect(usualAmount([1_000, 1_100, 1_210])).toBe(1_103);
+    expect(usualAmount([1_000, 1_100, 1_211])).toBe(1_104);
+  });
+
+  test("leaves a bonus month out of the average", () => {
+    // The same four as above, so the same 2062.50.
+    expect(usualAmount([200_000, 220_000, 410_000, 190_000, 215_000])).toBe(
+      206_250,
+    );
+    expect(usualAmount([200_000, 220_000, 190_000, 410_000, 215_000])).toBe(
+      206_250,
+    );
+  });
+
+  test("is the steady price again after a bonus month", () => {
+    expect(usualAmount([185_000, 185_000, 370_000, 185_000])).toBe(185_000);
+    expect(usualAmount([185_000, 185_000, 370_000, 185_000, 185_000])).toBe(
+      185_000,
+    );
+  });
+
+  test("looks at the last six only", () => {
+    // 6540 / 6; the two old ones would be near enough to count.
+    const recent = [1_000, 1_100, 1_210, 1_050, 1_160, 1_020];
+    expect(usualAmount(recent)).toBe(1_090);
+    expect(usualAmount([1_400, 1_400, ...recent])).toBe(1_090);
+  });
+
+  test("is the latest when each is within 5% of its neighbour", () => {
+    expect(usualAmount([1_000, 1_040])).toBe(1_040);
+    expect(usualAmount([1_000, 1_050])).toBe(1_050);
+    expect(usualAmount([1_000, 950])).toBe(950);
+    expect(usualAmount([1_000, 1_040, 1_080])).toBe(1_080);
+  });
+
+  test.each([
+    ["a rise", [1_000, 1_000, 1_200, 1_200], 1_200],
+    ["a rise after one", [1_000, 1_200, 1_200], 1_200],
+    ["a fall", [1_000, 1_000, 800, 800], 800],
+    ["a rise of 35%", [1_000, 1_000, 1_350, 1_350], 1_350],
+  ])("is the new price once %s has held", (_, amounts, expected) => {
+    expect(usualAmount(amounts)).toBe(expected);
+  });
+
+  test("forgets a change from before the last six", () => {
+    expect(usualAmount([900, 1_000, 1_000, 1_000, 1_000, 1_200, 1_200])).toBe(
+      1_200,
+    );
+  });
+
+  test("averages amounts that changed more than once, even if the last two are close", () => {
+    // (1500 + 1700 + 2000 + 2050) / 4 = 1812.50
+    expect(usualAmount([150_000, 170_000, 200_000, 205_000])).toBe(181_250);
+    // (10 + 12 + 10 + 10.20) / 4 = 10.55
+    expect(usualAmount([1_000, 1_200, 1_000, 1_020])).toBe(1_055);
+    // The same four with a bonus month among them.
+    expect(usualAmount([150_000, 170_000, 400_000, 200_000, 205_000])).toBe(
+      181_250,
+    );
+  });
+
+  test("is the average just past 5%", () => {
+    expect(usualAmount([1_000, 1_052])).toBe(1_026);
+  });
+
+  test("is a whole number between the recent least and most, and leaves its input alone", () => {
+    let state = 11;
+    const pick = (below: number) => {
+      state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+    for (let round = 0; round < 500; round++) {
+      const spread = [2, 40, 5_000][pick(3)] ?? 2;
+      const amounts = Array.from(
+        { length: 1 + pick(10) },
+        () => 1_000 + pick(spread),
+      );
+      const before = [...amounts];
+      const usual = usualAmount(amounts);
+      const recent = before.slice(-6);
+      const hint = JSON.stringify({ before, usual });
+      expect(Number.isInteger(usual), hint).toBe(true);
+      expect(usual, hint).toBeGreaterThanOrEqual(Math.min(...recent));
+      expect(usual, hint).toBeLessThanOrEqual(Math.max(...recent));
+      expect(amounts).toEqual(before);
+    }
   });
 });

@@ -5,12 +5,13 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { write } from "@/lib/client/api";
-import { currencyOptions } from "@/lib/client/currencies";
 import { localToday } from "@/lib/client/dates";
 import { parseMoney } from "@/lib/client/money";
 import { useAccounts } from "@/lib/client/queries";
 import { CategoryField, chose, settleCategory } from "./category-field";
+import { CurrencyField } from "./currency-field";
 import { Dialog } from "./dialog";
+import { PickerField } from "./picker";
 import { Button, Chip, Failure, Field } from "./ui";
 
 export function AddPayment({
@@ -104,17 +105,7 @@ export function AddPayment({
               onChange={(event) => setAmount(event.target.value)}
             />
           </Field>
-          <Field label="Currency" className="w-24">
-            <select
-              className="control"
-              value={unit}
-              onChange={(event) => setUnit(event.target.value)}
-            >
-              {currencyOptions(currency).map(([code]) => (
-                <option key={code}>{code}</option>
-              ))}
-            </select>
-          </Field>
+          <CurrencyField value={unit} onChange={setUnit} short />
         </div>
         <Field label={out ? "Shop" : "From"} error={tried ? wrong.shop : null}>
           <input
@@ -132,20 +123,15 @@ export function AddPayment({
             onChange={(event) => setDate(event.target.value)}
           />
         </Field>
-        <Field label="Account">
-          <select
-            className="control"
-            value={accountId}
-            onChange={(event) => setPicked(event.target.value)}
-          >
-            {cash ? null : <option value="">Cash</option>}
-            {accounts.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <PickerField
+          label="Account"
+          value={accountId}
+          onChange={setPicked}
+          options={[
+            ...(cash ? [] : [{ value: "", label: "Cash" }]),
+            ...accounts.map(({ id, name }) => ({ value: id, label: name })),
+          ]}
+        />
         <CategoryField
           value={category}
           onChange={setCategory}

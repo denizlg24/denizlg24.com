@@ -54,10 +54,13 @@ export function Field({
   label,
   hint,
   error,
+  says,
   className = "",
   children,
 }: {
   label: string;
+  /** What a button shows, which its label would otherwise hide. */
+  says?: ReactNode;
   hint?: ReactNode;
   error?: string | null;
   className?: string;
@@ -68,6 +71,7 @@ export function Field({
     <div className={className}>
       <label htmlFor={id} className="mb-[5px] block text-sm text-muted">
         {label}
+        {says ? <span className="sr-only">, {says}</span> : null}
       </label>
       {cloneElement(children, { id })}
       {error ? (

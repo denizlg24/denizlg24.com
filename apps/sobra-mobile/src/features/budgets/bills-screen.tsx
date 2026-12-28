@@ -1,7 +1,7 @@
 import type { SobraRecurring } from "@repo/schemas/sobra";
 import { router } from "expo-router";
-import { StyleSheet, View } from "react-native";
-import { useEditRecurring, useRecurring } from "@/api/sobra";
+import { Alert, StyleSheet, View } from "react-native";
+import { useEditRecurring, useFindRecurring, useRecurring } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
 import { shortDay } from "@/lib/dates";
 import { alertError } from "@/lib/describe-error";
@@ -48,10 +48,13 @@ export function BillsScreen() {
           const found = items.filter(({ status }) => status === "suggested");
           if (items.length === 0) {
             return (
-              <Empty
-                title="No bills yet"
-                action={{ label: "Add a bill", onPress: newBill }}
-              />
+              <>
+                <Empty
+                  title="No bills yet"
+                  action={{ label: "Add a bill", onPress: newBill }}
+                />
+                <FindBills />
+              </>
             );
           }
           return (
@@ -60,6 +63,7 @@ export function BillsScreen() {
                 <Total label="Bills" minor={monthlyOutMinor} />
                 <Total label="Money in" minor={monthlyInMinor} />
               </View>
+              <FindBills />
               {found.length > 0 ? <Heading title="Found" /> : null}
               {found.map((item) => (
                 <Found key={item.id} item={item} currency={currency} />
@@ -79,6 +83,26 @@ export function BillsScreen() {
         }}
       </Loaded>
     </PushedScreen>
+  );
+}
+
+function FindBills() {
+  const find = useFindRecurring();
+  return (
+    <Button
+      label="Find bills"
+      kind="outline"
+      busy={find.isPending}
+      style={styles.find}
+      onPress={() =>
+        find.mutate(undefined, {
+          onSuccess: ({ found }) => {
+            if (found === 0) Alert.alert("Nothing new found");
+          },
+          onError: alertError,
+        })
+      }
+    />
   );
 }
 
@@ -149,6 +173,7 @@ function Found({ item, currency }: { item: SobraRecurring; currency: string }) {
 const styles = StyleSheet.create({
   totals: { flexDirection: "row", gap: 14, marginTop: 8 },
   total: { flex: 1 },
+  find: { marginTop: 18 },
   found: { marginBottom: 12 },
   answers: { flexDirection: "row", gap: 8, marginTop: 12 },
   answer: { flex: 1, minHeight: 48 },

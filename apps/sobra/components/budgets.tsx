@@ -8,11 +8,13 @@ import { useBudgets, useMe } from "@/lib/client/queries";
 import { BudgetForm } from "./budget-form";
 import { BudgetTabs } from "./budget-tabs";
 import { BudgetsTable } from "./budgets-table";
+import { MonthStartField } from "./month-start-field";
 import { Suggestions } from "./suggestions";
 import { AddButton, Empty, Waiting } from "./ui";
 
 export function Budgets() {
-  const currency = useMe().data?.currency ?? "EUR";
+  const me = useMe().data;
+  const currency = me?.currency ?? "EUR";
   const { data, error, refetch } = useBudgets();
   const [adding, setAdding] = useState(false);
   const has = (data?.budgets.length ?? 0) > 0;
@@ -25,18 +27,19 @@ export function Budgets() {
       </BudgetTabs>
       {data ? (
         <div className="flex flex-col gap-10">
+          <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
+            {has ? <Headline data={data} currency={currency} /> : null}
+            {me ? <MonthStartField me={me} className="w-full md:w-52" /> : null}
+          </div>
           {has ? (
-            <>
-              <Headline data={data} currency={currency} />
-              <BudgetsTable
-                budgets={data.budgets}
-                otherSpentMinor={data.otherSpentMinor}
-                total={data.total}
-                period={data.period}
-                currency={currency}
-                detailed
-              />
-            </>
+            <BudgetsTable
+              budgets={data.budgets}
+              otherSpentMinor={data.otherSpentMinor}
+              total={data.total}
+              period={data.period}
+              currency={currency}
+              detailed
+            />
           ) : null}
           <Suggestions
             currency={currency}

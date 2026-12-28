@@ -25,6 +25,8 @@ export interface PaymentLike {
   currency: string;
   shopKey: string;
   shop: string;
+  /** The rule it settled when last looked at. */
+  recurringId?: string | null;
 }
 
 /** How many times a year, for rolling bills up to one month. */
@@ -90,8 +92,14 @@ export interface Occurrence {
 function pays(rule: Rule, payment: PaymentLike): boolean {
   if (payment.amountMinor < 0 !== (rule.direction === "out")) return false;
   if (payment.currency !== rule.currency) return false;
+  // What a rule expects moves with its payments, and must not unpay them.
   const gap = Math.abs(Math.abs(payment.amountMinor) - rule.amountMinor);
-  if (gap > rule.amountMinor * AMOUNT_SHARE) return false;
+  if (
+    payment.recurringId !== rule.id &&
+    gap > rule.amountMinor * AMOUNT_SHARE
+  ) {
+    return false;
+  }
   // The amount alone never identifies a payee.
   return rule.shopKey
     ? sameParty(rule.shopKey, payment.shopKey)
@@ -166,12 +174,44 @@ export interface FoundRule {
   sure: boolean;
 }
 
-function median(values: readonly number[]): number {
+export function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2
     ? (sorted[middle] ?? 0)
     : Math.round(((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2);
+}
+
+const near = (value: number, other: number) =>
+  Math.abs(value - other) <= other * 0.05;
+
+/**
+ * What to expect next, from what was paid before, oldest first. A price holds
+ * or changes for good; an amount that differs every time, such as a salary
+ * with overtime, is worth its average, without the month of a bonus.
+ */
+export function usualAmount(amounts: readonly number[]): number {
+  const recent = amounts.slice(-6);
+  const first = recent[0] ?? 0;
+  const latest = recent.at(-1) ?? first;
+  const changes = recent.flatMap((amount, index) =>
+    index > 0 && !near(amount, recent[index - 1] ?? amount) ? [index] : [],
+  );
+  if (changes.length === 0) return latest;
+  if (changes.length === 1 && recent.length > 2) {
+    const oneOff =
+      changes[0] === recent.length - 1 &&
+      Math.abs(latest - first) > first * AMOUNT_SHARE;
+    return oneOff ? (recent.at(-2) ?? latest) : latest;
+  }
+  const middle = median(recent);
+  const ordinary = recent.filter(
+    (amount) => Math.abs(amount - middle) <= middle * AMOUNT_SHARE,
+  );
+  if (ordinary.length === 0) return middle;
+  return Math.round(
+    ordinary.reduce((sum, amount) => sum + amount, 0) / ordinary.length,
+  );
 }
 
 const RHYTHMS: {
