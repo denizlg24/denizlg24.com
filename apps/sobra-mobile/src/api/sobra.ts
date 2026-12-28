@@ -22,6 +22,7 @@ import {
   sobraOverview,
   sobraPayment,
   sobraPayments,
+  sobraRecurringFound,
   sobraRecurringList,
   sobraSyncResult,
 } from "@repo/schemas/sobra";
@@ -220,6 +221,13 @@ export const useEditRecurring = () =>
   useMutation({
     mutationFn: ({ id, ...body }: SobraRecurringPatch & { id: string }) =>
       api(`recurring/${id}`, sobraRecurringList, { method: "PATCH", body }),
+    onSuccess: refreshAll,
+  });
+
+export const useFindRecurring = () =>
+  useMutation({
+    mutationFn: () =>
+      api("recurring/find", sobraRecurringFound, { method: "POST" }),
     onSuccess: refreshAll,
   });
 

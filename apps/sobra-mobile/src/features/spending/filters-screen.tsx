@@ -21,6 +21,7 @@ import {
   Text,
   TextAction,
 } from "@/ui";
+import { categoryOption } from "./category-picker";
 import {
   type Filters,
   filterStore,
@@ -148,18 +149,16 @@ export function FiltersScreen() {
         />
       </Section>
       {budgets.length > 0 ? (
-        <Section title="Budget">
-          <ChipGroup
-            label="Budget"
-            options={[
-              { value: ANY, label: "All" },
-              ...budgets.map(({ id, name }) => ({ value: id, label: name })),
-              { value: "none", label: "No budget" },
-            ]}
-            value={draft.budget ?? ANY}
-            onChange={(id) => set({ budget: id === ANY ? null : id })}
-          />
-        </Section>
+        <PickerField
+          label="Budget"
+          options={[
+            { value: ANY, label: "All" },
+            ...budgets.map(({ id, name }) => ({ value: id, label: name })),
+            { value: "none", label: "No budget" },
+          ]}
+          value={draft.budget ?? ANY}
+          onChange={(id) => set({ budget: id === ANY ? null : id })}
+        />
       ) : null}
       {accounts.length > 1 ? (
         <Section title="Account">
@@ -181,7 +180,7 @@ export function FiltersScreen() {
         options={[
           { value: ANY, label: "All" },
           { value: "none", label: "No category" },
-          ...categories.map(({ id, name }) => ({ value: id, label: name })),
+          ...categories.map(categoryOption),
         ]}
         value={draft.category ?? ANY}
         onChange={(id) => set({ category: id === ANY ? null : id })}

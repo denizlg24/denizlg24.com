@@ -27,10 +27,24 @@ import {
   matchOccurrences,
   type PaymentLike,
   type Rule,
+  usualAmount,
 } from "@/lib/money/recurring";
 import { findTransfers } from "@/lib/money/transfers";
 
 const HISTORY_MONTHS = 14;
+export const historyStart = (today: string) =>
+  addMonths(today, -HISTORY_MONTHS);
+
+/** Whether a rule, even a dismissed one, already speaks for this payment. */
+export const spokenFor = (
+  rules: readonly { shopKey: string | null; direction: "out" | "in" }[],
+  payment: Pick<PaymentLike, "shopKey" | "amountMinor">,
+) =>
+  rules.some(
+    (rule) =>
+      rule.shopKey === payment.shopKey &&
+      rule.direction === (payment.amountMinor < 0 ? "out" : "in"),
+  );
 
 /** Moves between the member's own accounts, which are neither spent nor earned. */
 export async function linkTransfers(subject: string, today: string) {
@@ -54,7 +68,7 @@ export async function linkTransfers(subject: string, today: string) {
         sql`${payments.categorySource} is distinct from 'user'`,
         eq(payments.excluded, false),
         eq(accounts.hidden, false),
-        gte(payments.date, addMonths(today, -HISTORY_MONTHS)),
+        gte(payments.date, historyStart(today)),
       ),
     );
   const pairs = findTransfers(rows);
@@ -121,7 +135,7 @@ export async function rulesOf(subject: string): Promise<Rule[]> {
     .where(and(eq(recurring.subject, subject), eq(recurring.status, "active")));
 }
 
-async function steadyPayments(subject: string, since: string) {
+export async function steadyPayments(subject: string, since: string) {
   return db
     .select({
       id: payments.id,
@@ -131,6 +145,7 @@ async function steadyPayments(subject: string, since: string) {
       currency: payments.currency,
       shopKey: payments.shopKey,
       shop: payments.shop,
+      detail: payments.detail,
       recurringId: payments.recurringId,
       categoryId: payments.categoryId,
     })
@@ -150,7 +165,7 @@ async function steadyPayments(subject: string, since: string) {
 
 /** Spots new bills, then ties every payment to the bill it settled. */
 export async function reconcileRecurring(subject: string, today: string) {
-  const since = addMonths(today, -HISTORY_MONTHS);
+  const since = historyStart(today);
   const rows = await steadyPayments(subject, since);
   const held = await db
     .select()
@@ -174,14 +189,8 @@ export async function reconcileRecurring(subject: string, today: string) {
   }
   const known = held.filter((rule) => !baseless.includes(rule));
 
-  const taken = (row: PaymentLike) =>
-    known.some(
-      (rule) =>
-        rule.shopKey === row.shopKey &&
-        rule.direction === (row.amountMinor < 0 ? "out" : "in"),
-    );
   const found = findRecurring(
-    rows.filter((row) => !row.recurringId && !taken(row)),
+    rows.filter((row) => !row.recurringId && !spokenFor(known, row)),
     today,
   );
   const hasSalary = known.some((rule) => rule.salary);
@@ -239,25 +248,30 @@ export async function reconcileRecurring(subject: string, today: string) {
     }
   }
 
-  // The rule keeps the latest price, payee and category of what settled it.
-  const latest = new Map(
-    matched.flatMap((slot) =>
-      slot.paid ? [[slot.rule.id, slot.paid] as const] : [],
+  // The rule keeps the usual price, payee and category of what settled it.
+  const settled = Map.groupBy(
+    matched.flatMap(({ rule, paid }) =>
+      paid ? [{ ruleId: rule.id, paid }] : [],
     ),
+    ({ ruleId }) => ruleId,
   );
-  for (const [ruleId, paid] of latest) {
+  for (const [ruleId, slots] of settled) {
+    const paid = slots.at(-1)?.paid;
+    if (!paid) continue;
     const row = rows.find((candidate) => candidate.id === paid.id);
     const rule = known.find((candidate) => candidate.id === ruleId);
+    const pricedOn = rule?.pricedOn ?? null;
+    const counted = slots
+      .filter((slot) => pricedOn === null || slot.paid.date > pricedOn)
+      .map((slot) => Math.abs(slot.paid.amountMinor));
     await db
       .update(recurring)
       .set({
         shopKey: rule?.shopKey ?? paid.shopKey,
         amountMinor:
-          rule &&
-          (paid.currency !== rule.currency ||
-            (rule.pricedOn !== null && paid.date <= rule.pricedOn))
+          rule && counted.length === 0
             ? rule.amountMinor
-            : Math.abs(paid.amountMinor),
+            : usualAmount(counted),
         categoryId: rule?.categoryId ?? row?.categoryId ?? null,
       })
       .where(eq(recurring.id, ruleId));

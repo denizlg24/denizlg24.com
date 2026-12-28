@@ -7,6 +7,7 @@ import {
   occurrences,
   type PaymentLike,
   type Rule,
+  usualAmount,
 } from "./recurring";
 
 function rule(overrides: Partial<Rule> = {}): Rule {
@@ -376,5 +377,106 @@ describe("findRecurring", () => {
 
   test("finds nothing in nothing", () => {
     expect(findRecurring([], today)).toEqual([]);
+  });
+});
+
+describe("usualAmount", () => {
+  test("is the only amount there is", () => {
+    expect(usualAmount([1_099])).toBe(1_099);
+  });
+
+  test("is a steady price", () => {
+    expect(usualAmount([1_099, 1_099])).toBe(1_099);
+    expect(usualAmount(Array.from({ length: 9 }, () => 1_099))).toBe(1_099);
+  });
+
+  test.each([
+    ["rises", [1_299, 1_299, 1_299, 1_599], 1_599],
+    ["rises after only two", [1_000, 1_000, 1_200], 1_200],
+    ["rises by 35%", [1_000, 1_000, 1_000, 1_350], 1_350],
+    ["falls", [1_000, 1_000, 1_000, 800], 800],
+    ["falls by 35%", [1_000, 1_000, 1_000, 650], 650],
+  ])("is the new price when a steady one %s", (_, amounts, expected) => {
+    expect(usualAmount(amounts)).toBe(expected);
+  });
+
+  test.each([
+    ["a double salary", [185_000, 185_000, 185_000, 370_000], 185_000],
+    ["one after only two", [185_000, 185_000, 370_000], 185_000],
+    ["one just past 35%", [1_000, 1_000, 1_000, 1_351], 1_000],
+    ["a far smaller one", [1_000, 1_000, 1_000, 200], 1_000],
+  ])("stays at the steady price after %s", (_, amounts, expected) => {
+    expect(usualAmount(amounts)).toBe(expected);
+  });
+
+  test("averages a salary that differs every time", () => {
+    // (2000 + 2200 + 1900 + 2150) / 4 = 2062.50
+    expect(usualAmount([200_000, 220_000, 190_000, 215_000])).toBe(206_250);
+    expect(usualAmount([1_000, 1_200])).toBe(1_100);
+  });
+
+  test("rounds the average to the nearest cent", () => {
+    // 3310 / 3 = 1103.33 and 3311 / 3 = 1103.67
+    expect(usualAmount([1_000, 1_100, 1_210])).toBe(1_103);
+    expect(usualAmount([1_000, 1_100, 1_211])).toBe(1_104);
+  });
+
+  test("leaves a bonus month out of the average", () => {
+    // The same four as above, so the same 2062.50.
+    expect(usualAmount([200_000, 220_000, 410_000, 190_000, 215_000])).toBe(
+      206_250,
+    );
+    expect(usualAmount([200_000, 220_000, 190_000, 410_000, 215_000])).toBe(
+      206_250,
+    );
+  });
+
+  test("is the steady price again after a bonus month", () => {
+    expect(usualAmount([185_000, 185_000, 370_000, 185_000])).toBe(185_000);
+    expect(usualAmount([185_000, 185_000, 370_000, 185_000, 185_000])).toBe(
+      185_000,
+    );
+  });
+
+  test("looks at the last six only", () => {
+    // 6540 / 6; the two old ones would be near enough to count.
+    const recent = [1_000, 1_100, 1_210, 1_050, 1_160, 1_020];
+    expect(usualAmount(recent)).toBe(1_090);
+    expect(usualAmount([1_400, 1_400, ...recent])).toBe(1_090);
+  });
+
+  test("is the latest when that is within 5% of the one before", () => {
+    expect(usualAmount([1_000, 1_040])).toBe(1_040);
+    expect(usualAmount([1_000, 1_050])).toBe(1_050);
+    expect(usualAmount([1_000, 950])).toBe(950);
+    expect(usualAmount([1_000, 1_040, 1_080])).toBe(1_080);
+    expect(usualAmount([1_000, 1_200, 1_210])).toBe(1_210);
+  });
+
+  test("is the average just past 5%", () => {
+    expect(usualAmount([1_000, 1_052])).toBe(1_026);
+  });
+
+  test("is a whole number between the recent least and most, and leaves its input alone", () => {
+    let state = 11;
+    const pick = (below: number) => {
+      state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+    for (let round = 0; round < 500; round++) {
+      const spread = [2, 40, 5_000][pick(3)] ?? 2;
+      const amounts = Array.from(
+        { length: 1 + pick(10) },
+        () => 1_000 + pick(spread),
+      );
+      const before = [...amounts];
+      const usual = usualAmount(amounts);
+      const recent = before.slice(-6);
+      const hint = JSON.stringify({ before, usual });
+      expect(Number.isInteger(usual), hint).toBe(true);
+      expect(usual, hint).toBeGreaterThanOrEqual(Math.min(...recent));
+      expect(usual, hint).toBeLessThanOrEqual(Math.max(...recent));
+      expect(amounts).toEqual(before);
+    }
   });
 });

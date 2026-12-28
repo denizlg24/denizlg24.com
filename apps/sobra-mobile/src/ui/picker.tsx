@@ -2,6 +2,7 @@ import { Check } from "lucide-react-native";
 import { type ReactNode, useState } from "react";
 import { FlatList, Modal, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ChipGroup } from "./chip";
 import { Field, FieldButton } from "./field";
 import { FormHead, useKeyboardHeight } from "./screen";
 import { Text } from "./text";
@@ -11,10 +12,13 @@ export interface Option {
   value: string;
   label: string;
   detail?: string;
+  /** Filters this option answers to. */
+  tags?: readonly string[];
 }
 
 /** A list worth searching is one that does not fit a screen. */
 const SEARCHABLE = 9;
+const ALL = "All";
 
 const folded = (text: string) =>
   text
@@ -72,10 +76,15 @@ function Choices({
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const [search, setSearch] = useState("");
+  const [tag, setTag] = useState(ALL);
   const wanted = folded(search.trim());
-  const shown = wanted
-    ? options.filter((option) => folded(option.label).includes(wanted))
-    : options;
+  const long = options.length >= SEARCHABLE;
+  const tags = [...new Set(options.flatMap((option) => option.tags ?? []))];
+  const shown = options.filter(
+    (option) =>
+      folded(option.label).includes(wanted) &&
+      (tag === ALL || option.tags?.includes(tag)),
+  );
   return (
     <View
       style={{
@@ -85,7 +94,7 @@ function Choices({
       }}
     >
       <FormHead title={title} onClose={onClose} />
-      {options.length >= SEARCHABLE ? (
+      {long ? (
         <Field
           label="Search"
           hideLabel
@@ -95,6 +104,19 @@ function Choices({
           returnKeyType="search"
           style={styles.search}
         />
+      ) : null}
+      {long && tags.length > 1 ? (
+        <View style={styles.search}>
+          <ChipGroup
+            label="Show"
+            options={[ALL, ...tags].map((each) => ({
+              value: each,
+              label: each,
+            }))}
+            value={tag}
+            onChange={setTag}
+          />
+        </View>
       ) : null}
       {header ? <View style={styles.search}>{header}</View> : null}
       <FlatList

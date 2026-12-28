@@ -76,6 +76,8 @@ function Form({
     ({ kind, budgetId }) =>
       kind === "spending" && (budgetId === null || budgetId === budget?.id),
   );
+  const [search, setSearch] = useState("");
+  const wanted = search.trim().toLowerCase();
   const toggle = (category: SobraCategory) => {
     const on = chosen.includes(category.id);
     setChosen(
@@ -107,16 +109,31 @@ function Form({
     >
       <View>
         <Label>Categories</Label>
+        {free.length >= 9 ? (
+          <Field
+            label="Search categories"
+            hideLabel
+            placeholder="Search"
+            value={search}
+            onChangeText={setSearch}
+            style={styles.search}
+          />
+        ) : null}
         <View style={styles.chips}>
-          {free.map((category) => (
-            <Chip
-              key={category.id}
-              role="checkbox"
-              label={category.name}
-              selected={chosen.includes(category.id)}
-              onPress={() => toggle(category)}
-            />
-          ))}
+          {free
+            .filter(
+              ({ id, name: label }) =>
+                chosen.includes(id) || label.toLowerCase().includes(wanted),
+            )
+            .map((category) => (
+              <Chip
+                key={category.id}
+                role="checkbox"
+                label={category.name}
+                selected={chosen.includes(category.id)}
+                onPress={() => toggle(category)}
+              />
+            ))}
         </View>
         <TextAction
           label="New category"
@@ -167,5 +184,6 @@ function Form({
 }
 
 const styles = StyleSheet.create({
+  search: { marginBottom: 10 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });

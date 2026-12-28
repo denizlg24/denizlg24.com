@@ -3,9 +3,9 @@
 import { type SobraBankOption, sobraConnectResult } from "@repo/schemas/sobra";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-
 import { read } from "@/lib/client/api";
 import { useBanks } from "@/lib/client/queries";
+import { PickerField } from "./picker";
 import { Failure, Field, Waiting } from "./ui";
 
 const COUNTRIES: readonly (readonly [code: string, name: string])[] = [
@@ -71,19 +71,13 @@ export function BankPicker({ startCountry }: { startCountry: string | null }) {
   return (
     <div className="text-base">
       <div className="mb-4 flex flex-wrap gap-3">
-        <Field label="Country" className="flex-[1_1_180px]">
-          <select
-            className="control"
-            value={country}
-            onChange={(event) => setCountry(event.target.value)}
-          >
-            {COUNTRIES.map(([code, name]) => (
-              <option key={code} value={code}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <PickerField
+          label="Country"
+          className="flex-[1_1_180px]"
+          value={country}
+          onChange={setCountry}
+          options={COUNTRIES.map(([value, label]) => ({ value, label }))}
+        />
         <Field label="Search" className="flex-[2_1_220px]">
           <input
             type="search"

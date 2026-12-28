@@ -7,6 +7,8 @@ const WORDS: Record<string, string> = {
   unknown_category: "That category is gone. Pick another.",
   unknown_account: "That account is gone. Pick another.",
   date_out_of_range: "Pick a date in the last two years.",
+  still_syncing: "Your bank is still being read. Try again in a minute.",
+  finder_unavailable: "Bills can’t be looked for right now. Try again later.",
   not_found: "This is no longer here.",
   unknown_bank: "This bank is not available.",
   banks_not_configured: "Banks can’t be connected right now.",

@@ -279,6 +279,9 @@ export const sobraRecurringList = z.object({
   monthlyInMinor: minor,
 });
 
+/** How many new ones were found; they are listed as `suggested`. */
+export const sobraRecurringFound = z.object({ found: z.number().int() });
+
 export const sobraUpcoming = z.object({
   recurringId: id,
   name: z.string(),

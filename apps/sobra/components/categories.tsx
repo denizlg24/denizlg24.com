@@ -4,11 +4,12 @@ import type { SobraCategory } from "@repo/schemas/sobra";
 import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
-
 import { write } from "@/lib/client/api";
 import { useBudgets, useCategories } from "@/lib/client/queries";
 import { BudgetTabs } from "./budget-tabs";
+import { categoryOption } from "./category-field";
 import { Dialog } from "./dialog";
+import { PickerField } from "./picker";
 import { Button, Failure, Field, Waiting } from "./ui";
 
 export function Categories() {
@@ -182,22 +183,15 @@ function CategoryDialog({
           </>
         }
       >
-        <Field
+        <PickerField
           label={`Move its ${category.payments} payment${category.payments === 1 ? "" : "s"} to`}
-        >
-          <select
-            className="control"
-            value={moveTo}
-            onChange={(event) => setMoveTo(event.target.value)}
-          >
-            <option value="">Work each one out again</option>
-            {others.map((other) => (
-              <option key={other.id} value={other.id}>
-                {other.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+          value={moveTo}
+          onChange={setMoveTo}
+          options={[
+            { value: "", label: "Work each one out again" },
+            ...others.map(categoryOption),
+          ]}
+        />
       </Dialog>
     );
   }

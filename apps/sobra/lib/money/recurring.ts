@@ -166,12 +166,41 @@ export interface FoundRule {
   sure: boolean;
 }
 
-function median(values: readonly number[]): number {
+export function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2
     ? (sorted[middle] ?? 0)
     : Math.round(((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2);
+}
+
+const near = (value: number, other: number) =>
+  Math.abs(value - other) <= other * 0.05;
+
+/**
+ * What to expect next, from what was paid before, oldest first. A price holds
+ * or changes for good; an amount that differs every time, such as a salary
+ * with overtime, is worth its average, without the month of a bonus.
+ */
+export function usualAmount(amounts: readonly number[]): number {
+  const recent = amounts.slice(-6);
+  const latest = recent.at(-1) ?? 0;
+  const before = recent.slice(0, -1);
+  const previous = before.at(-1);
+  if (previous === undefined || near(latest, previous)) return latest;
+  if (before.length > 1 && before.every((amount) => near(amount, previous))) {
+    return Math.abs(latest - previous) <= previous * AMOUNT_SHARE
+      ? latest
+      : previous;
+  }
+  const middle = median(recent);
+  const ordinary = recent.filter(
+    (amount) => Math.abs(amount - middle) <= middle * AMOUNT_SHARE,
+  );
+  if (ordinary.length === 0) return middle;
+  return Math.round(
+    ordinary.reduce((sum, amount) => sum + amount, 0) / ordinary.length,
+  );
 }
 
 const RHYTHMS: {

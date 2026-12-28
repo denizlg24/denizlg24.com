@@ -15,8 +15,9 @@ import { longDate } from "@/lib/client/dates";
 import { euros, isOver, paid } from "@/lib/client/money";
 import { useCategories, useOverview } from "@/lib/client/queries";
 import { buttonClass } from "./button-class";
-import { addCategory } from "./category-field";
+import { addCategory, categoryOption } from "./category-field";
 import { PaymentDialog } from "./payment-dialog";
+import { useChoices } from "./picker";
 import { Button, Empty, Failure, Field, focusNow, Switch, Waiting } from "./ui";
 
 interface Placed {
@@ -175,7 +176,14 @@ function Placing({
         Number(other.id === guess) - Number(one.id === guess) ||
         other.payments - one.payments ||
         one.name.localeCompare(other.name),
-    );
+    )
+    .map((category) => ({
+      ...category,
+      value: category.id,
+      label: category.name,
+      tags: categoryOption(category).tags,
+    }));
+  const { controls, shown } = useChoices(choices);
 
   return (
     <div className="grid items-start gap-x-14 lg:grid-cols-[1fr_1.3fr]">
@@ -201,83 +209,86 @@ function Placing({
         </div>
         <Failure error={error} />
       </div>
-      <ul className="lg:mt-3">
-        {choices.map((category) => {
-          const budget = category.budgetId
-            ? left.get(category.budgetId)
-            : undefined;
-          const guessed = category.id === guess;
-          return (
-            <li key={category.id} className="border-t border-line">
+      <div className="mt-4 lg:mt-3">
+        {controls}
+        <ul>
+          {shown.map((category) => {
+            const budget = category.budgetId
+              ? left.get(category.budgetId)
+              : undefined;
+            const guessed = category.id === guess;
+            return (
+              <li key={category.id} className="border-t border-line">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    onPlace({ categoryId: category.id, always }, category.name)
+                  }
+                  className={`flex min-h-[54px] w-full items-center justify-between gap-4 text-left text-[17px] font-semibold disabled:opacity-60 ${
+                    guessed
+                      ? "bg-ink px-4 text-ground"
+                      : "hover:bg-surface md:hover:px-4 md:transition-[padding]"
+                  }`}
+                >
+                  {category.name}
+                  {budget === undefined ? null : (
+                    <span
+                      className={`text-[15px] font-medium ${guessed ? "" : isOver(budget) ? "text-over" : "text-muted"}`}
+                    >
+                      {euros(Math.abs(budget), currency)}{" "}
+                      {isOver(budget) ? "over" : "left"}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+          <li className="border-t border-line">
+            {adding ? (
+              <form
+                className="flex items-end gap-2 py-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const made = name.trim();
+                  if (made) onPlace({ always }, made, made);
+                }}
+              >
+                <Field label="New category" className="flex-1">
+                  <input
+                    ref={focusNow}
+                    className="control"
+                    maxLength={60}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </Field>
+                <Button type="submit" disabled={pending || !name.trim()}>
+                  Add
+                </Button>
+              </form>
+            ) : (
               <button
                 type="button"
-                disabled={pending}
-                onClick={() =>
-                  onPlace({ categoryId: category.id, always }, category.name)
-                }
-                className={`flex min-h-[54px] w-full items-center justify-between gap-4 text-left text-[17px] font-semibold disabled:opacity-60 ${
-                  guessed
-                    ? "bg-ink px-4 text-ground"
-                    : "hover:bg-surface md:hover:px-4 md:transition-[padding]"
-                }`}
+                className="min-h-[54px] w-full text-left text-[17px] font-medium text-muted hover:text-ink"
+                onClick={() => setAdding(true)}
               >
-                {category.name}
-                {budget === undefined ? null : (
-                  <span
-                    className={`text-[15px] font-medium ${guessed ? "" : isOver(budget) ? "text-over" : "text-muted"}`}
-                  >
-                    {euros(Math.abs(budget), currency)}{" "}
-                    {isOver(budget) ? "over" : "left"}
-                  </span>
-                )}
+                New category
               </button>
-            </li>
-          );
-        })}
-        <li className="border-t border-line">
-          {adding ? (
-            <form
-              className="flex items-end gap-2 py-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const made = name.trim();
-                if (made) onPlace({ always }, made, made);
-              }}
-            >
-              <Field label="New category" className="flex-1">
-                <input
-                  ref={focusNow}
-                  className="control"
-                  maxLength={60}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </Field>
-              <Button type="submit" disabled={pending || !name.trim()}>
-                Add
-              </Button>
-            </form>
-          ) : (
+            )}
+          </li>
+          <li className="border-y border-line">
             <button
               type="button"
-              className="min-h-[54px] w-full text-left text-[17px] font-medium text-muted hover:text-ink"
-              onClick={() => setAdding(true)}
+              disabled={pending}
+              className="min-h-[54px] w-full text-left text-[17px] font-medium text-muted hover:text-ink disabled:opacity-60"
+              onClick={() => onPlace({ excluded: true }, "not spending")}
             >
-              New category
+              Not spending
             </button>
-          )}
-        </li>
-        <li className="border-y border-line">
-          <button
-            type="button"
-            disabled={pending}
-            className="min-h-[54px] w-full text-left text-[17px] font-medium text-muted hover:text-ink disabled:opacity-60"
-            onClick={() => onPlace({ excluded: true }, "not spending")}
-          >
-            Not spending
-          </button>
-        </li>
-      </ul>
+          </li>
+        </ul>
+      </div>
     </div>
   );
 }

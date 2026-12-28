@@ -12,7 +12,9 @@ import {
   type SpendingView,
   spendingRequest,
 } from "@/lib/client/spending";
+import { categoryOption } from "./category-field";
 import { Dialog } from "./dialog";
+import { PickerField } from "./picker";
 import { Button, Chip, Field, Group } from "./ui";
 
 const SORTS: {
@@ -58,17 +60,6 @@ export function FilterDialog({
     min: parseMoney(from, currency) ?? undefined,
     max: parseMoney(to, currency) ?? undefined,
   };
-  // A budget over one category of the same name filters the same payments.
-  const single = categories.filter(
-    ({ id, name, budgetId }) =>
-      id === draft.category ||
-      !budgets.some(
-        (budget) => budget.id === budgetId && budget.name === name,
-      ) ||
-      categories.some(
-        (other) => other.id !== id && other.budgetId === budgetId,
-      ),
-  );
   const count = usePaymentCount(spendingRequest(next, today)).data;
   const patch = (change: Partial<SpendingView>) =>
     setDraft({ ...draft, on: undefined, ...change });
@@ -140,39 +131,41 @@ export function FilterDialog({
           )}
         </Group>
         {budgets.length === 0 ? null : (
-          <Group legend="Budget">
-            {[...budgets, { id: "none", name: "No budget" }].map((budget) =>
-              pick(draft.budget === budget.id, budget.name, () =>
-                patch({
-                  budget: draft.budget === budget.id ? undefined : budget.id,
-                  category: undefined,
-                }),
-              ),
-            )}
-          </Group>
+          <PickerField
+            label="Budget"
+            value={draft.budget ?? ""}
+            onChange={(id) =>
+              patch({ budget: id || undefined, category: undefined })
+            }
+            options={[
+              { value: "", label: "All budgets" },
+              ...budgets.map(({ id, name }) => ({ value: id, label: name })),
+              { value: "none", label: "No budget" },
+            ]}
+          />
         )}
-        <Group legend="Category">
-          {single.map((category) =>
-            pick(draft.category === category.id, category.name, () =>
-              patch({
-                category:
-                  draft.category === category.id ? undefined : category.id,
-                budget: undefined,
-              }),
-            ),
-          )}
-        </Group>
+        <PickerField
+          label="Category"
+          value={draft.category ?? ""}
+          onChange={(id) =>
+            patch({ category: id || undefined, budget: undefined })
+          }
+          options={[
+            { value: "", label: "All categories" },
+            ...categories.map(categoryOption),
+            { value: "none", label: "No category" },
+          ]}
+        />
         {accounts.length < 2 ? null : (
-          <Group legend="Account">
-            {accounts.map((account) =>
-              pick(draft.account === account.id, account.name, () =>
-                patch({
-                  account:
-                    draft.account === account.id ? undefined : account.id,
-                }),
-              ),
-            )}
-          </Group>
+          <PickerField
+            label="Account"
+            value={draft.account ?? ""}
+            onChange={(id) => patch({ account: id || undefined })}
+            options={[
+              { value: "", label: "All accounts" },
+              ...accounts.map(({ id, name }) => ({ value: id, label: name })),
+            ]}
+          />
         )}
         <Group legend="Amount">
           <div className="grid w-full grid-cols-2 gap-3">

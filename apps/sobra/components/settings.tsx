@@ -3,9 +3,7 @@
 import type { SobraMe, SobraMePatch } from "@repo/schemas/sobra";
 import { useMutation } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
-
 import { write } from "@/lib/client/api";
-import { currencyOptions } from "@/lib/client/currencies";
 import {
   type PushState,
   pushState,
@@ -14,6 +12,8 @@ import {
 } from "@/lib/client/push";
 import { useMe } from "@/lib/client/queries";
 import { BankRequests } from "./bank-requests";
+import { CurrencyField } from "./currency-field";
+import { MonthStartField } from "./month-start-field";
 import { Button, Failure, Field, Switch, Waiting } from "./ui";
 
 export function Settings({ signOutHref }: { signOutHref: string }) {
@@ -69,7 +69,6 @@ function SettingsForm({
       onChange={(on) => edit.mutate({ notifications: { [key]: on } })}
     />
   );
-  const { monthStart } = shown;
 
   return (
     <div className="max-w-3xl">
@@ -101,42 +100,11 @@ function SettingsForm({
         </form>
       </Section>
       <Section title="Money">
-        <Field label="Currency">
-          <select
-            className="control"
-            value={shown.currency}
-            onChange={(event) => edit.mutate({ currency: event.target.value })}
-          >
-            {currencyOptions(shown.currency).map(([code, label]) => (
-              <option key={code} value={code}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Month starts on">
-          <select
-            className="control"
-            value={monthStart.kind === "payday" ? "payday" : monthStart.day}
-            onChange={(event) =>
-              edit.mutate({
-                monthStart:
-                  event.target.value === "payday"
-                    ? { kind: "payday" }
-                    : { kind: "day", day: Number(event.target.value) },
-              })
-            }
-          >
-            {me.salaryKnown || monthStart.kind === "payday" ? (
-              <option value="payday">Payday</option>
-            ) : null}
-            {Array.from({ length: 28 }, (_, index) => (
-              <option key={index} value={index + 1}>
-                Day {index + 1}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <CurrencyField
+          value={shown.currency}
+          onChange={(currency) => edit.mutate({ currency })}
+        />
+        <MonthStartField me={me} />
       </Section>
       <Section title="Family">
         <Switch

@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { read, write } from "@/lib/client/api";
 import { useCategories } from "@/lib/client/queries";
-import { Field, focusNow } from "./ui";
+import { PickerField, type PickerOption } from "./picker";
 
 export interface CategoryChoice {
   id: string | null;
@@ -18,7 +18,21 @@ export const chose = (id: string | null): CategoryChoice => ({
   newName: null,
 });
 
-const NEW = "new";
+export function categoryOption(category: SobraCategory): PickerOption {
+  return {
+    value: category.id,
+    label: category.name,
+    used: category.payments,
+    detail: category.payments > 0 ? String(category.payments) : undefined,
+    tags: [
+      category.kind === "income"
+        ? "Money in"
+        : category.budgetId
+          ? "In a budget"
+          : "No budget",
+    ],
+  };
+}
 
 export function CategoryField({
   value,
@@ -32,47 +46,23 @@ export function CategoryField({
   empty?: string;
 }) {
   const { data = [] } = useCategories();
-  const shown = data.filter(
-    (category) => kinds.includes(category.kind) || category.id === value.id,
-  );
   return (
-    <div className="grid gap-3">
-      <Field label="Category">
-        <select
-          className="control"
-          value={value.newName === null ? (value.id ?? "") : NEW}
-          onChange={(event) => {
-            const picked = event.target.value;
-            onChange(
-              picked === NEW
-                ? { id: null, newName: "" }
-                : chose(picked || null),
-            );
-          }}
-        >
-          <option value="">{empty}</option>
-          {shown.map((category) => (
-            <option key={category.id} value={category.id}>
-              {category.name}
-            </option>
-          ))}
-          <option value={NEW}>New category…</option>
-        </select>
-      </Field>
-      {value.newName === null ? null : (
-        <Field label="New category">
-          <input
-            className="control"
-            ref={focusNow}
-            maxLength={60}
-            value={value.newName}
-            onChange={(event) =>
-              onChange({ id: null, newName: event.target.value })
-            }
-          />
-        </Field>
-      )}
-    </div>
+    <PickerField
+      label="Category"
+      value={value.id ?? ""}
+      shown={value.newName ?? undefined}
+      onChange={(id) => onChange(chose(id || null))}
+      onAdd={(newName) => onChange({ id: null, newName })}
+      options={[
+        { value: "", label: empty },
+        ...data
+          .filter(
+            (category) =>
+              kinds.includes(category.kind) || category.id === value.id,
+          )
+          .map(categoryOption),
+      ]}
+    />
   );
 }
 

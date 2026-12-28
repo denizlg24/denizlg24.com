@@ -16,9 +16,10 @@ import {
   useCategories,
   useSuggestions,
 } from "@/lib/client/queries";
-import { addCategory } from "./category-field";
+import { addCategory, categoryOption } from "./category-field";
 import { Dialog } from "./dialog";
-import { Button, Chip, Confirm, Failure, Field, focusNow, Group } from "./ui";
+import { ManyPickerField } from "./picker";
+import { Button, Chip, Confirm, Failure, Field, Group } from "./ui";
 
 const ROLLOVERS: { value: SobraRollover; label: string }[] = [
   { value: "none", label: "Nothing" },
@@ -53,7 +54,6 @@ export function BudgetForm({
   const [chosen, setChosen] = useState<readonly string[]>(
     budget?.categories.map((category) => category.id) ?? [],
   );
-  const [fresh, setFresh] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [removing, setRemoving] = useState(false);
 
@@ -82,8 +82,7 @@ export function BudgetForm({
   const make = useMutation({
     mutationFn: (typedName: string) => addCategory(typedName),
     onSuccess: (id) => {
-      setFresh(null);
-      if (id && !chosen.includes(id)) setChosen([...chosen, id]);
+      if (id) setChosen((held) => (held.includes(id) ? held : [...held, id]));
     },
   });
   const remove = useMutation({
@@ -132,68 +131,29 @@ export function BudgetForm({
       }
     >
       <div className="grid gap-7">
-        <Group legend="Categories">
-          {categories.map((category) => {
-            const holder =
-              category.budgetId && category.budgetId !== budget?.id
-                ? budgets.find((other) => other.id === category.budgetId)
-                : undefined;
-            const pressed = chosen.includes(category.id);
-            return (
-              <Chip
-                key={category.id}
-                pressed={pressed}
-                disabled={holder !== undefined}
-                onClick={() =>
-                  setChosen(
-                    pressed
-                      ? chosen.filter((id) => id !== category.id)
-                      : [...chosen, category.id],
-                  )
-                }
-              >
-                {category.name}
-                {holder && holder.name !== category.name ? (
-                  <span className="font-normal"> in {holder.name}</span>
-                ) : null}
-              </Chip>
-            );
-          })}
-          {fresh === null ? (
-            <Button kind="quiet" onClick={() => setFresh("")} className="px-2">
-              New category
-            </Button>
-          ) : (
-            <div className="flex w-full items-end gap-2 md:w-80">
-              <Field label="New category" className="flex-1">
-                <input
-                  ref={focusNow}
-                  className="control"
-                  maxLength={60}
-                  value={fresh}
-                  onChange={(event) => setFresh(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
-                    event.preventDefault();
-                    if (fresh.trim()) make.mutate(fresh.trim());
-                  }}
-                />
-              </Field>
-              <Button
-                disabled={!fresh.trim() || make.isPending}
-                onClick={() => make.mutate(fresh.trim())}
-              >
-                Add
-              </Button>
-            </div>
-          )}
-          {tried && wrong.categories ? (
-            <p role="alert" className="w-full text-sm font-medium text-over">
-              {wrong.categories}
-            </p>
-          ) : null}
+        <div>
+          <ManyPickerField
+            label="Categories"
+            addLabel="New category"
+            chosen={chosen}
+            onChange={setChosen}
+            onAdd={(typedName) => make.mutate(typedName)}
+            error={tried ? wrong.categories : null}
+            options={categories.map((category) => {
+              const holder =
+                category.budgetId && category.budgetId !== budget?.id
+                  ? budgets.find((other) => other.id === category.budgetId)
+                  : undefined;
+              return {
+                ...categoryOption(category),
+                disabled: holder !== undefined,
+                detail: holder ? `In ${holder.name}` : undefined,
+                tags: [holder ? "In another budget" : "Free"],
+              };
+            })}
+          />
           <Failure error={make.error} />
-        </Group>
+        </div>
         <div className="grid items-start gap-x-8 gap-y-5 md:grid-cols-2">
           <Field label="Name" error={tried ? wrong.name : null}>
             <input

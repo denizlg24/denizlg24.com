@@ -16,6 +16,8 @@ const MESSAGES: Record<string, string> = {
   unknown_currency: "Pick another currency",
   unknown_bank: "That bank is not available right now",
   banks_not_configured: "Banks cannot be connected right now",
+  still_syncing: "Your bank is still being read. Try again in a minute",
+  finder_unavailable: "Bills cannot be looked for right now. Try again later",
   not_found: "That is no longer here",
   unknown_push_service: "This browser cannot get notifications",
 };

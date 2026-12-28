@@ -9,7 +9,8 @@ import type { AskedShop, Models } from "./place";
  * transfer to a person.
  */
 const DECIDER = process.env.SOBRA_DECISION_MODEL || "typesafe-ai/jev";
-const NAMER = process.env.SOBRA_NAMING_MODEL || "anthropic/claude-haiku-5.5";
+export const NAMER =
+  process.env.SOBRA_NAMING_MODEL || "anthropic/claude-haiku-5.5";
 const TIMEOUT_MS = 30_000;
 const NONE = "none";
 
@@ -29,11 +30,16 @@ const answerSchema = z.object({
 const ids = (shops: readonly AskedShop[]) =>
   new Map(shops.map((shop, index) => [`p${index}`, shop]));
 
+/** Null without a key. */
+export function gatewayClient() {
+  const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
+  return apiKey ? createGateway({ apiKey }) : null;
+}
+
 /** Null without a key: everything then waits for a person instead. */
 export function gatewayModels(): Models | null {
-  const apiKey = process.env.AI_GATEWAY_API_KEY?.trim();
-  if (!apiKey) return null;
-  const gateway = createGateway({ apiKey });
+  const gateway = gatewayClient();
+  if (!gateway) return null;
 
   return {
     async decide(shops, categories) {

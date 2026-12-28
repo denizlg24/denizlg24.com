@@ -1,15 +1,16 @@
 "use client";
 
-import type {
-  SobraCadence,
-  SobraRecurring,
-  SobraRecurringPatch,
+import {
+  type SobraCadence,
+  type SobraRecurring,
+  type SobraRecurringPatch,
+  sobraRecurringFound,
 } from "@repo/schemas/sobra";
 import { useMutation } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 
-import { write } from "@/lib/client/api";
+import { read, write } from "@/lib/client/api";
 import { shortAndYear } from "@/lib/client/dates";
 import { euros } from "@/lib/client/money";
 import { useMe, useRecurring } from "@/lib/client/queries";
@@ -49,6 +50,10 @@ export function Bills({ today }: { today: string }) {
   const change = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: SobraRecurringPatch }) =>
       write(`recurring/${id}`, "PATCH", patch),
+  });
+  const find = useMutation({
+    mutationFn: () =>
+      read("recurring/find", sobraRecurringFound, { method: "POST" }),
   });
 
   if (!data) {
@@ -120,13 +125,26 @@ export function Bills({ today }: { today: string }) {
         <AddButton what="bill" onClick={() => setOpen("new")} />
       </BudgetTabs>
       <div className="flex flex-col gap-8">
-        <div>
-          <p className="text-[clamp(44px,13.4vw,64px)] leading-none font-semibold tracking-[-0.035em]">
-            {euros(total, currency)}
-          </p>
-          <p className="mt-2 text-[17px] font-medium">
-            {direction === "out" ? "a month in bills" : "a month coming in"}
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+          <div>
+            <p className="text-[clamp(44px,13.4vw,64px)] leading-none font-semibold tracking-[-0.035em]">
+              {euros(total, currency)}
+            </p>
+            <p className="mt-2 text-[17px] font-medium">
+              {direction === "out" ? "a month in bills" : "a month coming in"}
+            </p>
+            <p role="status" className="mt-2 text-muted empty:hidden">
+              {find.isPending
+                ? "Looking through your payments"
+                : find.data?.found === 0
+                  ? "Nothing new found"
+                  : null}
+            </p>
+            <Failure error={find.error} />
+          </div>
+          <Button onClick={() => find.mutate()} disabled={find.isPending}>
+            Find bills
+          </Button>
         </div>
 
         {suggested.length === 0 ? null : (
@@ -142,7 +160,11 @@ export function Bills({ today }: { today: string }) {
                     <span className="font-semibold">{item.name}</span>
                     <span className="block text-sm text-muted">
                       {money(item)}, {often(item.cadence)}
-                      {item.direction === "in" ? ", money in" : ""}
+                      {item.salary
+                        ? ", salary"
+                        : item.direction === "in"
+                          ? ", money in"
+                          : ""}
                     </span>
                   </span>
                   <span className="flex items-center gap-5">

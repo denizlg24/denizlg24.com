@@ -1,6 +1,7 @@
 import { router } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { useBudgets, useSuggestions } from "@/api/sobra";
+import { MonthStartField } from "@/features/settings/month-start-field";
 import { useMember } from "@/features/shell/member";
 import { longDay, periodName } from "@/lib/dates";
 import { money } from "@/lib/money";
@@ -97,6 +98,9 @@ export function BudgetsScreen() {
           </>
         )}
       </Loaded>
+      <View style={styles.month}>
+        <MonthStartField />
+      </View>
       <Heading title="More" />
       <Row
         title="Bills and salary"
@@ -113,5 +117,6 @@ export function BudgetsScreen() {
 const styles = StyleSheet.create({
   none: { paddingTop: 16 },
   list: { marginTop: 14 },
+  month: { marginTop: 24 },
   actions: { marginTop: 20, gap: 10 },
 });

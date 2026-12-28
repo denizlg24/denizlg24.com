@@ -129,8 +129,7 @@
     color: var(--muted);
     opacity: 1;
   }
-  &:is(select) {
-    appearance: none;
+  &:is(.picker) {
     padding-right: 32px;
     background-image: var(--chevron);
     background-repeat: no-repeat;

@@ -10,11 +10,12 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { write } from "@/lib/client/api";
-import { currencyOptions } from "@/lib/client/currencies";
 import { localToday } from "@/lib/client/dates";
 import { parseMoney, typed } from "@/lib/client/money";
 import { CategoryField, chose, settleCategory } from "./category-field";
+import { CurrencyField } from "./currency-field";
 import { Dialog } from "./dialog";
+import { PickerField } from "./picker";
 import { Button, Chip, Confirm, Failure, Field, Switch } from "./ui";
 
 export const CADENCES: {
@@ -172,36 +173,18 @@ export function BillForm({
               onChange={(event) => setAmount(event.target.value)}
             />
           </Field>
-          <Field label="Currency" className="w-24">
-            <select
-              className="control"
-              value={unit}
-              onChange={(event) => setUnit(event.target.value)}
-            >
-              {currencyOptions(unit).map(([code]) => (
-                <option key={code}>{code}</option>
-              ))}
-            </select>
-          </Field>
+          <CurrencyField value={unit} onChange={setUnit} short />
         </div>
-        <Field label="Every">
-          <select
-            className="control"
-            value={cadence}
-            onChange={(event) =>
-              setCadence(
-                CADENCES.find(({ value }) => value === event.target.value)
-                  ?.value ?? cadence,
-              )
-            }
-          >
-            {CADENCES.map(({ value, label }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <PickerField
+          label="Every"
+          options={CADENCES}
+          value={cadence}
+          onChange={(picked) =>
+            setCadence(
+              CADENCES.find(({ value }) => value === picked)?.value ?? cadence,
+            )
+          }
+        />
         <Field label="Next date" error={tried ? wrong.date : null}>
           <input
             type="date"

@@ -12,6 +12,7 @@ import {
   goBack,
   PickerField,
 } from "@/ui";
+import { categoryOption } from "./category-picker";
 
 const CASH = "cash";
 const DIRECTIONS = [
@@ -96,7 +97,7 @@ export function AddPaymentScreen() {
       <PickerField
         label="Category"
         placeholder="Pick for me"
-        options={categories.map(({ id, name }) => ({ value: id, label: name }))}
+        options={categories.map(categoryOption)}
         value={categoryId}
         onChange={setCategoryId}
       />

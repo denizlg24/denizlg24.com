@@ -9,7 +9,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { write } from "@/lib/client/api";
-import { currencyOptions } from "@/lib/client/currencies";
+import { CurrencyField } from "./currency-field";
 import { Dialog } from "./dialog";
 import { Button, Confirm, Failure, Field, Switch } from "./ui";
 
@@ -139,19 +139,7 @@ export function AddAccount({
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
-        <Field label="Currency">
-          <select
-            className="control"
-            value={unit}
-            onChange={(event) => setUnit(event.target.value)}
-          >
-            {currencyOptions(currency).map(([code, label]) => (
-              <option key={code} value={code}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <CurrencyField value={unit} onChange={setUnit} />
       </div>
     </Dialog>
   );

@@ -26,6 +26,12 @@ unless they turn it off, and only the balances they choose to share. Web here, p
   categories, then a small model that may add one. An unsure answer goes to
   "To check"; it is never guessed. People's names and account numbers are not shops
   and must not become categories.
+- **Bills:** `reconcileRecurring` takes only what is steady. "Find bills" asks the
+  small model about the rest (`lib/ledger/detect.ts`), and everything it says waits
+  for the member's yes. Dates and amounts come from the payments, never the model.
+- **An amount that varies expects its average**, without a bonus month (`usualAmount`).
+- **No `<select>`:** a choice from a list is `PickerField`, a dialog that searches and
+  filters once the list is long.
 - **Budget totals include spending with no budget**, so the headline cannot look better
   than the account does.
 - **Banks:** at most three unattended syncs a day per connection, since many allow
