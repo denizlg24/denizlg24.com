@@ -130,9 +130,12 @@ export async function checkPayer(
 }
 
 /** Provider errors in words, without anything that might carry a key. */
-export function explainAiError(error: unknown): string {
+export function explainAiError(error: unknown, ours = false): string {
   const status =
     error instanceof Error && "statusCode" in error ? error.statusCode : null;
+  // With our key, these are ours to put right and nothing they can act on.
+  if (ours && status !== 429)
+    return "The model did not answer. Nothing was charged. Try again.";
   if (status === 401 || status === 403)
     return "Your key was refused. Check it in Assistant settings.";
   if (status === 402) return "The account behind your key has no credit left.";

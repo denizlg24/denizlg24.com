@@ -140,5 +140,7 @@ export function writeArchive(
         : file.asset && assets.get(file.asset.sha);
     if (body) entries[file.path] = body;
   }
+  for (const folder of manifest.folders ?? [])
+    entries[`${folder}/`] = new Uint8Array();
   return zipSync(entries, { level: 6 });
 }

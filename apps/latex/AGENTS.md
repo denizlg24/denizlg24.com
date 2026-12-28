@@ -43,6 +43,10 @@ socket and a standalone build cannot be embedded in a custom server.
   server for a claim first, or two people accepting would insert it twice.
 - `drizzle/` is applied by hand before a deploy that needs it. Forge never migrates.
 
+- A folder is a prefix of its files' paths. The `folders` map only remembers the
+  ones that may be empty (`lib/project/folders.ts`); every move, rename and delete
+  in the file list goes through there, so nothing is overwritten or merged.
+
 ## Typesetting
 
 - **`--untrusted` does not confine Tectonic.** A document can still read and write
@@ -63,6 +67,27 @@ socket and a standalone build cannot be embedded in a custom server.
   Vercel Keys" is on for the team: without it a refused key is billed to us.
 - Ollama is called from the browser, never from the server.
 - The model never edits: it offers, and a person accepts.
+- Assistant and completions are chosen separately (`lib/ai/choice.ts`), per device.
+  Completions ask by themselves only once a model is chosen for them. Turning them
+  off keeps the model, and the shortcut still asks by hand.
+
+## Credits
+
+- Our models (`OURS` in `lib/billing/meter.ts`), paid from a Postgres ledger in
+  thousandths of a credit; one credit is one US cent. Stripe Managed Payments only
+  takes the money, and **only the webhook gives credits**.
+- **The metadata key is `latex_credits`.** Stockwatcher reads `credits` in the same
+  Stripe account and would give its own credits for our sales.
+- **`LATEX_CREDITS_GATEWAY_KEY` is not `AI_GATEWAY_API_KEY`.** "No Fallback to
+  Vercel Keys" is a setting of the whole team, and refuses every request that
+  brings no key of its own. This key's team must have it off.
+- An answer is held for before it starts and settled once. Its request is never
+  aborted: the provider bills for it either way, and would not say how much.
+- Without all four variables nothing is offered and no credit table is read.
+- The ledger's tests need a migrated, disposable Postgres in `LATEX_TEST_DATABASE_URL`
+  and a process of their own, `bun run test:db`: another test may already have opened
+  the pool. `bun run test` is run without that variable and skips them.
+- Our packs: `STRIPE_SECRET_KEY=… bun scripts/stripe-setup.ts`.
 
 ## CodeMirror
 
@@ -81,6 +106,18 @@ matched to it by identity.
 5. For provider keys without a gateway key: turn on "No Fallback to Vercel Keys"
    for the team, add a gateway key to `latex-kv`, then set `AI_GATEWAY_API_KEY` to
    it and `LATEX_GATEWAY_FALLBACK_IS_OFF=1` in `infra/main.tf`.
+6. For credits: apply `drizzle/0002`, run `scripts/stripe-setup.ts` and do what it
+   prints. Store `credits-gateway-key`, `stripe-secret-key` and
+   `stripe-webhook-secret` with `dz vault secret set latex-kv <name> --stdin -g latex`.
+   Then add to `values` in `infra/main.tf`, and apply it locally before merging (CI
+   may not add a reference):
+
+   ```hcl
+   LATEX_CREDITS_GATEWAY_KEY = "@vault(latex-kv/credits-gateway-key)"
+   STRIPE_SECRET_KEY         = "@vault(latex-kv/stripe-secret-key)"
+   STRIPE_WEBHOOK_SECRET     = "@vault(latex-kv/stripe-webhook-secret)"
+   STRIPE_PUBLISHABLE_KEY    = "pk_live_…"
+   ```
 
 `/privacy` and `/terms` state what is stored and who receives it. A new column
 about people, a new outside service or a new cookie changes them too.

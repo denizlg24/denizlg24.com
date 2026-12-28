@@ -50,7 +50,7 @@ import { ACCEPTED } from "@/lib/project/decide";
 import { proposals, type TextFile } from "@/lib/project/doc";
 import { extension } from "@/lib/project/paths";
 import { offerInsideBraces, projectCompletions } from "./completions";
-import { ghostText } from "./ghost";
+import { type GhostSource, ghostText } from "./ghost";
 import { type ProposalActions, proposalMarks } from "./proposal-marks";
 import { pageTheme } from "./theme";
 
@@ -108,11 +108,9 @@ export interface SourceProps {
   /** Where to land, when the file was opened to show something. */
   landing: number | null;
   onTyped: () => void;
-  onContinue: (
-    before: string,
-    after: string,
-    signal: AbortSignal,
-  ) => Promise<string | null>;
+  onContinue: GhostSource["ask"];
+  /** Whether a pause in typing asks for the next words by itself. */
+  completes: boolean;
 }
 export type KeptFiles = SourceProps["kept"];
 
@@ -129,6 +127,7 @@ export function Source({
   landing,
   onTyped,
   onContinue,
+  completes,
 }: SourceProps) {
   const holder = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -136,6 +135,7 @@ export function Source({
   const language = useRef(new Compartment());
   const typed = useEffectEvent(onTyped);
   const next = useEffectEvent(onContinue);
+  const automatic = useEffectEvent(() => completes);
   const accept = useEffectEvent(actions.accept);
   const reject = useEffectEvent(actions.reject);
   const { id, path, text } = file;
@@ -190,7 +190,10 @@ export function Source({
         doc: content,
         selection: { anchor },
         extensions: [
-          ghostText((before, after, signal) => next(before, after, signal)),
+          ghostText({
+            ask: (...asked) => next(...asked),
+            automatic: () => automatic(),
+          }),
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),

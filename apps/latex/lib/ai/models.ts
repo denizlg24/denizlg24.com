@@ -28,7 +28,16 @@ const listSchema = z.object({
 
 const HOUR = 3_600_000;
 const PER_PROVIDER = 12;
-let held: { at: number; models: ModelInfo[] } | null = null;
+interface Rates {
+  /** US dollars per token. */
+  input: number;
+  output: number;
+}
+interface Listed {
+  models: ModelInfo[];
+  rates: Map<string, Rates>;
+}
+let held: (Listed & { at: number }) | null = null;
 
 const providerOf = (id: string): ModelProvider | null =>
   CREDENTIAL_PROVIDERS.find(
@@ -37,8 +46,8 @@ const providerOf = (id: string): ModelProvider | null =>
   ) ?? null;
 
 /** The gateway's own list: names and prices are never written down here. */
-export async function listModels(): Promise<ModelInfo[]> {
-  if (held && Date.now() - held.at < HOUR) return held.models;
+async function load(): Promise<Listed> {
+  if (held && Date.now() - held.at < HOUR) return held;
   try {
     const response = await fetch("https://ai-gateway.vercel.sh/v1/models", {
       signal: AbortSignal.timeout(8_000),
@@ -71,10 +80,20 @@ export async function listModels(): Promise<ModelInfo[]> {
         context: model.context_window,
       });
     }
-    held = { at: Date.now(), models };
-    return models;
+    const rates = new Map<string, Rates>();
+    for (const { id, pricing } of data)
+      if (pricing?.input !== undefined && pricing.output !== undefined)
+        rates.set(id, { input: pricing.input, output: pricing.output });
+    held = { at: Date.now(), models, rates };
+    return held;
   } catch (error) {
     console.error("ai: could not list models", error);
-    return held?.models ?? [];
+    return held ?? { models: [], rates: new Map() };
   }
 }
+
+export const listModels = async (): Promise<ModelInfo[]> =>
+  (await load()).models;
+
+export const ratesFor = async (id: string): Promise<Rates | null> =>
+  (await load()).rates.get(id) ?? null;

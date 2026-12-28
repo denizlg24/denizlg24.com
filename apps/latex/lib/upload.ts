@@ -8,6 +8,7 @@ import {
   listFiles,
   rewrite,
 } from "@/lib/project/doc";
+import { assertFree, placeIn } from "@/lib/project/folders";
 import { extension, isTextPath, normalizePath } from "@/lib/project/paths";
 
 const FIGURES = ["png", "jpg", "jpeg", "pdf"];
@@ -51,11 +52,13 @@ export async function addUpload(
   const kind = extension(file.name);
   const drawn = DRAWN.includes(kind);
   const name = drawn ? file.name.replace(/\.[^.]+$/, ".png") : file.name;
-  const path = normalizePath(folder ? `${folder}/${name}` : name);
-  if (!path) throw new Error(`${file.name} is not a usable file name`);
+  const wanted = normalizePath(folder ? `${folder}/${name}` : name);
+  if (!wanted) throw new Error(`${file.name} is not a usable file name`);
+  const path = placeIn(doc, wanted);
   const existing = listFiles(doc).find(
     (entry) => entry.path.toLowerCase() === path.toLowerCase(),
   );
+  if (!existing) assertFree(doc, path);
   if (isTextPath(path) && !drawn && !FIGURES.includes(kind)) {
     const text = (await file.text()).replace(/\r\n?/g, "\n");
     if (existing?.kind === "text") {

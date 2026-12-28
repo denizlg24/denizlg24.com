@@ -1,13 +1,27 @@
 import { z } from "zod";
 
+import type { Job } from "./choice";
+
 export const OLLAMA_URL = "http://localhost:11434";
 
-/** Small enough for a laptop, and able to call the assistant's tools. */
-export const SUGGESTED_LOCAL: { id: string; size: string; needs: string }[] = [
-  { id: "qwen3:4b", size: "2.5 GB", needs: "8 GB of memory" },
-  { id: "qwen3:8b", size: "5.2 GB", needs: "16 GB of memory" },
-  { id: "gpt-oss:20b", size: "14 GB", needs: "24 GB of memory" },
-];
+/**
+ * Small enough for a laptop. The assistant's can call its tools; the ones for
+ * completions answer at once, because they do not think first.
+ */
+export const SUGGESTED_LOCAL: Record<
+  Job,
+  { id: string; size: string; needs: string }[]
+> = {
+  assistant: [
+    { id: "qwen3:4b", size: "2.5 GB", needs: "8 GB of memory" },
+    { id: "qwen3:8b", size: "5.2 GB", needs: "16 GB of memory" },
+    { id: "gpt-oss:20b", size: "14 GB", needs: "24 GB of memory" },
+  ],
+  completions: [
+    { id: "qwen2.5-coder:1.5b", size: "1.0 GB", needs: "4 GB of memory" },
+    { id: "qwen2.5-coder:3b", size: "1.9 GB", needs: "8 GB of memory" },
+  ],
+};
 
 export type OllamaState =
   /** This browser never lets a website talk to the computer it runs on. */
