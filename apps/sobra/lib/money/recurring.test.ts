@@ -242,6 +242,15 @@ describe("matchOccurrences", () => {
     });
   });
 
+  test("is not settled by another shop paid through the same service", () => {
+    const spotify = { name: "Spotify", shopKey: shopKey("PAYPAL SPOTIFY") };
+    expect(
+      paidIdFor(paid("2026-12-15", -10_000, "PAYPAL EBAY"), spotify),
+    ).toBeNull();
+    const direct = paid("2026-12-15", -10_000, "SPOTIFY");
+    expect(paidIdFor(direct, spotify)).toBe(direct.id);
+  });
+
   test("without a shop key goes by a word of the rule's name", () => {
     const named = { name: "Netflix family", shopKey: null };
     const right = paid("2026-12-15", -10_000, "NETFLIX AMSTERDAM");

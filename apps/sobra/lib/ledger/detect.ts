@@ -8,6 +8,7 @@ import {
   type DetectedRule,
   detectedRule,
   recurringCandidates,
+  steadyBeat,
 } from "@/lib/money/detect";
 import { money } from "@/lib/money/format";
 import { Refusal } from "@/lib/session";
@@ -37,6 +38,7 @@ export async function askForBills(
     const text =
       last && askable({ shop: last.shop, detail: details.get(last.id) ?? "" });
     if (!last || !text) return [];
+    const steady = steadyBeat(payments, today);
     return [
       {
         id,
@@ -48,6 +50,7 @@ export async function askForBills(
             (payment) =>
               `${payment.date} ${money(Math.abs(payment.amountMinor), payment.currency, { cents: true })}`,
           ),
+        ...(steady && { steady }),
       },
     ];
   });
@@ -57,9 +60,10 @@ export async function askForBills(
     throw new Refusal(503, "finder_unavailable");
   });
   return candidates.flatMap((candidate) => {
-    const verdict = verdicts.get(candidate.id);
-    const rule = verdict && detectedRule(candidate, verdict, today);
-    return rule ? [rule] : [];
+    const rules = (verdicts.get(candidate.id) ?? []).flatMap(
+      (verdict) => detectedRule(candidate, verdict, today) ?? [],
+    );
+    return rules.slice(0, 1);
   });
 }
 

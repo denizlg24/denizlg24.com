@@ -9,6 +9,7 @@ import { categorise } from "@/lib/ledger/categorise";
 import { askForBills, saveBills } from "@/lib/ledger/detect";
 import { fillBase } from "@/lib/ledger/rates";
 import { linkTransfers, reconcileRecurring } from "@/lib/ledger/reconcile";
+import { renameShops } from "@/lib/ledger/rename";
 import { reason } from "@/lib/log";
 import { findMember } from "@/lib/members";
 import { todayIn } from "@/lib/money/dates";
@@ -53,6 +54,7 @@ export async function settle(subject: string): Promise<void> {
     // Half a ledger looks like spending. Whoever finishes last settles.
     if (await isSyncing(subject)) return;
     const today = todayIn(member.timezone);
+    await renameShops(subject);
     await fillBase(subject, today);
     await linkTransfers(subject, today);
     await categorise(subject, today);
@@ -76,6 +78,7 @@ export async function findBills(member: MemberRow): Promise<number | null> {
   const { subject } = member;
   if (await isSyncing(subject)) return null;
   const today = todayIn(member.timezone);
+  await inTurn(subject, () => renameShops(subject));
   // Asked outside the queue, which a slow model would hold up.
   const rules = await askForBills(subject, today);
   let saved = 0;

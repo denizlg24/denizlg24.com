@@ -304,6 +304,132 @@ describe("a held payment that books under another name", () => {
   });
 });
 
+describe("a payment stored under an older name", () => {
+  const PAYPAL = "COMPRA ESTRANG 2395 PAYPAL SPOTIFY P48FDB6A5";
+  const bought = payment({ providerId: null, party: null, detail: PAYPAL });
+  /** As it was kept when names were worked out less well. */
+  const older = (...incoming: Incoming[]) =>
+    ledger(...incoming).map((item, index) => ({
+      ...item,
+      shopKey: "estrang paypal spotify fdb",
+      contentKey: `older-${index}`,
+    }));
+
+  test.each([
+    ["without a bank id", bought],
+    ["now with a bank id", { ...bought, providerId: "bank-1" }],
+    ["while held", { ...bought, state: "pending" as const }],
+  ])("takes the new one and is not added again, %s", (_, incoming) => {
+    const stored = older({ ...incoming, providerId: null });
+    const plan = planIngest({ incoming: [incoming], stored, window: WINDOW });
+    expect(counts(plan)).toEqual({ insert: 0, update: 1, gone: 0 });
+    expect(plan.update[0]?.id).toBe(stored[0]?.id);
+    expect(plan.update[0]?.row.shopKey).toBe(shopKey(PAYPAL));
+    expect(
+      counts(
+        planIngest({
+          incoming: [incoming],
+          stored: apply(stored, plan),
+          window: WINDOW,
+        }),
+      ),
+    ).toEqual(NOTHING);
+  });
+
+  test.each([
+    [2, 2, { insert: 0, update: 2, gone: 0 }],
+    [2, 3, { insert: 1, update: 2, gone: 0 }],
+    [1, 2, { insert: 1, update: 1, gone: 0 }],
+  ])(
+    "keeps identical ones apart: %i stored, %i listed",
+    (kept, listed, expected) => {
+      const stored = older(...Array.from({ length: kept }, () => bought));
+      const incoming = Array.from({ length: listed }, () => bought);
+      const plan = planIngest({ incoming, stored, window: WINDOW });
+      expect(counts(plan)).toEqual(expected);
+      const after = apply(stored, plan);
+      expect(after).toHaveLength(listed);
+      expect(new Set(after.map(({ contentKey }) => contentKey)).size).toBe(
+        listed,
+      );
+      expect(
+        counts(planIngest({ incoming, stored: after, window: WINDOW })),
+      ).toEqual(NOTHING);
+    },
+  );
+
+  test.each([
+    ["date", { date: "2026-12-11" }],
+    ["amount", { amountMinor: -10_001 }],
+    ["currency", { currency: "DKK" }],
+    ["text", { detail: "COMPRA ESTRANG 2395 PAYPAL SPOTIFY P4A4E27DD" }],
+  ])("is another payment when the %s differs", (_, overrides) => {
+    const plan = planIngest({
+      incoming: [{ ...bought, ...overrides }],
+      stored: older(bought),
+      window: WINDOW,
+    });
+    expect(counts(plan)).toEqual({ insert: 1, update: 0, gone: 0 });
+  });
+});
+
+describe("two shops with the same words from the bank", () => {
+  const by = (party: string, overrides: Partial<Incoming> = {}) =>
+    payment({ providerId: null, party, detail: "Card payment", ...overrides });
+  const held = by("Netflix", { state: "pending" });
+
+  test.each(["pending", "booked"] as const)(
+    "are two payments when the second is %s",
+    (state) => {
+      const stored = ledger(held);
+      expect(stored[0]?.shopKey).toBe("netflix");
+      const spotify = by("Spotify", { state });
+      const alone = planIngest({ incoming: [spotify], stored, window: null });
+      expect(counts(alone)).toEqual({ insert: 1, update: 0, gone: 0 });
+      expect(alone.insert[0]?.party).toBe("Spotify");
+      for (const incoming of [
+        [held, spotify],
+        [spotify, held],
+      ]) {
+        const plan = planIngest({ incoming, stored, window: WINDOW });
+        expect(counts(plan)).toEqual({ insert: 1, update: 0, gone: 0 });
+        expect(plan.insert[0]?.party).toBe("Spotify");
+      }
+    },
+  );
+
+  test("are two payments when both are booked", () => {
+    const plan = planIngest({
+      incoming: [by("Spotify")],
+      stored: ledger(by("Netflix")),
+      window: WINDOW,
+    });
+    expect(counts(plan)).toEqual({ insert: 1, update: 0, gone: 0 });
+  });
+});
+
+test.each([
+  ["estrang hostinger", "COMPRA ESTRANG 0136 hostinger.com", "hostinger"],
+  [
+    "estrang paypal microsoft ireland",
+    "COMPRA ESTRANG 2395 PAYPAL MICROSOFT IRELAND DUBLIN",
+    "paypal microsoft ireland dublin",
+  ],
+])(
+  "a payment stored as %p is read again, not added again",
+  (old, detail, next) => {
+    const incoming = [payment({ providerId: null, party: null, detail })];
+    const stored = ledger(...incoming).map((item) => ({
+      ...item,
+      shopKey: old,
+      contentKey: "older",
+    }));
+    const plan = planIngest({ incoming, stored, window: WINDOW });
+    expect(counts(plan)).toEqual({ insert: 0, update: 1, gone: 0 });
+    expect(plan.update[0]?.row.shopKey).toBe(next);
+  },
+);
+
 describe("a refund", () => {
   test("never matches a booked purchase of the same amount", () => {
     const plan = planIngest({

@@ -29,7 +29,7 @@ const NOISE = new Set(
     "cartao cartoes debito credito trf transf transferencia imediata imed " +
     "sepa dd deb direto levantamento atm mb way mbway kobling dankort kob " +
     "paiement carte achat virement prelevement tarjeta pago recibo recibida " +
-    "dk kob koeb devolucao estorno reembolso refund return reversal " +
+    "estrang estrangeiro dk kob koeb devolucao estorno reembolso refund return reversal " +
     "lastschrift kartenzahlung ueberweisung uberweisung odeme kart " +
     "com www http https pt lda sa unipessoal gmbh ltd inc aps bv de do da para of the"
   ).split(" "),
@@ -37,19 +37,26 @@ const NOISE = new Set(
 
 /** Road numbers and references: one letter and digits, never part of a name. */
 const CODE = /(?<!\p{L})\p{L}\d+(?!\p{L})/gu;
+/** A reference with digits in several places: P48FDB6A5. */
+const REFERENCE =
+  /(?<![\p{L}\d])(?=(?:\p{L}*\d+\p{L}+){1,}\d)(?!\S*\p{L}{4})[\p{L}\d]+/gu;
 const WEB_ENDING = /\.(com|net|org|co|eu|pt|es|fr|de|dk|uk|io)$/i;
 
 /** The words that name someone: no references, dates, or bank wording. */
 function namingWords(value: string): string[] {
   const spaced = value
     .toLowerCase()
+    .replace(REFERENCE, " ")
     .replace(CODE, " ")
     // Terminals glue a store number to the name: LIDL247LYNGBY.
     .replace(/(\p{L})(?=\d)|(\d)(?=\p{L})/gu, "$1$2 ");
   return plain(spaced)
     .split(" ")
-    .filter((word) => word.length > 1 && !/\d/.test(word) && !NOISE.has(word));
+    .filter((word) => word.length > 1 && !/\d/.test(word) && !NOISE.has(word))
+    .filter((word, index, all) => word !== all[index - 1]);
 }
+
+const KEY_WORDS = 4;
 
 /**
  * A stable key for who was paid. The bank's reference numbers and dates change
@@ -57,7 +64,22 @@ function namingWords(value: string): string[] {
  * keeps them, or every such payment would share one key.
  */
 export function shopKey(text: string): string {
-  return namingWords(text).slice(0, 4).join(" ") || plain(text) || "unknown";
+  return (
+    namingWords(text).slice(0, KEY_WORDS).join(" ") || plain(text) || "unknown"
+  );
+}
+
+/**
+ * Whether `next` is what the text behind an older key reads as today: words
+ * may have gone from it, and others moved up into the room they left.
+ */
+export function rereadAs(old: string, next: string): boolean {
+  const bare = shopKey(old);
+  return (
+    bare === next ||
+    bare.startsWith(`${next} `) ||
+    (old.split(" ").length === KEY_WORDS && next.startsWith(`${bare} `))
+  );
 }
 
 const SMALL_WORDS = new Set(["de", "do", "da", "dos", "das", "e", "and", "of"]);
@@ -65,10 +87,16 @@ const SMALL_WORDS = new Set(["de", "do", "da", "dos", "das", "e", "and", "of"]);
 /** The bank's text, tidied into something worth reading. */
 export function shopName(text: string): string {
   const words = text
+    .replace(REFERENCE, " ")
     .replace(CODE, " ")
     .replace(/[*_/\\|-]+/g, " ")
     .split(/\s+/)
-    .filter((word, index) => index === 0 || !WEB_ENDING.test(word))
+    .filter(
+      (word, index, all) =>
+        // An address repeats the name, unless it is the only name there is.
+        !WEB_ENDING.test(word) ||
+        namingWords(all.slice(0, index).join(" ")).length === 0,
+    )
     .map((word) => word.replace(WEB_ENDING, ""))
     .join(" ");
   const letters = words
@@ -95,9 +123,23 @@ export function shopName(text: string): string {
   return name || text.trim().slice(0, 60) || "Payment";
 }
 
+/** They pass money on, so sharing one says nothing about who was paid. */
+const GO_BETWEENS = new Set([
+  "paypal",
+  "klarna",
+  "sumup",
+  "zettle",
+  "stripe",
+  "mobilepay",
+]);
+
 /** Whether two keys share a word long enough to name the same party. */
 export function sameParty(left: string, right: string): boolean {
   if (left === right) return true;
-  const words = new Set(left.split(" ").filter((word) => word.length >= 4));
+  const words = new Set(
+    left
+      .split(" ")
+      .filter((word) => word.length >= 4 && !GO_BETWEENS.has(word)),
+  );
   return right.split(" ").some((word) => words.has(word));
 }
