@@ -1,0 +1,10 @@
+#!/bin/sh
+# Installed in /usr/lib/systemd/system-shutdown, which systemd runs once every
+# process is gone and right before the reboot. kexec does not reset the GPU, so
+# the driver has to release it or the next kernel finds it half initialised.
+[ "$1" = kexec ] || exit 0
+for module in nvidia_uvm nvidia_drm nvidia_modeset nvidia; do
+  [ ! -d "/sys/module/$module" ] || rmmod "$module" ||
+    echo "forge-kexec: could not unload $module" > /dev/kmsg
+done
+exit 0

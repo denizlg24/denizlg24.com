@@ -1,0 +1,8 @@
+[Unit]
+Description=Reload the next kernel when GRUB's configuration changes
+
+[Path]
+PathChanged=/boot/grub/grub.cfg
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Load the next kernel so Forge reboots without its firmware
+RequiresMountsFor=/boot
+ConditionPathExists=/usr/sbin/kexec
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/forge-kexec-load
+
+[Install]
+WantedBy=multi-user.target
