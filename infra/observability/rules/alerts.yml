@@ -118,8 +118,10 @@ groups:
           summary: "{{ $labels.name }} restarted {{ $value | printf \"%.0f\" }} times in 15 m"
 
       - alert: DiskFillsWithin24h
+        # Not /mnt/build: BuildKit refills its capped cache there in bursts. It
+        # has a fill threshold instead.
         expr: >-
-          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}[6h], 24 * 3600) < 0
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|nsfs|autofs|ramfs",mountpoint!~"/mnt/build|/run.*|/boot.*|/snap.*|/var/lib/docker/.+|/var/lib/containerd/.+"}[6h], 24 * 3600) < 0
           and on (instance, mountpoint) node:filesystem_usage:percent > 50
         for: 1h
         labels: { severity: warn }
@@ -159,13 +161,14 @@ groups:
   - name: storage
     rules:
       - alert: FilesystemFillThreshold
-        # Plan 040 fill alerts per volume: db 70, runtime 80, hot 80, metrics 90
-        # (LVs), D2 root 75, HDD pool 80.
+        # Plan 040 fill alerts per volume: db 70, runtime 80, hot 80, metrics 90,
+        # build 85 (LVs), D2 root 75, HDD pool 80.
         expr: >-
           node:filesystem_usage:percent{mountpoint="/mnt/ssd/db"} > 70
           or node:filesystem_usage:percent{mountpoint="/var/lib/containerd"} > 80
           or node:filesystem_usage:percent{mountpoint="/mnt/ssd"} > 80
           or node:filesystem_usage:percent{mountpoint="/mnt/ssd/prometheus"} > 90
+          or node:filesystem_usage:percent{mountpoint="/mnt/build"} > 85
           or node:filesystem_usage:percent{mountpoint="/"} > 75
           or node:filesystem_usage:percent{mountpoint="/mnt/hdd"} > 80
         for: 30m

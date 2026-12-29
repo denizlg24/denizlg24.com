@@ -2,9 +2,22 @@
 #   docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool \
 #     prom/prometheus:v3.16.0 test rules /w/tests/alerts.test.yml
 rule_files:
+  - ../rules/recording.yml
   - ../rules/alerts.yml
 
 evaluation_interval: 1m
+
+# promtool shuffles groups without this, and an alert then reads its recorded
+# series up to one evaluation late.
+group_eval_order:
+  - derived
+  - capacity-hourly
+  - legacy-ported
+  - host-symptoms
+  - api-symptoms
+  - storage
+  - backups
+  - meta
 
 tests:
   # ---- ContainerCrashLoop ----
@@ -403,3 +416,307 @@ tests:
               instance: 127.0.0.1:8090
             exp_annotations:
               summary: The local language model is not answering
+
+  # ---- DiskFillsWithin24h ----
+  # Every filesystem here holds 1 TB. The ALERTS checks compare only severity
+  # and mountpoint.
+  - name: a filesystem over 50% used and full within 24h warns after 1h
+    interval: 1m
+    input_series:
+      # 47% used, filling 3% an hour: 50% at 60m, so above it from 61m, with
+      # under 17h left. Held for 1h at 121m.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '530000000000-500000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '530000000000-500000000x600'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+    promql_expr_test:
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 120m
+        exp_samples: []
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 121m
+        exp_samples:
+          - labels: '{alertname="DiskFillsWithin24h",severity="warn",mountpoint="/"}'
+            value: 1
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 300m
+        exp_samples:
+          - labels: '{alertname="DiskFillsWithin24h",severity="warn",mountpoint="/"}'
+            value: 1
+
+  - name: the build volume never warns at a fill rate that warns for another volume
+    interval: 1m
+    input_series:
+      # Both volumes: 47% used, filling 3% an hour.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '530000000000-500000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '530000000000-500000000x600'
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '530000000000-500000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '530000000000-500000000x600'
+    promql_expr_test:
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 121m
+        exp_samples:
+          - labels: '{alertname="DiskFillsWithin24h",severity="warn",mountpoint="/"}'
+            value: 1
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 300m
+        exp_samples:
+          - labels: '{alertname="DiskFillsWithin24h",severity="warn",mountpoint="/"}'
+            value: 1
+      - expr: count by (alertname, severity, mountpoint) (ALERTS{alertname="DiskFillsWithin24h",alertstate="firing"})
+        eval_time: 600m
+        exp_samples:
+          - labels: '{alertname="DiskFillsWithin24h",severity="warn",mountpoint="/"}'
+            value: 1
+
+  - name: the build volume filling completely in 2h never warns
+    interval: 1m
+    input_series:
+      # 10% used, filling 45% an hour: full at 120m and stays full.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '900000000000-7500000000x120 0x480'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '900000000000-7500000000x120 0x480'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 114m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 119m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 180m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 600m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+
+  - name: a filesystem that needs 40h to fill does not warn
+    interval: 1m
+    input_series:
+      # 60% used, filling 1% an hour: still 35h left at 300m.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '400000000000-166666666x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '400000000000-166666666x600'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+
+  - name: a filesystem under 50% used does not warn however soon it fills
+    interval: 1m
+    input_series:
+      # 10% used, filling 5% an hour: 47.5% at 450m, with 10.5h left.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '900000000000-833333333x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/root-lv",fstype="ext4",mountpoint="/"}'
+        values: '900000000000-833333333x600'
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+      - eval_time: 450m
+        alertname: DiskFillsWithin24h
+        exp_alerts: []
+
+  # ---- FilesystemFillThreshold ----
+  - name: the build volume above 85% used pages after 30m and clears below
+    interval: 1m
+    input_series:
+      # 80% used, 86% from 10m, back to 80% from 60m.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x9 140000000000x49 200000000000x540'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x9 140000000000x49 200000000000x540'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 39m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: FilesystemFillThreshold
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 127.0.0.1:9101
+              device: /dev/build-lv
+              fstype: ext4
+              mountpoint: /mnt/build
+            exp_annotations:
+              replaces: forge runtime disk low, forge build disk low
+              summary: /mnt/build at 86%
+      - eval_time: 59m
+        alertname: FilesystemFillThreshold
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 127.0.0.1:9101
+              device: /dev/build-lv
+              fstype: ext4
+              mountpoint: /mnt/build
+            exp_annotations:
+              replaces: forge runtime disk low, forge build disk low
+              summary: /mnt/build at 86%
+      - eval_time: 60m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+
+  - name: the page names how full the build volume is
+    interval: 1m
+    input_series:
+      # 97% used.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '30000000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '30000000000x600'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: FilesystemFillThreshold
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 127.0.0.1:9101
+              device: /dev/build-lv
+              fstype: ext4
+              mountpoint: /mnt/build
+            exp_annotations:
+              replaces: forge runtime disk low, forge build disk low
+              summary: /mnt/build at 97%
+
+  - name: the build volume at 80% used does not page
+    interval: 1m
+    input_series:
+      # 80% used.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x600'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 600m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+
+  - name: the build volume at exactly 85% used does not page
+    interval: 1m
+    input_series:
+      # 85% used.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '150000000000x600'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '150000000000x600'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+
+  - name: two 29m spells above 85% with a dip between do not page
+    interval: 1m
+    input_series:
+      # 86% from 5m to 34m, 80% for 1m, 86% from 35m to 63m, then 80%.
+      - series: 'node_filesystem_size_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '1000000000000x600'
+      - series: 'node_filesystem_free_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x4 140000000000x28 200000000000x0 140000000000x28 200000000000x500'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="127.0.0.1:9101",device="/dev/build-lv",fstype="ext4",mountpoint="/mnt/build"}'
+        values: '200000000000x4 140000000000x28 200000000000x0 140000000000x28 200000000000x500'
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 63m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: FilesystemFillThreshold
+        exp_alerts: []
