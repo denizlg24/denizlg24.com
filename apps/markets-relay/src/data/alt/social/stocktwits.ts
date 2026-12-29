@@ -18,9 +18,9 @@ import {
 
 /**
  * StockTwits' public v2 endpoints. Registration for keys is closed; these
- * answer without one, throttle a client at a few hundred requests a minute,
- * and answer 403 with a browser challenge when they do not want to serve it.
- * A challenge is a refusal: the source cools down and is asked again later.
+ * answer without one, and answer 403 with a browser challenge when they do not
+ * want to serve it. A hundred requests in two minutes, four times an hour, is
+ * enough for that. A challenge is a refusal: nothing is asked for half an hour.
  * robots.txt disallows query strings, so no request may carry one.
  */
 const API = "https://api.stocktwits.com/api/2";
@@ -28,20 +28,34 @@ const SITE = "https://stocktwits.com";
 const HEADERS = { "User-Agent": "markets-relay-archive" };
 const SOURCE = "stocktwits";
 const LABEL = "StockTwits";
-const PACE_MS = 900;
+const PACE_MS = 2_000;
 const MINUTE = 60_000;
 
 /** Past this wait a caller is refused, so a burst of tickers cannot hold up the board. */
 const MAX_WAIT_MS = 20_000;
 
+const REFUSED_MS = 30 * MINUTE;
+let refusedUntil = 0;
+
+function checkRefused() {
+  if (Date.now() < refusedUntil)
+    throw new AltUnavailable(
+      `${LABEL} is resting after a refusal. Try again in half an hour.`,
+      503,
+      false,
+    );
+}
+
 let nextSlot = 0;
 async function slot() {
+  checkRefused();
   const now = Date.now();
   if (nextSlot - now > MAX_WAIT_MS)
     throw new AltUnavailable(`${LABEL} is busy. Try again soon.`, 503, false);
   const at = Math.max(now, nextSlot);
   nextSlot = at + PACE_MS;
   if (at > now) await Bun.sleep(at - now);
+  checkRefused();
 }
 
 export async function stocktwits(url: string, accept = "application/json") {
@@ -55,6 +69,8 @@ export async function stocktwits(url: string, accept = "application/json") {
   let response = await ask();
   if (!response || response.status >= 500) response = await ask();
   if (!response) throw new AltUnavailable(`${LABEL} did not answer.`);
+  if (response.status === 403 || response.status === 429)
+    refusedUntil = Date.now() + REFUSED_MS;
   if (response.status === 404)
     throw new AltUnavailable(
       `${LABEL} does not follow this ticker.`,
@@ -233,7 +249,7 @@ export async function socialTicker(
   const cache = await cached({
     source: SOURCE,
     key: `ticker:${symbol}`,
-    ttlMs: 60 * MINUTE,
+    ttlMs: 3 * 60 * MINUTE,
     schema: socialTickerSchema,
     load: async () => ({
       symbol,
@@ -280,7 +296,9 @@ const BOARD = "board";
 const LIKED = "liked";
 const LIKED_MAX = 150;
 const DAY = 24 * 60 * MINUTE;
-const BOARD_TTL_MS = 15 * MINUTE;
+const BOARD_TTL_MS = 30 * MINUTE;
+/** Trending tickers whose posts are read; the rest only give their sentiment. */
+const READ_POSTS = 10;
 
 /**
  * The day's best-liked posts so far. StockTwits lists only the newest thirty
@@ -319,6 +337,9 @@ async function buildBoard() {
       row,
     ]),
   );
+  const toRead = new Set(
+    trending.slice(0, READ_POSTS).map((row) => row.symbol),
+  );
   let missed = 0;
   const rows: SocialRow[] = [];
   const seen: SocialPost[] = [];
@@ -342,10 +363,11 @@ async function buildBoard() {
         ? withIndices(row, days ?? [])
         : { ...previous, ...row },
     );
-    if (row.rank !== null || row.symbol === "SPY") await read(row.symbol);
+    if (row.symbol === "SPY" || toRead.has(row.symbol)) await read(row.symbol);
   }
   if (missed > rows.length / 4 || rows.every((row) => row.bullish === null))
     throw new AltUnavailable(`${LABEL} gave no sentiment.`);
+  checkRefused();
   await writeDocument(SOURCE, BOARD, {
     market: rows.slice(0, gauges.length),
     trending: rows.slice(gauges.length),
@@ -387,11 +409,13 @@ export async function socialBoard(): Promise<AltResult<SocialBoard>> {
   const parsed = stored ? socialBoardSchema.safeParse(stored.value) : null;
   if (!stored || !boardFresh(stored.fetchedAt))
     startInBackground("stocktwits-board", buildBoard);
-  if (!stored || !parsed?.success)
+  if (!stored || !parsed?.success) {
+    checkRefused();
     throw new AltUnavailable(
-      `${LABEL} is being read. Try again in two minutes.`,
+      `${LABEL} is being read. Try again in a few minutes.`,
       503,
     );
+  }
   return {
     data: parsed.data,
     source: LABEL,
