@@ -3,6 +3,7 @@
 import { ExternalLink } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import useSWR from "swr";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { api, Empty, Failure, Loading } from "@/components/shared";
 import {
   amountLabel,
@@ -265,6 +266,7 @@ type ChamberFilter = "all" | "house" | "senate";
 
 export function CongressFeed({ select }: { select: (symbol: string) => void }) {
   const chamber: ChamberFilter = "all";
+  const scope = useScope();
   const [party, setParty] = useState<Party>("all");
   const [side, setSide] = useState<SideFilter>("all");
   const [days, setDays] = useState(30);
@@ -275,7 +277,7 @@ export function CongressFeed({ select }: { select: (symbol: string) => void }) {
       : dataset("congress.trades", {
           chamber,
           days,
-          limit: 200,
+          limit: 500,
           party: party === "all" ? undefined : party,
           side: side === "all" ? undefined : side,
         }),
@@ -288,6 +290,7 @@ export function CongressFeed({ select }: { select: (symbol: string) => void }) {
         select={select}
       />
     );
+  const trades = scope.pick(data?.data.trades ?? [], (trade) => trade.ticker);
   return (
     <div className="term-stack">
       <div className="term-toolbar">
@@ -325,9 +328,7 @@ export function CongressFeed({ select }: { select: (symbol: string) => void }) {
           />
         </div>
         <span className="term-source">
-          {data
-            ? `${data.data.trades.length} of ${data.data.total} trades`
-            : ""}
+          {data ? `${trades.length} of ${data.data.total} trades` : ""}
         </span>
       </div>
       <Failure error={error} retry={mutate} />
@@ -335,15 +336,18 @@ export function CongressFeed({ select }: { select: (symbol: string) => void }) {
         <Loading message="Loading congressional trades" />
       ) : null}
       {data ? (
-        data.data.trades.length ? (
-          <TradeTable
-            trades={data.data.trades}
-            select={select}
-            openMember={setMember}
-          />
+        trades.length ? (
+          <TradeTable trades={trades} select={select} openMember={setMember} />
         ) : (
           <Empty title="No trades in this window" />
         )
+      ) : null}
+      {data ? (
+        <ScopeNote
+          shown={trades.length}
+          total={data.data.trades.length}
+          noun="trades"
+        />
       ) : null}
       {data ? <UnparsedFilings feed={data.data} /> : null}
       {data ? <Warnings items={data.data.warnings} /> : null}
@@ -602,15 +606,17 @@ export function CongressTickerView({ ticker }: { ticker: string }) {
 }
 
 export function TrumpFeed({ select }: { select: (symbol: string) => void }) {
+  const scope = useScope();
   const [side, setSide] = useState<SideFilter>("all");
   const [days, setDays] = useState(365);
   const { data, error, isLoading, mutate } = useDataset<TradeFeed>(
     dataset("trump.trades", {
       days,
-      limit: 300,
+      limit: 500,
       side: side === "all" ? undefined : side,
     }),
   );
+  const trades = scope.pick(data?.data.trades ?? [], (trade) => trade.ticker);
   return (
     <div className="term-stack">
       <div className="term-toolbar">
@@ -637,9 +643,7 @@ export function TrumpFeed({ select }: { select: (symbol: string) => void }) {
           />
         </div>
         <span className="term-source">
-          {data
-            ? `${data.data.trades.length} of ${data.data.total} trades`
-            : ""}
+          {data ? `${trades.length} of ${data.data.total} trades` : ""}
         </span>
       </div>
       <Failure error={error} retry={mutate} />
@@ -647,11 +651,18 @@ export function TrumpFeed({ select }: { select: (symbol: string) => void }) {
         <Loading message="Loading presidential transaction reports" />
       ) : null}
       {data ? (
-        data.data.trades.length ? (
-          <TradeTable trades={data.data.trades} select={select} />
+        trades.length ? (
+          <TradeTable trades={trades} select={select} />
         ) : (
           <Empty title="No transactions in this window" />
         )
+      ) : null}
+      {data ? (
+        <ScopeNote
+          shown={trades.length}
+          total={data.data.trades.length}
+          noun="trades"
+        />
       ) : null}
       {data ? <UnparsedFilings feed={data.data} /> : null}
       {data ? <Warnings items={data.data.warnings} /> : null}

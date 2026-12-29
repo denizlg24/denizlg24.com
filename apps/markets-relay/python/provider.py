@@ -885,6 +885,7 @@ SCREEN_FIELDS = (
     "averageDailyVolume3Month",
     "averageDailyVolume10Day",
     "marketCap",
+    "netAssets",
     "trailingPE",
     "forwardPE",
     "priceToBook",
@@ -895,6 +896,7 @@ SCREEN_FIELDS = (
     "fiftyDayAverage",
     "twoHundredDayAverage",
     "earningsTimestampStart",
+    "firstTradeDateMilliseconds",
 )
 
 
@@ -923,8 +925,42 @@ def screened(result):
     }
 
 
-def screen_funds(exchange, offset):
-    """One page of an exchange's ETFs. yfinance's own screens know no ETFs."""
+US_FUNDS = ("PCX", "NGM", "BTS", "NYQ", "ASE", "NMS", "NCM")
+
+
+def fund_profile(symbol):
+    """The category and issuer Yahoo files a fund under; it lists neither anywhere."""
+    try:
+        body = YfData().get_raw_json(
+            f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{symbol}",
+            params={"modules": "fundProfile"},
+        )
+    except Exception as error:
+        # Small and new funds have no profile, which is an answer.
+        if getattr(getattr(error, "response", None), "status_code", None) == 404:
+            return {"category": None, "family": None}
+        raise
+    results = body["quoteSummary"]["result"] or [{}]
+    profile = results[0].get("fundProfile") or {}
+    return {
+        "category": profile.get("categoryName") or None,
+        "family": profile.get("family") or None,
+    }
+
+
+def screen_funds(exchanges, offset, category=None, family=None):
+    """One page of the exchanges' ETFs. yfinance's own screens know no ETFs."""
+
+    def clause(field, value):
+        return {"operator": "EQ", "operands": [field, value]}
+
+    clauses = [
+        {"operator": "OR", "operands": [clause("exchange", item) for item in exchanges]}
+    ]
+    if category:
+        clauses.append(clause("categoryname", category))
+    if family:
+        clauses.append(clause("fundfamilyname", family))
     response = YfData().post(
         "https://query1.finance.yahoo.com/v1/finance/screener",
         body={
@@ -935,7 +971,7 @@ def screen_funds(exchange, offset):
             "quoteType": "ETF",
             "query": {
                 "operator": "AND",
-                "operands": [{"operator": "EQ", "operands": ["exchange", exchange]}],
+                "operands": clauses,
             },
             "userId": "",
             "userIdType": "guid",

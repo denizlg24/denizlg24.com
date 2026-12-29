@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { parseCommand, parseTrade, suggestFunctions } from "./terminal";
+import {
+  parseCommand,
+  parseTrade,
+  suggestFunctions,
+  universeMonitors,
+} from "./terminal";
 
 describe("terminal commands", () => {
   test("parses trade tickets with and without a price", () => {
@@ -45,5 +50,46 @@ describe("terminal commands", () => {
     expect(suggestFunctions("risk")[0]?.code).toBe("PRSK");
     expect(suggestFunctions("yield").map((item) => item.code)).toContain("GC");
     expect(suggestFunctions("buy")[0]?.code).toBe("BUY");
+  });
+
+  test.each(["STWT", "STOCKTWITS", "TWITS", "twits"])(
+    "%s alone opens the StockTwits monitor",
+    (code) => {
+      expect(parseCommand(code)).toEqual({ kind: "monitor", fn: "STWT" });
+    },
+  );
+
+  test.each(["STWT", "STOCKTWITS", "TWITS", "twits"])(
+    "%s after a ticker opens that security's StockTwits page",
+    (code) => {
+      expect(parseCommand(`AAPL ${code}`)).toEqual({
+        kind: "security",
+        ticker: "AAPL",
+        fn: "STWT",
+      });
+    },
+  );
+
+  test.each(["STWT", "STOCKTWITS", "TWITS"])(
+    "typing %s suggests STWT first",
+    (typed) => {
+      expect(suggestFunctions(typed)[0]?.code).toBe("STWT");
+    },
+  );
+
+  test.each(["ETFS", "etfs"])("%s opens the ETF screener", (code) => {
+    expect(parseCommand(code)).toEqual({ kind: "monitor", fn: "ETFS" });
+  });
+
+  test("ETF after a ticker still opens that fund's holdings", () => {
+    expect(parseCommand("SPY ETF")).toEqual({
+      kind: "security",
+      ticker: "SPY",
+      fn: "ETF",
+    });
+  });
+
+  test("the ETF screener follows the universe", () => {
+    expect(universeMonitors).toContain("ETFS");
   });
 });

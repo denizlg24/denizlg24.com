@@ -62,7 +62,7 @@ import {
   type Range,
   ranges,
   type Universe,
-  universes,
+  universeKeys,
 } from "@/lib/universes";
 import { amount, compact, marketTime, percent, tone } from "@/lib/utils";
 import { hasVolume } from "@/lib/volume";
@@ -868,8 +868,11 @@ const mapSort = {
   volume: (row: MapRow) => row.quote?.volume,
 };
 
+const MINE = "mine";
+
 export function MarketMap({
   universe,
+  mine,
   setUniverse,
   custom,
   excluded,
@@ -880,7 +883,14 @@ export function MarketMap({
   refresh,
 }: {
   universe?: Universe;
-  setUniverse: (universe: Universe) => void;
+  /** The user's own universe, largest first; null symbols are still loading, or failed. */
+  mine?: {
+    name: string;
+    symbols: string[] | null;
+    error?: Error;
+    retry: () => void;
+  };
+  setUniverse: (universe?: Universe) => void;
   custom: string[];
   excluded?: string[];
   since?: string;
@@ -892,12 +902,14 @@ export function MarketMap({
   const [mode, setMode] = useState<"map" | "table">("map");
   const [filter, setFilter] = useState("");
   const { data, error, mutate, isLoading } = useSWR<QuotesData>(
-    marketURL({
-      ...(universe ? { universe } : {}),
-      symbols: custom.join(","),
-      ...(since ? { since } : {}),
-      ...(excluded?.length ? { exclude: excluded.join(",") } : {}),
-    }),
+    mine?.symbols === null
+      ? null
+      : marketURL({
+          ...(universe ? { universe } : {}),
+          symbols: (mine?.symbols ?? custom).join(","),
+          ...(since ? { since } : {}),
+          ...(excluded?.length ? { exclude: excluded.join(",") } : {}),
+        }),
     api,
     {
       refreshInterval: refresh && universe !== "S&P 500" ? 90_000 : 0,
@@ -942,7 +954,9 @@ export function MarketMap({
       sortedGroups.includes(label) ? sortedGroups.indexOf(label) : 99;
     return order(a) - order(b) || a.localeCompare(b);
   });
-  const label = universe ?? "Custom symbols";
+  const label = mine
+    ? `${mine.name}, largest ${mine.symbols?.length ?? ""}`
+    : (universe ?? "Custom symbols");
   const up = rows.filter((item) => (item.change ?? 0) > 0).length;
   const down = rows.filter((item) => (item.change ?? 0) < 0).length;
   return (
@@ -986,14 +1000,17 @@ export function MarketMap({
       </PanelHeading>
       <div className="map-toolbar">
         <Select
-          value={universe ?? ""}
-          onValueChange={(value) => setUniverse(value as Universe)}
+          value={mine ? MINE : (universe ?? "")}
+          onValueChange={(value) =>
+            setUniverse(universeKeys.find((key) => key === value))
+          }
         >
           <SelectTrigger aria-label="Choose market group">
             <SelectValue placeholder="Custom symbols" />
           </SelectTrigger>
           <SelectContent>
-            {Object.keys(universes).map((item) => (
+            <SelectItem value={MINE}>My universe</SelectItem>
+            {universeKeys.map((item) => (
               <SelectItem key={item} value={item}>
                 {item}
               </SelectItem>
@@ -1027,8 +1044,11 @@ export function MarketMap({
           </Button>
         ) : null}
       </div>
-      <Failure error={error} retry={mutate} />
-      {isLoading ? (
+      <Failure
+        error={error ?? mine?.error}
+        retry={mine?.error ? mine.retry : mutate}
+      />
+      {isLoading || (mine?.symbols === null && !mine.error) ? (
         <Loading />
       ) : rows.length ? (
         mode === "map" ? (

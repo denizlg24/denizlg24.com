@@ -8,6 +8,7 @@ import {
   Segment,
   useAlt,
 } from "@/components/alt/market";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { Empty, SortHead, useSort } from "@/components/shared";
 import type {
   FlowContract,
@@ -378,6 +379,7 @@ function TickerTable({
 const flowCsv = (item: FlowContract) => ({ ...item });
 
 export function MarketFlow({ select }: { select: (symbol: string) => void }) {
+  const scope = useScope();
   const tradesAllowed = useTickerTrades();
   const [view, setView] = useState<
     "contracts" | "tickers" | "volatility" | "trades"
@@ -449,7 +451,15 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
         <Gate state={state}>
           {(result) => {
             const wanted = search.trim();
-            const contracts = result.data.contracts
+            const scoped = scope.pick(
+              result.data.contracts,
+              (item) => item.symbol,
+            );
+            const scopedTickers = scope.pick(
+              result.data.symbols,
+              (item) => item.symbol,
+            );
+            const contracts = scoped
               .filter(
                 (item) =>
                   item.symbol.startsWith(wanted) &&
@@ -458,7 +468,7 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
                   (!unusual || isUnusual(item)),
               )
               .map((item) => ({ ...item, iv: flowIv(item) }));
-            const tickers = result.data.symbols.filter((item) =>
+            const tickers = scopedTickers.filter((item) =>
               item.symbol.startsWith(wanted),
             );
             const empty =
@@ -477,6 +487,19 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
                   <FlowTable rows={contracts} select={select} />
                 ) : (
                   <TickerTable rows={tickers} select={select} />
+                )}
+                {view === "contracts" ? (
+                  <ScopeNote
+                    shown={scoped.length}
+                    total={result.data.contracts.length}
+                    noun="contracts"
+                  />
+                ) : (
+                  <ScopeNote
+                    shown={scopedTickers.length}
+                    total={result.data.symbols.length}
+                    noun="tickers"
+                  />
                 )}
                 <div className="term-toolbar">
                   <Provenance

@@ -57,6 +57,15 @@ OIDC client, IBKR, alert channels, Stripe setup) `README.md`.
   the prefix in a key.
 - `lib/news` merges sources into one story per event. GlobeNewswire and Reddit refuse
   server requests, and GDELT allows one request per five seconds.
+- **What posts and headlines say is read by Jev** (`lib/talk/judge.ts`), a cheap
+  evaluation model that picks from fixed answers, so untrusted text can at worst earn a
+  wrong label. Verdicts are cached by text and shared by every user, under a daily cap the
+  app pays for: nothing user-specific may enter them. It fails open, to text without topics.
+- No publisher gives readers' votes, so "most important" news is judged, never counted.
+  Likes exist only on StockTwits posts. Reddit's text is out of reach, so WSB topics come
+  from the words ApeWisdom lists.
+- The Nasdaq earnings calendar often hangs, so Finviz is the main source and Nasdaq only
+  adds to it.
 - `/api/coverage` hides security functions with no data. The bar only ever adds
   functions while an answer is incomplete; it never starts with all of them.
 - `usTreasury` in `lib/bond-ratings.ts` is kept by hand: update it on an agency action.
@@ -70,11 +79,25 @@ OIDC client, IBKR, alert channels, Stripe setup) `README.md`.
 
 ## Universe
 
-- `activeUniverse` (`lib/universe.ts`) is the one universe behind LIST, SECT, OFLO, EQS
-  and the assistant. A saved filter without `region` means `us`.
+- `activeUniverse` (`lib/universe.ts`) is the one universe behind every board that lists
+  stocks, and the assistant. A saved filter without `region` means `us`.
+- **A new board filters with `useScope` and ends with `ScopeNote`**
+  (`components/markets/universe-scope.tsx`), and its function goes in `universeMonitors`.
+  A board that hides rows silently reads as missing data.
+- Compare symbols through `tickerKey`: sources write a share class as BRK.B, BRK/B or
+  BRK-B.
+- **ETFs have their own criteria**, `filter.etf` (`lib/fund-filter.ts`): the rest describe
+  companies and never touch a fund. A new one is a line in `fundFields`, and the screener,
+  the filter window, the chips and `screenEtfs` pick it up. A field a
+  source lacks is null, and a bound on it leaves the fund out.
+- **European categories, and the US ones Yahoo lacks, are Jev's reading of the fund's
+  name** (`lib/fund-class`) against Morningstar's list. They carry `categoryEstimated`
+  and must look different from published ones. Changing the list or its wording needs a
+  new cache key, or old answers stay.
 - European rows are those with a `currency` and `rate`; their caps are already in USD and
   `usdPrice` converts the price. They have no SEC ratios. A dual-listed company counts
-  once, at home. European ETFs show no fund size, because Yahoo omits its currency.
+  once, at home. European ETF sizes are the share class's, from
+  Xetra's monthly file: Yahoo omits the currency of its own.
 - Group returns weigh by market cap at the start of the window, not today's.
 
 ## Positions and P&L
@@ -109,3 +132,11 @@ OIDC client, IBKR, alert channels, Stripe setup) `README.md`.
 - One-click alert channels (`lib/notify/connect.ts`) tie the approval to the user with a
   one-time state, so callbacks work without the session cookie. The Telegram bot token is
   copied into each channel's sealed config: rotating it means everyone reconnects.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

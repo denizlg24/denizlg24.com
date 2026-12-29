@@ -148,6 +148,7 @@ function probes(symbol: string): [SecurityFunction, Probe[]][] {
     ],
     ["WIKI", [alt("wiki.ticker", { symbol, days: 90 }, ["points"])]],
     ["WARN", [alt("warn.ticker", { symbol }, ["notices"])]],
+    ["STWT", [alt("stocktwits.ticker", { symbol }, ["days"])]],
     ["WSB", [alt("wsb.ticker", { symbol, days: 30 }, ["series"])]],
     [
       "ACFT",
@@ -198,7 +199,7 @@ const storedSchema = z.object({
   settled: z.boolean(),
 });
 type Stored = z.infer<typeof storedSchema>;
-const keyOf = (symbol: string) => `coverage:v3:${symbol}`;
+const keyOf = (symbol: string) => `coverage:v4:${symbol}`;
 
 type Run = { coverage: Coverage; done: Promise<Coverage> };
 const runs = new Map<string, Run>();

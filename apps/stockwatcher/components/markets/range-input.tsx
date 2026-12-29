@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { formatAmount, parseAmount } from "@/lib/universe";
 
-function Bound({
+export function Bound({
   label,
   placeholder,
   value,

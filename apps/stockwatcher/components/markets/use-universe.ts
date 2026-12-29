@@ -3,6 +3,7 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { api } from "@/components/shared";
+import { invertedFundRange } from "@/lib/fund-filter";
 import type { Workspace } from "@/lib/models";
 import {
   activeUniverseOf,
@@ -35,9 +36,9 @@ const building = (error: unknown) =>
   error.status === 503;
 
 /** Every stock the relay covers, shared by all callers on the page. */
-export function useUniverse(refresh = false) {
+export function useUniverse(refresh = false, active = true) {
   const { data, error, isLoading, mutate } = useSWR<UniverseData, Error>(
-    "/api/universe",
+    active ? "/api/universe" : null,
     load,
     {
       refreshInterval: refresh ? 5 * 60_000 : 0,
@@ -116,7 +117,7 @@ export function useUniverseEditor(
   };
   /** What stops this name and filter from being saved, or null. */
   const problem = (name: string, id: string | null) => {
-    const range = invertedRange(filter);
+    const range = invertedRange(filter) ?? invertedFundRange(filter.etf);
     if (range) return `${range.label}: the minimum is above the maximum.`;
     const parsed = savedUniverseSchema.safeParse({
       id: id ?? crypto.randomUUID(),

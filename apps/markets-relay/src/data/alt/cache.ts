@@ -29,18 +29,23 @@ export async function peekCached<S extends z.ZodType>(
  * an expired one triggers a refresh, and if the refresh fails the old row is
  * served marked stale while the source cools down. Concurrent callers share
  * one refresh. `ttlMs: Infinity` caches immutable documents (a filing by
- * accession number) forever.
+ * accession number) forever. A function gets when the held copy was read, for
+ * documents that settle some time after the day they are about.
  */
 export async function cached<S extends z.ZodType>(options: {
   source: string;
   key: string;
-  ttlMs: number;
+  ttlMs: number | ((fetchedAt: number) => number);
   schema: S;
   load: () => Promise<z.infer<S>>;
   /** False for payloads whose history is not worth a version per refresh (a large raw file). */
   versions?: boolean;
 }): Promise<Cached<z.infer<S>>> {
-  const { source, key, ttlMs, schema, load } = options;
+  const { source, key, schema, load } = options;
+  const ttlAt = (fetchedAt: number) =>
+    typeof options.ttlMs === "function"
+      ? options.ttlMs(fetchedAt)
+      : options.ttlMs;
   const id = `${source}\u0000${key}`;
   const running = inflight.get(id);
   if (running) return running as Promise<Cached<z.infer<S>>>;
@@ -51,7 +56,7 @@ export async function cached<S extends z.ZodType>(options: {
       hit && parsed?.success
         ? { value: parsed.data as z.infer<S>, fetchedAt: hit.fetchedAt }
         : null;
-    if (previous && Date.now() - previous.fetchedAt < ttlMs)
+    if (previous && Date.now() - previous.fetchedAt < ttlAt(previous.fetchedAt))
       return { ...previous, stale: false };
     if (Date.now() < (coolingUntil.get(source) ?? 0)) {
       if (previous) return { ...previous, stale: true };
@@ -60,7 +65,7 @@ export async function cached<S extends z.ZodType>(options: {
     try {
       const value = schema.parse(await load()) as z.infer<S>;
       await writeDocument(source, key, value, {
-        versions: options.versions ?? ttlMs > 0,
+        versions: options.versions ?? ttlAt(Date.now()) > 0,
       }).catch((error) =>
         console.warn("[markets-relay] data store write failed", {
           source,

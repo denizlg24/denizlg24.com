@@ -28,6 +28,7 @@ export const deskFunctions = [
   "DARK",
   "PMKT",
   "WARN",
+  "STWT",
   "WSB",
   "ACFT",
 ] as const;

@@ -31,6 +31,65 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    id: "2026-12-talk",
+    date: "2026-12-29",
+    title: "What people are saying, and one universe everywhere",
+    features: [
+      {
+        id: "stocktwits",
+        title: "StockTwits sentiment",
+        body: "See how bullish StockTwits is on the market and on any US ticker, day by day, with the reason each trending name is trending. Then read what its posts are about, from results to short squeezes, and which way each topic leans.",
+        open: "monitor?fn=STWT",
+        media: {
+          file: "2026-12/stocktwits",
+          kind: "clip",
+          alt: "Sorting the StockTwits board of trending tickers by watchers and by how bullish people are",
+        },
+      },
+      {
+        id: "calendar",
+        title: "A calendar worth opening",
+        body: "Earnings now show the result, the surprise and how the stock moved afterwards. New tabs preview the coming earnings season, list the week's economic releases with forecasts, and show who goes ex-dividend.",
+        open: "monitor?fn=EVTS",
+        media: {
+          file: "2026-12/calendar",
+          kind: "clip",
+          alt: "Moving between earnings, the season preview, economic releases and dividends",
+        },
+      },
+      {
+        id: "universe",
+        title: "Your universe, everywhere",
+        body: "The universe and filters you choose now apply across the app. The monitors, the market map and the desk show only your names, and each board says how many it left out, with one click to see them all.",
+        open: "monitor?fn=MOST",
+        media: {
+          file: "2026-12/universe",
+          kind: "clip",
+          alt: "Switching the universe on the top movers monitor",
+        },
+      },
+      {
+        id: "us-etfs",
+        title: "US ETFs and an ETF screener",
+        body: "Nearly 5,000 US funds join the European ones. Narrow them by category, issuer, fee, size, yield, dividend growth, options, money flowing in or out, and returns up to five years. The filters belong to your universe, so every monitor follows them.",
+        open: "monitor?fn=ETFS",
+        media: {
+          file: "2026-12/us-etfs",
+          kind: "clip",
+          alt: "Filtering US ETFs by category, yield and fee",
+        },
+      },
+    ],
+    also: [
+      "The news wire can sort by importance and filter by topic, and marks news that reads as good or bad for the stock.",
+      "Most liked posts of the day sit beside the news wire.",
+      "The WallStreetBets board shows the mood, the topic and the words used around each ticker.",
+      "Top movers come from your universe and add most traded and unusual volume.",
+      "The assistant can screen ETFs and read StockTwits, the week's economic releases and earnings results.",
+      "The Stocktwits newsroom is a new source on the news wire.",
+    ],
+  },
+  {
     id: "2026-12-assistant-tables",
     date: "2026-12-26",
     title: "Tables that keep every column",

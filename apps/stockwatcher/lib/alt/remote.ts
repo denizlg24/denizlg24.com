@@ -8,6 +8,12 @@ import type {
   WsbTicker,
   WsbTop,
 } from "./archive/types";
+import {
+  type Releases,
+  type Reports,
+  releasesSchema,
+  reportsSchema,
+} from "./calendar/types";
 import type {
   ContractsRecent,
   ContractsTicker,
@@ -44,12 +50,22 @@ import type {
   ManagerHoldings,
 } from "./sec/types";
 
+import { socialBoardSchema, socialTickerSchema } from "./social/types";
+
 /** Relay-backed reads with the signatures the assistant tools use. */
 const get = <T>(dataset: string, params: DatasetParams = {}) =>
   relayDataset<T>(dataset, params);
 
 export const wsbTop = (filter: WsbFilter, limit: number) =>
   get<WsbTop>("wsb.top", { filter, limit });
+export const stocktwitsBoard = () =>
+  relayDataset("stocktwits.board", {}, socialBoardSchema);
+export const stocktwitsTicker = (symbol: string) =>
+  relayDataset("stocktwits.ticker", { symbol }, socialTickerSchema);
+export const economicWeek = (date: string) =>
+  relayDataset<Releases>("calendar.economic", { date }, releasesSchema);
+export const seasonPreview = () =>
+  relayDataset<Reports>("calendar.season", {}, reportsSchema);
 export const wsbTicker = (symbol: string, days: number) =>
   get<WsbTicker>("wsb.ticker", { symbol, days });
 export const playTicker = (symbol: string, days: number) =>

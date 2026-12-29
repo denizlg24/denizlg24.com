@@ -1,6 +1,7 @@
 import "server-only";
 import { tool } from "ai";
 import { z } from "zod";
+import { economicWeek } from "@/lib/alt/remote";
 import {
   backtest,
   correlationMatrix,
@@ -501,7 +502,7 @@ export function marketTools({ user }: { user: Identity }) {
     }),
     getEarningsCalendar: tool({
       description:
-        "US earnings reports in a window (Nasdaq calendar): date, before/after market, EPS forecast, estimate count, market cap. Without symbols returns the 40 largest by market cap; with symbols returns only those. Also returns upcoming FOMC meetings inside the window.",
+        "US earnings reports in a window, past or upcoming: date, before/after market, EPS and sales forecasts and, once reported, the actual figures, the surprise in percent and the stock's move in the session after (reaction). Finviz lists the 50 largest companies a day. dateEstimated means the company has not announced the day. Without symbols returns the 40 largest by market cap; with symbols returns only those. Also returns upcoming FOMC meetings inside the window.",
       inputSchema: z.object({
         from: z.iso.date().optional().describe("YYYY-MM-DD; defaults to today"),
         days: z
@@ -536,12 +537,45 @@ export function marketTools({ user }: { user: Identity }) {
               epsForecast: event.epsForecast,
               estimates: event.estimates,
               quarter: event.quarter,
+              epsActual: event.epsActual,
+              epsSurprisePercent: event.epsSurprise,
+              salesForecast: event.salesForecast,
+              salesActual: event.salesActual,
+              salesSurprisePercent: event.salesSurprise,
+              reactionPercent: event.reaction,
+              dateEstimated: event.estimated,
             })),
             fomc: fomcMeetings.filter((date) => date >= start && date <= end),
             failedDates: result.failed,
-            source: "Nasdaq earnings calendar; Federal Reserve",
+            source: "Finviz and Nasdaq earnings calendars; Federal Reserve",
           };
         }, "The earnings calendar is temporarily unavailable."),
+    }),
+    getEconomicReleases: tool({
+      description:
+        "US economic releases for one week (Finviz calendar): CPI, payrolls, GDP, PMIs, FOMC events and more, each with its New York time, importance from 1 to 3, and the actual, forecast and previous figures. For a series' history use getMacroCalendar.",
+      inputSchema: z.object({
+        date: z.iso
+          .date()
+          .optional()
+          .describe("Any day of the week wanted; defaults to today"),
+        minImportance: z.number().int().min(1).max(3).default(2),
+      }),
+      execute: ({ date, minImportance }) =>
+        attempt(async () => {
+          const result = await economicWeek(
+            date ?? new Date().toISOString().slice(0, 10),
+          );
+          return {
+            source: result.source,
+            fetchedAt: result.fetchedAt,
+            stale: result.stale,
+            timezone: "America/New_York",
+            releases: result.data.releases
+              .filter((release) => release.importance >= minImportance)
+              .map(({ id, higherIsBetter, ...release }) => release),
+          };
+        }, "The economic calendar is temporarily unavailable."),
     }),
     getMacroCalendar: tool({
       description:

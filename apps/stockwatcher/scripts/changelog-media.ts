@@ -63,6 +63,70 @@ const ask = async (page: Page, text: string) => {
 };
 
 const scenes: Record<string, Scene> = {
+  // Never film the posts: they are other people's, and this is public.
+  stocktwits: {
+    hash: "monitor?fn=STWT",
+    ready: ".bull-bar",
+    play: async (page) => {
+      await pause(1500);
+      await press(page, "Watchers");
+      await pause(1700);
+      await press(page, "Bullish");
+      await pause(1800);
+    },
+  },
+  calendar: {
+    hash: "monitor?fn=EVTS",
+    ready: "main button[aria-label='Previous week']",
+    // Few companies report around the year's end, so it opens on a busy week.
+    prepare: async (page) => {
+      for (let week = 0; week < 9; week++) await press(page, "Previous week");
+      await page.locator(".evts-reaction").first().waitFor();
+      await page.mouse.move(5, 5);
+    },
+    play: async (page) => {
+      await pause(1800);
+      for (const tab of ["Season preview", "Economy", "Dividends"]) {
+        await press(page, tab);
+        await pause(1700);
+      }
+    },
+  },
+  universe: {
+    hash: "monitor?fn=MOST",
+    ready: ".monitor-table",
+    play: async (page) => {
+      for (const choice of ["Europe", "US", "Mega"]) {
+        await press(page, choice);
+        await pause(1300);
+      }
+      await press(page, "Losers");
+      await pause(1300);
+    },
+  },
+  "us-etfs": {
+    hash: "monitor?fn=ETFS",
+    ready: ".fund-table",
+    prepare: async (page) => {
+      await press(page, "US");
+      await page.mouse.move(5, 5);
+      await pause(1500);
+    },
+    play: async (page) => {
+      const pick = async (label: string, value: string | { label: string }) => {
+        const field = page.getByLabel(label, { exact: true });
+        await glide(page, field, false);
+        await field.selectOption(value);
+        await pause(1300);
+      };
+      await pick("Dividend yield", { label: "Over 4%" });
+      await press(page, "ETF");
+      await pick("Category", "High Yield Bond");
+      await pick("Fee", { label: "Up to 0.5%" });
+      await press(page, "Performance");
+      await pause(1800);
+    },
+  },
   // Needs DEMO_AI=1 and a gateway key: the assistant really answers.
   tables: {
     hash: "desk",
@@ -195,8 +259,6 @@ const scenes: Record<string, Scene> = {
       await press(page, "Fee");
       await pause(1200);
       await search.fill("");
-      await press(page, "Bonds");
-      await pause(1400);
     },
   },
   fundamentals: {

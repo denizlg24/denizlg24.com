@@ -3,6 +3,21 @@ import { randomUUID } from "node:crypto";
 import { tool } from "ai";
 import { z } from "zod";
 import { type Identity, readWorkspace } from "@/lib/db";
+import {
+  type FundMetric,
+  fundFields,
+  fundFilterSchema,
+  fundKindKeys,
+  fundMetricKeys,
+  invertedFundRange,
+} from "@/lib/fund-filter";
+import {
+  applyFunds,
+  type FundRow,
+  fundRegions,
+  searchFunds,
+} from "@/lib/funds";
+import { listedFunds } from "@/lib/funds-data";
 import { members } from "@/lib/market";
 import type { Workspace } from "@/lib/models";
 import {
@@ -11,6 +26,7 @@ import {
   defaultUniverseFilter,
   defaultUniverseName,
   describeFilter,
+  describeFunds,
   europeSectorFunds,
   type FilterMetric,
   filterFields,
@@ -126,35 +142,47 @@ const normalise = (input: Record<string, FilterInput[keyof FilterInput]>) =>
 
 /** Sector, industry and exchange names in the snapshot's own spelling; an unknown one is an error, not an empty result. */
 function matchNames(filter: UniverseFilter, rows: StockRow[]): UniverseFilter {
-  const resolve = (
-    wanted: string[],
-    read: (row: StockRow) => string | null,
-    label: string,
-  ) => {
-    if (!wanted.length) return wanted;
-    const known = new Map(
-      rows.flatMap((row) => {
-        const value = read(row);
-        return value ? [[value.toLowerCase(), value] as const] : [];
-      }),
-    );
-    return wanted.map((name) => {
-      const hit = known.get(name.toLowerCase());
-      if (hit) return hit;
-      const near = [...known.values()]
-        .filter((value) => value.toLowerCase().includes(name.toLowerCase()))
-        .slice(0, 6);
-      throw new Error(
-        `No ${label} named "${name}".${near.length ? ` Close: ${near.join(", ")}.` : ""}`,
-      );
-    });
-  };
   return {
     ...filter,
-    sectors: resolve(filter.sectors, (row) => row.sector, "sector"),
-    industries: resolve(filter.industries, (row) => row.industry, "industry"),
-    exchanges: resolve(filter.exchanges, (row) => row.exchange, "exchange"),
+    sectors: known(
+      filter.sectors,
+      rows.map((row) => row.sector),
+      "sector",
+    ),
+    industries: known(
+      filter.industries,
+      rows.map((row) => row.industry),
+      "industry",
+    ),
+    exchanges: known(
+      filter.exchanges,
+      rows.map((row) => row.exchange),
+      "exchange",
+    ),
   };
+}
+
+/** Names in the list's own spelling; an unknown one is an error, not an empty result. */
+function known(
+  wanted: string[],
+  names: (string | null | undefined)[],
+  label: string,
+) {
+  const spelled = new Map(
+    names.flatMap((name) =>
+      name ? [[name.toLowerCase(), name] as const] : [],
+    ),
+  );
+  return wanted.map((name) => {
+    const hit = spelled.get(name.toLowerCase());
+    if (hit) return hit;
+    const near = [...spelled.values()]
+      .filter((value) => value.toLowerCase().includes(name.toLowerCase()))
+      .slice(0, 6);
+    throw new Error(
+      `No ${label} named "${name}".${near.length ? ` Close: ${near.join(", ")}.` : ""}`,
+    );
+  });
 }
 
 function findUniverse(workspace: Workspace, ref: string) {
@@ -597,6 +625,144 @@ export function universeTools({ user }: { user: Identity }) {
             ];
           });
         }, "The universe could not be saved."),
+    }),
+    screenEtfs: tool({
+      description:
+        "Screen every US and European ETF by what it holds, category, issuer, exchange, size, fee, yield, dividend growth, whether income is paid out or reinvested, listed options, net flows, volume, age, returns up to five years, and distance from its 52-week range and moving averages. Categories are Morningstar's for US funds; those marked estimated were read from the name. Flows (percent of net assets, up to flowMonth) and options cover US funds only, and European sizes only funds on Xetra. Returns the match count, up to 40 funds, and the categories and issuers the matches fall under. An unknown category or issuer is an error that lists close ones.",
+      inputSchema: z.object({
+        region: z.enum(regions).default("us"),
+        query: z
+          .string()
+          .trim()
+          .max(80)
+          .optional()
+          .describe("Words in the name, or tickers separated by commas"),
+        kinds: z.array(z.enum(fundKindKeys)).max(5).optional(),
+        income: fundFilterSchema.shape.income
+          .optional()
+          .describe("Paid out (distributing) or reinvested (accumulating)"),
+        options: fundFilterSchema.shape.options
+          .optional()
+          .describe("listed: options trade on it"),
+        categories: names(30).describe("e.g. Large Blend, Ultrashort Bond"),
+        issuers: names(30).describe("e.g. iShares, Vanguard"),
+        exchanges: names(10),
+        bounds: z
+          .array(
+            z.object({
+              field: z.enum(fundMetricKeys),
+              min: z.number().nullish(),
+              max: z.number().nullish(),
+            }),
+          )
+          .max(20)
+          .default([])
+          .describe(
+            "turnover, price and assets in USD; averageVolume and volume in shares; age in years; the rest in percent, where fromHigh, fromAverage50 and fromAverage200 are negative below that level",
+          ),
+        sortBy: z.enum(fundMetricKeys).default("turnover"),
+        order: z.enum(["asc", "desc"]).default("desc"),
+        limit: z.number().int().min(1).max(40).default(15),
+      }),
+      execute: ({
+        region,
+        query,
+        kinds,
+        income,
+        options,
+        categories,
+        issuers,
+        exchanges,
+        bounds: given,
+        sortBy,
+        order,
+        limit,
+      }) =>
+        attempt(async () => {
+          const results = await Promise.all(
+            fundRegions
+              .filter((item) => region === "all" || item === region)
+              .map(listedFunds),
+          );
+          const rows = results.flatMap(({ data }) => data.rows);
+          const filter = fundFilterSchema.parse({
+            kinds,
+            income,
+            options,
+            categories: known(
+              categories ?? [],
+              rows.map((row) => row.category),
+              "category",
+            ),
+            families: known(
+              issuers ?? [],
+              rows.map((row) => row.family),
+              "issuer",
+            ),
+            exchanges: known(
+              exchanges ?? [],
+              rows.flatMap((row) => row.listings.map((item) => item.exchange)),
+              "exchange",
+            ),
+            ...Object.fromEntries(
+              given.map(({ field, min, max }) => [
+                field,
+                { min: min ?? null, max: max ?? null },
+              ]),
+            ),
+          });
+          const wrong = invertedFundRange(filter);
+          if (wrong)
+            throw new Error(
+              `${wrong.label}: the minimum is above the maximum.`,
+            );
+          const found = applyFunds(searchFunds(rows, query ?? ""), filter);
+          const now = Date.now();
+          const read = (row: FundRow, key: FundMetric) =>
+            fundFields.find((field) => field.key === key)?.read(row, now) ??
+            null;
+          const sign = order === "asc" ? 1 : -1;
+          const ranked = found
+            .flatMap((row) => {
+              const value = read(row, sortBy);
+              return value == null ? [] : [{ row, value }];
+            })
+            .sort((a, b) => (a.value - b.value) * sign);
+          const most = (pick: (row: FundRow) => string | null | undefined) => {
+            const counts = new Map<string, number>();
+            for (const row of found) {
+              const name = pick(row);
+              if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+            }
+            return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 12);
+          };
+          return {
+            matched: found.length,
+            withoutSortValue: found.length - ranked.length,
+            criteria: describeFunds(filter).map(({ text }) => text),
+            funds: ranked.slice(0, limit).map(({ row }) => ({
+              symbol: row.symbol,
+              name: row.name,
+              exchange: row.exchange,
+              category: row.category ?? null,
+              ...(row.categoryEstimated ? { categoryEstimated: true } : {}),
+              income: row.income ?? null,
+              optionable: row.optionable ?? null,
+              flowMonth: row.flowMonth ?? null,
+              issuer: row.family ?? null,
+              listed: row.listed ?? null,
+              ...Object.fromEntries(
+                fundFields
+                  .filter(({ key }) => key !== "age" && key !== "volume")
+                  .map(({ key }) => [key, round(read(row, key))]),
+              ),
+            })),
+            categories: most((row) => row.category),
+            issuers: most((row) => row.family),
+            source: results[0]?.source,
+            asOf: results[0]?.asOf,
+          };
+        }, "The ETF list is temporarily unavailable."),
     }),
     setActiveUniverse: tool({
       description:

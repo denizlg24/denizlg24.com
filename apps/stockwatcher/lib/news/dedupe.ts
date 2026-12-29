@@ -66,7 +66,12 @@ export function dedupe(items: NewsItem[]): NewsItem[] {
   const ordered = [...items].sort(
     (a, b) => rank(a) - rank(b) || b.time - a.time,
   );
-  const kept: Array<{ item: NewsItem; url: string; words: Set<string> }> = [];
+  const kept: Array<{
+    item: NewsItem;
+    url: string;
+    words: Set<string>;
+    sources: Set<string>;
+  }> = [];
   for (const item of ordered) {
     const url = canonicalUrl(item.url);
     const words = titleWords(item.title);
@@ -74,13 +79,23 @@ export function dedupe(items: NewsItem[]): NewsItem[] {
       (entry) => entry.url === url || similar(entry.words, words),
     );
     if (!twin) {
-      kept.push({ item: { ...item, symbols: [...item.symbols] }, url, words });
+      kept.push({
+        item: { ...item, symbols: [...item.symbols] },
+        url,
+        words,
+        sources: new Set([item.source]),
+      });
       continue;
     }
     twin.item.symbols = [...new Set([...twin.item.symbols, ...item.symbols])];
     if (item.time && (!twin.item.time || item.time < twin.item.time))
       twin.item.time = item.time;
     twin.item.summary ??= item.summary;
+    twin.sources.add(item.source);
   }
-  return kept.map((entry) => entry.item).sort((a, b) => b.time - a.time);
+  return kept
+    .map(({ item, sources }) =>
+      sources.size > 1 ? { ...item, reports: sources.size } : item,
+    )
+    .sort((a, b) => b.time - a.time);
 }

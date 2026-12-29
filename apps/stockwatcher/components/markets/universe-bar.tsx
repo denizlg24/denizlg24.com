@@ -1,7 +1,7 @@
 "use client";
 
 import { SlidersHorizontal, X } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Segment } from "@/components/alt/market";
 import { Button } from "@/components/ui/button";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
@@ -27,12 +27,13 @@ export function UniverseBar({
   editor,
   data,
   matches,
-  children,
+  compact,
 }: {
   editor: UniverseEditor;
   data: UniverseData;
   matches: number;
-  children?: ReactNode;
+  /** Only the picker, the count and unsaved edits. */
+  compact?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [naming, setNaming] = useState(false);
@@ -62,37 +63,41 @@ export function UniverseBar({
             ))}
           </select>
         </label>
-        <Segment
-          label="Region"
-          value={filter.region}
-          options={regions.map((region) => [region, regionLabels[region]])}
-          onChange={(region) => setFilter({ ...filter, region })}
-        />
-        <div className="seg" role="group" aria-label="Market cap band">
-          {capBands.map((band) => {
-            const on =
-              filter.marketCap.min === band.min &&
-              filter.marketCap.max === band.max;
-            return (
-              <button
-                key={band.label}
-                type="button"
-                title={band.detail}
-                aria-pressed={on}
-                onClick={() =>
-                  setFilter({
-                    ...filter,
-                    marketCap: on
-                      ? { min: null, max: null }
-                      : { min: band.min, max: band.max },
-                  })
-                }
-              >
-                {band.label}
-              </button>
-            );
-          })}
-        </div>
+        {compact ? null : (
+          <>
+            <Segment
+              label="Region"
+              value={filter.region}
+              options={regions.map((region) => [region, regionLabels[region]])}
+              onChange={(region) => setFilter({ ...filter, region })}
+            />
+            <div className="seg" role="group" aria-label="Market cap band">
+              {capBands.map((band) => {
+                const on =
+                  filter.marketCap.min === band.min &&
+                  filter.marketCap.max === band.max;
+                return (
+                  <button
+                    key={band.label}
+                    type="button"
+                    title={band.detail}
+                    aria-pressed={on}
+                    onClick={() =>
+                      setFilter({
+                        ...filter,
+                        marketCap: on
+                          ? { min: null, max: null }
+                          : { min: band.min, max: band.max },
+                      })
+                    }
+                  >
+                    {band.label}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
         <Button variant="outline" size="xs" onClick={() => setEditing(true)}>
           <SlidersHorizontal /> Filters
         </Button>
@@ -100,7 +105,6 @@ export function UniverseBar({
           <strong>{counted.format(matches)}</strong> of{" "}
           {counted.format(covered)} stocks
         </span>
-        {children}
       </div>
       {filter.region !== "us" && data.europe === false ? (
         <p className="muted" role="status">
@@ -108,49 +112,51 @@ export function UniverseBar({
           minutes.
         </p>
       ) : null}
-      <div className="mkt-criteria">
-        {criteria.map((part) => (
-          <span key={part.key} className="chip">
-            {part.text}
-            <button
-              type="button"
-              aria-label={`Remove ${part.text}`}
-              onClick={() => setFilter(clearCriterion(filter, part.key))}
-            >
-              <X aria-hidden />
-            </button>
-          </span>
-        ))}
-        {criteria.length ? null : (
-          <span className="muted">No filters: every stock covered</span>
-        )}
-        {dirty ? (
-          <span className="mkt-draft">
-            Not saved
-            {active.id ? (
+      {compact && !dirty ? null : (
+        <div className="mkt-criteria">
+          {(compact ? [] : criteria).map((part) => (
+            <span key={part.key} className="chip">
+              {part.text}
+              <button
+                type="button"
+                aria-label={`Remove ${part.text}`}
+                onClick={() => setFilter(clearCriterion(filter, part.key))}
+              >
+                <X aria-hidden />
+              </button>
+            </span>
+          ))}
+          {criteria.length || compact ? null : (
+            <span className="muted">No filters: every stock covered</span>
+          )}
+          {dirty ? (
+            <span className="mkt-draft">
+              Not saved
+              {active.id ? (
+                <button
+                  type="button"
+                  className="chip"
+                  disabled={problem !== null}
+                  title={problem ?? undefined}
+                  onClick={() => void editor.saveChanges()}
+                >
+                  Save
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="chip"
-                disabled={problem !== null}
-                title={problem ?? undefined}
-                onClick={() => void editor.saveChanges()}
+                onClick={() => setNaming(true)}
               >
-                Save
+                Save as new
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="chip"
-              onClick={() => setNaming(true)}
-            >
-              Save as new
-            </button>
-            <button type="button" className="chip" onClick={editor.revert}>
-              Revert
-            </button>
-          </span>
-        ) : null}
-      </div>
+              <button type="button" className="chip" onClick={editor.revert}>
+                Revert
+              </button>
+            </span>
+          ) : null}
+        </div>
+      )}
       {editing ? (
         <UniverseDialog
           editor={editor}

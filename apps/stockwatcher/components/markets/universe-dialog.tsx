@@ -18,7 +18,9 @@ import {
   universeFilterSchema,
 } from "@/lib/universe";
 import { FilterFields } from "./filter-fields";
+import { FundFilters } from "./fund-filters";
 import { TokenPicker } from "./token-picker";
+import { useFunds } from "./use-funds";
 import type { UniverseData, UniverseEditor } from "./use-universe";
 
 const counted = new Intl.NumberFormat("en-US");
@@ -193,6 +195,7 @@ export function UniverseDialog({
   close: () => void;
 }) {
   const { active, filter, dirty, setFilter } = editor;
+  const funds = useFunds(filter.region, filter.funds);
   const [name, setName] = useState("");
   const [tried, setTried] = useState(false);
   const rows = useMemo(
@@ -261,6 +264,20 @@ export function UniverseDialog({
                 setFilter({ ...filter, exchanges: next.slice(0, 10) })
               }
             />
+            <fieldset className="mkt-choices">
+              <legend>ETFs</legend>
+              {([true, false] as const).map((funds) => (
+                <button
+                  key={String(funds)}
+                  type="button"
+                  className="chip"
+                  aria-pressed={filter.funds === funds}
+                  onClick={() => setFilter({ ...filter, funds })}
+                >
+                  {funds ? "Keep on boards" : "Leave out"}
+                </button>
+              ))}
+            </fieldset>
             <TokenPicker
               label="Always include"
               options={tickers}
@@ -294,6 +311,18 @@ export function UniverseDialog({
               max={200}
             />
           </div>
+          {filter.funds ? (
+            <section className="section universe-etfs">
+              <header className="section-head">
+                <h2>ETF filters</h2>
+              </header>
+              <FundFilters
+                filter={filter.etf}
+                rows={funds.rows}
+                onChange={(etf) => setFilter({ ...filter, etf })}
+              />
+            </section>
+          ) : null}
           <SavedUniverses editor={editor} />
         </div>
         <form

@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import useSWR from "swr";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { api, Empty, Failure, Loading, SymbolLink } from "@/components/shared";
 import type {
   Aircraft,
@@ -20,7 +21,6 @@ import type {
   FlightsTicker,
   PlayTicker,
   WsbFilter,
-  WsbRow,
   WsbTicker,
   WsbTop,
 } from "@/lib/alt/archive/types";
@@ -39,7 +39,10 @@ import type {
   WarnTicker,
 } from "@/lib/alt/market/types";
 import type { AltResult } from "@/lib/alt/types";
+import { topics } from "@/lib/talk/topics";
+import { tickerKey } from "@/lib/universe";
 import { compact, number } from "@/lib/utils";
+import { useRedditTalk } from "./use-talk";
 
 const MINUTE = 60_000;
 
@@ -191,10 +194,11 @@ export function OffExchangeBoard({
 }: {
   select?: (symbol: string) => void;
 }) {
+  const scope = useScope();
   const [sort, setSort] = useState<"dpi" | "volume">("dpi");
   const state = useAlt<OffExchangeTop>(
     "offexchange.top",
-    { sort, limit: 60 },
+    { sort, limit: 200 },
     30 * MINUTE,
   );
   return (
@@ -211,42 +215,46 @@ export function OffExchangeBoard({
         />
       </div>
       <Gate state={state}>
-        {(result) => (
-          <>
-            {result.data.rows.length ? (
-              <div className="desk-table-wrap">
-                <table className="data-table alt-table">
-                  <thead>
-                    <tr>
-                      <th>Symbol</th>
-                      <th className="num">DPI</th>
-                      <th className="num">Short volume</th>
-                      <th className="num">Off-exchange volume</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.data.rows.map((row) => (
-                      <tr key={row.symbol}>
-                        <td>
-                          <Ticker symbol={row.symbol} select={select} />
-                        </td>
-                        <td className="num">{pct(row.dpi)}</td>
-                        <td className="num">{compact(row.shortVolume)}</td>
-                        <td className="num">{compact(row.totalVolume)}</td>
+        {(result) => {
+          const rows = scope.pick(result.data.rows, (row) => row.symbol);
+          return (
+            <>
+              {rows.length ? (
+                <div className="desk-table-wrap">
+                  <table className="data-table alt-table">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th className="num">DPI</th>
+                        <th className="num">Short volume</th>
+                        <th className="num">Off-exchange volume</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty title="No symbols above the volume floor" />
-            )}
-            <Provenance
-              result={result}
-              detail={`min ${compact(result.data.minVolume)} shares`}
-            />
-          </>
-        )}
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <tr key={row.symbol}>
+                          <td>
+                            <Ticker symbol={row.symbol} select={select} />
+                          </td>
+                          <td className="num">{pct(row.dpi)}</td>
+                          <td className="num">{compact(row.shortVolume)}</td>
+                          <td className="num">{compact(row.totalVolume)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty title="No symbols above the volume floor" />
+              )}
+              <ScopeNote shown={rows.length} total={result.data.rows.length} />
+              <Provenance
+                result={result}
+                detail={`min ${compact(result.data.minVolume)} shares`}
+              />
+            </>
+          );
+        }}
       </Gate>
     </div>
   );
@@ -840,6 +848,7 @@ const warnStates = [
 ] as const;
 
 export function WarnFeed({ select }: { select?: (symbol: string) => void }) {
+  const scope = useScope();
   const [stateCode, setStateCode] =
     useState<(typeof warnStates)[number][0]>("");
   const [days, setDays] = useState<"30" | "90">("30");
@@ -870,9 +879,15 @@ export function WarnFeed({ select }: { select?: (symbol: string) => void }) {
       <Gate state={state}>
         {(result) => {
           const failed = result.data.states.filter((s) => !s.ok);
+          const notices = scope.pick(result.data.notices, (row) => row.ticker);
           return (
             <>
-              <WarnTable rows={result.data.notices} select={select} />
+              <WarnTable rows={notices} select={select} />
+              <ScopeNote
+                shown={notices.length}
+                total={result.data.notices.length}
+                noun="notices"
+              />
               <Provenance
                 result={result}
                 detail={
@@ -1005,59 +1020,12 @@ const wsbFilterOptions = [
   ["all-stocks", "All stocks"],
 ] as const;
 
-function WsbTable({
-  rows,
-  select,
-}: {
-  rows: WsbRow[];
-  select: (symbol: string) => void;
-}) {
-  if (!rows.length) return <Empty title="No recent snapshot" />;
-  return (
-    <div className="desk-table-wrap">
-      <table className="data-table alt-table">
-        <thead>
-          <tr>
-            <th className="num">#</th>
-            <th>Ticker</th>
-            <th className="num">Mentions</th>
-            <th className="num">Δ 24h</th>
-            <th className="num">Δ %</th>
-            <th className="num">Rank Δ</th>
-            <th className="num">Upvotes</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.ticker}>
-              <td className="num">{row.rank}</td>
-              <td>
-                <Ticker symbol={row.ticker} select={select} />
-              </td>
-              <td className="num">{number(row.mentions)}</td>
-              <td className={`num ${trend(row.mentionsChange)}`}>
-                {signed(row.mentionsChange)}
-              </td>
-              <td className={`num ${trend(row.mentionsChangePct)}`}>
-                {row.mentionsChangePct == null
-                  ? "—"
-                  : `${signed(row.mentionsChangePct, 1)}%`}
-              </td>
-              <td className={`num ${trend(row.rankChange)}`}>
-                {signed(row.rankChange)}
-              </td>
-              <td className="num">{number(row.upvotes)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 export function WsbBoard({ select }: { select: (symbol: string) => void }) {
+  const scope = useScope();
   const [filter, setFilter] = useState<WsbFilter>("wallstreetbets");
-  const state = useAlt<WsbTop>("wsb.top", { filter, limit: 50 }, 5 * MINUTE);
+  const state = useAlt<WsbTop>("wsb.top", { filter, limit: 100 }, 5 * MINUTE);
+  const talk = useRedditTalk();
+  const said = new Map(talk.data?.data.rows.map((row) => [row.symbol, row]));
   return (
     <div className="term-stack">
       <div className="term-toolbar">
@@ -1069,21 +1037,132 @@ export function WsbBoard({ select }: { select: (symbol: string) => void }) {
         />
       </div>
       <Gate state={state}>
-        {(result) => (
-          <>
-            <WsbTable rows={result.data.rows} select={select} />
-            <Provenance
-              result={result}
-              detail={
-                result.data.takenAt
-                  ? `snapshot ${stamp.format(new Date(result.data.takenAt))}`
-                  : undefined
-              }
-            />
-          </>
-        )}
+        {(result) => {
+          const rows = scope.pick(result.data.rows, (row) => row.ticker);
+          return (
+            <>
+              {rows.length ? (
+                <div className="desk-table-wrap">
+                  <table className="data-table alt-table">
+                    <thead>
+                      <tr>
+                        <th className="num">#</th>
+                        <th>Ticker</th>
+                        <th className="num">Mentions</th>
+                        <th className="num">Δ 24h</th>
+                        <th className="num">Rank Δ</th>
+                        <th className="num">Upvotes</th>
+                        <th className="num">Positive</th>
+                        <th>About</th>
+                        <th>Words around it</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => {
+                        const words = said.get(tickerKey(row.ticker));
+                        const topic = words?.judgement?.topic;
+                        return (
+                          <tr key={row.ticker}>
+                            <td className="num">{row.rank}</td>
+                            <td>
+                              <Ticker symbol={row.ticker} select={select} />
+                            </td>
+                            <td className="num">{number(row.mentions)}</td>
+                            <td className={`num ${trend(row.mentionsChange)}`}>
+                              {signed(row.mentionsChange)}
+                              {row.mentionsChangePct == null
+                                ? ""
+                                : ` (${signed(row.mentionsChangePct)}%)`}
+                            </td>
+                            <td className={`num ${trend(row.rankChange)}`}>
+                              {signed(row.rankChange)}
+                            </td>
+                            <td className="num">{number(row.upvotes)}</td>
+                            <td className="num">
+                              {words?.positive == null
+                                ? "—"
+                                : `${words.positive}%`}
+                            </td>
+                            <td>
+                              {topic && topic !== "noise"
+                                ? topics[topic].label
+                                : "—"}
+                            </td>
+                            <td className="muted">
+                              {words?.keywords
+                                .slice(0, 6)
+                                .map((item) => item.word)
+                                .join(", ") || "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty title="No recent snapshot" />
+              )}
+              <ScopeNote
+                shown={rows.length}
+                total={result.data.rows.length}
+                noun="tickers"
+              />
+              <Provenance
+                result={result}
+                detail={
+                  <>
+                    {result.data.takenAt
+                      ? `snapshot ${stamp.format(new Date(result.data.takenAt))} · `
+                      : null}
+                    mood and words for the 40 most mentioned, all of Reddit,
+                    last 24 hours
+                  </>
+                }
+              />
+            </>
+          );
+        }}
       </Gate>
     </div>
+  );
+}
+
+function RedditWords({ ticker }: { ticker: string }) {
+  const { data } = useRedditTalk(ticker);
+  const [row] = data?.data.rows ?? [];
+  if (!row) return null;
+  const topic = row.judgement?.topic;
+  return (
+    <section className="term-block">
+      <h3>What Reddit says, last 24 hours</h3>
+      <dl className="term-fields">
+        <Stat
+          label="Positive"
+          value={row.positive == null ? "—" : `${row.positive}%`}
+        />
+        <Stat
+          label="Positive on WSB"
+          value={row.wsbPositive == null ? "—" : `${row.wsbPositive}%`}
+        />
+        <Stat label="People" value={number(row.users)} />
+        <Stat label="Upvotes" value={number(row.upvotes)} />
+        <Stat
+          label="Mostly about"
+          value={topic && topic !== "noise" ? topics[topic].label : "—"}
+        />
+      </dl>
+      {row.keywords.length ? (
+        <p className="talk-words">
+          {row.keywords.map((item) => (
+            <span key={item.word}>
+              {item.word} <small>{item.count}</small>
+            </span>
+          ))}
+        </p>
+      ) : null}
+      {data ? <Provenance result={data} /> : null}
+    </section>
   );
 }
 
@@ -1115,6 +1194,7 @@ export function WsbView({ ticker }: { ticker: string }) {
           ]}
         />
       </div>
+      <RedditWords ticker={ticker} />
       <Gate state={state}>
         {(result) => {
           const series = result.data.series.find((s) => s.filter === filter);
@@ -1300,10 +1380,11 @@ function FlightsTable({
 }
 
 export function FlightsBoard({ select }: { select: (symbol: string) => void }) {
+  const scope = useScope();
   const [days, setDays] = useState<"7" | "30">("7");
   const state = useAlt<FlightsRecent>(
     "flights.recent",
-    { days, limit: 100 },
+    { days, limit: 500 },
     3 * MINUTE,
   );
   return (
@@ -1320,36 +1401,45 @@ export function FlightsBoard({ select }: { select: (symbol: string) => void }) {
         />
       </div>
       <Gate state={state}>
-        {(result) => (
-          <>
-            {result.data.counts.length ? (
-              <div className="desk-table-wrap">
-                <table className="data-table alt-table">
-                  <thead>
-                    <tr>
-                      <th>Ticker</th>
-                      <th className="num">Flights</th>
-                      <th className="num">Aircraft</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.data.counts.map((row) => (
-                      <tr key={row.ticker}>
-                        <td>
-                          <Ticker symbol={row.ticker} select={select} />
-                        </td>
-                        <td className="num">{row.flights}</td>
-                        <td className="num">{row.aircraft}</td>
+        {(result) => {
+          const counts = scope.pick(result.data.counts, (row) => row.ticker);
+          const flights = scope.pick(result.data.flights, (row) => row.ticker);
+          return (
+            <>
+              {counts.length ? (
+                <div className="desk-table-wrap">
+                  <table className="data-table alt-table">
+                    <thead>
+                      <tr>
+                        <th>Ticker</th>
+                        <th className="num">Flights</th>
+                        <th className="num">Aircraft</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            <FlightsTable flights={result.data.flights} select={select} />
-            <Provenance result={result} />
-          </>
-        )}
+                    </thead>
+                    <tbody>
+                      {counts.map((row) => (
+                        <tr key={row.ticker}>
+                          <td>
+                            <Ticker symbol={row.ticker} select={select} />
+                          </td>
+                          <td className="num">{row.flights}</td>
+                          <td className="num">{row.aircraft}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+              <FlightsTable flights={flights.slice(0, 100)} select={select} />
+              <ScopeNote
+                shown={flights.length}
+                total={result.data.flights.length}
+                noun="flights"
+              />
+              <Provenance result={result} />
+            </>
+          );
+        }}
       </Gate>
     </div>
   );

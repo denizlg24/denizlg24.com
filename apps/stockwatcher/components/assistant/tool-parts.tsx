@@ -187,6 +187,7 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getMarketOverview": "World indices",
   "tool-getMarketMovers": "Market movers",
   "tool-getEarningsCalendar": "Earnings calendar",
+  "tool-getEconomicReleases": "Economic releases",
   "tool-getMacroCalendar": "Macro calendar",
   "tool-getRiskAnalytics": "Risk analytics",
   "tool-getNewsWire": "News wire",
@@ -237,6 +238,8 @@ const toolNames: Record<ToolPart["type"], string> = {
   "tool-getAppStoreRatings": "App ratings",
   "tool-getWikipediaAttention": "Wikipedia attention",
   "tool-getWsbAttention": "WallStreetBets attention",
+  "tool-getStocktwits": "StockTwits sentiment",
+  "tool-screenEtfs": "ETF screen",
   "tool-getGooglePlayRatings": "Google Play ratings",
   "tool-getCorporateFlights": "Corporate flights",
   "tool-getManagerHoldings": "13F holdings",
@@ -488,6 +491,9 @@ export function runningLabel(part: ToolPart): string {
     case "tool-getAppStoreRatings":
     case "tool-getWikipediaAttention":
     case "tool-getWsbAttention":
+    case "tool-getStocktwits":
+    case "tool-screenEtfs":
+    case "tool-getEconomicReleases":
     case "tool-getGooglePlayRatings":
     case "tool-getCorporateFlights":
     case "tool-getManagerHoldings":

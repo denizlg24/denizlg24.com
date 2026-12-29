@@ -88,6 +88,7 @@ export function FunctionWidget({ widget, ctx }: WidgetProps<"function">) {
       case "DARK":
       case "PMKT":
       case "WARN":
+      case "STWT":
       case "WSB":
       case "ACFT":
         return <AltMonitor fn={widget.fn} select={onOpenSymbol} />;

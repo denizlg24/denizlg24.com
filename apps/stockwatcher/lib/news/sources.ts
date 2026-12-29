@@ -31,7 +31,7 @@ const fromRelay = (source: Exclude<NewsSourceId, "yahoo">) => ({
           source,
           key,
           symbols:
-            source === "wires"
+            source === "wires" || source === "stocktwits"
               ? companies.map((company) => company.symbol).join(",")
               : undefined,
         },
@@ -106,11 +106,19 @@ const wires: NewsSource = {
   ...fromRelay("wires"),
 };
 
+const stocktwits: NewsSource = {
+  id: "stocktwits",
+  ttlMs: 10 * 60_000,
+  keys: (companies) => (companies.length ? ["feeds"] : []),
+  ...fromRelay("stocktwits"),
+};
+
 export const sources: NewsSource[] = [
   sec,
   wires,
   finnhub,
   yahoo,
+  stocktwits,
   google,
   gdelt,
 ];

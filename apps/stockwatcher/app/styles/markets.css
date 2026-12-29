@@ -453,7 +453,7 @@
 }
 .multiples {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 14px 20px;
 }
 .multiples li {
@@ -765,4 +765,69 @@
 }
 .fund-more {
   align-self: start;
+}
+
+.fund-filters {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 0;
+  border-block: 1px solid var(--rule);
+}
+.fund-filters > .seg {
+  justify-self: start;
+}
+.fund-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  align-items: start;
+  gap: 6px 20px;
+}
+.fund-filter label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+}
+.fund-filter label > span {
+  color: var(--muted-foreground);
+}
+.fund-filter[data-on] label > span {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.fund-filter select {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+}
+.fund-filter[data-on] select {
+  border-color: var(--primary);
+}
+.fund-filter > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  width: 124px;
+  margin: 4px 0 0 auto;
+}
+.fund-filter input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  text-align: right;
+}
+.universe-etfs {
+  grid-column: 1 / -1;
+}
+.data-table .fund-text em {
+  color: var(--muted-foreground);
+}
+.data-table .fund-text {
+  max-width: 200px;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

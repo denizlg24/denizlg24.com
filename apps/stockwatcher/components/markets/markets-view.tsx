@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 import { Segment } from "@/components/alt/market";
 import { LiveMarkets } from "@/components/ibkr/live-markets";
 import { OptionsFlowBoard } from "@/components/options/options-view";
@@ -9,18 +9,12 @@ import { Loading } from "@/components/shared";
 import type { DashboardState } from "@/lib/assistant-types";
 import type { Workspace } from "@/lib/models";
 import { ibkrMarketTab, type MarketTab, marketTabs } from "@/lib/terminal";
-import { applyUniverse } from "@/lib/universe";
-import { EuropeanFunds } from "./funds-view";
+import { ListedFunds } from "./funds-view";
 import { UniverseGate, UniverseSource } from "./provenance";
 import { SectorsView } from "./sectors-view";
-import { UniverseBar } from "./universe-bar";
 import { StockList, type StockListProps, useListState } from "./universe-list";
-import {
-  type SaveWorkspace,
-  type UniverseData,
-  useUniverse,
-  useUniverseEditor,
-} from "./use-universe";
+import { UniverseControl, useScope } from "./universe-scope";
+import type { SaveWorkspace } from "./use-universe";
 
 const tabOptions = marketTabs.map((tab) => [tab.code, tab.label] as const);
 const ibkrTabOptions = [
@@ -37,7 +31,6 @@ export function MarketsView({
   save,
   select,
   notify,
-  refresh,
   map,
 }: {
   tab: MarketTab;
@@ -47,7 +40,6 @@ export function MarketsView({
   save: SaveWorkspace;
   select: (symbol: string) => void;
   notify: (text: string, error?: boolean) => void;
-  refresh: boolean;
   map: ReactNode;
 }) {
   const ibkr = useIbkrAccess();
@@ -61,15 +53,14 @@ export function MarketsView({
           options={ibkr === "live" ? ibkrTabOptions : tabOptions}
         />
       </div>
+      {tab === "LIVE" ? null : <UniverseControl />}
       {tab === "MAP" ? map : null}
-      {tab === "ETFS" ? <EuropeanFunds select={select} /> : null}
+      {tab === "ETFS" ? <ListedFunds select={select} /> : null}
       {tab === "OFLO" ? <OptionsFlowBoard select={select} /> : null}
       {tab === "LIVE" ? ibkr === "live" ? <LiveMarkets /> : <Loading /> : null}
       {tab === "LIST" || tab === "SECT" ? (
         <UniverseTab
           tab={tab}
-          workspace={workspace}
-          refresh={refresh}
           list={{
             open,
             select,
@@ -85,64 +76,32 @@ export function MarketsView({
 
 function UniverseTab({
   tab,
-  workspace,
-  refresh,
   list,
 }: {
   tab: "LIST" | "SECT";
-  workspace: Workspace;
-  refresh: boolean;
   list: StockListProps;
 }) {
-  const state = useUniverse(refresh);
+  const { state, editor, rows } = useScope();
+  const [view, setView] = useListState();
   return (
     <UniverseGate state={state}>
       {(data) => (
-        <UniverseContent
-          data={data}
-          tab={tab}
-          workspace={workspace}
-          list={list}
-        />
+        <>
+          {tab === "LIST" ? (
+            <StockList
+              rows={rows}
+              view={view}
+              onView={setView}
+              file="stock-universe"
+              label="Stocks in this universe"
+              {...list}
+            />
+          ) : (
+            <SectorsView rows={rows} region={editor.filter.region} {...list} />
+          )}
+          <UniverseSource data={data} />
+        </>
       )}
     </UniverseGate>
-  );
-}
-
-function UniverseContent({
-  data,
-  tab,
-  workspace,
-  list,
-}: {
-  data: UniverseData;
-  tab: "LIST" | "SECT";
-  workspace: Workspace;
-  list: StockListProps;
-}) {
-  const editor = useUniverseEditor(workspace, list.save, list.notify);
-  const [view, setView] = useListState();
-  const { filter } = editor;
-  const rows = useMemo(
-    () => applyUniverse(data.rows, filter),
-    [data.rows, filter],
-  );
-  return (
-    <>
-      <UniverseBar editor={editor} data={data} matches={rows.length} />
-      {tab === "LIST" ? (
-        <StockList
-          rows={rows}
-          view={view}
-          onView={setView}
-          file="stock-universe"
-          label="Stocks in this universe"
-          {...list}
-        />
-      ) : (
-        <SectorsView rows={rows} region={filter.region} {...list} />
-      )}
-      <UniverseSource data={data} />
-    </>
   );
 }
