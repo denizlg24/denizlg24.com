@@ -115,7 +115,7 @@ The payload types mirror `apps/stockwatcher/lib/alt/social/types.ts` and `lib/al
 | `calendar.economic` | `date` | US releases for the week of a date |
 | `calendar.dividends` | `date` | Ex-dividend dates. Finviz gives 50 rows and no second page, so several sort orders are read and joined; busy days are still partial |
 
-`news.source?source=stocktwits` reads the Stocktwits newsroom. Requests to StockTwits are spaced 0.9 seconds apart, and a 403 or 429 cools the source down. Warmers: `stocktwits`, `wsb-talk`, `earnings-season`, `news-stocktwits`, `funds-us`, `fund-groups`.
+`news.source?source=stocktwits` reads the Stocktwits newsroom. Requests to StockTwits are spaced two seconds apart, and a 403 or 429 stops all of them for 30 minutes: it refuses a client that sends a few hundred an hour. Warmers: `stocktwits`, `wsb-talk`, `earnings-season`, `news-stocktwits`, `funds-us`, `fund-groups`.
 
 Yahoo names a fund's category and issuer only on that fund's profile, but can screen by them. `universe/fund-groups.ts` reads one profile, screens everything that shares its category or issuer, and repeats for the funds still unsettled. It runs weekly and takes a few minutes; until the first run ends both are null.
 
