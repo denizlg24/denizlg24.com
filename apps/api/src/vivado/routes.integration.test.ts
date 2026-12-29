@@ -175,6 +175,8 @@ describeDb("who may use /api/vivado", () => {
 
   afterAll(async () => {
     agent.stop(true);
+    // Suites that run later sign with another secret and would choke on ours.
+    await db.execute(sql`TRUNCATE TABLE ${authJwks}`);
     await db.$client.end({ timeout: 5 });
   });
 
