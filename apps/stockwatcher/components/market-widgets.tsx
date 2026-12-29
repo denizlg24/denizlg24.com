@@ -883,8 +883,13 @@ export function MarketMap({
   refresh,
 }: {
   universe?: Universe;
-  /** The user's own universe, largest first; null symbols are still loading. */
-  mine?: { name: string; symbols: string[] | null };
+  /** The user's own universe, largest first; null symbols are still loading, or failed. */
+  mine?: {
+    name: string;
+    symbols: string[] | null;
+    error?: Error;
+    retry: () => void;
+  };
   setUniverse: (universe?: Universe) => void;
   custom: string[];
   excluded?: string[];
@@ -1039,8 +1044,11 @@ export function MarketMap({
           </Button>
         ) : null}
       </div>
-      <Failure error={error} retry={mutate} />
-      {isLoading || mine?.symbols === null ? (
+      <Failure
+        error={error ?? mine?.error}
+        retry={mine?.error ? mine.retry : mutate}
+      />
+      {isLoading || (mine?.symbols === null && !mine.error) ? (
         <Loading />
       ) : rows.length ? (
         mode === "map" ? (

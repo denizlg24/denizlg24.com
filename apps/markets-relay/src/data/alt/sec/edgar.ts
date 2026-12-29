@@ -68,8 +68,11 @@ export async function secRange(url: string, range: string): Promise<Response> {
   } catch (error) {
     throw unavailable(error);
   }
-  if (!response.ok && response.status !== 206)
-    throw unavailable(new Error(`HTTP ${response.status}`));
+  if (response.status !== 206) {
+    // A plain 200 is the whole archive, up to 450 MB.
+    await response.body?.cancel();
+    throw unavailable(new Error(`HTTP ${response.status} to a range request`));
+  }
   return response;
 }
 

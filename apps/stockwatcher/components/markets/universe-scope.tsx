@@ -57,7 +57,7 @@ export function useUniverseScope({
   );
   const { etf, region, funds: keepsFunds } = editor.filter;
   const chosen = active && keepsFunds && fundCriteria(etf).length > 0;
-  const { rows: listed, regions: parts } = useFunds(region, chosen);
+  const { rows: listed } = useFunds(region, chosen);
   const picked = useMemo((): FundSymbols | null => {
     if (!chosen || !listed.length) return null;
     const symbols = applyFunds(listed, etf).flatMap((row) =>
@@ -72,10 +72,14 @@ export function useUniverseScope({
     () => (all ? applyUniverse(all, filter) : noRows),
     [all, filter],
   );
-  // While the funds to choose from load, `picked` is null and nothing is hidden.
-  const settled = chosen
-    ? (picked ?? (parts.every((part) => part.error) ? noFunds : null))
-    : (funds.data ?? (funds.error ? noFunds : null));
+  // A fund list that is missing answers empty: hiding by it would drop every ETF.
+  const listedFunds =
+    funds.data &&
+    (region === "europe" || funds.data.us.length) &&
+    (region === "us" || funds.data.europe.length)
+      ? funds.data
+      : null;
+  const settled = !keepsFunds ? noFunds : chosen ? picked : listedFunds;
   const members = useMemo(
     () => (all && settled ? universeMembers(all, filter, settled) : null),
     [all, filter, settled],

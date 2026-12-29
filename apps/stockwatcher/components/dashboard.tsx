@@ -798,7 +798,14 @@ export function Dashboard({
                       universe={universe}
                       mine={
                         mapsUniverse
-                          ? { name: scope.editor.active.name, symbols: largest }
+                          ? {
+                              name: scope.editor.active.name,
+                              symbols: largest,
+                              error: scope.state.building
+                                ? undefined
+                                : scope.state.error,
+                              retry: scope.state.retry,
+                            }
                           : undefined
                       }
                       setUniverse={(next?: Universe) =>

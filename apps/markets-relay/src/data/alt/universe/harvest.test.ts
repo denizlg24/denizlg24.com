@@ -320,3 +320,162 @@ describe("failing reads", () => {
     expect(asked).toEqual(symbols);
   });
 });
+
+describe("symbols that always fail, ahead of the others", () => {
+  const GIVE_UP = 4;
+  const bad = (count: number) =>
+    Array.from({ length: count }, (_, index) => `BAD${index}`);
+  const good = numbered(100);
+  const answer = (symbol: string): Answer =>
+    symbol.startsWith("BAD") ? "fails" : 5;
+  const answered = Object.fromEntries(
+    good.map((symbol) => [symbol, { at: NOW, value: 5 }]),
+  );
+  const cases = [GIVE_UP, GIVE_UP + 1, GIVE_UP * 2].flatMap((count) =>
+    [1, 4].map((concurrency): [number, number] => [count, concurrency]),
+  );
+
+  test.each(cases)(
+    "%i never-read ones do not keep the rest from being read, %i at once",
+    async (count, concurrency) => {
+      const { result, saved } = await run(
+        [...bad(count), ...good],
+        {},
+        answer,
+        {
+          giveUpAfter: GIVE_UP,
+          concurrency,
+        },
+      );
+      expect(result).toEqual({ read: 100, failed: count, left: count });
+      expect(saved).toEqual(answered);
+    },
+  );
+
+  test.each(cases)(
+    "%i stale ones do not keep the rest from being read, %i at once",
+    async (count, concurrency) => {
+      const down = Object.fromEntries(
+        bad(count).map((symbol, index) => [symbol, aged(60 - index, 7)]),
+      );
+      const stale = Object.fromEntries(
+        good.map((symbol) => [symbol, aged(10, 2)]),
+      );
+      const { result, saved } = await run(
+        [...good, ...bad(count)],
+        { ...stale, ...down },
+        answer,
+        { giveUpAfter: GIVE_UP, concurrency },
+      );
+      expect(result).toEqual({ read: 100, failed: count, left: count });
+      expect(saved).toEqual({ ...answered, ...down });
+    },
+  );
+
+  test("never-read ones do not hold up stale ones", async () => {
+    const stale = Object.fromEntries(
+      good.map((symbol) => [symbol, aged(10, 2)]),
+    );
+    const { result, saved } = await run([...bad(6), ...good], stale, answer, {
+      giveUpAfter: GIVE_UP,
+    });
+    expect(result).toEqual({ read: 100, failed: 6, left: 6 });
+    expect(saved).toEqual(answered);
+  });
+
+  test("they are due again on the next run, and nothing else is", async () => {
+    const symbols = [...bad(6), ...good];
+    const { saved } = await run(symbols, {}, answer, { giveUpAfter: GIVE_UP });
+    const next = await run(symbols, saved ?? {}, () => 5, {
+      giveUpAfter: GIVE_UP,
+    });
+    expect([...next.asked].sort()).toEqual(bad(6));
+    expect(next.result).toEqual({ read: 6, failed: 0, left: 0 });
+  });
+
+  test("the limit still holds, and what it leaves goes to the rest", async () => {
+    const { asked, result } = await run([...bad(8), ...good], {}, answer, {
+      giveUpAfter: GIVE_UP,
+      limit: 30,
+    });
+    expect(asked.length).toBeLessThanOrEqual(30);
+    // 30 reads, of which the 8 bad ones can take no more than 8.
+    expect(result.read).toBeGreaterThanOrEqual(22);
+    expect(result.read + result.left).toBe(108);
+  });
+});
+
+describe("a source that is down", () => {
+  const GIVE_UP = 4;
+  /** The stop may come late, by a few dozen reads. */
+  const SLACK = GIVE_UP + 48;
+
+  test.each([1, 4])(
+    "stops the run early and keeps the previous entries, %i at once",
+    async (concurrency) => {
+      const symbols = numbered(1000);
+      const held = Object.fromEntries(
+        symbols.map((symbol) => [symbol, aged(10, 2)]),
+      );
+      const before = structuredClone(held);
+      const { asked, result, saved } = await run(symbols, held, () => "fails", {
+        giveUpAfter: GIVE_UP,
+        concurrency,
+      });
+      expect(asked.length).toBeGreaterThanOrEqual(GIVE_UP);
+      expect(asked.length).toBeLessThanOrEqual(SLACK);
+      expect(result).toEqual({ read: 0, failed: asked.length, left: 1000 });
+      expect(saved ?? held).toEqual(before);
+    },
+  );
+
+  test.each([1, 4])(
+    "part-way through stops the run early and saves what was read, %i at once",
+    async (concurrency) => {
+      const symbols = numbered(1000);
+      const held = Object.fromEntries(
+        symbols.map((symbol) => [symbol, aged(10, 2)]),
+      );
+      const answered = new Set<string>();
+      const { asked, result, saved } = await run(
+        symbols,
+        held,
+        (symbol) => {
+          if (answered.size === 100) return "fails";
+          answered.add(symbol);
+          return 5;
+        },
+        { giveUpAfter: GIVE_UP, concurrency },
+      );
+      expect(asked.length).toBeLessThanOrEqual(100 + SLACK);
+      expect(result.read).toBe(100);
+      expect(result.left).toBe(900);
+      expect(saved).toEqual(
+        Object.fromEntries(
+          symbols.map((symbol) => [
+            symbol,
+            answered.has(symbol) ? { at: NOW, value: 5 } : aged(10, 2),
+          ]),
+        ),
+      );
+    },
+  );
+
+  test("after bad symbols were passed over still stops the run early", async () => {
+    const bad = Array.from({ length: 6 }, (_, index) => `BAD${index}`);
+    let answers = 0;
+    const { asked, result, saved } = await run(
+      [...bad, ...numbered(1000)],
+      {},
+      (symbol) => {
+        if (symbol.startsWith("BAD") || answers === 50) return "fails";
+        answers += 1;
+        return 5;
+      },
+      { giveUpAfter: GIVE_UP },
+    );
+    expect(result.read).toBe(50);
+    expect(asked.length).toBeLessThanOrEqual(6 + 50 + SLACK);
+    expect(Object.keys(saved ?? {})).toHaveLength(50);
+  });
+});

@@ -109,7 +109,7 @@ async function judgeBatch(kind: JudgeKind, items: JudgeItem[]) {
     state: {
       texts: items.map((item, index) => ({
         [nouns[kind]]: index,
-        about: item.about,
+        ...(item.about ? { about: item.about } : {}),
         text: item.text.slice(0, MAX_TEXT),
       })),
     },
@@ -141,6 +141,8 @@ async function judgeBatch(kind: JudgeKind, items: JudgeItem[]) {
 }
 
 const running = new Map<string, Promise<void>>();
+const RETRY_MS = 5 * 60_000;
+let failedAt = 0;
 
 /**
  * What is known about each item after at most `waitMs`. `pending` items are
@@ -165,18 +167,20 @@ export async function judge(
   };
   const before = await known();
   const missing = items.filter((item) => !before.has(item.id));
-  if (!missing.length) return { known: before, pending: 0 };
+  if (!missing.length || Date.now() - failedAt < RETRY_MS)
+    return { known: before, pending: 0 };
   const fresh = missing.filter((item) => !running.has(keyOf(kind, item)));
   for (let start = 0; start < fresh.length; start += BATCH) {
     const batch = fresh.slice(start, start + BATCH);
     const task = judgeBatch(kind, batch)
-      .catch((error: unknown) =>
+      .catch((error: unknown) => {
+        failedAt = Date.now();
         console.warn("Stockwatcher judge failed", {
           kind,
           error:
             error instanceof Error ? error.message.slice(0, 200) : "unknown",
-        }),
-      )
+        });
+      })
       .finally(() => {
         for (const item of batch) running.delete(keyOf(kind, item));
       });

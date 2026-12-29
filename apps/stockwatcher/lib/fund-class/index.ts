@@ -69,6 +69,10 @@ const failed = (error: unknown) => {
   });
 };
 
+/** Another container may have added to it since. */
+const save = async (known: Answers) =>
+  cacheSet(KEY, { ...(await cacheGet(KEY, answersSchema)), ...known }, KEEP_MS);
+
 async function classify() {
   const known = { ...(await cacheGet(KEY, answersSchema)) };
   let failures = 0;
@@ -80,7 +84,7 @@ async function classify() {
       if (!(await allow("fund-class", DAILY_BATCHES, 86_400_000))) return;
       try {
         Object.assign(known, await read(batch));
-        if (++done % SAVE_EVERY === 0) await cacheSet(KEY, known, KEEP_MS);
+        if (++done % SAVE_EVERY === 0) await save(known);
       } catch (error) {
         failures++;
         failed(error);
@@ -89,7 +93,7 @@ async function classify() {
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   queue.clear();
-  await cacheSet(KEY, known, KEEP_MS);
+  await save(known);
 }
 
 /** The rows with a category filled in where one is known. `pending` more are being read. */

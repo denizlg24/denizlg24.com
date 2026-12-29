@@ -31,22 +31,30 @@ const LABEL = "StockTwits";
 const PACE_MS = 900;
 const MINUTE = 60_000;
 
+/** Past this wait a caller is refused, so a burst of tickers cannot hold up the board. */
+const MAX_WAIT_MS = 20_000;
+
 let nextSlot = 0;
 async function slot() {
   const now = Date.now();
+  if (nextSlot - now > MAX_WAIT_MS)
+    throw new AltUnavailable(`${LABEL} is busy. Try again soon.`, 503, false);
   const at = Math.max(now, nextSlot);
   nextSlot = at + PACE_MS;
   if (at > now) await Bun.sleep(at - now);
 }
 
 export async function stocktwits(url: string, accept = "application/json") {
-  await slot();
-  const response = await fetch(url, {
-    headers: { ...HEADERS, Accept: accept },
-    signal: AbortSignal.timeout(20_000),
-  }).catch(() => {
-    throw new AltUnavailable(`${LABEL} did not answer.`);
-  });
+  const ask = async () => {
+    await slot();
+    return fetch(url, {
+      headers: { ...HEADERS, Accept: accept },
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => null);
+  };
+  let response = await ask();
+  if (!response || response.status >= 500) response = await ask();
+  if (!response) throw new AltUnavailable(`${LABEL} did not answer.`);
   if (response.status === 404)
     throw new AltUnavailable(
       `${LABEL} does not follow this ticker.`,
@@ -304,6 +312,14 @@ async function buildBoard() {
       why: null,
     }),
   );
+  const held = await storedBoard();
+  const before = new Map(
+    [...(held?.market ?? []), ...(held?.trending ?? [])].map((row) => [
+      row.symbol,
+      row,
+    ]),
+  );
+  let missed = 0;
   const rows: SocialRow[] = [];
   const seen: SocialPost[] = [];
   const read = async (symbol: string | null) => {
@@ -312,11 +328,23 @@ async function buildBoard() {
   };
   await read(null);
   for (const row of [...gauges, ...trending]) {
-    const result = await socialTicker(row.symbol).catch(() => null);
-    rows.push(withIndices(row, result?.data.days ?? []));
+    const days = await socialTicker(row.symbol).then(
+      (result) => result.data.days,
+      (error: unknown) => {
+        if (error instanceof AltUnavailable && error.status === 404) return [];
+        missed++;
+        return null;
+      },
+    );
+    const previous = before.get(row.symbol);
+    rows.push(
+      days || !previous
+        ? withIndices(row, days ?? [])
+        : { ...previous, ...row },
+    );
     if (row.rank !== null || row.symbol === "SPY") await read(row.symbol);
   }
-  if (rows.every((row) => row.bullish === null))
+  if (missed > rows.length / 4 || rows.every((row) => row.bullish === null))
     throw new AltUnavailable(`${LABEL} gave no sentiment.`);
   await writeDocument(SOURCE, BOARD, {
     market: rows.slice(0, gauges.length),
@@ -331,6 +359,12 @@ async function buildBoard() {
     } satisfies SocialPosts,
     { versions: false },
   );
+}
+
+async function storedBoard(): Promise<SocialBoard | null> {
+  const stored = await readDocument(SOURCE, BOARD);
+  const parsed = stored ? socialBoardSchema.safeParse(stored.value) : null;
+  return parsed?.success ? parsed.data : null;
 }
 
 async function storedLiked(): Promise<SocialPost[]> {

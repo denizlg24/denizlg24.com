@@ -107,9 +107,12 @@ export async function seasonPreview() {
   );
 }
 
-/** Settled days keep their figures; one that is still reporting changes all day. */
-const ttlFor = (date: string) => {
-  const age = Date.now() - Date.parse(`${date}T00:00:00Z`);
+/**
+ * A copy read once the day had settled keeps its figures; one read before then
+ * may still hold estimates, however old the day is now.
+ */
+const ttlFor = (date: string) => (fetchedAt: number) => {
+  const age = fetchedAt - Date.parse(`${date}T00:00:00Z`);
   return age > 5 * 24 * HOUR
     ? 7 * 24 * HOUR
     : age > -24 * HOUR
@@ -150,7 +153,10 @@ export async function economicWeek(date: string) {
     await cached({
       source: "finviz.economic",
       key: date,
-      ttlMs: ttlFor(date) > HOUR ? ttlFor(date) : HOUR / 4,
+      ttlMs: (fetchedAt) => {
+        const ttl = ttlFor(date)(fetchedAt);
+        return ttl > HOUR ? ttl : HOUR / 4;
+      },
       schema: releasesSchema,
       load: async () => {
         const { entries } = embedded(

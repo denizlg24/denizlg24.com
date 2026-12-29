@@ -26,7 +26,8 @@ export async function GET(request: Request) {
           "headline",
           stories.map((story) => ({
             id: story.id,
-            about: story.symbols.slice(0, 5).join(", "),
+            // Its tickers are cut to the viewer's own, and verdicts are shared.
+            about: "",
             text: story.title,
           })),
           4_000,

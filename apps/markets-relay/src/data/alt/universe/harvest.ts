@@ -6,8 +6,9 @@ export type Harvested<T> = Record<string, { at: number; value: T | null }>;
  * Fills a map one fund at a time, for figures a source gives only per fund. A
  * run reads at most `limit`: those never read first, in the order given, then
  * the oldest past `maxAgeMs`. A failure leaves the previous answer and is
- * tried again next run; `giveUpAfter` failures in a row are an outage and end
- * the run. `save` is called as it goes, so a restart loses little.
+ * tried again next run. After `giveUpAfter` failures in a row it tries the end of
+ * the queue: if that fails too, the source is down and the run ends. Otherwise
+ * a block of bad symbols at the front would end every run. `save` is called as it goes, so a restart loses little.
  */
 export async function harvest<T>({
   symbols,
@@ -51,13 +52,12 @@ export async function harvest<T>({
   let failed = 0;
   let inARow = 0;
   let saved = 0;
-  for (
-    let at = 0;
-    at < batch.length && inARow < giveUpAfter;
-    at += concurrency * 5
-  ) {
+  const chunk = concurrency * 5;
+  while (batch.length) {
+    const doubted = inARow >= giveUpAfter;
+    const before = done;
     await mapLimit(
-      batch.slice(at, at + concurrency * 5),
+      doubted ? batch.splice(-chunk) : batch.splice(0, chunk),
       concurrency,
       async (symbol) => {
         try {
@@ -70,6 +70,10 @@ export async function harvest<T>({
         }
       },
     );
+    if (doubted) {
+      if (done === before) break;
+      inARow = 0;
+    }
     if (done - saved >= saveEvery) {
       await save(entries);
       saved = done;
