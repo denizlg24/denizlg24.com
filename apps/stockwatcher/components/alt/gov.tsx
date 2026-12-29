@@ -3,6 +3,7 @@
 import { ExternalLink } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import useSWR from "swr";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { api, Empty, Failure, Loading, SymbolLink } from "@/components/shared";
 import type {
   ContractsRecent,
@@ -225,6 +226,7 @@ export function ContractsFeed({
 }: {
   select: (symbol: string) => void;
 }) {
+  const scope = useScope();
   const [days, setDays] = useState(7);
   const state = useAlt<ContractsRecent>(
     "contracts.recent",
@@ -254,7 +256,19 @@ export function ContractsFeed({
         ) : null}
       </div>
       <Gate state={state}>
-        {(result) => <ActionTable rows={result.data.actions} select={select} />}
+        {(result) => {
+          const actions = scope.pick(result.data.actions, (row) => row.ticker);
+          return (
+            <>
+              <ActionTable rows={actions} select={select} />
+              <ScopeNote
+                shown={actions.length}
+                total={result.data.actions.length}
+                noun="awards"
+              />
+            </>
+          );
+        }}
       </Gate>
     </div>
   );
@@ -488,55 +502,64 @@ export function LobbyingView({ ticker }: { ticker: string }) {
 }
 
 export function PacFeed({ select }: { select: (symbol: string) => void }) {
+  const scope = useScope();
   const state = useAlt<PacTop>("pac.top");
   return (
     <Gate state={state}>
-      {(result) => (
-        <div className="term-stack">
-          <div className="term-toolbar">
-            <Provenance
-              result={result}
-              detail={`${result.data.cycle} cycle · ${result.data.rows.length} of the ${result.data.scanned} biggest corporate PACs resolve to a listed company`}
+      {(result) => {
+        const rows = scope.pick(result.data.rows, (row) => row.ticker);
+        return (
+          <div className="term-stack">
+            <div className="term-toolbar">
+              <Provenance
+                result={result}
+                detail={`${result.data.cycle} cycle · ${result.data.rows.length} of the ${result.data.scanned} biggest corporate PACs resolve to a listed company`}
+              />
+            </div>
+            {rows.length ? (
+              <div className="desk-table-wrap">
+                <table className="data-table alt-table">
+                  <thead>
+                    <tr>
+                      <th>Ticker</th>
+                      <th>Committee</th>
+                      <th className="num">Receipts</th>
+                      <th className="num">Disbursed</th>
+                      <th className="num">Contributions</th>
+                      <th>Through</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr key={row.committeeId}>
+                        <td>
+                          <SymbolLink
+                            symbol={row.ticker}
+                            select={select}
+                            label={row.company}
+                          />
+                        </td>
+                        <td className="muted">{row.committee}</td>
+                        <td className="num">{usd(row.receipts)}</td>
+                        <td className="num">{usd(row.disbursements)}</td>
+                        <td className="num">{usd(row.contributions)}</td>
+                        <td className="muted">{dateLabel(row.coverageEnd)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty title="No corporate PACs" />
+            )}
+            <ScopeNote
+              shown={rows.length}
+              total={result.data.rows.length}
+              noun="committees"
             />
           </div>
-          {result.data.rows.length ? (
-            <div className="desk-table-wrap">
-              <table className="data-table alt-table">
-                <thead>
-                  <tr>
-                    <th>Ticker</th>
-                    <th>Committee</th>
-                    <th className="num">Receipts</th>
-                    <th className="num">Disbursed</th>
-                    <th className="num">Contributions</th>
-                    <th>Through</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.data.rows.map((row) => (
-                    <tr key={row.committeeId}>
-                      <td>
-                        <SymbolLink
-                          symbol={row.ticker}
-                          select={select}
-                          label={row.company}
-                        />
-                      </td>
-                      <td className="muted">{row.committee}</td>
-                      <td className="num">{usd(row.receipts)}</td>
-                      <td className="num">{usd(row.disbursements)}</td>
-                      <td className="num">{usd(row.contributions)}</td>
-                      <td className="muted">{dateLabel(row.coverageEnd)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <Empty title="No corporate PACs" />
-          )}
-        </div>
-      )}
+        );
+      }}
     </Gate>
   );
 }

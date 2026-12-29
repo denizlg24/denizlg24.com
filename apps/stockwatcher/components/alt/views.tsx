@@ -23,6 +23,7 @@ import {
   ManagerPortfolio,
 } from "./sec";
 import { ShortInterestBoard, ShortInterestView } from "./shorts";
+import { StocktwitsBoard, StocktwitsView } from "./social";
 
 export function AltMonitor({
   fn,
@@ -50,6 +51,8 @@ export function AltMonitor({
       return <PolymarketBoard />;
     case "WARN":
       return <WarnFeed select={select} />;
+    case "STWT":
+      return <StocktwitsBoard select={select} />;
     case "WSB":
       return <WsbBoard select={select} />;
     case "ACFT":
@@ -89,6 +92,8 @@ export function AltSecurity({
       return <AttentionView ticker={ticker} />;
     case "WARN":
       return <WarnView ticker={ticker} />;
+    case "STWT":
+      return <StocktwitsView ticker={ticker} />;
     case "WSB":
       return <WsbView ticker={ticker} />;
     case "ACFT":

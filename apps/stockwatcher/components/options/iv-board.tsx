@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Gate, Provenance, useAlt } from "@/components/alt/market";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { Empty, SortHead, useSort } from "@/components/shared";
 import type { IvBoard, IvBoardRow } from "@/lib/alt/market/finviz-types";
 import { downloadCsv } from "@/lib/export";
@@ -144,6 +145,7 @@ export function VolatilityBoard({
   search: string;
   select: (symbol: string) => void;
 }) {
+  const scope = useScope();
   const [view, setView] = useState<View>("all");
   const state = useAlt<IvBoard>("options.board");
   return (
@@ -158,7 +160,8 @@ export function VolatilityBoard({
       </div>
       <Gate state={state}>
         {(result) => {
-          const rows = result.data.rows.filter(
+          const scoped = scope.pick(result.data.rows, (row) => row.symbol);
+          const rows = scoped.filter(
             (row) => row.symbol.startsWith(search) && matches[view](row),
           );
           const samples = result.data.rows.map((row) => row.observations);
@@ -174,6 +177,11 @@ export function VolatilityBoard({
               ) : (
                 <Empty title="Nothing matches these filters" />
               )}
+              <ScopeNote
+                shown={scoped.length}
+                total={result.data.rows.length}
+                noun="tickers"
+              />
               <div className="term-toolbar">
                 <Provenance
                   result={result}

@@ -3,6 +3,7 @@ export const newsSources = [
   "wires",
   "finnhub",
   "yahoo",
+  "stocktwits",
   "google",
   "gdelt",
 ] as const;
@@ -13,6 +14,7 @@ export const sourceLabels: Record<NewsSourceId, string> = {
   wires: "Press wire",
   finnhub: "Finnhub",
   yahoo: "Yahoo Finance",
+  stocktwits: "Stocktwits newsroom",
   google: "Google News",
   gdelt: "GDELT",
 };
@@ -27,6 +29,8 @@ export type NewsItem = {
   time: number;
   symbols: string[];
   summary?: string;
+  /** How many of the sources carried it, when more than one did. */
+  reports?: number;
 };
 
 export type Company = { symbol: string };

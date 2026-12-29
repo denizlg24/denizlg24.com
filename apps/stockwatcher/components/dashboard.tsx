@@ -2,7 +2,7 @@
 
 import { X } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { describeRule } from "@/lib/alerts";
 import {
@@ -34,8 +34,8 @@ import {
   type SecurityFunction,
   securityFunctions,
   type TradeTicket,
+  universeMonitors,
 } from "@/lib/terminal";
-import { activeUniverseOf } from "@/lib/universe";
 import type { Universe } from "@/lib/universes";
 import { pruneWatchPositions } from "@/lib/watch-performance";
 import type { AlertDraft } from "./alerts/alert-editor";
@@ -55,6 +55,11 @@ import { FearGreedPanel } from "./fear-greed";
 import type { Save } from "./forms";
 import { useLiveStatus } from "./live-quotes";
 import { ChartPanel, MarketMap } from "./market-widgets";
+import {
+  UniverseControl,
+  UniverseProvider,
+  useUniverseScope,
+} from "./markets/universe-scope";
 import { useIbkrAccess } from "./options/trades-access";
 import type { ResearchTab } from "./research";
 import { api, Loading } from "./shared";
@@ -146,6 +151,8 @@ const DocumentsPanel = dynamic(
   { loading: () => <Loading /> },
 );
 
+/** The universe's largest companies on the heat map. */
+const MAP_SIZE = 80;
 const mobileQuery = "(max-width: 980px)";
 const securityFn = (value?: string): SecurityFunction =>
   [...securityFunctions, ...ibkrFunctions].find((item) => item.code === value)
@@ -177,8 +184,7 @@ export function Dashboard({
   const viewState = explicit ?? (recent?.view === view ? recent : undefined);
   const ticker = viewState?.ticker ?? viewState?.symbols?.[0] ?? "^GSPC";
   const custom = viewState?.symbols ?? [];
-  const universe =
-    viewState?.universe ?? (viewState?.symbols ? undefined : "US & Europe");
+  const universe = viewState?.universe;
   const tab = viewState?.researchTab ?? "company";
   const cik = viewState?.cik ?? "1067983";
   const since = viewState?.since;
@@ -275,6 +281,29 @@ export function Dashboard({
       }
     },
     [initial, mutate],
+  );
+
+  const monitor = monitorFn(viewState?.fn);
+  const scope = useUniverseScope({
+    workspace,
+    save,
+    notify,
+    refresh,
+    active:
+      view === "desk" ||
+      view === "markets" ||
+      (view === "monitor" && universeMonitors.includes(monitor)),
+  });
+  const mapsUniverse = !universe && !viewState?.symbols;
+  const largest = useMemo(
+    () =>
+      scope.state.data
+        ? [...scope.rows]
+            .sort((a, b) => (b.marketCap ?? 0) - (a.marketCap ?? 0))
+            .slice(0, MAP_SIZE)
+            .map((row) => row.symbol)
+        : null,
+    [scope.state.data, scope.rows],
   );
 
   const toTop = () => main.current?.scrollTo({ top: 0, behavior: "instant" });
@@ -624,532 +653,545 @@ export function Dashboard({
   };
 
   return (
-    <div
-      className="app-shell"
-      data-dock={docked ? "open" : "closed"}
-      data-sheet={sheet ? "open" : "closed"}
-      data-assistant-full={fullScreen || undefined}
-      style={
-        dock.custom && dock.width !== null
-          ? { "--dock": `${dock.width}px` }
-          : undefined
-      }
-    >
-      <a
-        href="#workspace-main"
-        className="skip-link"
-        onClick={(event) => {
-          event.preventDefault();
-          main.current?.focus();
-        }}
-      >
-        Skip to workspace
-      </a>
-      <Topbar
-        inert={fullScreen}
-        account={account}
-        navOpen={navOpen}
-        onMenu={() => setNavOpen(!navOpen)}
-        onHome={() => go("desk")}
-        onSettings={() => go("settings")}
-        onMemory={() => go("memory")}
-        security={
-          view === "security" || onMap || view === "research"
-            ? ticker
+    <UniverseProvider value={scope}>
+      <div
+        className="app-shell"
+        data-dock={docked ? "open" : "closed"}
+        data-sheet={sheet ? "open" : "closed"}
+        data-assistant-full={fullScreen || undefined}
+        style={
+          dock.custom && dock.width !== null
+            ? { "--dock": `${dock.width}px` }
             : undefined
         }
-        onCommand={runCommand}
-      />
-      <TickerStrip
-        inert={fullScreen}
-        symbols={workspace.settings.ticker}
-        selected={onMap || view === "security" ? ticker : ""}
-        refresh={refresh}
-        onSymbol={choose}
-        onEdit={() => setTickerEditing(true)}
-      />
-      <Sidebar
-        inert={fullScreen}
-        view={view === "security" ? "markets" : view}
-        open={navOpen}
-        badges={{ alerts: triggered }}
-        go={go}
-        close={() => setNavOpen(false)}
-        assistant={{ active: assistantOpen, toggle: toggleAssistant }}
-        accountLinks={!account.demo}
-      />
-      <main
-        className="shell-main"
-        id="workspace-main"
-        ref={main}
-        tabIndex={-1}
-        inert={fullScreen}
       >
-        <div className="shell-content">
-          <PanelTabs hash={hash} />
-          <header className="view-header">
-            <h1>
-              {view === "security"
-                ? `${ticker} ${securityFn(viewState?.fn)}`
-                : view === "monitor"
-                  ? monitorFn(viewState?.fn)
-                  : view === "overlay"
-                    ? "G · Overlay"
-                    : viewLabel(view)}
-            </h1>
-            {onMap || view === "security" ? (
-              <span className="meta">
-                {liveStatus === "live"
-                  ? "Streaming quotes · history from Yahoo Finance"
-                  : "Exchange-delayed quotes · Yahoo Finance"}
-              </span>
+        <a
+          href="#workspace-main"
+          className="skip-link"
+          onClick={(event) => {
+            event.preventDefault();
+            main.current?.focus();
+          }}
+        >
+          Skip to workspace
+        </a>
+        <Topbar
+          inert={fullScreen}
+          account={account}
+          navOpen={navOpen}
+          onMenu={() => setNavOpen(!navOpen)}
+          onHome={() => go("desk")}
+          onSettings={() => go("settings")}
+          onMemory={() => go("memory")}
+          security={
+            view === "security" || onMap || view === "research"
+              ? ticker
+              : undefined
+          }
+          onCommand={runCommand}
+        />
+        <TickerStrip
+          inert={fullScreen}
+          symbols={workspace.settings.ticker}
+          selected={onMap || view === "security" ? ticker : ""}
+          refresh={refresh}
+          onSymbol={choose}
+          onEdit={() => setTickerEditing(true)}
+        />
+        <Sidebar
+          inert={fullScreen}
+          view={view === "security" ? "markets" : view}
+          open={navOpen}
+          badges={{ alerts: triggered }}
+          go={go}
+          close={() => setNavOpen(false)}
+          assistant={{ active: assistantOpen, toggle: toggleAssistant }}
+          accountLinks={!account.demo}
+        />
+        <main
+          className="shell-main"
+          id="workspace-main"
+          ref={main}
+          tabIndex={-1}
+          inert={fullScreen}
+        >
+          <div className="shell-content">
+            <PanelTabs hash={hash} />
+            <header className="view-header">
+              <h1>
+                {view === "security"
+                  ? `${ticker} ${securityFn(viewState?.fn)}`
+                  : view === "monitor"
+                    ? monitor
+                    : view === "overlay"
+                      ? "G · Overlay"
+                      : viewLabel(view)}
+              </h1>
+              {onMap || view === "security" ? (
+                <span className="meta">
+                  {liveStatus === "live"
+                    ? "Streaming quotes · history from Yahoo Finance"
+                    : "Exchange-delayed quotes · Yahoo Finance"}
+                </span>
+              ) : null}
+            </header>
+            {view === "desk" ? <UniverseControl compact /> : null}
+            {view === "monitor" && universeMonitors.includes(monitor) ? (
+              <UniverseControl />
             ) : null}
-          </header>
-          {view === "desk" ? (
-            <Desk
-              workspace={workspace}
-              save={save}
-              refresh={refresh}
-              aiEnabled={useAI}
-              onOpenSymbol={choose}
-              onOpenView={openView}
-              onAsk={ask}
-            />
-          ) : null}
-          {view === "markets" ? (
-            <MarketsView
-              tab={marketTab}
-              setTab={(fn) => link({ ...viewState, view: "markets", fn })}
-              open={link}
-              workspace={workspace}
-              save={save}
-              select={(symbol) =>
-                link({ view: "security", ticker: symbol, fn: "GP" })
-              }
-              notify={notify}
-              refresh={refresh}
-              map={
-                <div className="stack-layout">
-                  {viewState?.symbols?.length === 0 && !universe ? null : (
-                    <ChartPanel
-                      key={ticker}
-                      ticker={ticker}
+            {view === "desk" ? (
+              <Desk
+                workspace={workspace}
+                save={save}
+                refresh={refresh}
+                aiEnabled={useAI}
+                onOpenSymbol={choose}
+                onOpenView={openView}
+                onAsk={ask}
+              />
+            ) : null}
+            {view === "markets" ? (
+              <MarketsView
+                tab={marketTab}
+                setTab={(fn) => link({ ...viewState, view: "markets", fn })}
+                open={link}
+                workspace={workspace}
+                save={save}
+                select={(symbol) =>
+                  link({ view: "security", ticker: symbol, fn: "GP" })
+                }
+                notify={notify}
+                map={
+                  <div className="stack-layout">
+                    {viewState?.symbols?.length === 0 && !universe ? null : (
+                      <ChartPanel
+                        key={ticker}
+                        ticker={ticker}
+                        refresh={refresh}
+                        watch={watched}
+                        onWatch={toggleWatch}
+                        onResearch={() =>
+                          link({
+                            view: "research",
+                            ticker,
+                            researchTab: "company",
+                          })
+                        }
+                        onFunction={(fn) =>
+                          link({ view: "security", ticker, fn })
+                        }
+                        preferences={workspace.settings.chart}
+                        savePreferences={savePreferences}
+                        since={since}
+                        clearSince={() =>
+                          link({ ...marketState, since: undefined })
+                        }
+                        drawings={workspace.drawings}
+                        saveDrawings={saveDrawings}
+                        alerts={workspace.alerts}
+                        createAlert={createAlert}
+                        templates={workspace.chartTemplates}
+                        saveTemplates={saveTemplates}
+                      />
+                    )}
+                    <MarketMap
+                      universe={universe}
+                      mine={
+                        mapsUniverse
+                          ? { name: scope.editor.active.name, symbols: largest }
+                          : undefined
+                      }
+                      setUniverse={(next?: Universe) =>
+                        link({ view: "markets", ticker, universe: next, since })
+                      }
+                      custom={custom}
+                      excluded={viewState?.excluded}
+                      since={since}
+                      select={choose}
                       refresh={refresh}
-                      watch={watched}
-                      onWatch={toggleWatch}
-                      onResearch={() =>
+                    />
+                    <FearGreedPanel refresh={refresh} />
+                    <ComparePanel
+                      key={custom.length > 1 ? custom.join(",") : "empty"}
+                      symbols={custom.slice(0, 6)}
+                      apply={(symbols) =>
                         link({
-                          view: "research",
-                          ticker,
-                          researchTab: "company",
+                          view: "markets",
+                          ticker: symbols[0],
+                          symbols,
+                          since,
                         })
                       }
-                      onFunction={(fn) =>
-                        link({ view: "security", ticker, fn })
-                      }
-                      preferences={workspace.settings.chart}
-                      savePreferences={savePreferences}
                       since={since}
-                      clearSince={() =>
-                        link({ ...marketState, since: undefined })
-                      }
-                      drawings={workspace.drawings}
-                      saveDrawings={saveDrawings}
-                      alerts={workspace.alerts}
-                      createAlert={createAlert}
-                      templates={workspace.chartTemplates}
-                      saveTemplates={saveTemplates}
                     />
-                  )}
-                  <MarketMap
-                    universe={universe}
-                    setUniverse={(next: Universe) =>
-                      link({ view: "markets", ticker, universe: next, since })
-                    }
-                    custom={custom}
-                    excluded={viewState?.excluded}
-                    since={since}
-                    select={choose}
-                    refresh={refresh}
-                  />
-                  <FearGreedPanel refresh={refresh} />
-                  <ComparePanel
-                    key={custom.length > 1 ? custom.join(",") : "empty"}
-                    symbols={custom.slice(0, 6)}
-                    apply={(symbols) =>
-                      link({
-                        view: "markets",
-                        ticker: symbols[0],
-                        symbols,
-                        since,
-                      })
-                    }
-                    since={since}
-                  />
-                </div>
-              }
-            />
-          ) : null}
-          {view === "security" ? (
-            <SecurityView
-              ticker={ticker}
-              fn={securityFn(viewState?.fn)}
-              chartRequest={chartRequest}
-              onChartRequest={chartRequestDone}
-              setFn={(fn) => link({ view: "security", ticker, fn })}
-              refresh={refresh}
-              preferences={workspace.settings.chart}
-              savePreferences={savePreferences}
-              watch={watched}
-              onWatch={toggleWatch}
-              onResearch={() =>
-                link({ view: "research", ticker, researchTab: "company" })
-              }
-              select={(symbol) =>
-                link({ view: "security", ticker: symbol, fn: "GP" })
-              }
-              openFunction={(symbol, fn) =>
-                link({ view: "security", ticker: symbol, fn })
-              }
-              drawings={workspace.drawings}
-              saveDrawings={saveDrawings}
-              alerts={workspace.alerts}
-              createAlert={createAlert}
-              templates={workspace.chartTemplates}
-              saveTemplates={saveTemplates}
-              relations={workspace.relations}
-              saveRelations={(relations) =>
-                void save((current) => ({ ...current, relations })).catch(
-                  (error: Error) => notify(error.message, true),
-                )
-              }
-              beta={workspace.settings.beta}
-              saveBeta={(beta) =>
-                save((current) => ({
-                  ...current,
-                  settings: { ...current.settings, beta },
-                })).then(
-                  () => notify("Beta study saved."),
-                  (error: Error) => notify(error.message, true),
-                )
-              }
-              hiddenLinks={workspace.hiddenLinks}
-              saveHiddenLinks={(hiddenLinks) =>
-                void save((current) => ({ ...current, hiddenLinks })).catch(
-                  (error: Error) => notify(error.message, true),
-                )
-              }
-            />
-          ) : null}
-          {view === "monitor" ? (
-            <Monitor
-              fn={monitorFn(viewState?.fn)}
-              setFn={(fn) => link({ view: "monitor", fn })}
-              select={(symbol) =>
-                link({ view: "security", ticker: symbol, fn: "GP" })
-              }
-              refresh={refresh}
-              symbols={viewState?.symbols}
-              correlate={(symbols) =>
-                link({ view: "monitor", fn: "CORR", symbols })
-              }
-              overlay={(symbols) =>
-                runCommand({ kind: "overlay", series: symbols })
-              }
-              screens={workspace.screens}
-              screener={{
-                universe: activeUniverseOf(workspace),
-                list: {
-                  open: link,
-                  select: (symbol) =>
-                    link({ view: "security", ticker: symbol, fn: "GP" }),
-                  save,
-                  notify,
-                  watchlists: workspace.watchlists,
-                },
-              }}
-              books={workspace.books}
-              trades={workspace.trades}
-              watchlists={workspace.watchlists}
-              openFunction={(symbol, fn) =>
-                link({ view: "security", ticker: symbol, fn })
-              }
-              saveScreens={(screens) =>
-                save((current) => ({ ...current, screens })).catch(
-                  (error: Error) => {
-                    notify(error.message, true);
-                    throw error;
+                  </div>
+                }
+              />
+            ) : null}
+            {view === "security" ? (
+              <SecurityView
+                ticker={ticker}
+                fn={securityFn(viewState?.fn)}
+                chartRequest={chartRequest}
+                onChartRequest={chartRequestDone}
+                setFn={(fn) => link({ view: "security", ticker, fn })}
+                refresh={refresh}
+                preferences={workspace.settings.chart}
+                savePreferences={savePreferences}
+                watch={watched}
+                onWatch={toggleWatch}
+                onResearch={() =>
+                  link({ view: "research", ticker, researchTab: "company" })
+                }
+                select={(symbol) =>
+                  link({ view: "security", ticker: symbol, fn: "GP" })
+                }
+                openFunction={(symbol, fn) =>
+                  link({ view: "security", ticker: symbol, fn })
+                }
+                drawings={workspace.drawings}
+                saveDrawings={saveDrawings}
+                alerts={workspace.alerts}
+                createAlert={createAlert}
+                templates={workspace.chartTemplates}
+                saveTemplates={saveTemplates}
+                relations={workspace.relations}
+                saveRelations={(relations) =>
+                  void save((current) => ({ ...current, relations })).catch(
+                    (error: Error) => notify(error.message, true),
+                  )
+                }
+                beta={workspace.settings.beta}
+                saveBeta={(beta) =>
+                  save((current) => ({
+                    ...current,
+                    settings: { ...current.settings, beta },
+                  })).then(
+                    () => notify("Beta study saved."),
+                    (error: Error) => notify(error.message, true),
+                  )
+                }
+                hiddenLinks={workspace.hiddenLinks}
+                saveHiddenLinks={(hiddenLinks) =>
+                  void save((current) => ({ ...current, hiddenLinks })).catch(
+                    (error: Error) => notify(error.message, true),
+                  )
+                }
+              />
+            ) : null}
+            {view === "monitor" ? (
+              <Monitor
+                fn={monitor}
+                setFn={(fn) => link({ view: "monitor", fn })}
+                select={(symbol) =>
+                  link({ view: "security", ticker: symbol, fn: "GP" })
+                }
+                refresh={refresh}
+                symbols={viewState?.symbols}
+                correlate={(symbols) =>
+                  link({ view: "monitor", fn: "CORR", symbols })
+                }
+                overlay={(symbols) =>
+                  runCommand({ kind: "overlay", series: symbols })
+                }
+                screens={workspace.screens}
+                screener={{
+                  universe: {
+                    name: scope.editor.active.name,
+                    filter: scope.editor.filter,
                   },
-                )
+                  list: {
+                    open: link,
+                    select: (symbol) =>
+                      link({ view: "security", ticker: symbol, fn: "GP" }),
+                    save,
+                    notify,
+                    watchlists: workspace.watchlists,
+                  },
+                }}
+                books={workspace.books}
+                trades={workspace.trades}
+                watchlists={workspace.watchlists}
+                openFunction={(symbol, fn) =>
+                  link({ view: "security", ticker: symbol, fn })
+                }
+                saveScreens={(screens) =>
+                  save((current) => ({ ...current, screens })).catch(
+                    (error: Error) => {
+                      notify(error.message, true);
+                      throw error;
+                    },
+                  )
+                }
+              />
+            ) : null}
+            {view === "overlay" ? (
+              <OverlayView
+                spec={viewState?.spec}
+                period={viewState?.period}
+                onChange={(spec, period) =>
+                  link({ view: "overlay", spec, period })
+                }
+                workspace={workspace}
+                save={save}
+                notify={notify}
+              />
+            ) : null}
+            {view === "commodities" ? (
+              <CommoditiesView
+                tab={viewState?.fn}
+                setTab={(fn) => link({ view: "commodities", fn })}
+                refresh={refresh}
+                select={(symbol) =>
+                  link({ view: "security", ticker: symbol, fn: "GP" })
+                }
+              />
+            ) : null}
+            {view === "bonds" ? (
+              <BondsView
+                tab={viewState?.fn}
+                setTab={(fn) => link({ view: "bonds", fn })}
+                refresh={refresh}
+                select={(symbol) =>
+                  link({ view: "security", ticker: symbol, fn: "GP" })
+                }
+              />
+            ) : null}
+            {view === "watchlists" ? (
+              <Watchlists
+                lists={workspace.watchlists}
+                listId={watchlist}
+                setList={setWatchlist}
+                add={() =>
+                  setModal(workspace.watchlists.length ? "symbol" : "list")
+                }
+                save={save}
+                select={choose}
+                refresh={refresh}
+              />
+            ) : null}
+            {view === "portfolio" ? (
+              <Portfolio
+                ticket={ticket}
+                clearTicket={() => setTicket(null)}
+                tab={viewState?.portfolioTab}
+                setTab={(portfolioTab) =>
+                  link({ view: "portfolio", portfolioTab })
+                }
+                workspace={workspace}
+                save={save}
+                select={choose}
+                refresh={refresh}
+                reload={mutate}
+              />
+            ) : null}
+            {view === "research" ? (
+              <Research
+                onSearch={() => setSearch("")}
+                tab={tab}
+                setTab={(researchTab: ResearchTab) =>
+                  link({
+                    ...viewState,
+                    view: "research",
+                    ticker,
+                    researchTab,
+                    cik,
+                  })
+                }
+                ticker={ticker}
+                refresh={refresh}
+                notes={workspace.notes}
+                save={save}
+                cik={cik}
+                setCik={(next) =>
+                  link({
+                    ...viewState,
+                    view: "research",
+                    ticker,
+                    researchTab: tab,
+                    cik: next || undefined,
+                  })
+                }
+                select={choose}
+                onChart={() =>
+                  link({ view: "markets", ticker, symbols: [ticker] })
+                }
+              />
+            ) : null}
+            {view === "alerts" ? (
+              <Alerts
+                alerts={workspace.alerts}
+                signals={workspace.signals}
+                routines={workspace.routines}
+                openThread={useAI ? openThread : undefined}
+                log={workspace.alertLog}
+                ticker={ticker}
+                save={save}
+                reload={() => void mutate()}
+                refresh={refresh}
+                demo={account.demo}
+                monitoring={monitoring}
+                select={choose}
+                proposed={proposed}
+                clearProposed={() => setProposed(null)}
+                notify={notify}
+              />
+            ) : null}
+            {view === "reports" ? (
+              <ReportsLibrary onAsk={useAI ? ask : undefined} />
+            ) : null}
+            {view === "memory" ? (
+              <>
+                <MemoryPanel />
+                <DocumentsPanel />
+              </>
+            ) : null}
+            {view === "settings" ? (
+              <Settings
+                workspace={workspace}
+                account={account}
+                save={save}
+                onEditTicker={() => setTickerEditing(true)}
+                onChangelog={openChangelog}
+              />
+            ) : null}
+            <footer className="workspace-footer">
+              <span>
+                {liveStatus === "live"
+                  ? "Live quotes streaming; history and fundamentals from Yahoo Finance"
+                  : "Quotes are exchange-delayed when the live feed is off"}
+              </span>
+              <span>Times shown in your device’s time zone</span>
+            </footer>
+          </div>
+        </main>
+        <aside
+          className="dock"
+          id="assistant-dock"
+          aria-label="Assistant"
+          data-open={assistantOpen || undefined}
+        >
+          {mobile || fullScreen ? null : (
+            <DockResizer
+              width={dock.width}
+              min={dock.min}
+              max={dock.max}
+              onResize={dock.set}
+              onReset={dock.reset}
+            />
+          )}
+          {useAI ? (
+            <AssistantPanel
+              ref={assistant}
+              mode={assistantMode}
+              onModeChange={mobile ? undefined : changeMode}
+              context={context}
+              onOpenView={openView}
+              onProposeAlert={proposeAlert}
+              onWorkspaceChanged={deskChanged}
+              onOpenSymbol={choose}
+              onClose={closeAssistant}
+              onUnavailable={unavailable}
+              hasBook={
+                workspace.trades.length > 0 ||
+                workspace.books.some((book) => book.broker)
               }
             />
-          ) : null}
-          {view === "overlay" ? (
-            <OverlayView
-              spec={viewState?.spec}
-              period={viewState?.period}
-              onChange={(spec, period) =>
-                link({ view: "overlay", spec, period })
-              }
-              workspace={workspace}
-              save={save}
-              notify={notify}
-            />
-          ) : null}
-          {view === "commodities" ? (
-            <CommoditiesView
-              tab={viewState?.fn}
-              setTab={(fn) => link({ view: "commodities", fn })}
-              refresh={refresh}
-              select={(symbol) =>
-                link({ view: "security", ticker: symbol, fn: "GP" })
-              }
-            />
-          ) : null}
-          {view === "bonds" ? (
-            <BondsView
-              tab={viewState?.fn}
-              setTab={(fn) => link({ view: "bonds", fn })}
-              refresh={refresh}
-              select={(symbol) =>
-                link({ view: "security", ticker: symbol, fn: "GP" })
-              }
-            />
-          ) : null}
-          {view === "watchlists" ? (
-            <Watchlists
-              lists={workspace.watchlists}
-              listId={watchlist}
-              setList={setWatchlist}
-              add={() =>
-                setModal(workspace.watchlists.length ? "symbol" : "list")
-              }
-              save={save}
-              select={choose}
-              refresh={refresh}
-            />
-          ) : null}
-          {view === "portfolio" ? (
-            <Portfolio
-              ticket={ticket}
-              clearTicket={() => setTicket(null)}
-              tab={viewState?.portfolioTab}
-              setTab={(portfolioTab) =>
-                link({ view: "portfolio", portfolioTab })
-              }
-              workspace={workspace}
-              save={save}
-              select={choose}
-              refresh={refresh}
-              reload={mutate}
-            />
-          ) : null}
-          {view === "research" ? (
-            <Research
-              onSearch={() => setSearch("")}
-              tab={tab}
-              setTab={(researchTab: ResearchTab) =>
-                link({
-                  ...viewState,
-                  view: "research",
-                  ticker,
-                  researchTab,
-                  cik,
-                })
-              }
+          ) : (
+            <LegacyAssistant
+              ref={assistant}
+              close={closeAssistant}
               ticker={ticker}
-              refresh={refresh}
-              notes={workspace.notes}
+              currentDashboard={currentDashboard}
+              navigate={openRequest}
+              saved={workspace.requests}
               save={save}
-              cik={cik}
-              setCik={(next) =>
+            />
+          )}
+        </aside>
+        {tickerEditing ? (
+          <TickerEditor
+            symbols={workspace.settings.ticker}
+            save={save}
+            close={() => setTickerEditing(false)}
+          />
+        ) : null}
+        {search !== null ? (
+          <SearchDialog
+            initial={search}
+            close={() => setSearch(null)}
+            choose={(symbol) => {
+              setSearch(null);
+              if (view === "research")
                 link({
-                  ...viewState,
                   view: "research",
-                  ticker,
-                  researchTab: tab,
-                  cik: next || undefined,
-                })
-              }
-              select={choose}
-              onChart={() =>
-                link({ view: "markets", ticker, symbols: [ticker] })
-              }
-            />
-          ) : null}
-          {view === "alerts" ? (
-            <Alerts
-              alerts={workspace.alerts}
-              signals={workspace.signals}
-              routines={workspace.routines}
-              openThread={useAI ? openThread : undefined}
-              log={workspace.alertLog}
-              ticker={ticker}
-              save={save}
-              reload={() => void mutate()}
-              refresh={refresh}
-              demo={account.demo}
-              monitoring={monitoring}
-              select={choose}
-              proposed={proposed}
-              clearProposed={() => setProposed(null)}
-              notify={notify}
-            />
-          ) : null}
-          {view === "reports" ? (
-            <ReportsLibrary onAsk={useAI ? ask : undefined} />
-          ) : null}
-          {view === "memory" ? (
-            <>
-              <MemoryPanel />
-              <DocumentsPanel />
-            </>
-          ) : null}
-          {view === "settings" ? (
-            <Settings
-              workspace={workspace}
-              account={account}
-              save={save}
-              onEditTicker={() => setTickerEditing(true)}
-              onChangelog={openChangelog}
-            />
-          ) : null}
-          <footer className="workspace-footer">
-            <span>
-              {liveStatus === "live"
-                ? "Live quotes streaming; history and fundamentals from Yahoo Finance"
-                : "Quotes are exchange-delayed when the live feed is off"}
-            </span>
-            <span>Times shown in your device’s time zone</span>
-          </footer>
-        </div>
-      </main>
-      <aside
-        className="dock"
-        id="assistant-dock"
-        aria-label="Assistant"
-        data-open={assistantOpen || undefined}
-      >
-        {mobile || fullScreen ? null : (
-          <DockResizer
-            width={dock.width}
-            min={dock.min}
-            max={dock.max}
-            onResize={dock.set}
-            onReset={dock.reset}
+                  ticker: symbol,
+                  researchTab: "company",
+                });
+              else choose(symbol);
+            }}
           />
-        )}
-        {useAI ? (
-          <AssistantPanel
-            ref={assistant}
-            mode={assistantMode}
-            onModeChange={mobile ? undefined : changeMode}
-            context={context}
-            onOpenView={openView}
-            onProposeAlert={proposeAlert}
-            onWorkspaceChanged={deskChanged}
-            onOpenSymbol={choose}
-            onClose={closeAssistant}
-            onUnavailable={unavailable}
-            hasBook={
-              workspace.trades.length > 0 ||
-              workspace.books.some((book) => book.broker)
-            }
+        ) : null}
+        {help ? (
+          <CommandHelp
+            close={() => setHelp(false)}
+            onTour={beginTour}
+            onChangelog={openChangelog}
           />
-        ) : (
-          <LegacyAssistant
-            ref={assistant}
-            close={closeAssistant}
-            ticker={ticker}
-            currentDashboard={currentDashboard}
-            navigate={openRequest}
-            saved={workspace.requests}
+        ) : null}
+        {changelog ? <ChangelogDialog close={closeChangelog} /> : null}
+        {modal === "symbol" ? (
+          <AddSymbolDialog
+            lists={workspace.watchlists}
+            listId={watchlist}
+            close={() => setModal(null)}
             save={save}
           />
-        )}
-      </aside>
-      {tickerEditing ? (
-        <TickerEditor
-          symbols={workspace.settings.ticker}
-          save={save}
-          close={() => setTickerEditing(false)}
-        />
-      ) : null}
-      {search !== null ? (
-        <SearchDialog
-          initial={search}
-          close={() => setSearch(null)}
-          choose={(symbol) => {
-            setSearch(null);
-            if (view === "research")
-              link({
-                view: "research",
-                ticker: symbol,
-                researchTab: "company",
-              });
-            else choose(symbol);
-          }}
-        />
-      ) : null}
-      {help ? (
-        <CommandHelp
-          close={() => setHelp(false)}
-          onTour={beginTour}
-          onChangelog={openChangelog}
-        />
-      ) : null}
-      {changelog ? <ChangelogDialog close={closeChangelog} /> : null}
-      {modal === "symbol" ? (
-        <AddSymbolDialog
-          lists={workspace.watchlists}
-          listId={watchlist}
-          close={() => setModal(null)}
-          save={save}
-        />
-      ) : null}
-      {modal === "list" ? (
-        <ListEditor
-          close={() => setModal(null)}
-          save={save}
-          created={setWatchlist}
-        />
-      ) : null}
-      {alertDraft ? (
-        <AlertEditor
-          draft={alertDraft}
-          channels={alertChannels.channels}
-          save={save}
-          close={() => setAlertDraft(null)}
-          saved={(rule) =>
-            notify(
-              `Alert set: ${rule.symbol} ${describeRule(rule).toLowerCase()}.`,
-            )
-          }
-          setupChannel={
-            account.demo
-              ? undefined
-              : () => {
-                  setAlertDraft(null);
-                  go("alerts");
-                }
-          }
-        />
-      ) : null}
-      {notice ? (
-        <div
-          className={`toast ${notice.error ? "toast-error" : ""}`}
-          role={notice.error ? "alert" : "status"}
-        >
-          {notice.text}
-          <button
-            type="button"
-            onClick={() => setNotice(undefined)}
-            aria-label="Dismiss message"
+        ) : null}
+        {modal === "list" ? (
+          <ListEditor
+            close={() => setModal(null)}
+            save={save}
+            created={setWatchlist}
+          />
+        ) : null}
+        {alertDraft ? (
+          <AlertEditor
+            draft={alertDraft}
+            channels={alertChannels.channels}
+            save={save}
+            close={() => setAlertDraft(null)}
+            saved={(rule) =>
+              notify(
+                `Alert set: ${rule.symbol} ${describeRule(rule).toLowerCase()}.`,
+              )
+            }
+            setupChannel={
+              account.demo
+                ? undefined
+                : () => {
+                    setAlertDraft(null);
+                    go("alerts");
+                  }
+            }
+          />
+        ) : null}
+        {notice ? (
+          <div
+            className={`toast ${notice.error ? "toast-error" : ""}`}
+            role={notice.error ? "alert" : "status"}
           >
-            <X size={15} />
-          </button>
-        </div>
-      ) : null}
-    </div>
+            {notice.text}
+            <button
+              type="button"
+              onClick={() => setNotice(undefined)}
+              aria-label="Dismiss message"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </UniverseProvider>
   );
 }

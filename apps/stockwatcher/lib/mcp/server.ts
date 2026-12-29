@@ -122,6 +122,7 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
     register(server, "getFearGreedHistory", t.getFearGreedHistory);
     register(server, "getMarketMovers", t.getMarketMovers);
     register(server, "getEarningsCalendar", t.getEarningsCalendar);
+    register(server, "getEconomicReleases", t.getEconomicReleases);
     register(server, "getMacroCalendar", t.getMacroCalendar);
     register(server, "getRiskAnalytics", t.getRiskAnalytics);
     register(server, "getOptions", t.getOptions);
@@ -160,6 +161,8 @@ export function mcpHandler(user: Identity, scope: TokenScope, origin: string) {
     register(server, "getAppStoreRatings", t.getAppStoreRatings);
     register(server, "getWikipediaAttention", t.getWikipediaAttention);
     register(server, "getWsbAttention", t.getWsbAttention);
+    register(server, "getStocktwits", t.getStocktwits);
+    register(server, "screenEtfs", t.screenEtfs);
     register(server, "getGooglePlayRatings", t.getGooglePlayRatings);
     register(server, "getCorporateFlights", t.getCorporateFlights);
     register(server, "getManagerHoldings", t.getManagerHoldings);

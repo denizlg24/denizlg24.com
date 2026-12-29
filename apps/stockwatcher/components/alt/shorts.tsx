@@ -11,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import { Empty, SymbolLink } from "@/components/shared";
 import type {
   FailsTop,
@@ -475,12 +476,13 @@ const volumeFloors = [
 ] as const;
 
 function ShortLeaders({ select }: { select?: (symbol: string) => void }) {
+  const scope = useScope();
   const [sort, setSort] = useState<ShortSort>("daysToCover");
   const [floor, setFloor] =
     useState<(typeof volumeFloors)[number][0]>("500000");
   const state = useAlt<ShortTop>(
     "shorts.top",
-    { sort, limit: 75, minVolume: floor },
+    { sort, limit: 200, minVolume: floor },
     30 * MINUTE,
   );
   return (
@@ -500,109 +502,118 @@ function ShortLeaders({ select }: { select?: (symbol: string) => void }) {
         />
       </div>
       <Gate state={state}>
-        {(result) => (
-          <>
-            {result.data.rows.length ? (
-              <div className="desk-table-wrap">
-                <table className="data-table alt-table">
-                  <thead>
-                    <tr>
-                      <th>Symbol</th>
-                      <th>Name</th>
-                      <th className="num">Shares short</th>
-                      <th className="num">Change</th>
-                      <th className="num">Days to cover</th>
-                      <th className="num">Borrow fee</th>
-                      <th className="num">Lendable</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.data.rows.map((row) => (
-                      <tr key={row.symbol}>
-                        <td>
-                          {select ? (
-                            <SymbolLink symbol={row.symbol} select={select} />
-                          ) : (
-                            row.symbol
-                          )}
-                        </td>
-                        <td className="muted">{row.name}</td>
-                        <td className="num">{compact(row.shortInterest)}</td>
-                        <td className={`num ${tone(row.changePercent)}`}>
-                          {signedPct(row.changePercent)}
-                        </td>
-                        <td className="num">
-                          {row.daysToCover?.toFixed(2) ?? "—"}
-                        </td>
-                        <td className={`num ${feeTone(row.feeRate)}`}>
-                          {rate(row.feeRate)}
-                        </td>
-                        <td className="num">
-                          {lendable(row.available, row.availableMore)}
-                        </td>
+        {(result) => {
+          const rows = scope.pick(result.data.rows, (row) => row.symbol);
+          return (
+            <>
+              {rows.length ? (
+                <div className="desk-table-wrap">
+                  <table className="data-table alt-table">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Name</th>
+                        <th className="num">Shares short</th>
+                        <th className="num">Change</th>
+                        <th className="num">Days to cover</th>
+                        <th className="num">Borrow fee</th>
+                        <th className="num">Lendable</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty title="No symbols above the volume floor" />
-            )}
-            <Provenance
-              result={result}
-              detail={`settled ${dateLabel(result.data.settlementDate)}${result.data.borrowAsOf ? ` · borrow ${result.data.borrowAsOf.replace("T", " ").slice(0, 16)} ET` : ""}`}
-            />
-          </>
-        )}
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <tr key={row.symbol}>
+                          <td>
+                            {select ? (
+                              <SymbolLink symbol={row.symbol} select={select} />
+                            ) : (
+                              row.symbol
+                            )}
+                          </td>
+                          <td className="muted">{row.name}</td>
+                          <td className="num">{compact(row.shortInterest)}</td>
+                          <td className={`num ${tone(row.changePercent)}`}>
+                            {signedPct(row.changePercent)}
+                          </td>
+                          <td className="num">
+                            {row.daysToCover?.toFixed(2) ?? "—"}
+                          </td>
+                          <td className={`num ${feeTone(row.feeRate)}`}>
+                            {rate(row.feeRate)}
+                          </td>
+                          <td className="num">
+                            {lendable(row.available, row.availableMore)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty title="No symbols above the volume floor" />
+              )}
+              <ScopeNote shown={rows.length} total={result.data.rows.length} />
+              <Provenance
+                result={result}
+                detail={`settled ${dateLabel(result.data.settlementDate)}${result.data.borrowAsOf ? ` · borrow ${result.data.borrowAsOf.replace("T", " ").slice(0, 16)} ET` : ""}`}
+              />
+            </>
+          );
+        }}
       </Gate>
     </>
   );
 }
 
 function FailLeaders({ select }: { select?: (symbol: string) => void }) {
-  const state = useAlt<FailsTop>("shorts.fails", { limit: 75 }, 60 * MINUTE);
+  const scope = useScope();
+  const state = useAlt<FailsTop>("shorts.fails", { limit: 200 }, 60 * MINUTE);
   return (
     <Gate state={state}>
-      {(result) => (
-        <>
-          <div className="desk-table-wrap">
-            <table className="data-table alt-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Description</th>
-                  <th>Last fail</th>
-                  <th className="num">Shares</th>
-                  <th className="num">Price</th>
-                  <th className="num">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.data.rows.map((row) => (
-                  <tr key={row.symbol}>
-                    <td>
-                      {select ? (
-                        <SymbolLink symbol={row.symbol} select={select} />
-                      ) : (
-                        row.symbol
-                      )}
-                    </td>
-                    <td className="muted">{row.description}</td>
-                    <td>{dateLabel(row.date)}</td>
-                    <td className="num">{compact(row.quantity)}</td>
-                    <td className="num">{row.price?.toFixed(2) ?? "—"}</td>
-                    <td className="num">{usd(row.value)}</td>
+      {(result) => {
+        const rows = scope.pick(result.data.rows, (row) => row.symbol);
+        return (
+          <>
+            <div className="desk-table-wrap">
+              <table className="data-table alt-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Description</th>
+                    <th>Last fail</th>
+                    <th className="num">Shares</th>
+                    <th className="num">Price</th>
+                    <th className="num">Value</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Provenance
-            result={result}
-            detail="largest outstanding fail per symbol on its latest day in the file"
-          />
-        </>
-      )}
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.symbol}>
+                      <td>
+                        {select ? (
+                          <SymbolLink symbol={row.symbol} select={select} />
+                        ) : (
+                          row.symbol
+                        )}
+                      </td>
+                      <td className="muted">{row.description}</td>
+                      <td>{dateLabel(row.date)}</td>
+                      <td className="num">{compact(row.quantity)}</td>
+                      <td className="num">{row.price?.toFixed(2) ?? "—"}</td>
+                      <td className="num">{usd(row.value)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <ScopeNote shown={rows.length} total={result.data.rows.length} />
+            <Provenance
+              result={result}
+              detail="largest outstanding fail per symbol on its latest day in the file"
+            />
+          </>
+        );
+      }}
     </Gate>
   );
 }

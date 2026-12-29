@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
+  anyFund,
+  type FundFilter,
+  type FundMetric,
+  fundChoices,
+} from "./fund-filter";
+import {
   activeUniverseOf,
   applyUniverse,
   clearCriterion,
   defaultUniverseFilter,
   defaultUniverseName,
   describeFilter,
+  describeFunds,
   europeSectorFunds,
   type FilterMetric,
   type FundamentalKey,
@@ -122,6 +129,7 @@ describe("universe filter defaults", () => {
   test("an empty filter parses to US stocks, null bounds and empty lists", () => {
     expect(universeFilterSchema.parse({})).toEqual({
       region: "us",
+      funds: true,
       marketCap: open,
       price: open,
       averageVolume: open,
@@ -150,6 +158,40 @@ describe("universe filter defaults", () => {
       exchanges: [],
       include: [],
       exclude: [],
+      etf: {
+        kinds: [],
+        exchanges: [],
+        categories: [],
+        families: [],
+        income: [],
+        options: [],
+        dividendYield: open,
+        averageVolume: open,
+        turnover: open,
+        price: open,
+        volume: open,
+        relativeVolume: open,
+        age: open,
+        change: open,
+        week: open,
+        month: open,
+        quarter: open,
+        half: open,
+        ytd: open,
+        year: open,
+        fromHigh: open,
+        fromLow: open,
+        fromAverage50: open,
+        fromAverage200: open,
+        assets: open,
+        expenseRatio: open,
+        dividendGrowth: open,
+        dividendGrowth3Y: open,
+        return3Y: open,
+        return5Y: open,
+        flow3M: open,
+        flow1Y: open,
+      },
     });
   });
 
@@ -182,6 +224,38 @@ describe("universe filter defaults", () => {
       ...saved,
       region: "us",
     });
+  });
+
+  test("a filter saved before the ETF switch existed keeps ETFs", () => {
+    const { funds: _funds, ...saved } = filterOf({ sectors: ["Energy"] });
+    expect(universeFilterSchema.parse(saved)).toEqual({
+      ...saved,
+      funds: true,
+    });
+  });
+
+  test("a filter saved before the ETF criteria existed parses without any", () => {
+    const { etf: _etf, ...saved } = filterOf({ sectors: ["Energy"] });
+    expect(universeFilterSchema.parse(saved)).toEqual({
+      ...saved,
+      etf: anyFund,
+    });
+  });
+
+  test("saved ETF criteria are kept, and missing ones stay open", () => {
+    expect(
+      universeFilterSchema.parse({
+        etf: { kinds: ["bond"], expenseRatio: { max: 0.2 } },
+      }).etf,
+    ).toEqual({
+      ...anyFund,
+      kinds: ["bond"],
+      expenseRatio: { min: null, max: 0.2 },
+    });
+  });
+
+  test("a filter saved without ETFs stays without them", () => {
+    expect(universeFilterSchema.parse({ funds: false }).funds).toBe(false);
   });
 
   test("each region parses to itself and an unknown one is refused", () => {
@@ -573,6 +647,18 @@ describe("bounds on ratios from filings", () => {
 describe("describing a filter", () => {
   test("no criteria give no phrases", () => {
     expect(describeFilter(filterOf())).toEqual([]);
+  });
+
+  test("leaving ETFs out is a phrase, keeping them is not", () => {
+    expect(describeFilter(filterOf({ funds: false }))).toEqual([
+      { key: "funds", text: "No ETFs" },
+    ]);
+    expect(describeFilter(filterOf({ funds: true }))).toEqual([]);
+  });
+
+  test("clearing the ETF phrase brings ETFs back and leaves the rest", () => {
+    const filter = filterOf({ funds: false, sectors: ["Energy"] });
+    expect(clearCriterion(filter, "funds")).toEqual({ ...filter, funds: true });
   });
 
   test("a minimum operating margin reads as a percentage", () => {
@@ -1493,5 +1579,148 @@ describe("sector funds", () => {
     );
     for (const symbol of Object.values(europeSectorFunds))
       expect(symbol).toMatch(/^[A-Z0-9]+\.DE$/);
+  });
+});
+
+describe("ETF criteria in a described filter", () => {
+  const etfOf = (criteria: Partial<FundFilter>): FundFilter => ({
+    ...anyFund,
+    ...criteria,
+  });
+  const one = etfOf({ expenseRatio: { min: null, max: 0.2 } });
+  const four = etfOf({
+    kinds: ["bond"],
+    families: ["Vanguard"],
+    categories: ["Large Blend"],
+    dividendYield: { min: 1, max: null },
+  });
+  const etfPart = (etf: FundFilter, criteria: Partial<UniverseFilter> = {}) =>
+    describeFilter(filterOf({ etf, ...criteria })).filter(
+      (part) => part.key === "etf",
+    );
+
+  test("no ETF criteria give no phrases", () => {
+    expect(describeFunds(anyFund)).toEqual([]);
+  });
+
+  test("a fee reads as a percentage", () => {
+    const parts = describeFunds(one);
+    expect(parts.map((part) => part.key)).toEqual(["expenseRatio"]);
+    expect(parts[0]?.text).toContain("0.2%");
+  });
+
+  test("what a fund holds reads by its name on screen", () => {
+    const [bonds] = describeFunds(etfOf({ kinds: ["bond"] }));
+    expect(bonds?.key).toBe("kinds");
+    expect(bonds?.text).toContain("Bonds");
+    const [leveraged] = describeFunds(etfOf({ kinds: ["leveraged"] }));
+    expect(leveraged?.text).toContain("Leveraged & short");
+  });
+
+  test("a bound of 0 is a phrase", () => {
+    expect(
+      describeFunds(etfOf({ change: { min: 0, max: null } })).map(
+        (part) => part.key,
+      ),
+    ).toEqual(["change"]);
+  });
+
+  test("each ETF criterion has one phrase", () => {
+    const parts = describeFunds(four);
+    expect(parts.map((part) => part.key).toSorted()).toEqual([
+      "categories",
+      "dividendYield",
+      "families",
+      "kinds",
+    ]);
+    for (const part of parts) expect(part.text.trim()).not.toBe("");
+  });
+
+  test("how income is treated is a phrase of its own", () => {
+    const distributing = describeFunds(etfOf({ income: ["distributing"] }));
+    const accumulating = describeFunds(etfOf({ income: ["accumulating"] }));
+    expect(distributing.map((part) => part.key)).toEqual(["income"]);
+    expect(accumulating.map((part) => part.key)).toEqual(["income"]);
+    expect(distributing[0]?.text).toContain(fundChoices.income.distributing);
+    expect(accumulating[0]?.text).toContain(fundChoices.income.accumulating);
+  });
+
+  test("having options is a phrase of its own", () => {
+    const listed = describeFunds(etfOf({ options: ["listed"] }));
+    const none = describeFunds(etfOf({ options: ["none"] }));
+    expect(listed.map((part) => part.key)).toEqual(["options"]);
+    expect(none.map((part) => part.key)).toEqual(["options"]);
+    expect(listed[0]?.text).toContain(fundChoices.options.listed);
+    expect(none[0]?.text).toContain(fundChoices.options.none);
+  });
+
+  test.each([
+    "dividendGrowth",
+    "dividendGrowth3Y",
+    "return3Y",
+    "return5Y",
+    "flow3M",
+    "flow1Y",
+  ] satisfies FundMetric[])("%s reads as a percentage", (key) => {
+    const parts = describeFunds(etfOf({ [key]: { min: 5, max: null } }));
+    expect(parts.map((part) => part.key)).toEqual([key]);
+    expect(parts[0]?.text).toContain("5%");
+  });
+
+  test("the universe says them in one phrase", () => {
+    for (const etf of [one, etfOf({ ...one, kinds: ["bond"] }), four]) {
+      const parts = describeFilter(filterOf({ etf }));
+      expect(parts.map((part) => part.key)).toEqual(["etf"]);
+      expect(parts[0]?.text).toMatch(/^ETFs:\s*\S/);
+    }
+  });
+
+  test("three or more are counted", () => {
+    const three = etfOf({
+      kinds: ["bond"],
+      families: ["Vanguard"],
+      categories: ["Large Blend"],
+    });
+    expect(etfPart(three)[0]?.text).toMatch(/\b3\b/);
+    expect(etfPart(four)[0]?.text).toMatch(/\b4\b/);
+  });
+
+  test("without criteria there is no such phrase", () => {
+    expect(etfPart(anyFund)).toEqual([]);
+  });
+
+  test("leaving ETFs out hides their criteria", () => {
+    expect(describeFilter(filterOf({ funds: false, etf: four }))).toEqual([
+      { key: "funds", text: "No ETFs" },
+    ]);
+  });
+
+  test("the other criteria keep their phrases", () => {
+    const criteria = { sectors: ["Energy"], price: { min: 5, max: null } };
+    expect(
+      describeFilter(filterOf({ ...criteria, etf: one })).filter(
+        (part) => part.key !== "etf",
+      ),
+    ).toEqual(describeFilter(filterOf(criteria)));
+    expect(etfPart(one, criteria)).toHaveLength(1);
+  });
+
+  test("clearing them leaves the rest", () => {
+    const filter = filterOf({ region: "europe", sectors: ["Energy"] });
+    expect(clearCriterion({ ...filter, etf: four }, "etf")).toEqual({
+      ...filter,
+      etf: anyFund,
+    });
+  });
+
+  test("clearing another criterion leaves them", () => {
+    const filter = filterOf({ sectors: ["Energy"], etf: four });
+    expect(clearCriterion(filter, "sectors")).toEqual(filterOf({ etf: four }));
+  });
+
+  test("they do not filter stocks", () => {
+    expect(kept([stock("A"), stock("B", { price: 5 })], { etf: four })).toEqual(
+      ["A", "B"],
+    );
   });
 });

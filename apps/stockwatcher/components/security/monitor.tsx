@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   CartesianGrid,
   Line,
@@ -14,6 +14,7 @@ import useSWR from "swr";
 import { FearGreedMonitor } from "@/components/fear-greed-monitor";
 import { Freshness } from "@/components/freshness";
 import { useQuotes } from "@/components/market-widgets";
+import { ListedFunds } from "@/components/markets/funds-view";
 import {
   api,
   Change,
@@ -24,15 +25,19 @@ import {
 } from "@/components/shared";
 import type { Quote, Workspace } from "@/lib/models";
 import type { Screen } from "@/lib/screens";
-import type { MacroCatalog, MacroHistory, Movers } from "@/lib/security-types";
+import type { MacroCatalog, MacroHistory } from "@/lib/security-types";
 import type { SecurityFunction } from "@/lib/terminal";
 import {
   isAltMonitorFunction,
   type MonitorFunction,
   monitorFunctions,
 } from "@/lib/terminal";
+import { relativeVolume, type StockRow, usdPrice } from "@/lib/universe";
 import { amount, compact, number, tone } from "@/lib/utils";
+import { Segment } from "../alt/market";
 import { AltMonitor } from "../alt/views";
+import { UniverseGate, UniverseSource } from "../markets/provenance";
+import { ScopeNote, useScope } from "../markets/universe-scope";
 import { OptionsFlowBoard } from "../options/options-view";
 import {
   Correlation,
@@ -63,99 +68,116 @@ const heat = (value: number | null | undefined) => {
 const moverTabs = [
   ["gainers", "Gainers"],
   ["losers", "Losers"],
-  ["actives", "Most active"],
+  ["actives", "Most traded"],
+  ["unusual", "Unusual volume"],
 ] as const;
+type MoverList = (typeof moverTabs)[number][0];
+const MOVERS = 100;
+
+const tradedValue = (row: StockRow) => (row.volume ?? 0) * (usdPrice(row) ?? 0);
+const moverRank: Record<MoverList, (row: StockRow) => number> = {
+  gainers: (row) => row.change ?? 0,
+  losers: (row) => -(row.change ?? 0),
+  actives: tradedValue,
+  unusual: (row) => relativeVolume(row) ?? 0,
+};
 
 function MostActive({ select }: { select: (symbol: string) => void }) {
-  const [list, setList] = useState<(typeof moverTabs)[number][0]>("gainers");
-  const { data, error, isLoading, mutate } = useSWR<Movers>(
-    `/api/security?movers=${list}`,
-    api,
-    { refreshInterval: 120_000, errorRetryCount: 1 },
-  );
+  const [list, setList] = useState<MoverList>("gainers");
+  const { state, rows: mine, everything } = useScope();
+  const rows = everything ? (state.data?.rows ?? []) : mine;
+  const ranked = useMemo(() => {
+    const rank = moverRank[list];
+    return rows
+      .filter((row) => rank(row) > 0)
+      .sort((a, b) => rank(b) - rank(a))
+      .slice(0, MOVERS);
+  }, [rows, list]);
   return (
     <div className="term-stack">
       <div className="term-toolbar">
-        <div className="seg" role="group" aria-label="Movers list">
-          {moverTabs.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={list === key}
-              onClick={() => setList(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span className="term-source">
-          US listings · Yahoo screener via markets relay
-          {data?.freshness.stale ? " · stale" : ""}
-        </span>
+        <Segment
+          label="Movers list"
+          value={list}
+          onChange={setList}
+          options={moverTabs}
+        />
       </div>
-      <Failure error={error} retry={() => void mutate()} />
-      {isLoading ? (
-        <Loading />
-      ) : data?.quotes.length ? (
-        <div className="desk-table-wrap">
-          <table className="data-table term-table monitor-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Ticker</th>
-                <th>Name</th>
-                <th className="num">Last</th>
-                <th className="num">Net</th>
-                <th className="num">%Chg</th>
-                <th className="num">Volume</th>
-                <th className="num" title="Volume relative to its average">
-                  Rel vol
-                </th>
-                <th className="num">Mkt cap</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.quotes.map((row, i) => {
-                const relative =
-                  row.volume != null && row.averageVolume
-                    ? row.volume / row.averageVolume
-                    : null;
-                return (
-                  <tr key={row.ticker}>
-                    <td className="muted">{i + 1}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="security-link"
-                        onClick={() => select(row.ticker)}
+      <UniverseGate state={state}>
+        {(data) => (
+          <>
+            {ranked.length ? (
+              <div className="desk-table-wrap">
+                <table className="data-table term-table monitor-table text-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Ticker</th>
+                      <th>Name</th>
+                      <th className="num">Last</th>
+                      <th className="num">%Chg</th>
+                      <th className="num">Traded, USD</th>
+                      <th
+                        className="num"
+                        title="Volume relative to its average"
                       >
-                        {row.ticker}
-                      </button>
-                    </td>
-                    <td className="desk-name">{row.name}</td>
-                    <td className="num">{amount(row.last)}</td>
-                    <td className={`num ${tone(row.change)}`}>
-                      {amount(row.change)}
-                    </td>
-                    <td className={`num heat-cell ${heat(row.percent) ?? ""}`}>
-                      <Change value={row.percent} />
-                    </td>
-                    <td className="num">{compact(row.volume)}</td>
-                    <td
-                      className={`num ${relative != null && relative >= 2 ? "term-key" : ""}`}
-                    >
-                      {relative == null ? "—" : `${number(relative)}x`}
-                    </td>
-                    <td className="num">{compact(row.marketCap)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : !error ? (
-        <Empty title="No movers returned" />
-      ) : null}
+                        Rel vol
+                      </th>
+                      <th className="num">Mkt cap</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ranked.map((row, i) => {
+                      const relative = relativeVolume(row);
+                      return (
+                        <tr key={row.symbol}>
+                          <td className="muted">{i + 1}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="security-link"
+                              onClick={() => select(row.symbol)}
+                            >
+                              {row.symbol}
+                            </button>
+                          </td>
+                          <td className="desk-name">{row.name}</td>
+                          <td className="num">
+                            {amount(row.price)}{" "}
+                            {row.currency ? (
+                              <small className="muted">{row.currency}</small>
+                            ) : null}
+                          </td>
+                          <td
+                            className={`num heat-cell ${heat(row.change) ?? ""}`}
+                          >
+                            <Change value={row.change} />
+                          </td>
+                          <td className="num">{compact(tradedValue(row))}</td>
+                          <td
+                            className={`num ${relative != null && relative >= 2 ? "term-key" : ""}`}
+                          >
+                            {relative == null ? "—" : `${number(relative)}x`}
+                          </td>
+                          <td className="num">{compact(row.marketCap)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty title="No stock in this universe matches" />
+            )}
+            <ScopeNote
+              shown={rows.length}
+              total={data.rows.length}
+              noun="stocks"
+            />
+            <UniverseSource data={data} />
+          </>
+        )}
+      </UniverseGate>
     </div>
   );
 }
@@ -271,7 +293,7 @@ function WorldIndices({
         <Loading />
       ) : (
         <div className="desk-table-wrap">
-          <table className="data-table term-table monitor-table">
+          <table className="data-table term-table monitor-table text-table">
             <thead>
               <tr>
                 <th>Index</th>
@@ -545,6 +567,7 @@ export function Monitor({
       ) : null}
       {fn === "FEAR" ? <FearGreedMonitor refresh={refresh} /> : null}
       {isAltMonitorFunction(fn) ? <AltMonitor fn={fn} select={select} /> : null}
+      {fn === "ETFS" ? <ListedFunds select={select} /> : null}
       {fn === "EQS" ? (
         <Screener
           {...screener}

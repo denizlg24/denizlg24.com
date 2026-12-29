@@ -1,4 +1,13 @@
 import { z } from "zod";
+import {
+  anyFund,
+  type FundFilter,
+  fundChoices,
+  fundFields,
+  fundFilterSchema,
+  fundKinds,
+  fundLists,
+} from "./fund-filter";
 
 /** Trailing returns, in percent, keyed by window. */
 export const performanceWindows = [
@@ -135,6 +144,10 @@ export const universeFilterSchema = z.object({
   sectors: z.array(z.string().max(60)).max(20).default([]),
   industries: z.array(z.string().max(80)).max(60).default([]),
   exchanges: z.array(z.string().max(40)).max(10).default([]),
+  /** Whether boards that mix stocks and ETFs keep the ETFs. */
+  funds: z.boolean().default(true),
+  /** Which ETFs, when they are kept. */
+  etf: fundFilterSchema.default(anyFund),
   include: z.array(z.string().max(24)).max(200).default([]),
   exclude: z.array(z.string().max(24)).max(200).default([]),
 });
@@ -252,10 +265,16 @@ function inRegion(rows: StockRow[], region: Region) {
  * The stocks a filter keeps. `include` always wins over the criteria,
  * `exclude` over everything; a row without the figure a bound needs is out.
  */
-export function applyUniverse(rows: StockRow[], filter: UniverseFilter) {
+export const applyUniverse = (rows: StockRow[], filter: UniverseFilter) =>
+  keep(rows, filter, inRegion(rows, filter.region));
+
+function keep(
+  rows: StockRow[],
+  filter: UniverseFilter,
+  region: ReadonlySet<StockRow>,
+) {
   const include = new Set(filter.include);
   const exclude = new Set(filter.exclude);
-  const region = inRegion(rows, filter.region);
   const listed = (list: string[], value: string | null) =>
     !list.length || (value != null && list.includes(value));
   return rows.filter((row) => {
@@ -278,6 +297,42 @@ export function applyUniverse(rows: StockRow[], filter: UniverseFilter) {
       })
     );
   });
+}
+
+/** One spelling per ticker: sources write a share class as BRK.B, BRK/B or BRK-B. */
+export const tickerKey = (symbol: string) =>
+  symbol.toUpperCase().replace(/^([A-Z]+)[./]([A-Z])$/, "$1-$2");
+
+export type FundSymbols = { us: string[]; europe: string[] };
+
+/**
+ * Every ticker the universe answers for, spelled by `tickerKey`. Unlike
+ * `applyUniverse` it keeps both listings of a dual-listed company, since a
+ * board may name either. `funds` holds the ETFs `filter.etf` already chose;
+ * the other criteria describe companies and leave them alone.
+ */
+export function universeMembers(
+  rows: StockRow[],
+  filter: UniverseFilter,
+  funds: FundSymbols,
+): Set<string> {
+  const everyListing = new Set(
+    filter.region === "all"
+      ? rows
+      : rows.filter((row) => isEuropean(row) === (filter.region === "europe")),
+  );
+  const members = new Set([
+    ...keep(rows, filter, everyListing).map((row) => tickerKey(row.symbol)),
+    ...(filter.funds && filter.region !== "europe" ? funds.us : []).map(
+      tickerKey,
+    ),
+    ...(filter.funds && filter.region !== "us" ? funds.europe : []).map(
+      tickerKey,
+    ),
+    ...filter.include.map(tickerKey),
+  ]);
+  for (const symbol of filter.exclude) members.delete(tickerKey(symbol));
+  return members;
 }
 
 export type GroupSummary = {
@@ -450,16 +505,46 @@ export function formatAmount(value: number | null): string {
 
 const bounds = (
   { min, max }: { min: number | null; max: number | null },
-  unit: "usd" | "shares" | "percent" | "ratio",
+  unit: "usd" | "shares" | "percent" | "ratio" | "years",
 ) => {
   const show = (value: number) =>
-    `${unit === "usd" ? "$" : ""}${formatAmount(value)}${unit === "percent" ? "%" : ""}`;
+    `${unit === "usd" ? "$" : ""}${formatAmount(value)}${unit === "percent" ? "%" : unit === "years" ? " years" : ""}`;
   if (min != null && max != null) return `${show(min)} to ${show(max)}`;
   return min != null ? `≥ ${show(min)}` : max != null ? `≤ ${show(max)}` : "";
 };
 
 const listed = (items: string[], many: string) =>
   items.length > 2 ? `${items.length} ${many}` : items.join(", ");
+
+/** One readable phrase per ETF criterion in use. */
+export function describeFunds(
+  filter: FundFilter,
+): { key: keyof FundFilter; text: string }[] {
+  const lists = {
+    kinds: listed(
+      filter.kinds.map((kind) => fundKinds[kind]),
+      "kinds",
+    ),
+    exchanges: listed(filter.exchanges, "exchanges"),
+    income: listed(
+      filter.income.map((key) => fundChoices.income[key]),
+      "kinds of income",
+    ),
+    options: listed(
+      filter.options.map((key) => fundChoices.options[key]),
+      "option states",
+    ),
+    categories: listed(filter.categories, "categories"),
+    families: listed(filter.families, "issuers"),
+  };
+  return [
+    ...fundLists.map(({ key }) => ({ key, text: lists[key] })),
+    ...fundFields.map(({ key, label, unit }) => {
+      const text = bounds(filter[key], unit);
+      return { key, text: text && `${label} ${text}` };
+    }),
+  ].filter(({ text }) => text);
+}
 
 export type FilterPart = { key: keyof UniverseFilter; text: string };
 
@@ -483,6 +568,18 @@ export function describeFilter(filter: UniverseFilter): FilterPart[] {
       key: "exchanges",
       text: listed(filter.exchanges, "exchanges"),
     });
+  if (!filter.funds) parts.push({ key: "funds", text: "No ETFs" });
+  else {
+    const criteria = describeFunds(filter.etf);
+    if (criteria.length)
+      parts.push({
+        key: "etf",
+        text:
+          criteria.length > 2
+            ? `ETFs: ${criteria.length} filters`
+            : `ETFs: ${criteria.map(({ text }) => text).join(", ")}`,
+      });
+  }
   if (filter.include.length)
     parts.push({
       key: "include",

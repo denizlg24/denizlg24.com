@@ -1,11 +1,9 @@
 "use client";
 
-import { Search } from "lucide-react";
-import { useDeferredValue, useMemo } from "react";
-import useSWR from "swr";
+import { Search, SlidersHorizontal } from "lucide-react";
+import { type ReactNode, useDeferredValue, useMemo } from "react";
 import { Segment } from "@/components/alt/market";
 import {
-  api,
   Change,
   Empty,
   Failure,
@@ -13,9 +11,19 @@ import {
   SortHead,
   useSort,
 } from "@/components/shared";
+import { Button } from "@/components/ui/button";
 import { downloadCsv } from "@/lib/export";
 import {
-  type FundKind,
+  anyFund,
+  type FundFilter,
+  type FundMetric,
+  fundChoices,
+  fundCriteria,
+  fundFields,
+} from "@/lib/fund-filter";
+import {
+  applyFunds,
+  type FundRegion,
   type FundResult,
   type FundRow,
   fundKind,
@@ -25,95 +33,311 @@ import {
 import { heatScale, heatTone } from "@/lib/heat";
 import { performanceWindows } from "@/lib/universe";
 import { amount, cn, compact, percent } from "@/lib/utils";
+import { FundFilters } from "./fund-filters";
 import { UniverseSource } from "./provenance";
+import { useScope } from "./universe-scope";
+import { useFunds } from "./use-funds";
 import { remembered } from "./use-universe";
 
 const PAGE = 100;
 const longer = performanceWindows.filter((window) => window !== "1D");
+const field = (key: FundMetric) => {
+  const read = fundFields.find((item) => item.key === key)?.read;
+  return (row: FundRow) => read?.(row, 0) ?? null;
+};
 const accessors = {
   symbol: (row: FundRow) => row.symbol,
   name: (row: FundRow) => row.name,
   price: (row: FundRow) => (row.price == null ? null : row.price * row.rate),
   change: (row: FundRow) => row.change,
   turnover: (row: FundRow) => row.turnover,
+  assets: (row: FundRow) => row.assets ?? null,
   expenseRatio: (row: FundRow) => row.expenseRatio,
+  category: (row: FundRow) => row.category ?? null,
+  family: (row: FundRow) => row.family ?? null,
+  listed: (row: FundRow) => row.listed ?? null,
+  dividendYield: (row: FundRow) => row.dividendYield,
+  volume: (row: FundRow) => row.volume,
+  averageVolume: (row: FundRow) => row.averageVolume,
+  relativeVolume: field("relativeVolume"),
+  average50: field("fromAverage50"),
+  average200: field("fromAverage200"),
+  fromHigh: field("fromHigh"),
+  fromLow: field("fromLow"),
   "1W": (row: FundRow) => row.performance["1W"],
   "1M": (row: FundRow) => row.performance["1M"],
   "3M": (row: FundRow) => row.performance["3M"],
   "6M": (row: FundRow) => row.performance["6M"],
   YTD: (row: FundRow) => row.performance.YTD,
+  income: (row: FundRow) => row.income ?? null,
+  options: (row: FundRow) =>
+    row.optionable == null ? null : row.optionable ? 1 : 0,
+  dividendGrowth: field("dividendGrowth"),
+  dividendGrowth3Y: field("dividendGrowth3Y"),
+  return3Y: field("return3Y"),
+  return5Y: field("return5Y"),
+  flow3M: field("flow3M"),
+  flow1Y: field("flow1Y"),
   "1Y": (row: FundRow) => row.performance["1Y"],
 };
-type Kind = "all" | FundKind;
-const kinds: readonly (readonly [Kind, string])[] = [
-  ["all", "All"],
-  ["equity", fundKinds.equity],
-  ["bond", fundKinds.bond],
-  ["commodity", fundKinds.commodity],
-  ["crypto", fundKinds.crypto],
-  ["leveraged", fundKinds.leveraged],
+type Column = {
+  key: keyof typeof accessors;
+  label: string;
+  cell: (row: FundRow) => ReactNode;
+  /** Colours the cell by the size of the move. */
+  heat?: (typeof longer)[number];
+  text?: boolean;
+};
+const dash = "—";
+type Moved =
+  | "fromHigh"
+  | "fromLow"
+  | "average50"
+  | "average200"
+  | "return3Y"
+  | "return5Y"
+  | "dividendGrowth"
+  | "dividendGrowth3Y"
+  | "flow3M"
+  | "flow1Y";
+const moved = (key: Moved, label: string): Column => ({
+  key,
+  label,
+  cell: (row) => <Change value={accessors[key](row)} />,
+});
+const size: Column = {
+  key: "assets",
+  label: "Size",
+  cell: (row) => (row.assets == null ? dash : `$${compact(row.assets)}`),
+};
+const dividendYield: Column = {
+  key: "dividendYield",
+  label: "Yield",
+  cell: (row) =>
+    row.dividendYield == null ? dash : `${amount(row.dividendYield)}%`,
+};
+const price: Column = {
+  key: "price",
+  label: "Price",
+  cell: (row) => (
+    <>
+      {amount(row.price)} <small className="muted">{row.currency}</small>
+    </>
+  ),
+};
+const day: Column = {
+  key: "change",
+  label: "Day",
+  cell: (row) => <Change value={row.change} />,
+};
+const shares = (value: number | null) =>
+  value == null ? dash : compact(value);
+const views = {
+  overview: [
+    {
+      key: "category",
+      label: "Category",
+      text: true,
+      cell: (row) =>
+        row.categoryEstimated ? (
+          <em title="Estimated from the fund’s name">{row.category}</em>
+        ) : (
+          (row.category ?? fundKinds[fundKind(row.name)])
+        ),
+    },
+    {
+      key: "family",
+      label: "Issuer",
+      text: true,
+      cell: (row) => row.family ?? dash,
+    },
+    {
+      key: "turnover",
+      label: "Traded a day",
+      cell: (row) => `$${compact(row.turnover)}`,
+    },
+    size,
+    {
+      key: "expenseRatio",
+      label: "Fee",
+      cell: (row) =>
+        row.expenseRatio == null ? dash : `${amount(row.expenseRatio)}%`,
+    },
+    dividendYield,
+    price,
+    day,
+    {
+      key: "YTD",
+      label: "YTD",
+      heat: "YTD",
+      cell: (row) => percent(row.performance.YTD),
+    },
+  ],
+  performance: [
+    price,
+    day,
+    ...longer.map(
+      (window): Column => ({
+        key: window,
+        label: window,
+        heat: window,
+        cell: (row) => percent(row.performance[window]),
+      }),
+    ),
+    moved("return3Y", "3Y"),
+    moved("return5Y", "5Y"),
+  ],
+  income: [
+    {
+      key: "income",
+      label: "Income",
+      text: true,
+      cell: (row) => (row.income ? fundChoices.income[row.income] : dash),
+    },
+    dividendYield,
+    moved("dividendGrowth", "Dividend growth 1Y"),
+    moved("dividendGrowth3Y", "A year over 3Y"),
+    size,
+    moved("flow3M", "Flows 3M"),
+    moved("flow1Y", "Flows 1Y"),
+    {
+      key: "options",
+      label: "Options",
+      cell: (row) =>
+        row.optionable == null ? dash : row.optionable ? "Yes" : "No",
+    },
+  ],
+  technical: [
+    price,
+    day,
+    { key: "volume", label: "Volume", cell: (row) => shares(row.volume) },
+    {
+      key: "averageVolume",
+      label: "Avg volume",
+      cell: (row) => shares(row.averageVolume),
+    },
+    {
+      key: "relativeVolume",
+      label: "Rel vol",
+      cell: (row) => {
+        const value = accessors.relativeVolume(row);
+        return value == null ? dash : `${amount(value)}x`;
+      },
+    },
+    moved("average50", "vs 50-day"),
+    moved("average200", "vs 200-day"),
+    moved("fromHigh", "vs 52w high"),
+    moved("fromLow", "vs 52w low"),
+    { key: "listed", label: "Listed", cell: (row) => row.listed ?? dash },
+  ],
+} satisfies Record<string, Column[]>;
+type View = keyof typeof views;
+const viewOptions: readonly (readonly [View, string])[] = [
+  ["overview", "Overview"],
+  ["performance", "Performance"],
+  ["income", "Income & flows"],
+  ["technical", "Technical"],
 ];
 const useView = remembered<{
   query: string;
-  kind: Kind;
-  exchange: string;
+  view: View;
+  filters: boolean;
   shown: number;
-}>({ query: "", kind: "all", exchange: "", shown: PAGE });
+}>({ query: "", view: "overview", filters: true, shown: PAGE });
 
-/** Funds listed in Europe, each once, ranked by what they trade across all their listings. */
-export function EuropeanFunds({
-  select,
-}: {
-  select: (symbol: string) => void;
-}) {
-  const { data, error, mutate } = useSWR<
-    FundResult,
-    Error & { status?: number }
-  >("/api/funds", api, {
-    revalidateOnFocus: false,
-    dedupingInterval: 60_000,
-    refreshInterval: (latest) => (latest ? 10 * 60_000 : 20_000),
-  });
-  if (data) return <FundTable result={data} select={select} />;
-  if (error?.status === 503)
+const regionNames: Record<FundRegion, string> = {
+  us: "US",
+  europe: "European",
+};
+
+/** Funds listed in the universe's region, each once, ranked by what they trade. */
+export function ListedFunds({ select }: { select: (symbol: string) => void }) {
+  const { editor } = useScope();
+  const { filter, setFilter } = editor;
+  const { rows, regions: wanted } = useFunds(filter.region);
+  const results = wanted.flatMap(({ data }) => data ?? []);
+  const { exclude, etf } = filter;
+  const { covered, kept } = useMemo(() => {
+    const hidden = new Set(exclude);
+    const covered = rows.filter((row) => !hidden.has(row.symbol));
+    return { covered, kept: applyFunds(covered, etf) };
+  }, [rows, exclude, etf]);
+  if (!filter.funds)
+    return (
+      <Empty title="This universe leaves out ETFs">
+        <button
+          type="button"
+          className="chip"
+          onClick={() => setFilter({ ...filter, funds: true })}
+        >
+          Keep ETFs
+        </button>
+      </Empty>
+    );
+  const [first] = results;
+  const waiting = wanted.filter(({ data }) => !data);
+  if (first)
+    return (
+      <>
+        {waiting.map(({ region, error }) => (
+          <p key={region} className="scope-note" role="status">
+            {regionNames[region]} ETFs{" "}
+            {error && error.status !== 503
+              ? "could not be loaded."
+              : "are still being gathered."}
+          </p>
+        ))}
+        <FundTable
+          covered={covered}
+          rows={kept}
+          etf={etf}
+          onEtf={(next) => setFilter({ ...filter, etf: next })}
+          result={first}
+          select={select}
+        />
+      </>
+    );
+  const failed = wanted.find(({ error }) => error && error.status !== 503);
+  if (failed?.error)
+    return <Failure error={failed.error} retry={() => void failed.mutate()} />;
+  if (wanted.some(({ error }) => error))
     return (
       <Empty title="The fund list is still being built">
         This page checks again every 20 seconds.
       </Empty>
     );
-  if (error) return <Failure error={error} retry={() => void mutate()} />;
-  return <Loading message="Loading European funds" />;
+  return <Loading message="Loading ETFs" />;
 }
 
 function FundTable({
+  covered,
+  rows,
+  etf,
+  onEtf,
   result,
   select,
 }: {
+  covered: FundRow[];
+  /** Those the filters keep. */
+  rows: FundRow[];
+  etf: FundFilter;
+  onEtf: (etf: FundFilter) => void;
   result: FundResult;
   select: (symbol: string) => void;
 }) {
   const [view, setView] = useView();
   const query = useDeferredValue(view.query);
-  const { rows } = result.data;
-  const exchanges = useMemo(
+  const found = useMemo(() => searchFunds(rows, query), [rows, query]);
+  const criteria = fundCriteria(etf).length;
+  const flowMonth = useMemo(
     () =>
-      [
-        ...new Set(
-          rows.flatMap((row) => row.listings.map((item) => item.exchange)),
-        ),
-      ].sort(),
-    [rows],
+      covered.reduce((latest, row) => {
+        const month = row.flowMonth ?? "";
+        return month > latest ? month : latest;
+      }, ""),
+    [covered],
   );
-  const found = useMemo(
-    () =>
-      searchFunds(rows, query).filter(
-        (row) =>
-          (view.kind === "all" || fundKind(row.name) === view.kind) &&
-          (!view.exchange ||
-            row.listings.some((item) => item.exchange === view.exchange)),
-      ),
-    [rows, query, view.kind, view.exchange],
-  );
+  const columns: Column[] = views[view.view];
   const { sorted, sort, toggle } = useSort(found, accessors, {
     key: "turnover",
     dir: "desc",
@@ -130,7 +354,7 @@ function FundTable({
             type="search"
             className="studio-select"
             aria-label="Search fund or ticker"
-            placeholder="Fund or ticker"
+            placeholder="Fund, or tickers with commas"
             autoComplete="off"
             spellCheck={false}
             value={view.query}
@@ -138,27 +362,23 @@ function FundTable({
           />
         </label>
         <Segment
-          label="Kind"
-          value={view.kind}
-          options={kinds}
-          onChange={(kind) => change({ kind })}
+          label="Columns"
+          value={view.view}
+          options={viewOptions}
+          onChange={(next) => setView({ ...view, view: next })}
         />
-        <label className="graph-select">
-          <span className="sr-only">Exchange</span>
-          <select
-            value={view.exchange}
-            onChange={(event) => change({ exchange: event.target.value })}
-          >
-            <option value="">Every exchange</option>
-            {exchanges.map((exchange) => (
-              <option key={exchange}>{exchange}</option>
-            ))}
-          </select>
-        </label>
+        <Button
+          variant="outline"
+          size="xs"
+          aria-expanded={view.filters}
+          onClick={() => setView({ ...view, filters: !view.filters })}
+        >
+          <SlidersHorizontal /> Filters{criteria ? ` (${criteria})` : ""}
+        </Button>
         <span className="mkt-tools-end">
           <span className="mkt-count" aria-live="polite">
             <strong>{found.length.toLocaleString("en-US")}</strong> of{" "}
-            {rows.length.toLocaleString("en-US")} funds
+            {covered.length.toLocaleString("en-US")} funds
           </span>
           <button
             type="button"
@@ -172,7 +392,7 @@ function FundTable({
                   ...performance,
                   listings: listings.map((item) => item.symbol).join(" "),
                 })),
-                "european-etfs",
+                "etfs",
               )
             }
           >
@@ -180,6 +400,9 @@ function FundTable({
           </button>
         </span>
       </div>
+      {view.filters ? (
+        <FundFilters filter={etf} rows={covered} onChange={onEtf} />
+      ) : null}
       {sorted.length ? (
         <div className="desk-table-wrap">
           <table className="data-table term-table fund-table">
@@ -187,21 +410,12 @@ function FundTable({
               <tr>
                 <SortHead label="Ticker" column="symbol" {...head} />
                 <SortHead label="Fund" column="name" {...head} />
-                <SortHead
-                  label="Traded a day"
-                  column="turnover"
-                  numeric
-                  {...head}
-                />
-                <SortHead label="Fee" column="expenseRatio" numeric {...head} />
-                <SortHead label="Price" column="price" numeric {...head} />
-                <SortHead label="Day" column="change" numeric {...head} />
-                {longer.map((window) => (
+                {columns.map(({ key, label, text }) => (
                   <SortHead
-                    key={window}
-                    label={window}
-                    column={window}
-                    numeric
+                    key={key}
+                    label={label}
+                    column={key}
+                    numeric={!text}
                     {...head}
                   />
                 ))}
@@ -240,28 +454,17 @@ function FundTable({
                       </small>
                     ) : null}
                   </td>
-                  <td className="num">${compact(row.turnover)}</td>
-                  <td className="num">
-                    {row.expenseRatio == null
-                      ? "—"
-                      : `${amount(row.expenseRatio)}%`}
-                  </td>
-                  <td className="num">
-                    {amount(row.price)}{" "}
-                    <small className="muted">{row.currency}</small>
-                  </td>
-                  <td className="num">
-                    <Change value={row.change} />
-                  </td>
-                  {longer.map((window) => (
+                  {columns.map(({ key, cell, heat, text }) => (
                     <td
-                      key={window}
+                      key={key}
                       className={cn(
-                        "num stock-heat",
-                        heatTone(row.performance[window], heatScale[window]),
+                        text ? "fund-text" : "num",
+                        heat && "stock-heat",
+                        heat &&
+                          heatTone(row.performance[heat], heatScale[heat]),
                       )}
                     >
-                      {percent(row.performance[window])}
+                      {cell(row)}
                     </td>
                   ))}
                 </tr>
@@ -271,7 +474,17 @@ function FundTable({
         </div>
       ) : (
         <Empty title="No fund matches">
-          Try another name, kind or exchange.
+          {criteria ? (
+            <button
+              type="button"
+              className="chip"
+              onClick={() => onEtf(anyFund)}
+            >
+              Clear ETF filters
+            </button>
+          ) : (
+            "Try another name or ticker."
+          )}
         </Empty>
       )}
       {sorted.length > view.shown ? (
@@ -285,8 +498,13 @@ function FundTable({
       ) : null}
       <UniverseSource data={result}>
         funds trading ${compact(result.data.minTurnover)} a day or more, each at
-        its busiest listing. Kinds are read from the fund’s name. Returns are in
-        the listing’s currency, without dividends
+        its busiest listing. Returns are in the listing’s currency, without
+        dividends. Categories are Morningstar’s for US funds; those in italics
+        are estimated from the name. European sizes and issuers come from
+        Deutsche Börse’s monthly Xetra statistics, US options from Cboe, and US
+        flows from SEC filings
+        {flowMonth ? ` up to ${flowMonth}` : ""}, as a share of the whole fund’s
+        net assets. A filter leaves out funds without the figure it needs
       </UniverseSource>
     </div>
   );

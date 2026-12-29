@@ -16,6 +16,7 @@ import {
 } from "recharts";
 import useSWR from "swr";
 import { Provenance, Segment } from "@/components/alt/market";
+import { ScopeNote, useScope } from "@/components/markets/universe-scope";
 import {
   api,
   Empty,
@@ -1081,6 +1082,7 @@ export function MarketTradesView({
   search: string;
   select: (symbol: string) => void;
 }) {
+  const scope = useScope();
   const [filters, setFilters] = useState<Filters>({
     ...emptyFilters,
     premium: "100000",
@@ -1093,8 +1095,9 @@ export function MarketTradesView({
   const result = state.data;
   const data = result?.data;
   const wanted = (item: { symbol: string }) => item.symbol.startsWith(search);
-  const orders = data?.orders.filter(wanted) ?? [];
-  const symbols = data?.symbols.filter(wanted) ?? [];
+  const all = { orders: data?.orders ?? [], symbols: data?.symbols ?? [] };
+  const orders = scope.pick(all.orders, (item) => item.symbol).filter(wanted);
+  const symbols = scope.pick(all.symbols, (item) => item.symbol).filter(wanted);
   const rows = view === "trades" ? orders : symbols;
   return (
     <div className="term-stack">
@@ -1147,6 +1150,13 @@ export function MarketTradesView({
             <TradeTable trades={orders.slice(0, TABLE_ROWS)} select={select} />
           ) : (
             <SymbolTable rows={symbols} select={select} />
+          )}
+          {search ? null : (
+            <ScopeNote
+              shown={rows.length}
+              total={all[view === "trades" ? "orders" : "symbols"].length}
+              noun={view === "trades" ? "trades" : "tickers"}
+            />
           )}
           <p className="term-source">
             {count(data.covered)} of {count(data.watched)} followed tickers

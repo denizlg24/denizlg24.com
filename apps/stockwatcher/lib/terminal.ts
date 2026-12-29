@@ -96,9 +96,14 @@ export const securityFunctions = [
     detail: "WARN layoff notices filed with states",
   },
   {
+    code: "STWT",
+    label: "StockTwits sentiment",
+    detail: "Bullish share, message volume and what the posts are about",
+  },
+  {
     code: "WSB",
     label: "Reddit mentions",
-    detail: "WallStreetBets mention and rank history",
+    detail: "WallStreetBets mentions, mood, words and rank history",
   },
   {
     code: "ACFT",
@@ -172,6 +177,7 @@ export const altSecurityFunctions = [
   "APPR",
   "WIKI",
   "WARN",
+  "STWT",
   "WSB",
   "ACFT",
 ] as const satisfies readonly SecurityFunction[];
@@ -216,6 +222,12 @@ export const monitorFunctions = [
     detail: "Screen your universe by size, valuation, moves and range",
   },
   {
+    code: "ETFS",
+    label: "ETF screener",
+    detail:
+      "Screen US and European ETFs by category, issuer, fee, size and more",
+  },
+  {
     code: "RRG",
     label: "Rotation",
     detail: "Relative rotation of sectors, regions and factors",
@@ -233,12 +245,12 @@ export const monitorFunctions = [
   {
     code: "TOP",
     label: "News wire",
-    detail: "Headlines across watchlists, positions or trending",
+    detail: "Headlines by importance and topic, and the most-liked posts",
   },
   {
     code: "EVTS",
     label: "Calendar",
-    detail: "Earnings calendar by week, with FOMC decisions",
+    detail: "Earnings, economic releases, dividends and the season ahead",
   },
   {
     code: "FEAR",
@@ -291,9 +303,14 @@ export const monitorFunctions = [
     detail: "Latest WARN layoff notices by state",
   },
   {
+    code: "STWT",
+    label: "StockTwits",
+    detail: "Trending tickers, their sentiment and what people talk about",
+  },
+  {
     code: "WSB",
     label: "Retail attention",
-    detail: "Most-mentioned tickers on WallStreetBets, latest snapshot",
+    detail: "Most-mentioned tickers on WallStreetBets, with mood and topics",
   },
   {
     code: "ACFT",
@@ -318,6 +335,7 @@ export const altMonitorFunctions = [
   "DARK",
   "PMKT",
   "WARN",
+  "STWT",
   "WSB",
   "ACFT",
 ] as const satisfies readonly MonitorFunction[];
@@ -326,6 +344,26 @@ export const isAltMonitorFunction = (
   fn: MonitorFunction,
 ): fn is AltMonitorFunction =>
   (altMonitorFunctions as readonly string[]).includes(fn);
+
+/** Monitors that list stocks, so they show the universe and its control. */
+export const universeMonitors: readonly MonitorFunction[] = [
+  "MOST",
+  "EQS",
+  "ETFS",
+  "TOP",
+  "EVTS",
+  "CONG",
+  "TRMP",
+  "CONT",
+  "PACS",
+  "SI",
+  "DARK",
+  "WARN",
+  "STWT",
+  "WSB",
+  "ACFT",
+  "OFLO",
+];
 
 export const overlayFunction = {
   code: "G",
@@ -422,7 +460,7 @@ const portfolioTabs = new Map<string, PortfolioTab>([
 export const marketTabs = [
   { code: "LIST", label: "Universe" },
   { code: "SECT", label: "Sectors" },
-  { code: "ETFS", label: "European ETFs" },
+  { code: "ETFS", label: "ETFs" },
   { code: "MAP", label: "Map & compare" },
   { code: "OFLO", label: "Options flow" },
 ] as const;
@@ -437,7 +475,6 @@ const marketCodes = new Map<string, MarketTab>([
   ["UNIV", "LIST"],
   ["UNIVERSE", "LIST"],
   ["IMAP", "MAP"],
-  ["ETFS", "ETFS"],
 ]);
 
 export type TradeTicket = {
@@ -564,6 +601,8 @@ const aliases: Record<string, SecurityFunction> = {
   RATINGS: "APPR",
   PAGEVIEWS: "WIKI",
   LAYOFFS: "WARN",
+  STOCKTWITS: "STWT",
+  TWITS: "STWT",
   REDDIT: "WSB",
   WALLSTREETBETS: "WSB",
   FLIGHTS: "ACFT",
@@ -612,6 +651,7 @@ const monitorCodes = new Map<string, MonitorFunction>([
   ["EQS", "EQS"],
   ["SCRN", "EQS"],
   ["SCREEN", "EQS"],
+  ["ETFS", "ETFS"],
   ["RRG", "RRG"],
   ["ROT", "RRG"],
   ["ROTATION", "RRG"],
@@ -653,6 +693,9 @@ const monitorCodes = new Map<string, MonitorFunction>([
   ["POLYMARKET", "PMKT"],
   ["WARN", "WARN"],
   ["LAYOFFS", "WARN"],
+  ["STWT", "STWT"],
+  ["STOCKTWITS", "STWT"],
+  ["TWITS", "STWT"],
   ["WSB", "WSB"],
   ["REDDIT", "WSB"],
   ["ACFT", "ACFT"],

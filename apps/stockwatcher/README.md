@@ -5,12 +5,13 @@ A private market and research workspace built with Next.js and shadcn/ui. A new 
 ## What’s inside
 
 - Price charts with a choice of bar size from one minute to one month, zoom and pan, indicators, and volume by bar, day, week, month, quarter or year with its rate of change.
-- Markets & sectors: a searchable table of the US stocks in your universe, filtered by market cap, sector, volume, valuation and more, with saved universes. Sectors and industries compare performance from a day to a year in charts and tables, down to their constituents. Market maps and comparisons for up to six tickers sit beside it.
+- Markets & sectors: a searchable table of the US and European stocks in your universe, filtered by market cap, sector, volume, valuation and more, with saved universes. Sectors and industries compare performance from a day to a year in charts and tables, down to their constituents. The same universe filters the monitors, the map and the desk. US and European ETFs have their own screener, with filters for category, issuer, fee, size, yield, dividend growth, income treatment, listed options, fund flows, volume, age and returns up to five years, and those filters are part of the universe too. Market maps and comparisons for up to six tickers sit beside it.
 - Options: a chain with greeks, implied volatility history, term structure and skew, and the contracts with the largest volume across the market.
 - Beta studies with a choice of benchmark, return interval (daily, weekly, 15, 30 or 60 days) and rolling window; debt ratings as issuers report them in SEC filings; and ETF inflows and outflows.
 - Multiple watchlists that can track long and short entries, portfolios, a ledger of long and short positions, CSV import and export, and average-cost P/L separated by quote currency.
 - Interactive Brokers sync. Under **Portfolio → Connect Interactive Brokers**, paste a Flex Query ID and token once. Stockwatcher then pulls open positions, cost basis and cash into a read-only portfolio per IBKR account, every six hours and on demand.
-- Company headlines and annual US GAAP figures, SEC filings, 13F holdings with CSV export, WallStreetBets mention counts, and a research journal.
+- Company headlines and annual US GAAP figures, SEC filings, 13F holdings with CSV export, WallStreetBets mentions with mood and topics, StockTwits sentiment and most-liked posts, and a research journal.
+- A news wire sorted by time or importance, and a calendar of earnings with results, the coming season, economic releases and dividends.
 - Account-scoped alerts on price, day change, move since set, or volume, checked every two minutes when the monitor is enabled. Alerts can fire once or re-arm after each crossing, expire on a date, and carry a note. Set one from the Alerts page, from the chart's bell tool, or by right-clicking a chart. Every trigger is logged in the app and can also go to email, WhatsApp, Telegram, Discord, Slack, ntfy phone push, a signed webhook, or desktop notifications.
 - Plain-language requests for market views, quote comparisons, company research, holdings, and alert setup. Follow up with “add the banks”, “remove Tesla”, or “show it since 1 January”. The app remembers the last requested dashboard. Replies include links that reopen the view after sign-in. Save frequently used requests and replay them with fresh data.
 - With an AI Gateway key, a docked assistant streams answers and calls tools for quotes, history, SEC figures, 13F holdings, news, your portfolio P/L and web search. It remembers your positions, theses and preferences across conversations (editable under Memory), keeps a thread history, and can pin charts and notes to your desk.
@@ -70,6 +71,7 @@ Set these production runtime values in Forge.
 | `AI_GATEWAY_API_KEY`                               | Server-side Vercel AI Gateway key. Enables the assistant, brief and memory. |
 | `AI_GATEWAY_MODEL`                                 | Optional chat model ID. Defaults to `anthropic/claude-sonnet-5.5`.     |
 | `AI_GATEWAY_BRIEF_MODEL`                           | Optional daily-brief model ID. Defaults to `AI_GATEWAY_MODEL`.         |
+| `JEV_MODEL_ID`                                     | Optional evaluation model that labels posts and headlines. Defaults to `typesafe-ai/jev`. |
 | `AI_GATEWAY_TEAM_ID`                               | Optional team ID or slug for requests scoped to a Vercel team.         |
 | `MARKETS_RELAY_URL`, `MARKETS_RELAY_TOKEN_SECRET`  | Markets relay WebSocket URL and its signing secret. Enables live quotes. |
 | `BROKER_SECRET`                                    | Optional key that encrypts stored broker tokens. Defaults to a key derived from `DENIZ_OIDC_CLIENT_SECRET`. Rotating it requires reconnecting. |
