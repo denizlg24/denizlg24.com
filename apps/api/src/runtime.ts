@@ -60,6 +60,7 @@ import {
   SingleUseTicketStore,
 } from "@repo/cloud-core/platform";
 import type { DiskKind } from "@repo/schemas/cloud";
+import { serviceTarget } from "@repo/utils/service-relay";
 import { eq, sql } from "drizzle-orm";
 import { MongoClient } from "mongodb";
 import { createClient } from "redis";
@@ -130,6 +131,7 @@ import {
 import { ThumbnailWarmer } from "./storage/thumbnail-warmer";
 import { TerminalGateway } from "./terminal/gateway";
 import { TerminalWebSocketProxy } from "./terminal/proxy";
+import { vivadoHookRoutes, vivadoRoutes } from "./vivado/routes";
 
 /**
  * Reserved folder for deep-health canaries, matching the name
@@ -955,6 +957,10 @@ export async function createRuntimeApp() {
       sync.start();
       cleanupActions.push(async () => sync.stop());
     }
+    const vivado = serviceTarget(
+      process.env.VIVADO_URL,
+      process.env.VIVADO_TOKEN,
+    );
     const terminal = new TerminalGateway({
       serverUrl: process.env.TERMINAL_SERVER_URL ?? "ws://127.0.0.1:3003",
       ticketSecret: requiredEnv("TERMINAL_TICKET_SECRET"),
@@ -1139,6 +1145,15 @@ export async function createRuntimeApp() {
         token: process.env.ALERTMANAGER_WEBHOOK_TOKEN || undefined,
         notifications,
       }),
+      vivado: {
+        hooks: vivadoHookRoutes({
+          target: vivado,
+          consoleBaseUrl:
+            process.env.FORGE_URL ?? "https://forge.denizlg24.com",
+          notifications,
+        }),
+        relay: vivadoRoutes({ target: vivado }),
+      },
       ops: opsRoutes({
         db,
         docker,

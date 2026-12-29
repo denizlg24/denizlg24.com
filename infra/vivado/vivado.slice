@@ -1,0 +1,9 @@
+[Unit]
+Description=FPGA tools and synthesis jobs
+[Slice]
+CPUWeight=10
+CPUQuota=400%
+MemoryHigh=10G
+MemoryMax=12G
+MemorySwapMax=0
+IOWeight=20

@@ -10,7 +10,13 @@ const CLOUD_URL = (
 const nextConfig: NextConfig = {
   crossOrigin: "anonymous",
   output: "standalone",
-  transpilePackages: ["@repo/ui", "@repo/cloud-ui", "@repo/console"],
+  transpilePackages: [
+    "@repo/agent-terminal",
+    "@repo/cloud-ui",
+    "@repo/console",
+    "@repo/ui",
+    "@repo/vivado-ui",
+  ],
   async redirects() {
     return [
       {

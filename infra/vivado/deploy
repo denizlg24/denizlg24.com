@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+host=${VIVADO_HOST:-forge}
+ssh "$host" 'install -d -m700 ~/vivado-setup/runtime'
+scp network vivado-forge desktop vivado.slice "$host:vivado-setup/runtime/"
+ssh "$host" 'set -e; cd ~/vivado-setup/runtime
+sudo -n install -m755 vivado-forge /usr/local/bin/
+sudo -n install -Dm755 desktop /usr/local/lib/vivado/desktop
+sudo -n install -m644 vivado.slice /etc/systemd/system/
+sudo -n systemctl daemon-reload
+sudo -n bash network
+install -d -m700 /mnt/build/vivado/{gui,desktop,jobs,projects,licenses}
+vivado-forge list'

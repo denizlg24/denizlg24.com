@@ -1,0 +1,51 @@
+[Unit]
+Description=Vivado projects, job queue and consoles
+After=docker.service network-online.target tailscaled.service
+Wants=network-online.target
+RequiresMountsFor=/mnt/build/vivado /opt/vivado
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Not vivado.slice: a job at that slice's memory limit must not take the queue
+# down with it.
+# The account that owns /mnt/build/vivado, and the uid of the images' user.
+User=1000
+Group=1000
+# Root-equivalent, as for every unit that talks to Docker.
+SupplementaryGroups=docker
+EnvironmentFile=/etc/forge/vivado.env
+Environment=HOME=/var/lib/vivado-agent
+StateDirectory=vivado-agent
+StateDirectoryMode=0700
+
+ExecStartPre=/bin/bash -c 'case "$VIVADO_HOST" in ""|127.*|::1) exit 0;; esac; for _ in $(seq 1 90); do ip -4 -o addr show | grep -qF " $VIVADO_HOST/" && exit 0; sleep 1; done; echo "VIVADO_HOST never appeared on any interface" >&2; exit 1'
+# An install cut short by a reboot still holds the queue. The lock tells that
+# from one that is running.
+ExecStartPre=-+/bin/sh -c 'cd /opt/vivado && held="$(cat .held)" && [ ! -e .ready ] && [ -x "$$held/Vivado/bin/vivado" ] && flock -n /mnt/build/vivado-setup/.lock mv .held .ready'
+ExecStart=/usr/local/bin/vivado-agent
+
+Restart=always
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/build/vivado
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

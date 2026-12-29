@@ -9,6 +9,7 @@ on:
       - "packages/cloud-core/**"
       - "packages/markets/**"
       - "packages/schemas/**"
+      - "packages/utils/src/service-relay.ts"
       - "infra/compose/docker-compose.pi.yml"
       - "infra/compose/docker-compose.posix.yml"
       - "infra/compose/docker-compose.walg.yml"

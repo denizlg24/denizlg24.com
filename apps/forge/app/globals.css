@@ -5,6 +5,7 @@
 @source "../../../packages/ui/src/**/*.{ts,tsx}";
 @source "../../../packages/cloud-ui/src/**/*.{ts,tsx}";
 @source "../../../packages/console/src/**/*.{ts,tsx}";
+@source "../../../packages/vivado-ui/src/**/*.{ts,tsx}";
 
 @theme inline {
   --font-sans: var(--font-geist-sans);

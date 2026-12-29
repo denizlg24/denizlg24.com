@@ -21,7 +21,7 @@ export function SprintTerminal({
       relayTerminalSource({
         get: sprintApi.terminalGet,
         post: sprintApi.terminalPost,
-        runId,
+        endpoint: `sprints/runs/${runId}/terminal`,
         onLive: setLive,
       }),
     [runId],

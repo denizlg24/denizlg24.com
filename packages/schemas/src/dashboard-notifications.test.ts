@@ -39,6 +39,20 @@ describe("dashboard notifications", () => {
     );
   });
 
+  test.each(["synthesis_finished", "synthesis_failed"] as const)(
+    "%s reaches the phone as a finished synthesis, under Infra",
+    (cloudType) => {
+      const input = mobileNotifyInputSchema.parse({
+        cloudType,
+        title: "blinky synth",
+        dedupeKey: "k",
+      });
+      const resolved = resolveMobileNotify(input);
+      expect(resolved?.kind).toBe("synthesis_done");
+      expect(DASHBOARD_NOTIFICATIONS.synthesis_done.group).toBe("Infra");
+    },
+  );
+
   test("a request names a kind or a cloud type, and links stay in the app", () => {
     expect(
       mobileNotifyInputSchema.safeParse({ title: "x", dedupeKey: "k" }).success,

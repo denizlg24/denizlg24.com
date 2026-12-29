@@ -31,6 +31,10 @@ export interface AdminRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface AdminUploadFileOptions extends AdminRequestOptions {
+  method?: "POST" | "PUT";
+}
+
 export interface AdminRawInit {
   method?: string;
   body?: unknown;
@@ -71,7 +75,7 @@ export interface AdminClient {
   uploadFile<T>(
     endpoint: string,
     file: File,
-    options?: AdminRequestOptions,
+    options?: AdminUploadFileOptions,
   ): Promise<T>;
   /** Escape hatch for streaming / binary responses. Throws on non-2xx, else returns the raw Response. */
   raw(endpoint: string, init?: AdminRawInit): Promise<Response>;
@@ -107,6 +111,20 @@ function nonJsonErrorMessage(fallback: string, body: string): string {
   return `${fallback}: ${text}`;
 }
 
+/** `{ error: "…" }`, or the relayed services' `{ error: { code, message } }`. */
+function errorText(error: unknown): string | null {
+  if (typeof error === "string") return error;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return null;
+}
+
 async function buildError(res: Response): Promise<AdminApiError> {
   const fallback = `Request failed with HTTP ${res.status}`;
   if (res.status === 401 || res.status === 403) {
@@ -121,7 +139,7 @@ async function buildError(res: Response): Promise<AdminApiError> {
       > | null;
       const message =
         (data && typeof data.message === "string" && data.message) ||
-        (data && typeof data.error === "string" && data.error) ||
+        (data && errorText(data.error)) ||
         (data && typeof data.title === "string" && data.title) ||
         fallback;
       return new AdminApiError(message, res.status, data ?? undefined);
@@ -237,8 +255,12 @@ export function createAdminClient(config: AdminTransportConfig): AdminClient {
     uploadFile: <T>(
       endpoint: string,
       file: File,
-      options?: AdminRequestOptions,
-    ) => json<T>("POST", endpoint, { file, signal: options?.signal }),
+      options?: AdminUploadFileOptions,
+    ) =>
+      json<T>(options?.method ?? "POST", endpoint, {
+        file,
+        signal: options?.signal,
+      }),
     raw: (endpoint: string, init?: AdminRawInit) =>
       doRequest(init?.method ?? "GET", endpoint, {
         body: init?.body,

@@ -50,6 +50,7 @@ export const DASHBOARD_NOTIFICATION_KINDS = [
   "tiering_problem",
   "forge_disk_low",
   "forge_deploy_failed",
+  "synthesis_done",
   "metric_alert",
   "auth_failure_burst",
   "new_sign_in",
@@ -339,6 +340,13 @@ export const DASHBOARD_NOTIFICATIONS: Record<
     default: true,
     source: "server",
   },
+  synthesis_done: {
+    group: "Infra",
+    label: "Vivado job finished",
+    level: "active",
+    default: true,
+    source: "server",
+  },
   metric_alert: {
     group: "Infra",
     label: "Metric alert",
@@ -430,6 +438,8 @@ export const CLOUD_NOTIFICATION_KINDS: Record<
   production_deployed: null,
   job_failed: { kind: "cloud_task_failed" },
   job_recovered: { kind: "cloud_task_failed", level: "passive" },
+  synthesis_finished: { kind: "synthesis_done" },
+  synthesis_failed: { kind: "synthesis_done" },
   test: null,
 };
 

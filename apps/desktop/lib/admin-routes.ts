@@ -95,6 +95,16 @@ export const DESKTOP_ADMIN_ROUTES: AdminRoutes = {
     run: (runId) => withQuery(`${ROOT}/sprints`, { run: runId }),
   },
 
+  vivado: {
+    root: `${ROOT}/vivado`,
+    newProject: `${ROOT}/vivado/new`,
+    project: (projectId) =>
+      withQuery(`${ROOT}/vivado/project`, { id: projectId }),
+    job: (jobId) => withQuery(`${ROOT}/vivado/job`, { id: jobId }),
+    terminals: (terminalId) =>
+      withQuery(`${ROOT}/vivado/terminals`, { terminal: terminalId }),
+  },
+
   study: {
     index: `${ROOT}/study`,
     notebook: (notebookId) => withQuery(`${ROOT}/study`, { id: notebookId }),
@@ -165,6 +175,7 @@ export const DESKTOP_ADMIN_ROUTES: AdminRoutes = {
       "agent-memory": `${ROOT}/agent-memory`,
       "agent-tasks": `${ROOT}/agent-tasks`,
       sprints: `${ROOT}/sprints`,
+      vivado: `${ROOT}/vivado`,
       "llm-usage": `${ROOT}/llm-usage`,
       settings: `${ROOT}/settings`,
     } satisfies Record<ModuleId, string>,

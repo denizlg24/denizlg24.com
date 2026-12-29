@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""`vivado` in the Forge shell: sends work to the queue and follows it.
+
+This container has the Internet, so it has neither the tools nor the licence.
+"""
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tarfile
+
+SOCKET = '/run/vivado/agent.sock'
+ROOT = Path('/work')
+FLOWS = {'lint': 'lint', 'sim': 'sim', 'synth': 'synth', 'impl': 'impl',
+         'bit': 'bitstream', 'bitstream': 'bitstream'}
+USAGE = """usage: vivado -mode batch -source SCRIPT [-tclargs ARG...]
+       vivado lint|sim|synth|impl|bit [-top NAME] [-part PART] [-d]
+       vivado jobs | consoles | status ID | logs ID | cancel ID
+       vivado fetch ID [DIRECTORY]"""
+
+
+class Unix(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(SOCKET)
+
+
+def call(method, path, body=None):
+    connection = Unix('vivado')
+    try:
+        connection.request(
+            method, path, None if body is None else json.dumps(body),
+            {'content-type': 'application/json'})
+        response = connection.getresponse()
+        data = json.loads(response.read())
+    except OSError as error:
+        sys.exit(f'vivado: the queue does not answer ({error.strerror})')
+    finally:
+        connection.close()
+    if response.status >= 400:
+        sys.exit(f"vivado: {data['error']['message']}")
+    return data
+
+
+def location():
+    """The project the shell is in, and the directory inside it."""
+    try:
+        parts = Path.cwd().resolve().relative_to(ROOT).parts
+    except ValueError:
+        parts = ()
+    if not parts:
+        sys.exit('vivado: run it inside a project under /work')
+    return parts[0], '/'.join(parts[1:])
+
+
+def find(prefix):
+    if len(prefix) == 32:
+        return prefix
+    matches = [job['id'] for job in call('GET', '/jobs?limit=200')['jobs']
+               if job['id'].startswith(prefix)]
+    if len(matches) != 1:
+        sys.exit(f"vivado: {'no' if not matches else 'more than one'} job {prefix}")
+    return matches[0]
+
+
+def follow(key):
+    after = 0
+    try:
+        while True:
+            page = call('GET', f'/jobs/{key}/log?after={after}&wait=1')
+            sys.stdout.write(page['data'])
+            sys.stdout.flush()
+            after = page['cursor']
+            if page['done']:
+                break
+    except KeyboardInterrupt:
+        print(f'\nStill in the queue. vivado logs {key[:8]} | vivado cancel {key[:8]}')
+        return 130
+    job = call('GET', f'/jobs/{key}')
+    print(f"{job['status']}: {job['error']}" if job['error'] else job['status'])
+    if job['status'] == 'succeeded':
+        print(f'vivado fetch {key[:8]}')
+        return 0
+    return job['exitCode'] or 1
+
+
+def fetch(prefix, target):
+    """A job's results, or an open Tcl console's files."""
+    consoles = [console['id'] for console in call('GET', '/consoles')['consoles']
+                if console['id'].startswith(prefix)]
+    key = consoles[0] if len(consoles) == 1 else find(prefix)
+    path = f"/{'consoles' if key in consoles else 'jobs'}/{key}/archive"
+    connection = Unix('vivado')
+    connection.request('GET', path)
+    response = connection.getresponse()
+    if response.status != 200:
+        sys.exit(f"vivado: {json.loads(response.read())['error']['message']}")
+    directory = Path(target or f'vivado-{key[:8]}')
+    directory.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=response, mode='r|gz') as archive:
+        archive.extractall(directory, filter='data')
+    print(directory)
+    return 0
+
+
+def submit(body, detach):
+    project, cwd = location()
+    body['projectId'] = project
+    if cwd and body['flow'] == 'script':
+        body['cwd'] = cwd
+    job = call('POST', '/jobs', body)
+    print(f"{job['id'][:8]} queued at {job['position']}" if job['position']
+          else job['id'][:8])
+    return 0 if detach else follow(job['id'])
+
+
+def batch(args):
+    script, tclargs = None, []
+    mode = 'gui'
+    rest = iter(args)
+    for arg in rest:
+        if arg == '-tclargs':
+            tclargs = list(rest)
+        elif arg == '-mode':
+            mode = next(rest, '')
+        elif arg == '-source':
+            if script:
+                sys.exit('vivado: one -source per job')
+            script = next(rest, None)
+        elif arg in ('-nojournal', '-nolog', '-notrace'):
+            pass
+        elif arg in ('-journal', '-log'):
+            next(rest, None)
+        else:
+            sys.exit(f'vivado: {arg} is not supported here\n{USAGE}')
+    if mode != 'batch':
+        sys.exit('vivado: open a Tcl console for interactive use')
+    if not script:
+        sys.exit(USAGE)
+    project, _ = location()
+    path = Path(script)
+    path = (path if path.is_absolute() else Path.cwd() / path).resolve()
+    if not path.is_file():
+        sys.exit(f'vivado: no file {script}')
+    try:
+        inside = path.relative_to(ROOT / project)
+    except ValueError:
+        sys.exit('vivado: the script must be inside the project')
+    return submit({'flow': 'script',
+                   'design': {'script': str(inside), 'scriptArgs': tclargs}}, False)
+
+
+def flow(name, args):
+    design, detach = {}, False
+    rest = iter(args)
+    for arg in rest:
+        if arg == '-top':
+            design['simTop' if name == 'sim' else 'top'] = next(rest, '')
+        elif arg == '-part':
+            design['part'] = next(rest, '')
+        elif arg == '-d':
+            detach = True
+        else:
+            sys.exit(USAGE)
+    return submit({'flow': FLOWS[name], 'design': design}, detach)
+
+
+def main(args):
+    if not args or args[0] in ('-h', '--help', '-help', 'help'):
+        print(USAGE)
+        return 0
+    action = args[0]
+    if action in FLOWS:
+        return flow(action, args[1:])
+    if action == 'jobs':
+        for job in call('GET', '/jobs?limit=20')['jobs']:
+            print(f"{job['id'][:8]}  {job['status']:<11}  {job['flow']:<9}  "
+                  f"{job['projectId'] or '-'}  {job['command']}")
+        return 0
+    if action == 'consoles':
+        for console in call('GET', '/consoles')['consoles']:
+            print(f"{console['id']}  {console['projectId'] or '-'}")
+        return 0
+    if action == 'fetch' and len(args) in (2, 3):
+        return fetch(args[1], args[2] if len(args) == 3 else None)
+    if action in ('status', 'logs', 'cancel') and len(args) == 2:
+        key = find(args[1])
+        if action == 'logs':
+            return follow(key)
+        job = (call('POST', f'/jobs/{key}/cancel', {}) if action == 'cancel'
+               else call('GET', f'/jobs/{key}'))
+        print(json.dumps(job, indent=2))
+        return 0
+    if action.startswith('-'):
+        return batch(args)
+    sys.exit(USAGE)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

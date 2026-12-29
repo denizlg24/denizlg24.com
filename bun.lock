@@ -104,6 +104,7 @@
         "@repo/cloud-auth-client": "workspace:*",
         "@repo/cloud-core": "workspace:*",
         "@repo/schemas": "workspace:*",
+        "@repo/utils": "workspace:*",
         "better-auth": "1.7.32",
         "croner": "^10.0.1",
         "drizzle-orm": "^0.45.4",
@@ -390,6 +391,7 @@
         "@repo/console": "workspace:*",
         "@repo/schemas": "workspace:*",
         "@repo/ui": "workspace:*",
+        "@repo/vivado-ui": "workspace:*",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
         "croner": "^10.0.1",
@@ -950,7 +952,7 @@
     },
     "apps/sobra-mobile": {
       "name": "sobra-mobile",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@denizlg24/auth": "workspace:*",
         "@expo-google-fonts/schibsted-grotesk": "^0.4.2",
@@ -1232,6 +1234,20 @@
         "typescript": "^5.9.3",
       },
     },
+    "apps/vivado": {
+      "name": "vivado",
+      "version": "0.0.0",
+      "dependencies": {
+        "@repo/schemas": "workspace:*",
+        "hono": "^5.0.5",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.5.0",
+        "typescript": "^5.9.3",
+      },
+    },
     "apps/voice-mobile": {
       "name": "voice-mobile",
       "version": "1.0.0",
@@ -1412,6 +1428,7 @@
         "@repo/tts": "workspace:*",
         "@repo/ui": "workspace:*",
         "@repo/utils": "workspace:*",
+        "@repo/vivado-ui": "workspace:*",
         "@tanstack/react-table": "^8.21.3",
         "@tiptap/core": "^3.35.3",
         "@tiptap/extension-list": "^3.35.3",
@@ -1860,6 +1877,33 @@
         "@repo/typescript-config": "workspace:*",
         "@types/bun": "^1.5.0",
         "typescript": "^5.9.3",
+      },
+    },
+    "packages/vivado-ui": {
+      "name": "@repo/vivado-ui",
+      "version": "0.0.0",
+      "dependencies": {
+        "@repo/agent-terminal": "workspace:*",
+        "@repo/schemas": "workspace:*",
+        "@repo/ui": "workspace:*",
+        "lucide-react": "^1.96.0",
+        "recharts": "^3.11.3",
+        "sonner": "^2.0.8",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.5.0",
+        "@types/react": "^19.3.0",
+        "@types/react-dom": "^19.3.0",
+        "next": "16.5.3",
+        "react": "19.3.0",
+        "typescript": "^5.9.3",
+      },
+      "peerDependencies": {
+        "next": "16.5.3",
+        "react": "19.3.0",
+        "react-dom": "19.3.0",
       },
     },
     "packages/whiteboard-render": {
@@ -3003,6 +3047,8 @@
     "@repo/ui": ["@repo/ui@workspace:packages/ui"],
 
     "@repo/utils": ["@repo/utils@workspace:packages/utils"],
+
+    "@repo/vivado-ui": ["@repo/vivado-ui@workspace:packages/vivado-ui"],
 
     "@repo/whiteboard-render": ["@repo/whiteboard-render@workspace:packages/whiteboard-render"],
 
@@ -5659,6 +5705,8 @@
     "victory-vendor": ["victory-vendor@38.2.1", "", { "dependencies": { "@types/d3-array": "^3.0.3", "@types/d3-ease": "^3.0.0", "@types/d3-interpolate": "^3.0.1", "@types/d3-scale": "^4.0.2", "@types/d3-shape": "^3.1.0", "@types/d3-time": "^3.0.0", "@types/d3-timer": "^3.0.0", "d3-array": "^3.1.6", "d3-ease": "^3.0.1", "d3-interpolate": "^3.0.1", "d3-scale": "^4.0.2", "d3-shape": "^3.1.0", "d3-time": "^3.0.0", "d3-timer": "^3.0.1" } }, "sha512-AMD64YCnyRqgt5h8eGSgUgUcixKyS2mwb2cTbcrUvyuyn3I+tBloZIOtTN+yc2T4jLfy+GwydNGcRkGMOTeBpQ=="],
 
     "vite": ["vite@8.4.6", "", { "dependencies": { "lightningcss": "^1.33.0", "picomatch": "^4.0.7", "postcss": "^8.5.35", "rolldown": "~1.6.0", "tinyglobby": "^0.2.17" }, "optionalDependencies": { "fsevents": "~2.3.3", "napi-windows-process-start-time": "^0.1.0" }, "peerDependencies": { "@types/node": "^20.19.0 || >=22.12.0", "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0", "esbuild": "^0.27.0 || ^0.28.0", "jiti": ">=1.21.0", "less": "^4.0.0", "sass": "^1.70.0", "sass-embedded": "^1.70.0", "stylus": ">=0.54.8", "sugarss": "^5.0.0", "terser": "^5.16.0", "tsx": "^4.8.1", "yaml": "^2.4.2" }, "optionalPeers": ["@types/node", "@vitejs/devtools", "esbuild", "jiti", "less", "sass", "sass-embedded", "stylus", "sugarss", "terser", "tsx", "yaml"], "bin": { "vite": "bin/vite.js" } }, "sha512-b1z0zEJbkB03Zew5iB1JBhEDjfukt/W8pSMyfe+nkXt6H5Etws8QMNrupnu2+sbvy8zwHmW7He47DrYXSgpdAw=="],
+
+    "vivado": ["vivado@workspace:apps/vivado"],
 
     "vlq": ["vlq@1.0.1", "", {}, "sha512-gQpnTgkubC6hQgdIcRdYGDSDc+SaujOdyesZQMv6JlfQee/9Mp0Qhnys6WxDWvQnL5WZdT7o2Ul187aSt0Rq+w=="],
 

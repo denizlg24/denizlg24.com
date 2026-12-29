@@ -47,7 +47,8 @@ export type RelayTransport = {
 };
 
 /**
- * A sprint run's terminal through web's relay (`sprints/runs/:id/terminal`).
+ * A terminal behind an HTTP relay: `GET <endpoint>?after=&wait=1` and
+ * `POST <endpoint>/input`, as `sprints/runs/:id/terminal` answers them.
  * Reads long-poll on the server. Input events go out one at a time in the
  * order they were made, and keystrokes landing within a few milliseconds of
  * each other share one request.
@@ -55,13 +56,12 @@ export type RelayTransport = {
 export function relayTerminalSource({
   get,
   post,
-  runId,
+  endpoint,
   onLive,
 }: RelayTransport & {
-  runId: string;
+  endpoint: string;
   onLive: (live: boolean) => void;
 }): TerminalSource {
-  const endpoint = `sprints/runs/${runId}/terminal`;
   let chain: Promise<void> = Promise.resolve();
   let batch: Batch | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;

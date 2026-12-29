@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Installs a Vivado release on Forge without anyone at the terminal.
+
+install unpack VERSION             from the web installer in installers/
+install authorize                  email and password on stdin, one per line
+install run VERSION [--devices A,B] [--replace]
+"""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shutil
+import signal
+import subprocess as sp
+import sys
+import time
+
+TOOLS = Path('/opt/vivado')
+READY = TOOLS / '.ready'
+# `.ready` while an install holds the queue. vivado-agent.service puts it back
+# after a reboot in the middle of one.
+HELD = TOOLS / '.held'
+SETUP = Path('/mnt/build/vivado-setup')
+HOME = SETUP / 'home'
+TOKEN = HOME / '.Xilinx/wi_authentication_key'
+CACHE = SETUP / 'downloads'
+UNPACKED = SETUP / 'unpacked'
+LICENSES = Path('/mnt/build/vivado/licenses')
+IMAGE = 'local/vivado:2026.2'
+AGREE = 'XilinxEULA,3rdPartyEULA'
+GIB = 1024**3
+# Artix-7 alone takes 61 GB and downloads 21.
+INSTALL_GIB, DOWNLOAD_GIB = 75, 35
+DOCKER = ['docker'] if os.access('/var/run/docker.sock', os.W_OK) else ['sudo', '-n', 'docker']
+
+
+def fail(message):
+    sys.exit(f'vivado install: {message}')
+
+
+def container(*options):
+    return DOCKER + [
+        'run', '--rm', '--cgroup-parent=vivado.slice', '--memory=9g', '--memory-swap=9g',
+        '--cpus=4', '--hostname=vivado-forge', '--cap-drop=ALL',
+        '--security-opt=no-new-privileges',
+        '-e', 'JAVA_TOOL_OPTIONS=-Xmx4g -XX:ActiveProcessorCount=4',
+        '-v', f'{SETUP}:/setup', '-v', f'{HOME}:/home/ubuntu', '-w', '/setup', *options]
+
+
+def unpack(version):
+    found = sorted((SETUP / 'installers').glob(f'*_{version}_*Lin64.bin'),
+                   key=lambda path: path.stat().st_mtime)
+    if not found:
+        fail(f"no web installer for {version} in {SETUP / 'installers'}")
+    shutil.rmtree(UNPACKED, ignore_errors=True)
+    sp.run(container('--network=none', IMAGE, 'sh', f'/setup/installers/{found[-1].name}',
+                     '--noexec', '--target', '/setup/unpacked'),
+           check=True, stdout=sp.DEVNULL)
+
+
+def authorize():
+    """AMD takes the password only from a terminal, and never from an argument."""
+    email, password = (sys.stdin.readline().rstrip('\r\n') for _ in range(2))
+    if not email or not password:
+        fail('expected an email and a password on stdin')
+    if not (UNPACKED / 'xsetup').is_file():
+        fail('no unpacked installer')
+    TOKEN.unlink(missing_ok=True)
+    command = container('-it', '--name', 'vivado-authorize', IMAGE, '/setup/unpacked/xsetup', '-b', 'AuthTokenGen')
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execvp(command[0], command)
+    answers = [(b'E-mail Address:', email), (b'Password:', password)]
+    seen, everything = b'', b''
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(terminal, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+        everything += data
+        if answers and seen.rstrip().endswith(answers[0][0]):
+            os.write(terminal, answers.pop(0)[1].encode() + b'\n')
+            seen = b''
+    # A refused sign-in may prompt again; closing the client leaves it running.
+    sp.run(DOCKER + ['rm', '-f', 'vivado-authorize'], capture_output=True)
+    os.waitpid(pid, 0)
+    if not TOKEN.is_file():
+        text = everything.decode(errors='replace')
+        for secret in (password, email):
+            text = text.replace(secret, '***')
+        reasons = [line.strip() for line in text.splitlines()
+                   if re.match(r'\s*(ERROR|WARN|FATAL)', line)]
+        fail('AMD issued no token. ' + (' '.join(reasons) or 'No reason given'))
+    TOKEN.chmod(0o600)
+    print('AMD token issued')
+
+
+def configure(devices):
+    """The product menu is numbered and moves between releases, so try each."""
+    config = HOME / '.Xilinx/install_config.txt'
+    for choice in range(1, 7):
+        config.unlink(missing_ok=True)
+        sp.run(container('-i', '--network=none', IMAGE, '/setup/unpacked/xsetup', '-b', 'ConfigGen'),
+               input=f'{choice}\n'.encode(), stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=300)
+        if config.is_file() and re.search('^Product=Vivado$', config.read_text(), re.M):
+            break
+    else:
+        fail('the installer offers no Vivado product')
+    text = config.read_text()
+    names = [entry.rsplit(':', 1)[0]
+             for entry in re.search('^Modules=(.*)$', text, re.M)[1].split(',')]
+    unknown = [device for device in devices if device not in names]
+    if unknown:
+        fail(f"unknown devices {', '.join(unknown)}. This release has: {', '.join(sorted(names))}")
+    modules = ','.join(f'{name}:{int(name in devices)}' for name in names)
+    text = re.sub('^Modules=.*$', lambda _: f'Modules={modules}', text, flags=re.M)
+    text = re.sub('^Destination=.*$', 'Destination=/tools/AMD', text, flags=re.M)
+    text = re.sub('^(InstallOptions=.*)$', lambda m: m[1].replace(':1', ':0'), text, flags=re.M)
+    text = re.sub('^(Create[^=]+)=1$', r'\1=0', text, flags=re.M)
+    (SETUP / 'config.txt').write_text(text)
+
+
+def names(filter):
+    out = sp.run(DOCKER + ['ps', '--format', '{{.Names}}', '--filter', filter],
+                 check=True, capture_output=True, text=True).stdout
+    return out.split()
+
+
+def refuse_open_sessions():
+    if names('name=^/vivado-gui$'):
+        fail('the Vivado desktop is open; quit it first')
+    if names('name=^/vivado-tcl$'):
+        sessions = sp.run(DOCKER + ['exec', 'vivado-tcl', 'tmux', 'list-sessions'],
+                          capture_output=True)
+        if sessions.returncode == 0:
+            fail('a Tcl console is open; close it first')
+
+
+def drain():
+    """Without `.ready` the queue starts nothing, so only a running job is left."""
+    while True:
+        time.sleep(5)
+        running = [name for name in names('name=^/vivado-')
+                   if re.fullmatch('vivado-[a-f0-9]{32}', name)]
+        if not running:
+            return
+        print(f'Waiting for {running[0]}', flush=True)
+        time.sleep(55)
+
+
+def stream(command):
+    """The progress line redraws itself several times a second."""
+    process = sp.Popen(command, stdout=sp.PIPE, stderr=sp.STDOUT)
+    pending, shown = b'', 0
+    while data := process.stdout.read1(65536):
+        *lines, pending = re.split(b'[\r\n]+', pending + data)
+        for line in lines:
+            text = line.decode(errors='replace').strip()
+            progress = re.match(r'(Downloading|Installing|Extracting|\d+%)', text)
+            if not text or (progress and time.monotonic() - shown < 30):
+                continue
+            if progress:
+                shown = time.monotonic()
+            print(text, flush=True)
+    return process.wait()
+
+
+def check_station():
+    if not names('name=^/vivado-station$'):
+        fail('vivado-station is not running, so the release could not be verified')
+    if not (LICENSES / 'Xilinx.lic').is_file():
+        fail(f"no licence at {LICENSES / 'Xilinx.lic'}")
+
+
+def verify(version):
+    """A build, because only that proves the licence covers the release."""
+    work = SETUP / 'verify'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    (work / 'check.v').write_text(
+        'module check(input clk, output reg q); always @(posedge clk) q <= ~q; endmodule\n')
+    (work / 'check.tcl').write_text(
+        'read_verilog check.v\n'
+        'synth_design -top check -part [lindex [get_parts] 0]\n'
+        'opt_design\nplace_design\nroute_design\nwrite_checkpoint check.dcp\n')
+    code = stream(DOCKER + [
+        'run', '--rm', '--cgroup-parent=vivado.slice', '--network=container:vivado-station',
+        '--memory=9g', '--memory-swap=9g', '--cpus=4', '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', '--init',
+        '-e', 'XILINXD_LICENSE_FILE=/licenses/Xilinx.lic', '-v', f'{LICENSES}:/licenses:ro',
+        '-v', f'{TOOLS}:/tools/AMD:ro', '-v', f'{work}:/work', '-w', '/work', IMAGE,
+        f'/tools/AMD/{version}/Vivado/bin/vivado', '-mode', 'batch', '-nojournal', '-nolog',
+        '-notrace', '-source', 'check.tcl'])
+    if code or not (work / 'check.dcp').is_file():
+        fail(f'{version} is installed but does not build; is the licence valid for it?')
+    shutil.rmtree(work)
+
+
+def size(path):
+    return int(sp.check_output(['du', '-sxB1', path]).split()[0])
+
+
+def remove(path):
+    print(f'Removing {path.name}', flush=True)
+    shutil.rmtree(path)
+    shutil.rmtree(TOOLS / '.xinstall' / path.name, ignore_errors=True)
+
+
+def doomed(version, current, replace):
+    """What has to go for the install to fit: a release in use only as a last resort."""
+    target = TOOLS / version
+    if version == current and not replace:
+        fail(f'{version} is already installed; replace it to change its devices')
+    # Left by an install that failed, unless it is the one in use.
+    paths = [target] if target.exists() else []
+    others = sorted((path for path in TOOLS.iterdir()
+                     if path.is_dir() and re.fullmatch(r'\d{4}\.\d', path.name)
+                     and path != target),
+                    key=lambda path: (path.name == current, path.name))
+    free = shutil.disk_usage(TOOLS).free + sum(map(size, paths))
+    while free < INSTALL_GIB * GIB:
+        if not others or not replace:
+            fail(f'{free // GIB} GB would be free on {TOOLS} and the install needs {INSTALL_GIB}'
+                 + ('; replacing the current release makes room' if others else ''))
+        paths.append(others.pop(0))
+        free += size(paths[-1])
+    return paths
+
+
+def restore():
+    """Puts back the release an interrupted install was holding."""
+    if not HELD.is_file():
+        return
+    if not READY.exists() and (TOOLS / HELD.read_text().strip() / 'Vivado/bin/vivado').is_file():
+        HELD.replace(READY)
+    HELD.unlink(missing_ok=True)
+
+
+def run(version, devices, replace):
+    def check():
+        if not TOKEN.is_file():
+            fail('no AMD token; run authorize first')
+        if not (UNPACKED / 'xsetup').is_file():
+            fail('no unpacked installer; run unpack first')
+        if shutil.disk_usage(SETUP).free < DOWNLOAD_GIB * GIB:
+            fail(f'the download needs {DOWNLOAD_GIB} GB free on {SETUP}')
+        check_station()
+        refuse_open_sessions()
+
+    check()
+    configure(devices)
+    current = READY.read_text().strip() if READY.is_file() else None
+    doomed(version, current, replace)
+
+    if current:
+        READY.replace(HELD)
+    try:
+        drain()
+        # Hours may have passed, and nothing after this can be taken back.
+        check()
+        paths = doomed(version, current, replace)
+        sp.run(DOCKER + ['rm', '-f', 'vivado-tcl', 'vivado-install'], capture_output=True)
+        if current in [path.name for path in paths]:
+            HELD.unlink()
+        for path in paths:
+            remove(path)
+        shutil.rmtree(HOME / '.Xilinx/registry', ignore_errors=True)
+        CACHE.mkdir(exist_ok=True)
+        try:
+            code = stream(container(
+                '--name', 'vivado-install', '-v', f'{TOOLS}:/tools/AMD',
+                '-v', f'{CACHE}:/tools/AMD/Downloads', IMAGE,
+                '/setup/unpacked/xsetup', '-a', AGREE, '-b', 'Install',
+                '-c', '/setup/config.txt'))
+            if code or not (TOOLS / version / 'Vivado/bin/vivado').is_file():
+                fail(f'the installer exited with {code}')
+            verify(version)
+        except BaseException:
+            sp.run(DOCKER + ['rm', '-f', 'vivado-install'], capture_output=True)
+            shutil.rmtree(TOOLS / version, ignore_errors=True)
+            raise
+        temporary = TOOLS / '.ready.new'
+        temporary.write_text(version)
+        temporary.replace(READY)
+        print(f'Vivado {version} is ready', flush=True)
+    finally:
+        restore()
+        for path in (CACHE, UNPACKED):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('unpack').add_argument('version')
+    actions.add_parser('authorize')
+    installs = actions.add_parser('run')
+    installs.add_argument('version')
+    installs.add_argument('--devices', default='Artix-7 FPGAs')
+    installs.add_argument('--replace', action='store_true')
+    args = parser.parse_args()
+    if 'version' in args and not re.fullmatch(r'\d{4}\.\d', args.version):
+        fail('name a release such as 2027.1')
+    os.umask(0o022)
+    HOME.mkdir(exist_ok=True, mode=0o700)
+    # `finally` runs on an exit, not on a signal.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    lock = (SETUP / '.lock').open('w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail('another install is running')
+    restore()
+    if args.action == 'unpack':
+        unpack(args.version)
+    elif args.action == 'authorize':
+        authorize()
+    else:
+        devices = [name.strip() for name in args.devices.split(',') if name.strip()]
+        try:
+            run(args.version, devices, args.replace)
+        finally:
+            TOKEN.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    main()

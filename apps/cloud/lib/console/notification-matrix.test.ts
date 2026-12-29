@@ -548,11 +548,11 @@ describe("optimisticMatrix", () => {
 });
 
 describe("enabledCounts", () => {
-  test("everything on counts 27 per channel", () => {
+  test("everything on counts 29 per channel", () => {
     expect(enabledCounts(matrixOf(true))).toEqual({
-      email: 27,
-      webhook: 27,
-      mobile: 27,
+      email: 29,
+      webhook: 29,
+      mobile: 29,
     });
   });
 
@@ -581,9 +581,9 @@ describe("enabledCounts", () => {
       ["service_down", "mobile", false],
     ]);
     expect(enabledCounts(matrix)).toEqual({
-      email: 24,
-      webhook: 27,
-      mobile: 26,
+      email: 26,
+      webhook: 29,
+      mobile: 28,
     });
   });
 

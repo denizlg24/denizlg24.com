@@ -64,6 +64,9 @@
  * on PATH, on a free loopback port or PLATFORM_DEV_TERMINAL_PORT, with a tmux
  * socket of its own (`<PLATFORM_DEV_NAME>-terminal`) whose server is killed on
  * exit. Its shells run as this user in $HOME.
+ *
+ * VIVADO_URL and VIVADO_TOKEN, when set, are passed on: Vivado itself runs only
+ * on Forge, so point them at an instance there through a tunnel.
  */
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
@@ -1112,6 +1115,12 @@ async function bootApi(
         DOCKER_HOST: "tcp://127.0.0.1:1",
         ...sentinel.env,
         ...terminalEnv,
+        ...(process.env.VIVADO_URL
+          ? {
+              VIVADO_URL: process.env.VIVADO_URL,
+              VIVADO_TOKEN: process.env.VIVADO_TOKEN,
+            }
+          : {}),
         ...schedulerEnv,
         ...observabilityEnv,
         ...githubAppEnv(),

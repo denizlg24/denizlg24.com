@@ -9,6 +9,7 @@ import {
   CalendarDays,
   ChartCandlestick,
   CircleDollarSign,
+  CircuitBoard,
   Clock,
   DollarSign,
   Earth,
@@ -344,6 +345,13 @@ const MODULE_SPECS = [
     icon: Route,
     section: "system",
     keywords: ["coding agent", "claude code", "runs", "release"],
+  },
+  {
+    id: "vivado",
+    label: "Vivado",
+    icon: CircuitBoard,
+    section: "system",
+    keywords: ["fpga", "synthesis", "bitstream", "verilog", "vhdl", "xilinx"],
   },
   {
     id: "llm-usage",

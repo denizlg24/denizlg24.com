@@ -30,6 +30,8 @@ import type {
   TerminalSession,
   TieringSettings,
   UserStorageStat,
+  VivadoOverview,
+  VivadoProject,
 } from "@repo/schemas/cloud";
 import { activityQueryFromKey } from "./activity";
 import { api, type Paginated } from "./api";
@@ -40,6 +42,7 @@ import {
   stepFor,
 } from "./observability";
 import { createQuery } from "./query";
+import { vivadoClient } from "./vivado";
 
 /** Every single-answer read is keyed `ALL`. */
 export const ALL = "ALL";
@@ -105,6 +108,13 @@ export const bucketsQuery = createQuery<S3BucketUsage[]>(() =>
 );
 export const tieringQuery = createQuery<TieringSettings>(() =>
   api.storage.tiering(),
+);
+
+export const vivadoOverviewQuery = createQuery<VivadoOverview>(() =>
+  vivadoClient.get("overview"),
+);
+export const vivadoProjectsQuery = createQuery<{ projects: VivadoProject[] }>(
+  () => vivadoClient.get("projects"),
 );
 
 /** Background refresh cadence for live host pages. */

@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+# One persistent private network namespace for the licensed workstation.
+docker network inspect vivado-private >/dev/null 2>&1 ||
+  docker network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated vivado-private >/dev/null
+if ! docker container inspect vivado-station >/dev/null 2>&1; then
+  install -d -m700 /etc/vivado
+  if [[ ! -s /etc/vivado/address ]]; then
+    python3 -c 'import secrets; print("02:"+secrets.token_bytes(5).hex(":"))' >/etc/vivado/address
+  fi
+  docker run -d --name vivado-station --network vivado-private --hostname vivado-forge \
+    --mac-address="$(cat /etc/vivado/address)" --read-only --cap-drop=ALL \
+    --cgroup-parent=vivado.slice --restart unless-stopped local/vivado:2026.2 sleep infinity >/dev/null
+fi
+docker start vivado-station >/dev/null
+docker exec vivado-station cat /sys/class/net/eth0/address

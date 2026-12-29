@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
     "@repo/tts",
     "@repo/utils",
     "@repo/ui",
+    "@repo/vivado-ui",
   ],
   output: "export",
   images: {

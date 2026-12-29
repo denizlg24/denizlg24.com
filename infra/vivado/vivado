@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Mac client for a private Vivado worker over SSH."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+import time
+
+SSH = ['ssh', '-T', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3',
+       os.getenv('VIVADO_HOST', 'forge'), 'vivado-forge']
+EXCLUDE = {'.git', '.Xil', 'target', 'node_modules', 'test_run_dir', 'results',
+           'graft', '.venv', 'build', 'dist'}
+SOURCES = {'.v', '.vh', '.sv', '.svh', '.vhd', '.vhdl', '.xdc', '.tcl', '.xci',
+           '.coe', '.mem', '.hex', '.bd', '.xpr', '.edif', '.edf', '.dcp', '.dat'}
+
+
+def call(action, *args):
+    return sp.check_output(SSH + [action, *args])
+
+
+def submit(args):
+    if Path.cwd() in (Path.home(), Path('/')):
+        raise ValueError('Run Vivado from a project folder')
+    with tempfile.TemporaryFile() as f:
+        f.write(json.dumps(args).encode() + b'\n')
+        with tarfile.open(fileobj=f, mode='w:gz') as tar:
+            for root, dirs, names in os.walk('.'):
+                dirs[:] = [n for n in dirs if n not in EXCLUDE and not n.startswith('.')]
+                for name in names:
+                    path = Path(root) / name
+                    if (not name.startswith('.') and path.suffix.lower() in SOURCES
+                            and path.is_file() and not path.is_symlink()):
+                        tar.add(path, arcname=str(path), recursive=False)
+        f.seek(0)
+        return json.loads(sp.check_output(SSH + ['submit'], stdin=f))['id']
+
+
+def fetch(key):
+    with tempfile.TemporaryFile() as f:
+        sp.run(SSH + ['artifacts', key], stdout=f, check=True)
+        f.seek(0)
+        with tarfile.open(fileobj=f) as tar:
+            for m in tar:
+                dest = Path(m.name)
+                if (not m.isfile() or dest.is_absolute() or '..' in dest.parts or
+                        any(p.is_symlink() for p in (dest, *dest.parents))):
+                    raise ValueError('invalid result path')
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as out:
+                    shutil.copyfileobj(tar.extractfile(m), out)
+                os.replace(out.name, dest)
+
+
+def wait(key):
+    offset = 0
+    while True:
+        state = json.loads(call('status', key))
+        data = call('logs', key, str(offset))
+        offset += len(data)
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        if state['status'] not in ('running', 'queued'):
+            if state['status'] != 'succeeded':
+                sys.exit(state.get('error', state['status']))
+            fetch(key)
+            return
+        time.sleep(3)
+
+
+def alert(message):
+    sp.run(['osascript', '-e', 'on run argv', '-e',
+            'display alert "Vivado on Forge" message (item 1 of argv)',
+            '-e', 'end run', message], check=True)
+
+
+def desktop():
+    # A Finder launch has no terminal to display Tailscale's verification link.
+    with sp.Popen(SSH + ['health'], stdout=sp.PIPE, stderr=sp.PIPE, text=True) as proc:
+        for line in proc.stderr:
+            auth = re.search(r'https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+', line)
+            if auth:
+                sp.run(['open', auth.group(0)], check=True)
+            else:
+                print(line, end='', file=sys.stderr)
+        state = json.load(proc.stdout)
+    if not state['license_present']:
+        choice = sp.run(['osascript', '-e',
+                         'POSIX path of (choose file with prompt "Select your AMD Vivado license for Forge (.lic)")'],
+                        capture_output=True, text=True)
+        if choice.returncode:
+            return
+        main(['--license', choice.stdout.strip()])
+    if not state['installed']:
+        alert('Vivado is still being set up on Forge. Your queued jobs will start when setup finishes.')
+        return
+    password = json.loads(call('gui'))['password']
+    if not re.fullmatch('[a-f0-9]{8}', password):
+        raise ValueError('unexpected session response')
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(3)
+        port = listener.getsockname()[1]
+        url = f'vnc://ubuntu:{password}@127.0.0.1:{port}'
+        sp.run(['osascript', '-'], input=f'open location "{url}"\n', text=True, check=True)
+        listener.settimeout(90)
+        while True:
+            try:
+                client, _ = listener.accept()
+            except socket.timeout:
+                return
+            with client:
+                sp.run(SSH + ['connect'], stdin=client, stdout=client)
+            listener.settimeout(8)
+
+
+def main(args):
+    if not args or args == ['-mode', 'gui']:
+        return desktop()
+    if args == ['--health']:
+        print(call('health').decode())
+        return
+    if len(args) == 2 and args[0] == '--license':
+        with open(args[1], 'rb') as f:
+            sp.run(SSH + ['license'], stdin=f, check=True)
+        return
+    if args == ['--list']:
+        print(call('list').decode())
+        return
+    if args[0] in ('--wait', '--fetch', '--cancel', '--status', '--logs'):
+        op, key = args
+        if not re.fullmatch('[a-f0-9]{32}', key):
+            raise ValueError('invalid job id')
+        if op == '--wait':
+            return wait(key)
+        if op == '--fetch':
+            return fetch(key)
+        sys.stdout.buffer.write(call(op[2:], key))
+        return
+    background = args[0] == '--submit'
+    if background:
+        args = args[1:]
+    if '-mode' not in args and '-version' not in args:
+        args = ['-mode', 'batch', *args]
+    if '-mode' in args and args[args.index('-mode')+1] != 'batch':
+        raise ValueError('Use the app for interactive Vivado or -mode batch for jobs')
+    key = submit(args)
+    print(key, flush=True)
+    if not background:
+        print(f'Resume with vivado --wait {key}', file=sys.stderr)
+        wait(key)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
