@@ -5,6 +5,7 @@ import { writeDocument } from "../../store";
 import { cached } from "../cache";
 import type { AltHandlers, AltWarmer } from "../handler-types";
 import { altText } from "../http";
+import { readArticles } from "../social/stocktwits";
 import { AltBadRequest, type AltResult, AltUnavailable } from "../types";
 
 const itemSchema = z.object({
@@ -352,6 +353,18 @@ const publishers: Record<string, string> = {
   finnhub: "Finnhub company news",
   google: "Google News",
   gdelt: "GDELT",
+  stocktwits: "Stocktwits newsroom",
+};
+/** One read serves every symbol list: `key` is not a symbol. */
+const sharedFeeds: Record<string, () => Promise<Item[]>> = {
+  wires: wireItems,
+  stocktwits: async () =>
+    (await readArticles()).map((article) => ({
+      ...article,
+      id: `stocktwits:${article.id}`,
+      source: "stocktwits",
+      publisher: "Stocktwits",
+    })),
 };
 
 async function newsSource(
@@ -364,7 +377,10 @@ async function newsSource(
       `source takes ${Object.keys(publishers).join(", ")}.`,
     );
   const symbols = key.split(",").filter(Boolean);
-  if (source !== "wires" && (symbols.length === 0 || symbols.length > 12))
+  const shared = Object.hasOwn(sharedFeeds, source)
+    ? sharedFeeds[source]
+    : undefined;
+  if (!shared && (symbols.length === 0 || symbols.length > 12))
     throw new AltBadRequest("key takes 1 to 12 symbols.");
   if (symbols.some((symbol) => !SYMBOL.test(symbol)))
     throw new AltBadRequest("key is not a symbol list.");
@@ -381,7 +397,7 @@ async function newsSource(
     stale: cache.stale,
   });
 
-  if (source === "wires") {
+  if (shared) {
     const wanted = new Set(
       (params.get("symbols") ?? "")
         .toUpperCase()
@@ -389,19 +405,24 @@ async function newsSource(
         .filter((symbol) => SYMBOL.test(symbol)),
     );
     const cache = await cached({
-      source: "news.wires",
+      source: `news.${source}`,
       key: "feeds",
       ttlMs: TEN_MINUTES,
       schema: itemsSchema,
       versions: false,
-      load: remember(wireItems),
+      load: remember(shared),
     });
     return done({
       ...cache,
-      value: cache.value.flatMap((item) => {
-        const matched = item.symbols.filter((symbol) => wanted.has(symbol));
-        return matched.length ? [{ ...item, symbols: matched }] : [];
-      }),
+      value:
+        params.get("symbols") === "*"
+          ? cache.value
+          : cache.value.flatMap((item) => {
+              const matched = item.symbols.filter((symbol) =>
+                wanted.has(symbol),
+              );
+              return matched.length ? [{ ...item, symbols: matched }] : [];
+            }),
     });
   }
 
@@ -454,5 +475,11 @@ export const warmers: AltWarmer[] = [
     everyMs: TEN_MINUTES,
     run: () =>
       newsSource(new URLSearchParams({ source: "wires", key: "feeds" })),
+  },
+  {
+    name: "news-stocktwits",
+    everyMs: TEN_MINUTES,
+    run: () =>
+      newsSource(new URLSearchParams({ source: "stocktwits", key: "feeds" })),
   },
 ];

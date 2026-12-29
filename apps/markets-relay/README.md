@@ -99,6 +99,37 @@ The relay is the one place market data is fetched and archived. Stockwatcher cal
 - The US stock universe (`universe.stocks`), issuer debt ratings (`ratings.issuer`), fund flows (`etf.flows`), implied volatility history (`options.iv`) and unusual option volume (`options.flow`); see below.
 - Off-exchange volume, raw Yahoo (`yahoo.chart|spark|search|trending|summary|options`), news sources, Fear & Greed, Fama-French factors, MOEX and the Nasdaq earnings calendar.
 
+### Social and calendars
+
+The payload types mirror `apps/stockwatcher/lib/alt/social/types.ts` and `lib/alt/calendar/types.ts`: change both sides together.
+
+| Dataset | Parameters | Sources |
+| --- | --- | --- |
+| `stocktwits.board` | none | Sentiment and message volume for five market gauges and the 30 trending tickers, rebuilt every 15 minutes |
+| `stocktwits.ticker` | `symbol` | The same two indices by day, about 60 days. US tickers and crypto only |
+| `stocktwits.posts` | `symbol` | The latest page of posts, kept for 10 minutes and never versioned, because people delete posts |
+| `stocktwits.liked` | none | The day's posts with two likes or more, collected at each board build |
+| `wsb.talk` | `symbol` (optional) | ApeWisdom's ticker page: share of positive comments and the words used most; without a symbol, the 40 most mentioned |
+| `calendar.earnings` | `date` | Finviz, the 50 largest companies of a day, with results and the move that followed |
+| `calendar.season` | none | Finviz's preview of the coming earnings season |
+| `calendar.economic` | `date` | US releases for the week of a date |
+| `calendar.dividends` | `date` | Ex-dividend dates. Finviz gives 50 rows and no second page, so several sort orders are read and joined; busy days are still partial |
+
+`news.source?source=stocktwits` reads the Stocktwits newsroom. Requests to StockTwits are spaced 0.9 seconds apart, and a 403 or 429 cools the source down. Warmers: `stocktwits`, `wsb-talk`, `earnings-season`, `news-stocktwits`, `funds-us`, `fund-groups`.
+
+Yahoo names a fund's category and issuer only on that fund's profile, but can screen by them. `universe/fund-groups.ts` reads one profile, screens everything that shares its category or issuer, and repeats for the funds still unsettled. It runs weekly and takes a few minutes; until the first run ends both are null.
+
+What a fund's quote leaves out comes from other publishers, joined in `universe/fund-extras.ts`. Each is null until its first read ends:
+
+| Figure | Source | Refreshed |
+|---|---|---|
+| European size, issuer, income treatment | Deutsche Börse's monthly ETF statistics workbook, matched by Xetra ticker, then by name. Funds not on Xetra have no size | every 2 days |
+| Listed options (US) | Cboe's symbol directory | daily |
+| Net flows over 3 and 12 months (US) | SEC's quarterly N-PORT data sets, two small tables read by range request out of 450 MB. The figures are three to seven months old | weekly |
+| 3- and 5-year returns, dividend growth, missing European yields | Yahoo's weekly closes and payments, one request per fund: 2,500 funds an hour, busiest first, each fund weekly | hourly (`fund-history-us`, `fund-history-europe`) |
+
+Checked and left out: Yahoo's European fund sizes (their currency is unstated and varies) and SIX's units in issue (only the Swiss-registered part).
+
 ### Universe, ratings, flows and options
 
 The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market/finviz-types.ts`; there is no workspace link, so change both sides together.
@@ -106,7 +137,8 @@ The payload types mirror `apps/stockwatcher/lib/universe.ts` and `lib/alt/market
 | Dataset | Parameters | Sources |
 | --- | --- | --- |
 | `universe.europe` | none | The same screener over 15 European exchanges, market cap at least $300M in USD. Yahoo also lists foreign shares there: a listing trading under 0.005% of its company's value a day is dropped, and each company is kept once, at its busiest listing (`universe/europe.ts`) |
-| `universe.funds` | none | ETFs on Xetra, London, Milan, SIX, Paris and Amsterdam trading $50K a day or more, one row per fund with its other listings |
+| `universe.funds` | none | ETFs on Xetra, London, Milan, SIX, Paris and Amsterdam trading $50K a day or more, one row per fund with its other listings, size and issuer |
+| `universe.funds.us` | none | The same for ETFs on US exchanges, with fund size in USD, category, listed options and flows |
 | `universe.stocks` | none | Yahoo screener (US-listed on NASDAQ, NYSE and NYSE American, market cap at least $300M), queried again per sector and industry for classification; Yahoo spark daily closes for trailing returns |
 | `ratings.issuer` | `symbol` | Agency grades as the issuer states them in its FWP pricing term sheets and latest 10-K/10-Q, senior unsecured long-term only; synthetic rating from Yahoo statements and Damodaran's January 2026 coverage tables |
 | `etf.flows` | `symbol` | Daily: the iShares fund data download and State Street NAV history. Monthly: SEC N-PORT part B (whole series, so Vanguard ETFs include their mutual fund share classes) |
@@ -172,7 +204,7 @@ Domain notes:
 
 - **Names to tickers**: government records name companies, not tickers. `alt/entities.ts` resolves names against SEC's ticker file. It accepts a shortened prefix only when every dropped word is a division word, and has curated overrides for brands and subsidiaries. Fix a wrong match there.
 - **Borrow history**: IBKR publishes only its current stock-loan file, and iBorrowDesk refuses automated clients. So `data:ibkr-borrow` appends every snapshot to first-letter documents (`ibkr-borrow-history`). It keeps every fee change, or 5% move in lendable shares, for two weeks, then one closing point per day, for 120 days.
-- **Licences**: ApeWisdom/Reddit, Google Play and ADS-B are non-commercial sources. They are exposed by the owner's choice and read from the archive tables above.
+- **Licences**: ApeWisdom/Reddit, Google Play and ADS-B are non-commercial sources. They are exposed by the owner's choice and read from the archive tables above. StockTwits' terms limit automated reading to its approved API, which takes no new registrations, and Finviz's terms do not license its calendar. Each has its own datasets, so it can be switched off alone.
 - **Blocked sources**: LDA and Senate eFD answered 403 (Akamai) to every client tried on 2026-11-28, and patents need `USPTO_API_KEY`. Stockwatcher keeps those functions unwired.
 - **Growth**: `sec.text` stores filing text up to 15M characters per path, and nothing prunes old documents yet.
 

@@ -1,5 +1,6 @@
 import type { AltHandlers, AltWarmer } from "./handler-types";
 import * as archive from "./handlers/archive";
+import * as calendar from "./handlers/calendar";
 import * as congress from "./handlers/congress";
 import * as edgar from "./handlers/edgar";
 import * as etfFlows from "./handlers/etf-flows";
@@ -14,6 +15,7 @@ import * as rates from "./handlers/rates";
 import * as ratings from "./handlers/ratings";
 import * as sec from "./handlers/sec";
 import * as shorts from "./handlers/shorts";
+import * as social from "./handlers/social";
 import * as universe from "./handlers/universe";
 import * as yahoo from "./handlers/yahoo";
 
@@ -35,6 +37,8 @@ const domains: { handlers: AltHandlers; warmers: AltWarmer[] }[] = [
   options,
   fundamentals,
   ibkr,
+  social,
+  calendar,
 ];
 
 export const altHandlers: AltHandlers = Object.assign(

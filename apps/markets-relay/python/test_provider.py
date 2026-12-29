@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date
 from unittest.mock import patch
@@ -269,3 +270,128 @@ class PeopleAndPeersTests(unittest.TestCase):
         self.assertIsNone(rows[1]["score"])
         self.assertEqual(provider.peer_rows(None), [])
         self.assertEqual(provider.peer_rows({"finance": {"result": None}}), [])
+
+
+def matches(query, fund):
+    """Whether a fund meets a Yahoo screener query."""
+    operator, operands = query["operator"].upper(), query["operands"]
+    if operator == "AND":
+        return all(matches(operand, fund) for operand in operands)
+    if operator == "OR":
+        return any(matches(operand, fund) for operand in operands)
+    if operator in ("EQ", "IS-IN"):
+        return fund[operands[0]] in operands[1:]
+    raise AssertionError(f"unexpected operator {operator}")
+
+
+def fields_of(query):
+    operands = query["operands"]
+    if isinstance(operands[0], str):
+        return {operands[0]}
+    return set().union(*(fields_of(operand) for operand in operands))
+
+
+class FundTests(unittest.TestCase):
+    def screened(self, *args, **kwargs):
+        """The body `screen_funds` posts to Yahoo."""
+        with patch.object(provider.YfData, "post") as post:
+            post.return_value.json.return_value = {
+                "finance": {
+                    "result": [{"start": 0, "count": 0, "total": 0, "quotes": []}],
+                    "error": None,
+                }
+            }
+            provider.screen_funds(*args, **kwargs)
+        post.assert_called_once()
+        call = post.call_args.kwargs
+        return call.get("body") or json.loads(call["data"])
+
+    def fund(self, exchange="PCX", category="Large Blend", family="Vanguard"):
+        return {
+            "exchange": exchange,
+            "categoryname": category,
+            "fundfamilyname": family,
+        }
+
+    def test_fund_screen_takes_any_of_the_exchanges(self):
+        body = self.screened(["PCX", "NGM"], 250)
+        self.assertEqual(body["offset"], 250)
+        query = body["query"]
+        self.assertTrue(matches(query, self.fund("PCX")))
+        self.assertTrue(matches(query, self.fund("NGM", "Gold", "Other")))
+        self.assertFalse(matches(query, self.fund("LSE")))
+        self.assertEqual(fields_of(query), {"exchange"})
+
+    def test_fund_screen_with_one_exchange(self):
+        query = self.screened(["GER"], 0)["query"]
+        self.assertTrue(matches(query, self.fund("GER")))
+        self.assertFalse(matches(query, self.fund("PCX")))
+
+    def test_fund_screen_by_category(self):
+        query = self.screened(["PCX", "NGM"], 0, category="Large Blend")["query"]
+        self.assertTrue(matches(query, self.fund("NGM", family="Other")))
+        self.assertFalse(matches(query, self.fund(category="Gold")))
+        self.assertFalse(matches(query, self.fund("LSE")))
+        self.assertEqual(fields_of(query), {"exchange", "categoryname"})
+
+    def test_fund_screen_by_family(self):
+        query = self.screened(["PCX", "NGM"], 0, family="Vanguard")["query"]
+        self.assertTrue(matches(query, self.fund("NGM", category="Gold")))
+        self.assertFalse(matches(query, self.fund(family="Other")))
+        self.assertFalse(matches(query, self.fund("LSE")))
+        self.assertEqual(fields_of(query), {"exchange", "fundfamilyname"})
+
+    def test_fund_screen_by_category_and_family(self):
+        query = self.screened(
+            ["PCX"], 0, category="Large Blend", family="Vanguard"
+        )["query"]
+        self.assertTrue(matches(query, self.fund()))
+        self.assertFalse(matches(query, self.fund(category="Gold")))
+        self.assertFalse(matches(query, self.fund(family="Other")))
+
+    def profiled(self, symbol, modules):
+        with patch.object(provider.YfData, "get") as get:
+            get.return_value.json.return_value = {
+                "quoteSummary": {"result": [modules], "error": None}
+            }
+            profile = provider.fund_profile(symbol)
+        self.assertIn(symbol, str(get.call_args))
+        return profile
+
+    def test_fund_profile_names_category_and_family(self):
+        self.assertEqual(
+            self.profiled(
+                "VOO",
+                {
+                    "fundProfile": {
+                        "categoryName": "Large Blend",
+                        "family": "Vanguard",
+                        "legalType": "Exchange Traded Fund",
+                    }
+                },
+            ),
+            {"category": "Large Blend", "family": "Vanguard"},
+        )
+
+    def test_fund_profile_is_none_where_missing_or_empty(self):
+        for symbol, modules, expected in [
+            ("AAAA", {"fundProfile": {"family": "Vanguard"}}, (None, "Vanguard")),
+            ("BBBB", {"fundProfile": {"categoryName": "Gold"}}, ("Gold", None)),
+            (
+                "CCCC",
+                {"fundProfile": {"categoryName": "", "family": ""}},
+                (None, None),
+            ),
+            (
+                "DDDD",
+                {"fundProfile": {"categoryName": None, "family": None}},
+                (None, None),
+            ),
+            ("EEEE", {"fundProfile": {}}, (None, None)),
+            ("FFFF", {}, (None, None)),
+        ]:
+            with self.subTest(symbol):
+                self.assertEqual(
+                    self.profiled(symbol, modules),
+                    {"category": expected[0], "family": expected[1]},
+                )

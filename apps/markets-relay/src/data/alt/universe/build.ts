@@ -15,6 +15,8 @@ import {
   rateOf,
   tradedFunds,
 } from "./europe";
+import { fundExtras, warmHistory } from "./fund-extras";
+import { type FundGroup, groupFunds } from "./fund-groups";
 import { performance, references, windowStarts } from "./performance";
 import type { FundSnapshot, StockRow, UniverseSnapshot } from "./types";
 
@@ -50,6 +52,7 @@ const quoteSchema = z.object({
   averageDailyVolume3Month: num,
   averageDailyVolume10Day: num,
   marketCap: num,
+  netAssets: num,
   trailingPE: num,
   forwardPE: num,
   priceToBook: num,
@@ -60,6 +63,7 @@ const quoteSchema = z.object({
   fiftyDayAverage: num,
   twoHundredDayAverage: num,
   earningsTimestampStart: num,
+  firstTradeDateMilliseconds: num,
 });
 type Quote = z.infer<typeof quoteSchema>;
 const pageSchema = z.object({
@@ -84,6 +88,16 @@ const classificationDoc = z.object({
   fetchedAt: z.number(),
 });
 const closes = z.number().nullable();
+const fundGroupsDoc = z.object({
+  symbols: z.record(
+    z.string(),
+    z.object({
+      category: z.string().nullable(),
+      family: z.string().nullable(),
+    }),
+  ),
+  fetchedAt: z.number(),
+});
 const performanceDoc = z.object({
   session: z.string(),
   symbols: z.record(
@@ -226,6 +240,7 @@ const europeStocks: Universe = {
   sectors: "europe",
 };
 /** The exchanges Yahoo files funds under; the rest list none of their own. */
+const US_FUND_EXCHANGES = ["PCX", "NGM", "BTS", "NYQ", "ASE", "NMS", "NCM"];
 const FUND_EXCHANGES = ["GER", "LSE", "MIL", "EBS", "PAR", "AMS"];
 /** The rest never move a fifth in a day, but Yahoo swaps pounds for dollars in their history. */
 const VOLATILE =
@@ -241,6 +256,25 @@ const europeFunds: Universe = {
     for (const exchange of FUND_EXCHANGES)
       listed.push(...(await screenAll("/v1/screen/funds", { exchange })));
     const rates = await ratesFor(listed);
+    return {
+      quotes: tradedFunds(listed, rates, MIN_FUND_TURNOVER).flatMap(
+        (fund) => fund.listings,
+      ),
+      rates,
+    };
+  },
+  sectors: null,
+};
+
+const usFunds: Universe = {
+  name: "funds-us",
+  prefix: "funds-us-",
+  clock: newYorkClock,
+  collect: async () => {
+    const listed: Quote[] = [];
+    for (const exchange of US_FUND_EXCHANGES)
+      listed.push(...(await screenAll("/v1/screen/funds", { exchange })));
+    const rates: Rates = { USD: 1 };
     return {
       quotes: tradedFunds(listed, rates, MIN_FUND_TURNOVER).flatMap(
         (fund) => fund.listings,
@@ -363,7 +397,81 @@ async function buildPerformance(universe: Universe) {
   await save(`${prefix}performance`, { session, symbols });
 }
 
+const MAX_FUND_PROFILES = 1200;
+const GROUPS_KEY = "funds-us-groups";
+/** A profile Yahoo has no answer for leaves that fund ungrouped; an outage stops the build. */
+const PROFILE_FAILURES = 40;
+
+async function buildFundGroups() {
+  const held = await load("funds-us-quotes", quotesDoc);
+  if (!held) throw new Error("Fund groups need the quotes first.");
+  let failures = 0;
+  const groups = await groupFunds(
+    [...held.quotes]
+      .sort((a, b) => (b.netAssets ?? 0) - (a.netAssets ?? 0))
+      .map((quote) => quote.symbol),
+    {
+      profile: (symbol) =>
+        relayGet(
+          z.object({
+            category: z.string().nullable(),
+            family: z.string().nullable(),
+          }),
+          "/v1/screen/funds/profile",
+          { symbol },
+        ).catch((error: unknown): FundGroup => {
+          if (++failures > PROFILE_FAILURES) throw error;
+          return { category: null, family: null };
+        }),
+      screen: async (field, name) =>
+        (await screenAll("/v1/screen/funds", { [field]: name })).map(
+          (quote) => quote.symbol,
+        ),
+    },
+    MAX_FUND_PROFILES,
+  );
+  const previous = await load(GROUPS_KEY, fundGroupsDoc);
+  if (previous && groups.size < Object.keys(previous.symbols).length * MIN_KEPT)
+    throw new Error(`Only ${groups.size} funds were grouped; keeping the map.`);
+  await save(GROUPS_KEY, {
+    symbols: Object.fromEntries(groups),
+    fetchedAt: Date.now(),
+  });
+}
+
+async function refreshFundGroups() {
+  const held = await load(GROUPS_KEY, fundGroupsDoc);
+  if (!held || Date.now() - held.fetchedAt >= CLASSIFICATION_TTL_MS)
+    await buildFundGroups();
+}
+/** On its own rather than in `refresh`: it takes minutes, and quotes must not wait. */
+export const warmFundGroups = () => singleFlight(GROUPS_KEY, refreshFundGroups);
+
 type Quotes = z.infer<typeof quotesDoc>;
+const regionOf = (universe: Universe) =>
+  universe === usFunds ? "us" : "europe";
+const warmFundHistory = async (universe: Universe) => {
+  const held = await load(`${universe.prefix}quotes`, quotesDoc);
+  if (!held) return;
+  await warmHistory(
+    regionOf(universe),
+    fundsIn(held)
+      .sort((a, b) => b.turnover - a.turnover)
+      .flatMap(({ listings: [busiest] }) =>
+        busiest
+          ? [
+              {
+                symbol: busiest.symbol,
+                maxJump: universe.maxJump?.(busiest),
+              },
+            ]
+          : [],
+      ),
+  );
+};
+export const warmUsFundHistory = () => warmFundHistory(usFunds);
+export const warmEuropeFundHistory = () => warmFundHistory(europeFunds);
+
 const fundsIn = ({ quotes, rates = {} }: Quotes) =>
   tradedFunds(quotes, rates, 0, 0);
 /** The listings a universe shows: funds keep all of theirs but show one. */
@@ -406,6 +514,7 @@ const warm = (universe: Universe) =>
 export const warmUniverse = () => warm(usStocks);
 export const warmEurope = () => warm(europeStocks);
 export const warmEuropeFunds = () => warm(europeFunds);
+export const warmUsFunds = () => warm(usFunds);
 
 const exchanges: Record<string, string> = {
   NMS: "NASDAQ",
@@ -413,6 +522,8 @@ const exchanges: Record<string, string> = {
   NCM: "NASDAQ",
   NYQ: "NYSE",
   ASE: "NYSE American",
+  PCX: "NYSE Arca",
+  BTS: "Cboe BZX",
   ...exchangeNames,
 };
 const exchangeOf = (quote: Quote) =>
@@ -503,9 +614,16 @@ async function stocks(
 export const universeSnapshot = () => stocks(usStocks);
 export const europeSnapshot = () => stocks(europeStocks);
 
-export async function europeFundSnapshot(): Promise<AltResult<FundSnapshot>> {
-  const { quotes, classification, prices, meta } = await held(europeFunds);
+async function funds(universe: Universe): Promise<AltResult<FundSnapshot>> {
+  const { quotes, classification, prices, meta } = await held(universe);
   const { rates = {} } = quotes;
+  const groups =
+    universe === usFunds ? await load(GROUPS_KEY, fundGroupsDoc) : null;
+  if (universe === usFunds) startInBackground(GROUPS_KEY, refreshFundGroups);
+  startInBackground(`${universe.name}-history-start`, () =>
+    warmFundHistory(universe),
+  );
+  const extras = await fundExtras(regionOf(universe), rates.EUR);
   return {
     data: {
       rows: fundsIn(quotes).flatMap(({ listings, turnover }) => {
@@ -513,8 +631,19 @@ export async function europeFundSnapshot(): Promise<AltResult<FundSnapshot>> {
         const rate = rateOf(busiest?.currency, rates);
         if (!busiest?.currency || !rate) return [];
         const row = rowOf(busiest, classification, prices, rates);
+        const group = groups?.symbols[row.symbol];
+        const extra = extras({
+          symbol: row.symbol,
+          name: row.name,
+          currency: busiest.currency,
+          price: row.price,
+          dividendYield: row.dividendYield,
+          family: group?.family ?? null,
+          symbols: listings.map(({ symbol }) => symbol),
+        });
         return [
           {
+            ...extra,
             symbol: row.symbol,
             name: row.name,
             exchange: row.exchange,
@@ -524,9 +653,17 @@ export async function europeFundSnapshot(): Promise<AltResult<FundSnapshot>> {
             change: row.change,
             volume: row.volume,
             averageVolume: row.averageVolume,
-            dividendYield: row.dividendYield,
             expenseRatio: busiest.netExpenseRatio ?? null,
             turnover,
+            // Yahoo omits the currency of a European fund's assets.
+            assets:
+              universe === usFunds ? (busiest.netAssets ?? null) : extra.assets,
+            category: group?.category ?? null,
+            high52: row.high52,
+            low52: row.low52,
+            average50: row.average50,
+            average200: row.average200,
+            listed: day((busiest.firstTradeDateMilliseconds ?? 0) / 1000),
             performance: row.performance,
             listings: listings.map((listing) => ({
               symbol: listing.symbol,
@@ -539,5 +676,11 @@ export async function europeFundSnapshot(): Promise<AltResult<FundSnapshot>> {
       minTurnover: MIN_FUND_TURNOVER,
     },
     ...meta,
+    source:
+      universe === usFunds
+        ? "Yahoo Finance, Cboe and SEC Form N-PORT"
+        : "Yahoo Finance and Deutsche Börse",
   };
 }
+export const europeFundSnapshot = () => funds(europeFunds);
+export const usFundSnapshot = () => funds(usFunds);

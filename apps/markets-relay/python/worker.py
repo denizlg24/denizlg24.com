@@ -318,16 +318,32 @@ async def screen(
 
 @app.get("/v1/screen/funds")
 async def screen_funds(
-    exchange: Annotated[str, Query(max_length=3)],
+    exchange: Annotated[str, Query(max_length=3)] = "US",
     offset: Annotated[int, Query(ge=0, le=20_000)] = 0,
+    category: Annotated[str | None, Query(max_length=80)] = None,
+    family: Annotated[str | None, Query(max_length=80)] = None,
 ):
-    if exchange not in provider.EUROPE.values():
+    if exchange not in ("US", *provider.EUROPE.values(), *provider.US_FUNDS):
         raise HTTPException(422, "Unknown exchange")
+    exchanges = provider.US_FUNDS if exchange == "US" else (exchange,)
     try:
         async with workers:
-            return await asyncio.to_thread(provider.screen_funds, exchange, offset)
+            return await asyncio.to_thread(
+                provider.screen_funds, exchanges, offset, category, family
+            )
     except Exception as error:
         log.warning("fund screen upstream failed (%s)", type(error).__name__)
+        code = 503 if isinstance(error, YFRateLimitError) else 502
+        raise HTTPException(code, "Upstream data unavailable") from error
+
+
+@app.get("/v1/screen/funds/profile")
+async def fund_profile(symbol: Annotated[str, Query(pattern=r"^[A-Z0-9.-]{1,12}$")]):
+    try:
+        async with workers:
+            return await asyncio.to_thread(provider.fund_profile, symbol)
+    except Exception as error:
+        log.warning("fund profile upstream failed (%s)", type(error).__name__)
         code = 503 if isinstance(error, YFRateLimitError) else 502
         raise HTTPException(code, "Upstream data unavailable") from error
 
