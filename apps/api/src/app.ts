@@ -133,6 +133,11 @@ import {
 import type { projectRoutes } from "./projects/routes";
 import { storageRoutes, storageSearchRoutes } from "./storage/routes";
 import { type SmbOptions, smbRoutes } from "./storage/smb";
+import {
+  VIVADO_MOUNT_PATH,
+  type vivadoHookRoutes,
+  type vivadoRoutes,
+} from "./vivado/routes";
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_REQUESTS = 10;
@@ -245,6 +250,10 @@ export interface CloudApiOptions {
   };
   ops?: ReturnType<typeof opsRoutes>;
   alertmanager?: ReturnType<typeof alertmanagerRoutes>;
+  vivado?: {
+    hooks: ReturnType<typeof vivadoHookRoutes>;
+    relay: ReturnType<typeof vivadoRoutes>;
+  };
   statusMonitoring?: ReturnType<typeof statusMonitoringRoutes>;
   deepHealth?: {
     token: string;
@@ -1652,6 +1661,12 @@ export function createCloudApiApp(options: CloudApiOptions) {
   if (options.alertmanager) {
     // Authenticates by its own bearer token; must precede the superuser guard.
     app.route("/api/ops/alertmanager", options.alertmanager);
+  }
+
+  if (options.vivado) {
+    app.route(`${VIVADO_MOUNT_PATH}/hooks`, options.vivado.hooks);
+    guardSuperuser(VIVADO_MOUNT_PATH);
+    app.route(VIVADO_MOUNT_PATH, options.vivado.relay);
   }
 
   if (options.ops) {

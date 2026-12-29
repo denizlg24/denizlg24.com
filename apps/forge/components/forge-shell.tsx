@@ -3,6 +3,7 @@
 import { ThemeToggle } from "@repo/cloud-ui/theme";
 import type { NavSection, PaletteCommand } from "@repo/console/nav";
 import { ConsoleShell } from "@repo/console/shell";
+import { openTerminal } from "@repo/vivado-ui/terminals";
 import {
   Activity,
   ArrowUpRight,
@@ -10,6 +11,7 @@ import {
   Boxes,
   CalendarClock,
   ChartLine,
+  CircuitBoard,
   Container,
   Cpu,
   Database,
@@ -18,13 +20,17 @@ import {
   HeartPulse,
   Network,
   Play,
+  Plus,
   ScrollText,
   SquareTerminal,
   Users,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { useSession } from "@/components/session-provider";
 import { runTask } from "@/components/tasks/actions";
+import { errorMessage } from "@/lib/api";
 import {
   containerCondition,
   mergeContainers,
@@ -50,6 +56,8 @@ import {
   SLOW_MS,
   snapshotQuery,
   tasksQuery,
+  vivadoOverviewQuery,
+  vivadoProjectsQuery,
 } from "@/lib/queries";
 import { useQuery } from "@/lib/query";
 import {
@@ -58,6 +66,7 @@ import {
   latestRunByTask,
   TASK_TYPE_META,
 } from "@/lib/tasks";
+import { vivadoClient, vivadoRoutes } from "@/lib/vivado";
 import { CHECK_TONE, CONDITION_TONE, Dot, RUN_TONE } from "./marks";
 
 function Badge({ count }: { count: number }) {
@@ -102,6 +111,7 @@ function firstLine(message: string | null | undefined): string | null {
 
 export function ForgeShell({ children }: { children: ReactNode }) {
   const { user, signOut } = useSession();
+  const router = useRouter();
   const agent = useQuery(agentQuery, ALL, { intervalMs: LIVE_MS });
   const platformContainers = useQuery(platformContainersQuery, ALL, {
     intervalMs: LIVE_MS,
@@ -123,6 +133,11 @@ export function ForgeShell({ children }: { children: ReactNode }) {
     ? networkFindings(network.data).filter((finding) => finding.tone !== "info")
         .length
     : 0;
+
+  const vivado = useQuery(vivadoOverviewQuery, ALL, { intervalMs: LIVE_MS });
+  const vivadoProjects = useQuery(vivadoProjectsQuery, ALL, {
+    intervalMs: SLOW_MS,
+  });
 
   const containers = mergeContainers(
     agent.data?.agent?.containers ?? null,
@@ -231,6 +246,22 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           icon: SquareTerminal,
           keywords: ["shell", "tmux", "ssh"],
         },
+        {
+          href: vivadoRoutes.root,
+          label: "Vivado",
+          icon: CircuitBoard,
+          badge: vivado.data?.queue.running ? (
+            <Dot tone="info" pulse className="block" />
+          ) : null,
+          keywords: [
+            "fpga",
+            "synthesis",
+            "bitstream",
+            "verilog",
+            "vhdl",
+            "xilinx",
+          ],
+        },
       ],
     },
     {
@@ -269,6 +300,40 @@ export function ForgeShell({ children }: { children: ReactNode }) {
       keywords: ["cloud", "resources", "groups", "sites", "deployments"],
       onSelect: () => window.location.assign(CLOUD_URL),
     },
+    {
+      id: "vivado:new",
+      label: "New project",
+      group: "Vivado",
+      icon: <Plus />,
+      keywords: ["vivado", "fpga", "clone", "repository"],
+      href: vivadoRoutes.newProject,
+    },
+    {
+      id: "vivado:shell",
+      label: "Open shell",
+      group: "Vivado",
+      icon: <SquareTerminal />,
+      keywords: ["vivado", "fpga", "terminal", "bash"],
+      onSelect: () => {
+        openTerminal(vivadoClient, { kind: "shell" }).then(
+          (terminal) => router.push(vivadoRoutes.terminals(terminal.id)),
+          (error: unknown) => toast.error(errorMessage(error)),
+        );
+      },
+    },
+    ...(vivadoProjects.data?.projects ?? []).map((project) => ({
+      id: `vivado:project:${project.id}`,
+      label: project.id,
+      group: "Vivado",
+      icon: <CircuitBoard />,
+      hint: project.design.part ?? undefined,
+      keywords: [
+        project.id,
+        project.design.top ?? "",
+        project.git?.remote ?? "",
+      ],
+      href: vivadoRoutes.project(project.id),
+    })),
     ...ENGINES.map((engine) => ({
       id: `engine:${engine.id}`,
       label: engine.label,

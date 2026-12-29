@@ -25,6 +25,7 @@
     "./claude-session": "./src/claude-session.ts",
     "./claude-stream": "./src/claude-stream.ts",
     "./knowledge-chunk": "./src/knowledge-chunk.ts",
+    "./service-relay": "./src/service-relay.ts",
     "./study": "./src/study.ts",
     "./brokerage-pricing": "./src/brokerage-pricing.ts"
   },

@@ -88,6 +88,15 @@ export const WEB_ADMIN_ROUTES: AdminRoutes = {
     run: (runId) => withSegments(`${ROOT}/sprints/runs`, runId),
   },
 
+  vivado: {
+    root: `${ROOT}/vivado`,
+    newProject: `${ROOT}/vivado/new`,
+    project: (projectId) => withSegments(`${ROOT}/vivado/projects`, projectId),
+    job: (jobId) => withSegments(`${ROOT}/vivado/jobs`, jobId),
+    terminals: (terminalId) =>
+      withQuery(`${ROOT}/vivado/terminals`, { terminal: terminalId }),
+  },
+
   study: {
     index: `${ROOT}/study`,
     notebook: (notebookId) => withSegments(`${ROOT}/study`, notebookId),
@@ -154,6 +163,7 @@ export const WEB_ADMIN_ROUTES: AdminRoutes = {
       "agent-memory": `${ROOT}/agent-memory`,
       "agent-tasks": `${ROOT}/agent-tasks`,
       sprints: `${ROOT}/sprints`,
+      vivado: `${ROOT}/vivado`,
       "llm-usage": `${ROOT}/llm-usage`,
       settings: `${ROOT}/settings`,
     },

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Submits to the Vivado queue over SSH. `apps/vivado` runs what this writes."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import sys
+import tarfile
+import time
+import uuid
+
+BASE = Path('/mnt/build/vivado')
+JOBS = BASE / 'jobs'
+IMAGE = 'local/vivado:2026.2'
+DOCKER = ['sudo', '-n', 'docker']
+TOOLS = Path('/opt/vivado')
+TERMINAL = {'failed', 'succeeded', 'cancelled', 'interrupted'}
+
+
+def emit(data):
+    print(json.dumps(data), flush=True)
+
+
+def job(key):
+    if not re.fullmatch('[a-f0-9]{32}', key):
+        raise ValueError('invalid job id')
+    return JOBS / key
+
+
+def read(d):
+    return json.loads((d / 'state.json').read_text())
+
+
+def update(d, **fields):
+    state = read(d) if (d / 'state.json').exists() else {}
+    state.update(fields)
+    tmp = d / 'state.new'
+    tmp.write_text(json.dumps(state))
+    tmp.replace(d / 'state.json')
+    return state
+
+
+def records():
+    return sorted((read(p.parent) for p in JOBS.glob('*/state.json')),
+                  key=lambda r: r['created'])
+
+
+def version():
+    """The release `install` verified last. None while there is none."""
+    try:
+        name = (TOOLS / '.ready').read_text().strip()
+    except FileNotFoundError:
+        return None
+    return name if name and (TOOLS / name / 'Vivado/bin/vivado').is_file() else None
+
+
+def executable():
+    if not version():
+        raise RuntimeError('Vivado installation incomplete')
+    return f'/tools/AMD/{version()}/Vivado/bin/vivado'
+
+
+def common():
+    return ['--cgroup-parent=vivado.slice', '--network=container:vivado-station',
+            '--memory=10g', '--memory-swap=10g', '--cpus=4',
+            '-v', f'{BASE}/licenses:/licenses:ro',
+            '-e', 'XILINXD_LICENSE_FILE=/licenses/Xilinx.lic',
+            '--cap-drop=ALL', '--security-opt=no-new-privileges', '--init',
+            '--pids-limit=1024', '--shm-size=1g', '--ulimit', 'nofile=65536:65536',
+            '-v', f'{TOOLS}:/tools/AMD:ro']
+
+
+def health():
+    return {'version': version(), 'installed': version() is not None,
+            'license_present': (BASE / 'licenses/Xilinx.lic').is_file(),
+            'free_bytes': shutil.disk_usage(JOBS).free}
+
+
+def install_license():
+    data = sys.stdin.buffer.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024 or b'xilinxd' not in data.lower() or b'INCREMENT' not in data:
+        raise ValueError('Expected an AMD FlexNet license file')
+    path = BASE / 'licenses/Xilinx.lic'
+    if path.exists() and path.read_bytes() != data:
+        raise ValueError('A different license is already installed')
+    tmp = path.parent / uuid.uuid4().hex
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    emit(health())
+
+
+def submit():
+    if shutil.disk_usage(JOBS).free < 12 * 1024**3:
+        raise RuntimeError('insufficient build space')
+    key = uuid.uuid4().hex
+    d = job(key)
+    work = d / 'work'
+    work.mkdir(parents=True)
+    (d / 'home').mkdir()
+    try:
+        args = json.loads(sys.stdin.buffer.readline(65536))
+        if not isinstance(args, list) or not all(isinstance(s, str) for s in args):
+            raise ValueError('expected argv')
+        size = 0
+        with tarfile.open(fileobj=sys.stdin.buffer, mode='r|*') as tar:
+            for i, member in enumerate(tar):
+                name = Path(member.name)
+                size += member.size
+                if (not member.isfile() or name.is_absolute() or '..' in name.parts
+                        or i >= 50000 or size > 2 * 1024**3):
+                    raise ValueError('invalid or oversized project')
+                dst = work / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with dst.open('xb') as f:
+                    shutil.copyfileobj(tar.extractfile(member), f)
+        emit(update(d, id=key, argv=args, status='queued', created=time.time()))
+    except Exception:
+        shutil.rmtree(d)
+        raise
+
+
+def main(action, *args):
+    os.umask(0o077)
+    if action == 'health':
+        emit(health())
+    elif action == 'license':
+        install_license()
+    elif action == 'list':
+        emit(records()[::-1])
+    elif action == 'submit':
+        submit()
+    elif action == 'connect':
+        connect()
+    elif action == 'gui':
+        gui()
+    else:
+        d = job(args[0])
+        r = read(d)
+        if action == 'status':
+            emit(r)
+        elif action == 'cancel':
+            if r['status'] not in TERMINAL:
+                (d / 'cancel').touch()
+            emit(read(d))
+        elif action == 'logs':
+            if (d / 'log').exists():
+                with (d / 'log').open('rb') as f:
+                    f.seek(int(args[1]) if len(args) > 1 else 0)
+                    shutil.copyfileobj(f, sys.stdout.buffer)
+        elif action == 'artifacts' and r['status'] in TERMINAL:
+            with tarfile.open(fileobj=sys.stdout.buffer, mode='w|gz') as tar:
+                root = d / 'work'
+                for p in root.rglob('*'):
+                    rel = p.relative_to(root)
+                    if (p.is_file() and not p.is_symlink() and '.Xil' not in rel.parts
+                            and (rel.parts[0] == 'results' or p.suffix.lower() in
+                                 {'.rpt', '.bit', '.dcp', '.ltx', '.jou', '.log', '.csv', '.xsa'})):
+                        tar.add(p, arcname=str(rel), recursive=False)
+        else:
+            raise ValueError('unknown action or unfinished job')
+
+
+def gui():
+    import secrets
+    if not health()['installed'] or not health()['license_present']:
+        raise RuntimeError('Vivado installation or license pending')
+    home = BASE / 'gui'
+    lock = (home / '.start').open('w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    running = sp.check_output(DOCKER + ['ps', '-q', '--filter', 'name=^/vivado-gui$']).strip()
+    if not running:
+        exe = executable()
+        password = secrets.token_hex(4)
+        (home / 'rfb.sock').unlink(missing_ok=True)
+        (home / '.secret').write_text(password)
+        with (home / 'passwd').open('wb') as f:
+            sp.run(DOCKER + ['run', '--rm', '-i', '--network=none', IMAGE,
+                             'tigervncpasswd', '-f'], input=(password+'\n').encode(),
+                   check=True, stdout=f)
+        sp.run(DOCKER + ['run', '-d', '--rm', '--name', 'vivado-gui',
+                         ] + common() + [
+            '-v', f'{home}:/home/ubuntu', '-v', f'{BASE}/desktop:/work',
+            '-v', f'{JOBS}:/jobs:ro',
+            '-v', '/usr/local/lib/vivado/desktop:/desktop:ro',
+            IMAGE, '/desktop', exe], stdout=sp.DEVNULL, check=True)
+    for _ in range(90):
+        if (home / 'rfb.sock').is_socket():
+            emit({'password': (home / '.secret').read_text()})
+            return
+        time.sleep(0.5)
+    raise RuntimeError('desktop did not start')
+
+
+def connect():
+    import selectors
+    import socket
+    with socket.socket(socket.AF_UNIX) as s, selectors.DefaultSelector() as sel:
+        s.connect(str(BASE / 'gui/rfb.sock'))
+        sel.register(s, selectors.EVENT_READ)
+        sel.register(0, selectors.EVENT_READ)
+        while True:
+            for key, _ in sel.select():
+                data = os.read(key.fd, 65536)
+                if not data:
+                    return
+                if key.fd == 0:
+                    s.sendall(data)
+                else:
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:])

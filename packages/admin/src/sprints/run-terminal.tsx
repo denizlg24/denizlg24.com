@@ -26,7 +26,7 @@ export function RunTerminal({
         get: (path, { signal }) =>
           client.get<CodingRunTerminalPage>(path, { signal }),
         post: (path, body) => client.post(path, body),
-        runId,
+        endpoint: `sprints/runs/${runId}/terminal`,
         onLive: setLive,
       }),
     [client, runId],

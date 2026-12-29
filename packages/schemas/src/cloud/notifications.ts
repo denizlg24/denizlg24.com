@@ -45,6 +45,9 @@ export const NOTIFICATION_TYPES = [
   // row, once, and its first success after that when the job asks for it.
   "job_failed",
   "job_recovered",
+  // A Vivado job long enough that nobody was watching it.
+  "synthesis_finished",
+  "synthesis_failed",
   "test",
 ] as const;
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
@@ -139,5 +142,7 @@ export const NOTIFICATION_COOLDOWN_MINUTES: Record<NotificationType, number> = {
   // second job's failure behind the first's key.
   job_failed: 0,
   job_recovered: 0,
+  synthesis_finished: 0,
+  synthesis_failed: 0,
   test: 0,
 };

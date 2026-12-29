@@ -33,6 +33,7 @@
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/cloud-core": "workspace:*",
     "@repo/schemas": "workspace:*",
+    "@repo/utils": "workspace:*",
     "better-auth": "1.7.32",
     "croner": "^10.0.1",
     "drizzle-orm": "^0.45.4",

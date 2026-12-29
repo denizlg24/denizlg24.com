@@ -1,0 +1,8 @@
+#!/bin/bash
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+log="$HOME/Library/Logs/Vivado-Forge.log"
+mkdir -p "$(dirname "$log")"
+date >>"$log"
+if ! "$HOME/.local/bin/vivado" >>"$log" 2>&1; then
+    osascript -e 'display alert "Vivado on Forge" message "Could not open the remote session. Check Tailscale and the installation status on Forge." buttons {"View Log", "OK"} default button "OK"' | grep -q 'View Log' && open -a Console "$log"
+fi

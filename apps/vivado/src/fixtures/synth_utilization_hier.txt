@@ -1,0 +1,28 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+---------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version : Vivado v.2026.2 (lin64) Build 6713330 Sat Nov 07 07:29:37 UTC 2026
+| Date         : Tue Dec 29 10:32:11 2026
+| Host         : vivado-forge running 64-bit Ubuntu 24.04.5 LTS
+| Command      : report_utilization -hierarchical -file results/synth_utilization_hier.rpt
+| Design       : blinky
+| Device       : xc7a100tcsg324-1
+| Speed File   : -1
+| Design State : Synthesized
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+Utilization Design Information
+
+Table of Contents
+-----------------
+1. Utilization by Hierarchy
+
+1. Utilization by Hierarchy
+---------------------------
+
++----------+--------+------------+------------+---------+------+-----+--------+--------+------------+
+| Instance | Module | Total LUTs | Logic LUTs | LUTRAMs | SRLs | FFs | RAMB36 | RAMB18 | DSP Blocks |
++----------+--------+------------+------------+---------+------+-----+--------+--------+------------+
+| blinky   |  (top) |          1 |          1 |       0 |    0 |  24 |      0 |      0 |          0 |
++----------+--------+------------+------------+---------+------+-----+--------+--------+------------+
+
+

@@ -179,6 +179,14 @@ const ROUTES: AdminRoutes = {
     sprint: (id) => `/d/sprints/${id}`,
     run: (id) => `/d/sprints/runs/${id}`,
   },
+  vivado: {
+    root: "/d/vivado",
+    newProject: "/d/vivado/new",
+    project: (id) => `/d/vivado/projects/${id}`,
+    job: (id) => `/d/vivado/jobs/${id}`,
+    terminals: (id) =>
+      id ? `/d/vivado/terminals?terminal=${id}` : "/d/vivado/terminals",
+  },
   study: {
     index: "/d/study",
     notebook: (id) => `/d/study/${id}`,

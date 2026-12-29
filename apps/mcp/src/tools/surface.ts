@@ -9,6 +9,7 @@
 export const DIRECT_TOOLS: Readonly<Record<string, string>> = {
   cloud_run_command: "runs an arbitrary command on the Pi",
   cloud_pg_query: "runs arbitrary SQL",
+  forge_vivado_run: "runs code on Forge",
   forge_resource_credentials_reveal: "reveals resource credentials",
   cloud_project_search_token: "mints a search token",
   cloud_project_api_key_create: "mints an API key",

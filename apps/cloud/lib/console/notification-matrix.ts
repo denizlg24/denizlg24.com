@@ -29,6 +29,8 @@ export const NOTIFICATION_GROUPS: readonly NotificationGroup[] = [
       "production_deployed",
       "forge_deploy_failed",
       "forge_disk_low",
+      "synthesis_failed",
+      "synthesis_finished",
     ],
   },
   {
@@ -82,6 +84,8 @@ const LABELS: Partial<Record<NotificationType, string>> = {
   production_deployed: "Production deployed",
   forge_deploy_failed: "Forge deploy failed",
   forge_disk_low: "Forge disk low",
+  synthesis_failed: "Synthesis failed",
+  synthesis_finished: "Synthesis finished",
   api_error_rate: "API error rate",
   auth_failure_burst: "Failed sign-in burst",
   auth_sign_in: "Sign-in",

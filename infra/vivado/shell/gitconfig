@@ -1,0 +1,9 @@
+[credential "https://github.com"]
+	helper =
+	helper = !/usr/bin/gh auth git-credential
+[init]
+	defaultBranch = main
+[safe]
+	directory = *
+[advice]
+	detachedHead = false

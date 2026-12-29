@@ -21,6 +21,7 @@ Operating notes and private environment files live outside this repository.
 | [`dr/`](dr/README.md) | Backups and recovery |
 | [`observability/`](observability/README.md) | Metrics, logs and alerts |
 | [`llm/`](llm/README.md) | The local language model |
+| [`vivado/`](vivado/README.md) | Vivado: installing it, its licence, desktop and Mac command |
 | `samba/`, `posix-storage/` | Network drives and storage settings |
 | `platform/` | Resource groups and Terraform for platform resources |
 | `status/` | The agent that reports backup jobs to the status page |
@@ -34,6 +35,8 @@ Operating notes and private environment files live outside this repository.
 | `/mnt/ssd` | NVMe | Recently used files, databases (`/mnt/ssd/db`), S3 read cache, Prometheus |
 | `/mnt/hdd` | Hard disks, pooled with mergerfs | Files not used recently |
 | `/mnt/build` | NVMe | Build cache, checkouts and logs |
+| `/mnt/runtime` | NVMe | Docker and containerd, bound to `/var/lib`; `infra/scripts/forge-runtime-volume.sh` moves them there |
+| `/` | SATA SSD | The system and Vivado |
 | `/mnt/disks/hdd8` | The 8 TB hard disk | A pool member; also local backups, WAL archive and Loki |
 
 The pool has no redundancy: a dead disk loses its files until they are restored.

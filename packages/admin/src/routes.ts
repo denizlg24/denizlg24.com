@@ -91,6 +91,15 @@ export interface SprintRoutes {
   run: (runId: string) => string;
 }
 
+export interface VivadoRoutes {
+  root: string;
+  newProject: string;
+  project: (projectId: string) => string;
+  job: (jobId: string) => string;
+  /** Without an id, the most recent terminal. */
+  terminals: (terminalId?: string) => string;
+}
+
 export interface StudyRoutes {
   index: string;
   notebook: (notebookId: string) => string;
@@ -137,6 +146,7 @@ export interface AdminRoutes {
   latexProject: (projectId: string) => string;
   agentMemory: AgentMemoryRoutes;
   sprints: SprintRoutes;
+  vivado: VivadoRoutes;
   study: StudyRoutes;
   market: MarketRoutes;
   workspace: WorkspaceRoutes;

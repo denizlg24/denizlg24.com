@@ -306,6 +306,93 @@ install_forge_health() {
   exit 1
 }
 
+install_vivado() {
+  local staged="$STAGING_DIR/vivado-agent"
+  local shell="$STAGING_DIR/vivado-shell"
+  local target=/usr/local/bin/vivado-agent
+  local previous=/var/lib/forge-agent/vivado-agent.prev
+  local unit=/etc/systemd/system/vivado-agent.service
+  [ -f "$staged" ] && [ -s "$staged" ] \
+    || { echo "nothing staged at $staged" >&2; exit 1; }
+  chmod 0755 "$staged"
+  "$staged" --version >/dev/null \
+    || { echo "staged vivado-agent does not run on this host" >&2; exit 1; }
+
+  # Built here because its base holds AMD's libraries and exists nowhere else.
+  # Consoles already open keep the image they started with.
+  if [ -f "$shell/Dockerfile" ]; then
+    docker build -q -t local/vivado-shell:2026.2 "$shell" >/dev/null \
+      || { echo "could not build the vivado shell image" >&2; exit 1; }
+    rm -rf -- "$shell"
+  fi
+
+  if [ -f "$unit" ]; then
+    cp -f "$unit" /var/lib/forge-agent/vivado-agent.service.prev
+  else
+    rm -f /var/lib/forge-agent/vivado-agent.service.prev
+  fi
+  install_staged vivado-agent.service "$unit" 0644 \
+    || [ "$?" -eq 1 ] || { echo "could not install vivado-agent.service" >&2; exit 1; }
+
+  local first_install=0
+  if [ -f "$target" ]; then
+    cp -f "$target" "$previous"
+  else
+    first_install=1
+  fi
+  install -m 0755 -o root -g root "$staged" "${target}.new"
+  mv -f "${target}.new" "$target"
+  rm -f "$staged"
+  systemctl daemon-reload
+
+  if [ ! -f /etc/forge/vivado.env ]; then
+    echo "vivado-agent installed; /etc/forge/vivado.env is missing, so not started"
+    return 0
+  fi
+  if ! systemctl is-enabled --quiet vivado-agent.service; then
+    echo "vivado-agent installed; not enabled, so not started"
+    return 0
+  fi
+
+  local host port
+  host="$(awk -F= '$1 == "VIVADO_HOST" { print $2; exit }' /etc/forge/vivado.env)"
+  port="$(awk -F= '$1 == "VIVADO_PORT" { print $2; exit }' /etc/forge/vivado.env)"
+  local url="http://${host:-127.0.0.1}:${port:-4014}/healthz"
+  local healthy=0
+  # Jobs and consoles live in their own containers and outlast the restart.
+  if systemctl restart vivado-agent.service; then
+    for _ in $(seq 1 30); do
+      if curl -sS --max-time 3 "$url" 2>/dev/null \
+        | grep -q '"service":"vivado-agent"'; then
+        healthy=1
+        break
+      fi
+      sleep 1
+    done
+  fi
+  if [ "$healthy" = "1" ]; then
+    echo "vivado-agent restarted"
+    return 0
+  fi
+  echo "vivado-agent did not answer /healthz; rolling back" >&2
+  if [ "$first_install" = "0" ]; then
+    install -m 0755 -o root -g root "$previous" "${target}.new"
+    mv -f "${target}.new" "$target"
+    if [ -f /var/lib/forge-agent/vivado-agent.service.prev ]; then
+      install -m 0644 -o root -g root \
+        /var/lib/forge-agent/vivado-agent.service.prev "$unit"
+    fi
+    systemctl daemon-reload
+    systemctl restart vivado-agent.service || true
+  fi
+  exit 1
+}
+
+if [ "${1:-}" = "--install-vivado" ]; then
+  [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
+  install_vivado
+  exit 0
+fi
 if [ "${1:-}" = "--install-forge-health" ]; then
   [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
   install_forge_health

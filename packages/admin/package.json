@@ -47,6 +47,7 @@
     "@repo/tts": "workspace:*",
     "@repo/ui": "workspace:*",
     "@repo/utils": "workspace:*",
+    "@repo/vivado-ui": "workspace:*",
     "@tanstack/react-table": "^8.21.3",
     "@tiptap/core": "^3.35.3",
     "@tiptap/extension-list": "^3.35.3",

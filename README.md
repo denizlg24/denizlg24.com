@@ -106,6 +106,7 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | `apps/mcp` | MCP server for the whole infrastructure |
 | `apps/status` | [Public status page](https://status.denizlg24.com) with incident detection and triage |
 | `apps/forge-health` | Health sentinel that checks the host's services |
+| `apps/vivado` | FPGA workstation: projects from git, synthesis queue and consoles for Vivado |
 | `apps/picron` | Cron scheduler |
 | `apps/storage-metadata`, `apps/terminal` | Host services for file metadata and tiering, and for the web terminal |
 | `apps/recovery-drive` | Tray app that serves the encrypted backup drive from another computer |
@@ -134,6 +135,7 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | `packages/cloud-ui`, `packages/cloud-auth-client` | Shared interface and authentication pieces for cloud apps |
 | `packages/auth-ui`, `packages/auth-sdk` | Sign-in screens, and the public SDK |
 | `packages/llm-core` | Schema and contract of the LLM platform |
+| `packages/vivado-ui` | Vivado pages shared by the dashboard and the Forge console |
 | `packages/agent-terminal` | Terminal view for live agent runs |
 | `packages/markets` | Portfolio engine, pricing and market data contracts |
 | `packages/macros-core` | Nutrients, servings, weight trend and expenditure |

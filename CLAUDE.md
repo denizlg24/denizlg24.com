@@ -56,7 +56,7 @@ second server. "pi" survives only as a name for the data plane: the `pi` DR prof
 |---|---|
 | Most apps | Containers on Forge, from each app's Dockerfile, deployed by `terraform.yml` from `apps/*/infra`. One approval per release |
 | `api.denizlg24.com` (`apps/api`), PostgreSQL, MongoDB, Redis, Meilisearch | The `deniz-cloud` compose project, driven only through `sudo deniz-platform-ctl`. `release-cloud.yml` applies migrations, then restarts |
-| `apps/{deploy-agent,forge-health,storage-metadata,terminal,agent-runner,picron}` | systemd services on the host, each with its own release workflow |
+| `apps/{deploy-agent,forge-health,storage-metadata,terminal,agent-runner,picron,vivado}` | systemd services on the host, each with its own release workflow |
 | Local model (`infra/llm`), monitoring (`infra/observability`), Samba (`infra/samba`) | Host services |
 
 - `denizlg24.com` is `apps/site`; `admin.denizlg24.com` is `apps/web`. The site passes
@@ -99,6 +99,7 @@ your area before changing it.** Files marked + index further files in subdirecto
 | Network drives | `infra/samba` |
 | MCP server, agent browser, sprint runner | `apps/{mcp,browser,agent-runner}` |
 | LLM gateway and console, speech | `apps/{llm-gateway,ai-gateway,speech}` |
+| Vivado: queue, projects, consoles; installing it | `apps/vivado`; `infra/vivado/README.md` |
 | Status page and incident triage | `apps/status` |
 | Macros: API and moderation, phone app, food catalogue | `apps/macros` +, `apps/macros-mobile` +, `apps/macros-admin`, `apps/nutrition` |
 | Stockwatcher | `apps/stockwatcher` + |
