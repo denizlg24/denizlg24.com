@@ -8,6 +8,7 @@ import {
 } from "bun:test";
 import {
   authAccount,
+  authJwks,
   authSession,
   authUser,
   authVerification,
@@ -162,7 +163,7 @@ describeDb("who may use /api/vivado", () => {
     if (!name.endsWith("_test"))
       throw new Error("PLATFORM_TEST_DATABASE_URL must end in _test");
     await db.execute(
-      sql`TRUNCATE TABLE ${authSession}, ${authVerification}, ${authUser}, ${users} CASCADE`,
+      sql`TRUNCATE TABLE ${authSession}, ${authVerification}, ${authUser}, ${users}, ${authJwks} CASCADE`,
     );
     superCookie = await seedUser("vivado-owner", "superuser");
     userCookie = await seedUser("vivado-member", "user");
