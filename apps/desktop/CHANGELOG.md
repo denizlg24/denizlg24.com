@@ -7,6 +7,16 @@ under `### Added`, `### Changed`, `### Fixed`; inside a release only bullets,
 paragraphs, **bold**, `code` and links are understood. `bun run bump:desktop
 <patch|minor|major>` opens the entry for the next version.
 
+## 3.11.0 — 2026-12-29
+
+### Added
+- Vivado on Forge: projects cloned from git, a job queue for lint, simulation, synthesis, implementation, bitstreams and Tcl scripts, with timing, utilization, power, messages and logs for each run.
+- Vivado terminals: a shell with git and `gh`, and a Tcl console.
+- Sprint runs can be steered from their terminal.
+
+### Changed
+- Agent chats and tasks can run on the self-hosted model.
+
 ## 3.10.0 — 2026-12-08
 
 ### Added
