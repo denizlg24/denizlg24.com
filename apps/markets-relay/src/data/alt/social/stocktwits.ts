@@ -40,7 +40,7 @@ let refusedUntil = 0;
 function checkRefused() {
   if (Date.now() < refusedUntil)
     throw new AltUnavailable(
-      `${LABEL} is resting after a refusal.`,
+      `${LABEL} is resting after a refusal. Try again in half an hour.`,
       503,
       false,
     );
@@ -367,6 +367,7 @@ async function buildBoard() {
   }
   if (missed > rows.length / 4 || rows.every((row) => row.bullish === null))
     throw new AltUnavailable(`${LABEL} gave no sentiment.`);
+  checkRefused();
   await writeDocument(SOURCE, BOARD, {
     market: rows.slice(0, gauges.length),
     trending: rows.slice(gauges.length),
@@ -408,11 +409,13 @@ export async function socialBoard(): Promise<AltResult<SocialBoard>> {
   const parsed = stored ? socialBoardSchema.safeParse(stored.value) : null;
   if (!stored || !boardFresh(stored.fetchedAt))
     startInBackground("stocktwits-board", buildBoard);
-  if (!stored || !parsed?.success)
+  if (!stored || !parsed?.success) {
+    checkRefused();
     throw new AltUnavailable(
       `${LABEL} is being read. Try again in a few minutes.`,
       503,
     );
+  }
   return {
     data: parsed.data,
     source: LABEL,
