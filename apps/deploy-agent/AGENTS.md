@@ -72,7 +72,12 @@ missing every 30 minutes. The backup's error names the deployment.
 
 ## Reboots
 
-- **The board hangs on reset**, so the Intel watchdog forces it. That takes all of
+- **The board can hang on reset**, which takes someone at the power button. Reboots go
+  through kexec instead: `forge-kexec-load` keeps GRUB's default kernel loaded, and
+  systemd uses it for any `reboot`. Check `/sys/kernel/kexec_loaded` is 1 first.
+- The NVIDIA driver is unloaded last (`forge-kexec.shutdown`), since kexec does not
+  reset the GPU.
+- The Intel watchdog is the fallback, and has failed once. It takes all of
   `forge-watchdog.service`, `RebootWatchdogSec` and `watchdog.stop_on_reboot=0` on the
   kernel command line.
 - **`forge_reboot` is the safe way**: it drains deployments and recovery pushes, then

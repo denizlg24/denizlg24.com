@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Keeps the kernel GRUB would boot loaded for kexec. While one is loaded,
+# `systemctl reboot` and `reboot` start it directly, so the board's firmware,
+# which hangs on some resets (see forge-watchdog.conf), is never involved.
+#
+# Read from grub.cfg rather than /proc/cmdline: a kernel upgrade or a changed
+# parameter then applies to the next reboot, as it would through GRUB.
+
+set -euo pipefail
+
+CFG=/boot/grub/grub.cfg
+
+read -r kernel args < <(awk '$1 == "linux" { $1 = ""; print; exit }' "$CFG")
+initrd="$(awk '$1 == "initrd" { print $2; exit }' "$CFG")"
+
+# GRUB's paths are relative to its own partition when /boot is a separate one.
+if mountpoint -q /boot; then
+  kernel="/boot$kernel"
+  initrd="/boot$initrd"
+fi
+
+cmdline=()
+read -ra words <<< "$args"
+for word in "${words[@]}"; do
+  # Variables GRUB expands itself, such as $vt_handoff.
+  [[ "$word" == \$* ]] || cmdline+=("$word")
+done
+[[ " ${cmdline[*]} " == *" root="* && -r "$kernel" && -r "$initrd" ]] || {
+  echo "no usable default entry in $CFG" >&2
+  exit 1
+}
+
+# A failed load leaves nothing loaded, and a reboot then goes through the
+# firmware, which beats starting a kernel that has since been removed.
+if (( $(cat /sys/kernel/kexec_loaded) )); then kexec --unload; fi
+kexec --load "$kernel" --initrd="$initrd" --append="${cmdline[*]}"
+echo "loaded $kernel: ${cmdline[*]}"
