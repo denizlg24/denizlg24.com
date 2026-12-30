@@ -4,6 +4,7 @@
 install unpack VERSION             from the web installer in installers/
 install authorize                  email and password on stdin, one per line
 install run VERSION [--devices A,B] [--replace]
+install restore                    after a reboot in the middle of a run
 """
 import argparse
 import fcntl
@@ -209,10 +210,59 @@ def size(path):
     return int(sp.check_output(['du', '-sxB1', path]).split()[0])
 
 
-def remove(path):
-    print(f'Removing {path.name}', flush=True)
-    shutil.rmtree(path)
-    shutil.rmtree(TOOLS / '.xinstall' / path.name, ignore_errors=True)
+def discard(version):
+    for path in (TOOLS / '.xinstall' / version, TOOLS / version):
+        if path.exists():
+            shutil.rmtree(path)
+
+
+def use(version):
+    temporary = READY.with_name('.ready.new')
+    temporary.write_text(version)
+    temporary.replace(READY)
+
+
+def aside(version):
+    """Where a release waits, and its installer's record inside it, so that one rename moves both."""
+    return TOOLS / f'{version}.previous', '.xinstall-record'
+
+
+def replacing():
+    """Names a release from before its replacement touches it until the swap has ended."""
+    return TOOLS / '.replacing'
+
+
+def set_aside(version):
+    previous, record = aside(version)
+    temporary = TOOLS / '.replacing.new'
+    temporary.write_text(version)
+    temporary.replace(replacing())
+    # Without `.held`, a reboot cannot take a half-installed release for this one.
+    HELD.unlink()
+    if (TOOLS / '.xinstall' / version).is_dir():
+        (TOOLS / '.xinstall' / version).rename(TOOLS / version / record)
+    (TOOLS / version).rename(previous)
+
+
+def end_replacement():
+    """Keeps the new copy if it is in use, and brings the old one back otherwise.
+
+    Every step may be the last before a power loss, and the next call goes on from there."""
+    if not replacing().is_file():
+        return
+    version = replacing().read_text().strip()
+    previous, record = aside(version)
+    if version and not (READY.is_file() and READY.read_text().strip() == version):
+        if previous.is_dir():
+            discard(version)
+            previous.rename(TOOLS / version)
+        if (TOOLS / version / record).is_dir():
+            (TOOLS / version / record).rename(TOOLS / '.xinstall' / version)
+        HELD.unlink(missing_ok=True)
+        use(version)
+    if version and previous.is_dir():
+        shutil.rmtree(previous)
+    replacing().unlink()
 
 
 def doomed(version, current, replace):
@@ -220,11 +270,11 @@ def doomed(version, current, replace):
     target = TOOLS / version
     if version == current and not replace:
         fail(f'{version} is already installed; replace it to change its devices')
-    # Left by an install that failed, unless it is the one in use.
-    paths = [target] if target.exists() else []
+    # Left by an install that failed. The release in use is set aside instead.
+    paths = [target] if target.exists() and version != current else []
     others = sorted((path for path in TOOLS.iterdir()
                      if path.is_dir() and re.fullmatch(r'\d{4}\.\d', path.name)
-                     and path != target),
+                     and path not in paths),
                     key=lambda path: (path.name == current, path.name))
     free = shutil.disk_usage(TOOLS).free + sum(map(size, paths))
     while free < INSTALL_GIB * GIB:
@@ -238,6 +288,9 @@ def doomed(version, current, replace):
 
 def restore():
     """Puts back the release an interrupted install was holding."""
+    end_replacement()
+    for name in ('.ready.new', '.replacing.new'):
+        (TOOLS / name).unlink(missing_ok=True)
     if not HELD.is_file():
         return
     if not READY.exists() and (TOOLS / HELD.read_text().strip() / 'Vivado/bin/vivado').is_file():
@@ -256,14 +309,15 @@ def run(version, devices, replace):
         check_station()
         refuse_open_sessions()
 
+    restore()
     check()
     configure(devices)
     current = READY.read_text().strip() if READY.is_file() else None
     doomed(version, current, replace)
 
-    if current:
-        READY.replace(HELD)
     try:
+        if current:
+            READY.replace(HELD)
         drain()
         # Hours may have passed, and nothing after this can be taken back.
         check()
@@ -272,7 +326,10 @@ def run(version, devices, replace):
         if current in [path.name for path in paths]:
             HELD.unlink()
         for path in paths:
-            remove(path)
+            print(f'Removing {path.name}', flush=True)
+            discard(path.name)
+        if version == current and TOOLS / version not in paths:
+            set_aside(version)
         shutil.rmtree(HOME / '.Xilinx/registry', ignore_errors=True)
         CACHE.mkdir(exist_ok=True)
         try:
@@ -286,11 +343,9 @@ def run(version, devices, replace):
             verify(version)
         except BaseException:
             sp.run(DOCKER + ['rm', '-f', 'vivado-install'], capture_output=True)
-            shutil.rmtree(TOOLS / version, ignore_errors=True)
+            discard(version)
             raise
-        temporary = TOOLS / '.ready.new'
-        temporary.write_text(version)
-        temporary.replace(READY)
+        use(version)
         print(f'Vivado {version} is ready', flush=True)
     finally:
         restore()
@@ -303,6 +358,7 @@ def main():
     actions = parser.add_subparsers(dest='action', required=True)
     actions.add_parser('unpack').add_argument('version')
     actions.add_parser('authorize')
+    actions.add_parser('restore')
     installs = actions.add_parser('run')
     installs.add_argument('version')
     installs.add_argument('--devices', default='Artix-7 FPGAs')
@@ -320,6 +376,8 @@ def main():
     except BlockingIOError:
         fail('another install is running')
     restore()
+    if args.action == 'restore':
+        return
     if args.action == 'unpack':
         unpack(args.version)
     elif args.action == 'authorize':

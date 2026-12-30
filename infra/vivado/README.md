@@ -98,9 +98,16 @@ The AMD token is deleted at the end. Progress is also in
 One release with Artix-7 takes 61 GB. With room for a second, the release in use
 stays until the new one has built, and stays after that: delete it by hand. If
 the install fails, the queue goes back to the old one. Without the room, `replace`
-deletes the release in use, after every check but before the download: if the
-install then fails there is no Vivado until a rerun succeeds. Run the same
-version with `replace` to change its devices.
+deletes releases to make it, those not in use first, after every check but before
+the download. If the release in use had to go and the install fails, there is no
+Vivado until a rerun succeeds.
+
+Run the same version with `replace` to change its devices, and name every family
+to keep, not only the new one:
+`-f 'devices=Artix-7 FPGAs,Install Devices for Kria SOMs and Starter Kits'`.
+With 75 GB free the release in use is set aside as `<version>.previous`, and comes
+back if the install fails. If Forge goes down in the middle, the queue stays closed
+until `/mnt/build/vivado-setup/install restore` or the next install.
 
 ## Provisioning a new host
 
