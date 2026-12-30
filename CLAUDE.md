@@ -106,6 +106,7 @@ your area before changing it.** Files marked + index further files in subdirecto
 | Family budgets: web and API, phones | `apps/sobra`, `apps/sobra-mobile` |
 | LaTeX, print, storage UI, Envoy CLI | `apps/{latex,print,storage,envoy-cli}` |
 | Stream: web and TV, phones | `apps/stream` +, `apps/stream-mobile` + |
+| Aznik, the language-model chip: a private submodule, empty until `git submodule update --init hardware/aznik`. Commit there first, then move the pin here. Its contents never go into this repo | `hardware/aznik/README.md` |
 | iPhone and other native apps | `apps/{jarvis,location,hours,voice}-mobile`, `apps/tally-macos`, `apps/tv-launcher` |
 
 Backups and restores: `docs/dr/README.md` and `infra/dr/README.md`. CI and releases:

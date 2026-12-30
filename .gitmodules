@@ -1,0 +1,3 @@
+[submodule "hardware/aznik"]
+	path = hardware/aznik
+	url = https://github.com/denizlg24/aznik.git

@@ -122,6 +122,12 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | `apps/sandbox`, `apps/browser` | Isolated code execution and a browser for the in-app agent |
 | `apps/email-classifier` | Email classifier used by triage |
 
+## Hardware
+
+| Path | Description |
+| --- | --- |
+| `hardware/aznik` | A reloadable language-model chip. A submodule of a private repository, so the link does not open for others |
+
 ## Packages
 
 | Path | Description |
