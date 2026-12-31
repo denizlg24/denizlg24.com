@@ -126,14 +126,20 @@ export function OneSecond() {
     );
     const gone = new AbortController();
     fetch("/second.txt", { signal: gone.signal })
-      .then((response) => (response.ok ? response.text() : ""))
+      .then((response) => {
+        if (!response.ok) throw new Error(`Text answered ${response.status}`);
+        return response.text();
+      })
       .then(async (body) => {
         await document.fonts.ready;
         text = body;
         sizes.observe(canvas);
         sight.observe(canvas);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!gone.signal.aborted && canvas.parentElement)
+          canvas.parentElement.dataset.failed = "true";
+      });
     return () => {
       gone.abort();
       cancelAnimationFrame(frame);

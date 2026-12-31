@@ -42,13 +42,27 @@ export async function mount(
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
-  const light = await new HDRLoader().loadAsync("/studio.hdr");
-  const filter = new THREE.PMREMGenerator(renderer);
-  scene.environment = filter.fromEquirectangular(light).texture;
-  light.dispose();
-  filter.dispose();
-
-  const actor = await build({ scene, camera, renderer, still });
+  const release = () => {
+    scene.environment?.dispose();
+    scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.geometry.dispose();
+      for (const material of [object.material].flat()) material.dispose();
+    });
+    renderer.dispose();
+  };
+  const prepare = async () => {
+    const light = await new HDRLoader().loadAsync("/studio.hdr");
+    const filter = new THREE.PMREMGenerator(renderer);
+    scene.environment = filter.fromEquirectangular(light).texture;
+    light.dispose();
+    filter.dispose();
+    return build({ scene, camera, renderer, still });
+  };
+  const actor = await prepare().catch((error) => {
+    release();
+    throw error;
+  });
   const pointer = new THREE.Vector2();
   const eased = new THREE.Vector2();
   const clock = new THREE.Timer();
@@ -60,7 +74,7 @@ export async function mount(
     const delta = Math.min(clock.getDelta(), 0.05);
     eased.lerp(pointer, 1 - Math.exp(-delta * 4));
     const moving = actor.update({
-      time: clock.getElapsed(),
+      time: still ? 0 : clock.getElapsed(),
       delta,
       pointer: eased,
     });
@@ -83,11 +97,12 @@ export async function mount(
     wake();
   };
   const move = (event: PointerEvent) => {
+    if (still) return;
     pointer.set(
       (event.clientX / innerWidth) * 2 - 1,
       (event.clientY / innerHeight) * 2 - 1,
     );
-    if (!still) wake();
+    wake();
   };
 
   const sizes = new ResizeObserver(resize);
@@ -107,13 +122,7 @@ export async function mount(
     removeEventListener("pointermove", move);
     removeEventListener("scroll", wake);
     actor.dispose?.();
-    scene.environment?.dispose();
-    scene.traverse((object) => {
-      if (!(object instanceof THREE.Mesh)) return;
-      object.geometry.dispose();
-      for (const material of [object.material].flat()) material.dispose();
-    });
-    renderer.dispose();
+    release();
   };
 }
 

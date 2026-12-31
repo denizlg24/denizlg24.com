@@ -391,11 +391,11 @@ function boardMaterial(font: string) {
         const via = (x: number, y: number, r: number) => {
           context.fillStyle = tone.bare;
           context.beginPath();
-          context.arc(x, y, r, 0, 7);
+          context.arc(x, y, r, 0, Math.PI * 2);
           context.fill();
           context.fillStyle = kind === "metal" ? "rgb(0 200 0)" : "#050607";
           context.beginPath();
-          context.arc(x, y, r * 0.5, 0, 7);
+          context.arc(x, y, r * 0.5, 0, Math.PI * 2);
           context.fill();
         };
         for (let n = 0; n < 420; n++) {
@@ -409,7 +409,7 @@ function boardMaterial(font: string) {
             context.strokeStyle = tone.bare;
             context.lineWidth = 0.13;
             context.beginPath();
-            context.arc(x, y, 0.235, 0, 7);
+            context.arc(x, y, 0.235, 0, Math.PI * 2);
             context.stroke();
           }
         context.strokeStyle = context.fillStyle = print;
@@ -472,7 +472,9 @@ const PARTS: readonly (readonly [
 function rw0(font: string) {
   const board = new THREE.Group();
   const holes = [-4.78, 4.78].flatMap((x) =>
-    [-3.18, 3.18].map((y) => new THREE.Path().absarc(x, y, 0.17, 0, 7, true)),
+    [-3.18, 3.18].map((y) =>
+      new THREE.Path().absarc(x, y, 0.17, 0, Math.PI * 2, true),
+    ),
   );
   board.add(
     mesh(

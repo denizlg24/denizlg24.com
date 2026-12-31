@@ -82,7 +82,8 @@ export default function Home() {
           <h2>Real-time reasoning for agents</h2>
           <p className="lead">
             Agentic workloads think in long chains, one token after another. At
-            17,000 tokens per second, this page of Babbage takes one second.
+            RW1’s target of 17,000 tokens per second, this page of Babbage takes
+            one second.
           </p>
         </div>
         <OneSecond />
@@ -114,7 +115,10 @@ export default function Home() {
                 <th scope="row">{run.model}</th>
                 <td>{run.kind}</td>
                 <td className="n">{run.answer} tokens</td>
-                <td className="n rate">{run.rate.toLocaleString("en-US")}</td>
+                <td className="n rate">
+                  {run.rate.toLocaleString("en-US")}
+                  <span className="unit"> tokens/s</span>
+                </td>
               </tr>
             ))}
           </tbody>

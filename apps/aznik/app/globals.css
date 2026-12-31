@@ -369,6 +369,14 @@ tbody th {
   font-variant-numeric: tabular-nums;
 }
 
+.unit {
+  display: none;
+}
+
+.page[data-failed] {
+  display: none;
+}
+
 .rate {
   width: 36%;
   padding-right: 0;
@@ -805,6 +813,12 @@ footer p {
     align-self: center;
     color: var(--soft);
     font-size: 15px;
+  }
+
+  .unit {
+    display: inline;
+    font-size: 15px;
+    letter-spacing: 0;
   }
 
   .proof .rate {
