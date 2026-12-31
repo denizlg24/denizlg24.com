@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { dashboardFromHash, dashboardLink } from "./assistant-types";
 import { deskSchema } from "./desk";
 import { localDesk, proposal, proposedDesk, starters } from "./desk-setup";
 import { infrastructureWindow, macro, transform } from "./market-indicators";
@@ -89,6 +90,10 @@ test("infrastructure changes use calendar baselines and leave gaps empty", () =>
 });
 
 test("Forecast monitors are addressable without a dashboard", () => {
+  for (const fn of ["GDPNOW", "FEDFUNDS", "AIX"]) {
+    const state = { view: "monitor" as const, fn };
+    expect(dashboardFromHash(dashboardLink(state).slice(1))).toEqual(state);
+  }
   expect(parseCommand("GDPNOW")).toEqual({ kind: "monitor", fn: "GDPNOW" });
   for (const cmd of ["FEDFUNDS", "FEDWATCH"])
     expect(parseCommand(cmd)).toEqual({ kind: "monitor", fn: "FEDFUNDS" });

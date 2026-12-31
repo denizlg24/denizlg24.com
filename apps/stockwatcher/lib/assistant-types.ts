@@ -22,7 +22,7 @@ export const dashboardSchema = z.object({
   period: z.enum(overlayRanges).optional(),
   fn: z
     .string()
-    .regex(/^[A-Z]{1,5}$/)
+    .regex(/^(?:[A-Z]{1,5}|GDPNOW|FEDFUNDS)$/)
     .optional(),
   researchTab: z.enum(["company", "filings", "social", "journal"]).optional(),
   portfolioTab: z
