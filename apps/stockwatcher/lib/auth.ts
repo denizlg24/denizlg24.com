@@ -17,7 +17,18 @@ export const demoEnabled = () =>
   process.env.DEMO_MODE === "1" ||
   (process.env.DEMO_MODE !== "0" && process.env.NODE_ENV === "development");
 
+// This preview runs behind a TLS proxy, with a different hostname per build.
+function previewOrigin(request?: Request) {
+  const host = request?.headers.get("host");
+  if (
+    host &&
+    /^stockwatcher-preview-sw-596-[a-z0-9]+\.denizlg24\.com$/.test(host)
+  )
+    return `https://${host}`;
+}
 export function appOrigin(request?: Request): string {
+  const preview = previewOrigin(request);
+  if (preview) return preview;
   if (process.env.APP_URL) {
     const url = new URL(process.env.APP_URL);
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -140,9 +151,9 @@ export function oidcConfiguration() {
 }
 
 export function sameOrigin(request: Request) {
-  const expected = process.env.APP_URL
-    ? appOrigin()
-    : new URL(request.url).origin;
+  const expected =
+    previewOrigin(request) ??
+    (process.env.APP_URL ? appOrigin() : new URL(request.url).origin);
   return request.headers.get("origin") === expected;
 }
 
