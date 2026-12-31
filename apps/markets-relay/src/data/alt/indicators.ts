@@ -182,6 +182,65 @@ export function tokens(html: string): Sample[] {
     .slice(0, 5);
 }
 
+/** Daily on-demand index, including today's provisional mark. Distinct from Vast offers. */
+export function gpuHistory(text: string): Sample[] {
+  const result = z
+    .object({
+      stale: z.boolean(),
+      indexes: z.array(
+        z.object({
+          gpu_name: z.string(),
+          daily: z.array(
+            z.object({
+              date: z.iso.date(),
+              close: z.number().positive().nullable(),
+              clouds: z.number().int().nonnegative(),
+            }),
+          ),
+        }),
+      ),
+    })
+    .parse(JSON.parse(text));
+  if (result.stale)
+    throw new AltUnavailable("United Compute marked its index stale.");
+  return result.indexes.flatMap((index) =>
+    index.daily.flatMap((day) =>
+      day.close === null
+        ? []
+        : [
+            {
+              label: index.gpu_name,
+              date: day.date,
+              value: day.close,
+              count: day.clouds,
+            },
+          ],
+    ),
+  );
+}
+
+/** OpenRouter labels each bucket by its Monday. Only count a week once all seven UTC days have elapsed. */
+export function tokenHistory(text: string, now = Date.now()): Sample[] {
+  const week = z.object({
+    x: z.iso.date(),
+    ys: z.record(z.string(), z.number().nonnegative()),
+  });
+  const { data } = z
+    .object({ data: z.object({ data: z.array(week) }) })
+    .parse(JSON.parse(text));
+  return data.data.flatMap(({ x, ys }) => {
+    if (Date.parse(x) + 7 * 86400000 > now || !Object.hasOwn(ys, "Others"))
+      return [];
+    return [
+      {
+        label: "All models",
+        date: x,
+        value: Object.values(ys).reduce((a, b) => a + b, 0) / 1e12,
+      },
+    ];
+  });
+}
+
 const gpuQuery = {
   limit: 100,
   gpu_name: { in: ["H100 SXM", "H100 PCIE", "A100 SXM4", "H200", "B200"] },
@@ -196,6 +255,22 @@ const te = (slug: string, label: string): Feed => [
 ];
 type Feed = [string, string, (text: string) => Sample[]];
 const feeds = new Map<string, Feed>([
+  [
+    "gpuindex",
+    [
+      "United Compute",
+      "https://unitedcompute.ai/api/v1/index?history=daily",
+      gpuHistory,
+    ],
+  ],
+  [
+    "tokenhistory",
+    [
+      "OpenRouter",
+      "https://openrouter.ai/api/frontend/v1/public/stats/rankings/model-rankings-chart",
+      tokenHistory,
+    ],
+  ],
   [
     "gdpnow",
     [
@@ -236,7 +311,7 @@ export async function indicators(params: URLSearchParams) {
   const spec = { source: `market-indicators-${key}`, key, schema: series };
   const { value, fetchedAt, stale } = await cached({
     ...spec,
-    ttlMs: key === "gpu" ? 3600000 : 14400000,
+    ttlMs: key === "gpu" || key === "gpuindex" ? 3600000 : 14400000,
     load: async () => {
       const fresh = parse(await altText(source, url, { maxBytes: 6000000 }));
       if (!fresh.length)

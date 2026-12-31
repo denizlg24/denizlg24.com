@@ -8,7 +8,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { downloadCsv } from "@/lib/export";
 import {
+  infrastructureWindow,
   links,
   type Metric,
   macro,
@@ -18,7 +20,7 @@ import {
   type SectorTable,
   transform,
 } from "@/lib/market-indicators";
-import { tone } from "@/lib/utils";
+import { amount, percent, tone } from "@/lib/utils";
 import { Segment, useAlt } from "./alt/market";
 import { WidgetFrame } from "./desk/frame";
 
@@ -37,10 +39,18 @@ function Link({ url, label }: { url: string; label: string }) {
     </a>
   );
 }
-function Plot({ points, unit }: { points: Point[]; unit: string }) {
+function Plot({
+  points,
+  unit,
+  height = 155,
+}: {
+  points: Point[];
+  unit: string;
+  height?: number;
+}) {
   if (points.length < 2) return null;
   return (
-    <div style={{ height: 155, minWidth: 0 }}>
+    <div style={{ height, minWidth: 0 }}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={points}>
           <XAxis dataKey="date" minTickGap={45} fontSize={10} />
@@ -150,23 +160,211 @@ function Compute({ gpu }: { gpu: boolean }) {
     </div>
   );
 }
+const gpuRanges = [
+  ["7", "7D"],
+  ["30", "30D"],
+  ["0", "All"],
+] as const;
+const tokenRanges = [
+  ["28", "4W"],
+  ["84", "12W"],
+  ["0", "All"],
+] as const;
+function InfrastructureSeries({
+  gpu,
+  compact = false,
+}: {
+  gpu: boolean;
+  compact?: boolean;
+}) {
+  const { data, isLoading } = useAlt<Sample[]>(
+    "market.indicators",
+    { feed: gpu ? "gpuindex" : "tokenhistory" },
+    hour,
+  );
+  const [selected, select] = useState("H100 SXM");
+  const [range, setRange] = useState<string>(gpu ? "30" : "84");
+  const rows = data?.data ?? [];
+  const names = [
+    ...new Set(rows.filter((r) => r.date === data?.asOf).map((r) => r.label)),
+  ];
+  const name = names.includes(selected) ? selected : names[0];
+  const series = rows.filter((r) => r.label === name);
+  const period = infrastructureWindow(series, Number(range), gpu ? 1 : 7);
+  const unit = gpu ? "USD / GPU-hour" : "trillion tokens";
+  const label = gpu ? "GPU rental index" : "Weekly token usage";
+  const source = gpu ? "United Compute · CC BY 4.0" : "OpenRouter";
+  const url = gpu
+    ? "https://unitedcompute.ai/gpu-price-index"
+    : "https://openrouter.ai/rankings";
+  return (
+    <section className="infra-series" aria-label={label}>
+      <div className="indicator-links">
+        {gpu && name ? (
+          <select
+            className="studio-select"
+            aria-label="GPU model"
+            value={name}
+            onChange={(event) => select(event.target.value)}
+          >
+            {names.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        ) : (
+          <strong>{gpu ? label : "All models"}</strong>
+        )}
+        <Segment
+          label={`${label} history`}
+          value={range}
+          onChange={setRange}
+          options={gpu ? gpuRanges : tokenRanges}
+        />
+      </div>
+      {period ? (
+        <>
+          <div className="infra-print">
+            <strong>{amount(period.last.value)}</strong> {unit}
+            <span className={tone(period.change)}>
+              {period.delta !== null
+                ? `${period.delta > 0 ? "+" : ""}${amount(period.delta)} (${percent(period.change)})`
+                : "—"}{" "}
+              {gpu ? "vs prior day" : "vs prior week"}
+            </span>
+          </div>
+          <p className="meta">
+            {gpu
+              ? `${period.last.count} clouds · ${period.last.date} · today provisional`
+              : `Week of ${period.last.date} · completed weeks`}
+          </p>
+          <Plot
+            points={period.visible}
+            unit={unit}
+            height={compact ? 155 : 230}
+          />
+          <div className="infra-stats">
+            <span>
+              Low <b>{amount(period.low)}</b>
+            </span>
+            <span>
+              High <b>{amount(period.high)}</b>
+            </span>
+            <span>
+              Period{" "}
+              <b className={tone(period.periodChange)}>
+                {percent(period.periodChange)}
+              </b>
+            </span>
+          </div>
+          {!compact && (
+            <details>
+              <summary>History · {period.visible.length} observations</summary>
+              <button
+                type="button"
+                className="desk-link"
+                onClick={() =>
+                  downloadCsv(
+                    period.visible.map((p) => ({
+                      date: p.date,
+                      series: p.label,
+                      value: p.value,
+                      unit,
+                      source,
+                    })),
+                    gpu ? "gpu-rentals" : "weekly-tokens",
+                  )
+                }
+              >
+                Download CSV
+              </button>
+              <div className="infra-history">
+                <table className="indicator-table">
+                  <thead>
+                    <tr>
+                      <th>{gpu ? "Date" : "Week of"}</th>
+                      <th>{unit}</th>
+                      <th>Change</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {period.visible
+                      .slice()
+                      .reverse()
+                      .map((point) => {
+                        const prev = series.find(
+                          (p) =>
+                            Date.parse(point.date) - Date.parse(p.date) ===
+                            (gpu ? 1 : 7) * 86400000,
+                        );
+                        const change = prev?.value
+                          ? (point.value / prev.value - 1) * 100
+                          : null;
+                        return (
+                          <tr key={point.date}>
+                            <td>{point.date}</td>
+                            <td>{amount(point.value)}</td>
+                            <td className={tone(change)}>{percent(change)}</td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+        </>
+      ) : (
+        <p>{isLoading ? "Loading history…" : "History unavailable"}</p>
+      )}
+      <p className="meta">
+        <Link url={url} label={source} />{" "}
+        {data &&
+          ` · fetched ${new Date(data.fetchedAt).toLocaleString()}${data.stale ? " · stale" : ""}`}
+      </p>
+    </section>
+  );
+}
 function Infrastructure() {
   const [tab, set] = useState<"gpu" | "tokens">("gpu");
   return (
     <div className="indicator-block">
+      <Segment
+        label="AI infrastructure"
+        options={[
+          ["gpu", "GPU rentals"],
+          ["tokens", "Tokens"],
+        ]}
+        value={tab}
+        onChange={set}
+      />
+      <InfrastructureSeries compact key={tab} gpu={tab === "gpu"} />
+    </div>
+  );
+}
+
+export function InfrastructureMonitor() {
+  return (
+    <div className="indicator-block">
       <div className="indicator-links">
-        <Segment
-          label="AI infrastructure"
-          options={[
-            ["gpu", "GPU rentals"],
-            ["tokens", "Tokens"],
-          ]}
-          value={tab}
-          onChange={set}
-        />
-        <Link url={links.ai} label="AI hub" />
+        <h2>AI infrastructure</h2>
+        <Link url={links.ai} label="MacroMicro AI hub" />
       </div>
-      <Compute key={tab} gpu={tab === "gpu"} />
+      <div className="infra-grid">
+        {[true, false].map((gpu) => (
+          <div className="section" key={String(gpu)}>
+            <header className="section-head">
+              <h2>{gpu ? "GPU rental index" : "Weekly token usage"}</h2>
+            </header>
+            <InfrastructureSeries gpu={gpu} />
+            <p className="meta">
+              {gpu
+                ? "Median of each cloud’s lowest available on-demand rate for one GPU. Today’s price can change."
+                : "Total across OpenRouter’s published weekly series, including other models. The ranking below covers a rolling week."}
+            </p>
+            <Compute gpu={gpu} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -174,6 +372,13 @@ export function IndicatorWidget({ kind }: { kind: "economy" | "compute" }) {
   return (
     <WidgetFrame
       label={kind === "economy" ? "US economy" : "AI infrastructure"}
+      actions={
+        kind === "compute" ? (
+          <a className="desk-link" href="#monitor?fn=AIX">
+            Monitor →
+          </a>
+        ) : undefined
+      }
     >
       {kind === "economy" ? <Economy /> : <Infrastructure />}
     </WidgetFrame>
@@ -270,7 +475,9 @@ export function EconomicMonitor({ catalog }: { catalog: React.ReactNode }) {
             <Economy />
           ) : (
             <>
-              <Infrastructure />
+              <a className="indicator-link" href="#monitor?fn=AIX">
+                AI infrastructure →
+              </a>
               <div className="indicator-links">
                 <Link
                   url={links.surprise}

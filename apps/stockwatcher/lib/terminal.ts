@@ -194,6 +194,11 @@ export const monitorFunctions = [
     detail: "Top gainers, losers and volume",
   },
   { code: "WEI", label: "World indices", detail: "Global equity benchmarks" },
+  {
+    code: "AIX",
+    label: "AI infrastructure",
+    detail: "GPU rental indices and weekly token usage",
+  },
   { code: "ECO", label: "Economics", detail: "Rates, inflation, jobs (FRED)" },
   {
     code: "GC",
@@ -631,6 +636,7 @@ const monitorCodes = new Map<string, MonitorFunction>([
   ["MOV", "MOST"],
   ["WEI", "WEI"],
   ["WI", "WEI"],
+  ["AIX", "AIX"],
   ["ECO", "ECO"],
   ["ECST", "ECO"],
   ["MACRO", "ECO"],
