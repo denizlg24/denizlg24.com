@@ -37,7 +37,7 @@ const PRODUCTS = [
       ["Context", "512 tokens"],
       ["Models run", "4, bit-exact"],
       ["Architectures", "Dense and mixture-of-experts transformers"],
-      ["Workload", "Single stream, no batching"],
+      ["Toolchain", "Compiles from ONNX"],
     ],
     basis: "Cycle-accurate simulation. Concept render.",
   },

@@ -58,8 +58,9 @@ export default function Home() {
         <h2>Four models, one core, bit-exact</h2>
         <p className="lead">
           The RW0 prototype runs published open-weight models without a change
-          to the hardware, dense and mixture-of-experts alike. Every token
-          matches the software reference bit for bit.
+          to the hardware, dense and mixture-of-experts alike. Each one compiles
+          straight from ONNX, and every token matches the software reference bit
+          for bit.
         </p>
         <table>
           <thead>
