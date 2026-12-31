@@ -25,6 +25,11 @@ async function signIn(page: Page, name: "Alice" | "Bob") {
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in", exact: true }).click();
   await page.getByRole("link", { name: `Continue as ${name}` }).click();
+  const keep = page.getByRole("button", { name: /Keep .* layout/ });
+  await expect(
+    keep.or(page.getByRole("heading", { name: "Desk", level: 1 })),
+  ).toBeVisible();
+  if (await keep.isVisible()) await keep.click();
   await expect(
     page.getByRole("heading", { name: "Desk", level: 1 }),
   ).toBeVisible();

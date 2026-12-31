@@ -207,7 +207,7 @@ export function SectionFoot({ children }: { children: ReactNode }) {
   return <footer className="section-foot">{children}</footer>;
 }
 
-type SortValue = number | string | null | undefined;
+export type SortValue = number | string | null | undefined;
 export type SortDirection = "asc" | "desc";
 export type SortState<K extends string> = { key: K; dir: SortDirection };
 

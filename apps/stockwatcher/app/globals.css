@@ -18,6 +18,8 @@
 @import "./styles/admin.css";
 @import "./styles/account.css";
 @import "./styles/landing.css";
+@import "./styles/macro.css";
+@import "./styles/desk-setup.css";
 @custom-variant dark (
   &:where(
     [data-theme="dark"],

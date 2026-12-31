@@ -51,6 +51,7 @@ import {
 import { DockResizer } from "./assistant/dock-resizer";
 import { useDockWidth } from "./assistant/dock-width";
 import { Desk } from "./desk/desk";
+import { DeskSetup } from "./desk/setup";
 import { FearGreedPanel } from "./fear-greed";
 import type { Save } from "./forms";
 import { useLiveStatus } from "./live-quotes";
@@ -178,6 +179,8 @@ export function Dashboard({
   );
   const workspace = record.data;
   const hash = useHash();
+  const setup = !workspace.deskSetup && (!account.demo || hash === "setup");
+  const [startedInSetup] = useState(setup);
   const view = viewFromHash(hash) ?? homeView(workspace.settings.home);
   const explicit = dashboardFromHash(hash);
   const recent = workspace.dashboard;
@@ -403,7 +406,7 @@ export function Dashboard({
     );
   }, [save]);
   useEffect(() => {
-    if (workspace.tourSeen || navigator.webdriver) return;
+    if (setup || workspace.tourSeen || navigator.webdriver) return;
     const timer = setTimeout(beginTour, 900);
     return () => clearTimeout(timer);
     // Only on first load: later workspace refreshes must not restart it.
@@ -424,7 +427,7 @@ export function Dashboard({
     setChangelog(true);
   };
   useEffect(() => {
-    if (!hasNews(workspace) || navigator.webdriver) return;
+    if (setup || !hasNews(workspace) || navigator.webdriver) return;
     const timer = setTimeout(() => setChangelog(true), 900);
     return () => clearTimeout(timer);
     // Only on first load, like the tour.
@@ -496,6 +499,7 @@ export function Dashboard({
     void fetch("/auth/renew", { method: "POST" }).catch(() => undefined);
   }, []);
   useEffect(() => {
+    if (setup) return;
     function shortcut(event: KeyboardEvent) {
       const fkey = functionKeys.find((item) => item.key === event.key);
       if (fkey && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -523,7 +527,7 @@ export function Dashboard({
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [toggleAssistant]);
+  }, [toggleAssistant, setup]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 5500);
@@ -609,6 +613,7 @@ export function Dashboard({
     [openAssistant],
   );
   useEffect(() => {
+    if (setup) return;
     const params = new URLSearchParams(window.location.search);
     const thread = params.get("thread");
     if (!thread) return;
@@ -620,7 +625,7 @@ export function Dashboard({
       `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
     );
     openThread(thread);
-  }, [openThread]);
+  }, [openThread, setup]);
 
   useEffect(() => {
     runCommandRef.current = runCommand;
@@ -652,6 +657,20 @@ export function Dashboard({
       currentDashboard && (view !== "markets" || onMap) ? ticker : undefined,
   };
 
+  if (setup)
+    return (
+      <UniverseProvider value={scope}>
+        <DeskSetup
+          workspace={workspace}
+          save={save}
+          ai={useAI && !account.demo}
+          open={() => {
+            setFullPreferred(false);
+            go("desk");
+          }}
+        />
+      </UniverseProvider>
+    );
   return (
     <UniverseProvider value={scope}>
       <div
@@ -745,6 +764,7 @@ export function Dashboard({
                 save={save}
                 refresh={refresh}
                 aiEnabled={useAI}
+                manualBrief={startedInSetup}
                 onOpenSymbol={choose}
                 onOpenView={openView}
                 onAsk={ask}

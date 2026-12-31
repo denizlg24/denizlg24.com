@@ -237,3 +237,33 @@ Connect to `/ws?token=<short-lived-token>`. The existing web endpoint `POST /api
 Send `{"type":"subscribe","tickers":["AAPL","BTC-USD"]}` or `{"type":"unsubscribe","tickers":["AAPL"]}`. The relay sends `ready` messages with connection status and batched `quotes` with provider timestamps. Send `{"type":"ping"}` periodically and expect a `pong`. The relay shares one upstream subscription across clients and disconnects from Yahoo when nobody is subscribed.
 
 Yahoo Finance describes its API as intended for personal use. Check the relevant terms and exchange data rights before distributing data to other users. [yfinance project documentation](https://github.com/ranaroussi/yfinance#readme)
+
+### Macro and AI compute
+
+No dataset here needs a key of its own; FRED uses `FRED_API_KEY` where it is set.
+
+| Dataset | Serves | Built from |
+|---|---|---|
+| `macro.board` | 30 US series with recessions and economists' forecasts | FRED and the New York Fed; the Finviz calendar for ISM and every forecast |
+| `macro.surprises` | A growth and an inflation surprise index, and each release's miss | The Finviz calendar |
+| `fed.path` | The rate priced after each FOMC meeting, its odds, and how both moved | 30-day fed funds futures, checked against Kalshi |
+| `gdp.nowcast` | Every GDPNow forecast since 2014, its parts, the release that moved it, and the first official figure | Atlanta Fed |
+| `market.margin` | Margin debt, free credit and the S&P 500 | FINRA |
+| `market.revisions` | Raised and cut earnings estimates for the 100 largest US companies | Yahoo Finance |
+| `market.groups?by=` | `sector`, `industry`, `country` or `capitalization`, every Finviz view in one table | Finviz groups |
+| `ai.gpu` | GPU rent per hour by model | United Compute GPU Price Index (CC BY 4.0) |
+| `ai.tokens` | Weekly tokens by model and lab | OpenRouter rankings |
+| `ai.buildout` | Capital spending, data centre construction, TSMC revenue | SEC filings, Census Bureau, FinMind |
+
+- **The calendar backfills itself.** `finviz.economic` weeks go back to January 2021,
+  40 weeks every 15 minutes, so a new relay takes about two hours to have every
+  forecast and the whole surprise index. Series without a forecast yet still show.
+- **ISM is not on FRED**, and free mirrors of it are stale. The calendar is the only
+  source, so its history starts in 2021.
+- **A surprise is scored only against that release's earlier misses.** Scoring with the
+  whole history would leak later data into past points. The largest tenth is left out
+  because 2020 and typing errors would swamp the rest.
+- **A futures month averages the days before and after a decision.** A month without a
+  meeting gives the rate directly; otherwise it is solved from the month's average.
+- `ai.gpu` and `market.revisions` keep their own history: neither publisher serves one
+  for long.

@@ -74,7 +74,14 @@ function spread(levels: Level[], low: number, high: number) {
 }
 
 /** The past price, the range options price ahead of it, and the strikes that matter. */
-export function LevelsChart({ surface }: { surface: OptionsSurface }) {
+export function LevelsChart({
+  surface,
+  title = "Levels",
+}: {
+  surface: OptionsSurface;
+  /** Null where the caller already heads the chart. */
+  title?: string | null;
+}) {
   const { symbol, spot, spotTime, terms } = surface;
   const prices = useHistory([symbol], 1);
   const levels = levelsOf(surface);
@@ -126,7 +133,7 @@ export function LevelsChart({ surface }: { surface: OptionsSurface }) {
   const shifts = spread(levels, low, high);
   return (
     <section className="term-block term-stack">
-      <h3>Levels</h3>
+      {title ? <h3>{title}</h3> : null}
       <div style={{ height: CHART_HEIGHT }}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -232,7 +239,14 @@ export function LevelsChart({ surface }: { surface: OptionsSurface }) {
   );
 }
 
-function GammaProfile({ surface }: { surface: OptionsSurface }) {
+export function GammaProfile({
+  surface,
+  title = "Dealer gamma by price",
+}: {
+  surface: OptionsSurface;
+  /** Null where the caller already heads the chart. */
+  title?: string | null;
+}) {
   const { profile, flip } = surface.positioning;
   if (!profile.some((point) => point.gamma))
     return <Empty title="No open interest to profile" />;
@@ -241,7 +255,7 @@ function GammaProfile({ surface }: { surface: OptionsSurface }) {
   const split = top === bottom ? 0 : top / (top - bottom);
   return (
     <section className="term-block term-stack">
-      <h3>Dealer gamma by price</h3>
+      {title ? <h3>{title}</h3> : null}
       <div className="quant-chart">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart

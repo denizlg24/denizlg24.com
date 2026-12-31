@@ -125,7 +125,7 @@ const steps: Step[] = [
     element: ".function-bar",
     title: "Monitors",
     description:
-      "Market-wide functions: MOST actives, WEI world indices, ECO economics, GC Treasury curve, FXC currency matrix, CMDTY commodities, CRYP crypto, CORR correlations, EQS screener, RRG rotation, GRID chart grid, PRSK portfolio risk, TOP news wire and EVTS earnings calendar.",
+      "Market-wide functions: MOST actives, WEI world indices, ECO economics, FED rate odds, GDP growth forecast, MKTC market charts, AIX AI compute, GC Treasury curve, FXC currency matrix, CMDTY commodities, CRYP crypto, CORR correlations, EQS screener, RRG rotation, GRID chart grid, PRSK portfolio risk, TOP news wire and EVTS earnings calendar.",
     side: "bottom",
   },
   {
