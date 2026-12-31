@@ -33,22 +33,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { name, email, message } = validationResult.data;
+    const input = validationResult.data;
+    const { name, email, message, source } = input;
 
     const userAgent = request.headers.get("user-agent") || "unknown";
 
     const contact = await createContact({
-      name,
-      email,
-      message,
+      ...input,
       ipAddress: visitor,
       userAgent,
     });
 
     await sendToSlack({
-      name,
-      email,
-      message,
+      ...input,
       ticketId: contact.ticketId,
     }).catch((error) => {
       console.error("Failed to notify Slack of a contact message:", error);
@@ -59,6 +56,7 @@ export async function POST(request: NextRequest) {
       name,
       ticketId: contact.ticketId,
       message,
+      source,
     });
 
     return NextResponse.json(

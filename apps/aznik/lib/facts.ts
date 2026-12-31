@@ -1,5 +1,3 @@
-export const CONTACT = "https://denizlg24.com/contact";
-
 /** What loads in turn on the tiles. All of them have run on the RW0 core in simulation. */
 export const LOADED = [
   { model: "Quasar-Fling 4.0", kind: "Mixture of experts" },

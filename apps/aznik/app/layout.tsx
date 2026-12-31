@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from "next";
 import { Host_Grotesk, Martian_Mono } from "next/font/google";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { CONTACT } from "@/lib/facts";
 import "./globals.css";
 
 const sans = Host_Grotesk({
@@ -40,7 +39,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </Link>
           <nav>
             <Link href="/products">Products</Link>
-            <a href={CONTACT}>Contact</a>
+            <Link href="/contact">Contact</Link>
           </nav>
         </header>
         <main id="main">{children}</main>
@@ -50,7 +49,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </Link>
           <nav>
             <Link href="/products">Products</Link>
-            <a href={CONTACT}>Contact</a>
+            <Link href="/contact">Contact</Link>
             <a href="https://denizlg24.com">Deniz Lopes Güneş</a>
           </nav>
           <p>

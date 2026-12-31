@@ -8,6 +8,8 @@ Read by investors and engineers.
   hardware. The figures live in `lib/facts.ts`.
 - **The chips are concept renders and say so.** The square code on the lids holds no data.
 - **Copy** is technical and short. Never explain the page or its animation.
-- The tiles are for the home page. Products show chips only.
+- The tiles are for the home and contact pages. Products show chips only.
+- Messages go to the admin API's `/api/contact` with `source: "aznik"`. Release web before this site when the fields
+  change: it drops the ones it does not know.
 - Tile photographs are CC0 from Wikimedia Commons; the footer links to them. The lighting is `studio_small_09` from
   Poly Haven, CC0. `second.txt` is 17,000 Llama 3.1 tokens of Babbage; recount if it changes.

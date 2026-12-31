@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { ContactInput, ContactSource } from "@repo/schemas";
 import { SITE_CLIENT_IP_HEADER, SITE_SECRET_HEADER } from "@repo/schemas/site";
 import { NextRequest } from "next/server";
 
@@ -15,11 +16,23 @@ const checkRateLimitMock = mock(async (_key: string) => ({
   allowed: true,
   resetMs: 0,
 }));
-const createContactMock = mock(async (_data: { ipAddress: string }) => ({
-  ticketId: "TICKET-123",
-}));
-const sendContactConfirmationMock = mock(async () => ({ success: true }));
-const sendToSlackMock = mock(async () => ({ success: true }));
+const createContactMock = mock(
+  async (_data: ContactInput & { ipAddress: string; userAgent: string }) => ({
+    ticketId: "TICKET-123",
+  }),
+);
+const sendContactConfirmationMock = mock(
+  async (_data: {
+    to: string;
+    name: string;
+    ticketId: string;
+    message: string;
+    source?: ContactSource;
+  }) => ({ success: true }),
+);
+const sendToSlackMock = mock(
+  async (_data: ContactInput & { ticketId?: string }) => ({ success: true }),
+);
 
 mock.module("@/lib/rate-limit", () => ({ checkRateLimit: checkRateLimitMock }));
 mock.module("@/lib/contacts", () => ({ createContact: createContactMock }));
@@ -50,6 +63,13 @@ const validBody = {
   email: "jane@example.com",
   message: "This is a sufficiently long contact message.",
 };
+
+const aznikBody = {
+  ...validBody,
+  topic: "investing",
+  company: "Example Capital",
+  source: "aznik",
+} satisfies ContactInput;
 
 beforeEach(() => {
   checkRateLimitMock.mockReset();
@@ -238,5 +258,73 @@ describe("POST /api/contact", () => {
       ticketId: "TICKET-123",
       emailSent: true,
     });
+  });
+
+  test("stores the topic, company and source of a message", async () => {
+    const response = await POST(buildRequest(aznikBody));
+
+    expect(response.status).toBe(201);
+    expect(createContactMock).toHaveBeenCalledTimes(1);
+    expect(createContactMock.mock.calls[0]?.[0]).toMatchObject(aznikBody);
+  });
+
+  test("tells Slack the topic, company and source of a message", async () => {
+    await POST(buildRequest(aznikBody));
+
+    expect(sendToSlackMock).toHaveBeenCalledTimes(1);
+    expect(sendToSlackMock.mock.calls[0]?.[0]).toMatchObject({
+      ...aznikBody,
+      ticketId: "TICKET-123",
+    });
+  });
+
+  test("confirms a message in the name of its source", async () => {
+    await POST(buildRequest(aznikBody));
+
+    expect(sendContactConfirmationMock).toHaveBeenCalledTimes(1);
+    expect(sendContactConfirmationMock.mock.calls[0]?.[0]).toMatchObject({
+      to: "jane@example.com",
+      ticketId: "TICKET-123",
+      source: "aznik",
+    });
+  });
+
+  test("invents no topic, company or source for a message without them", async () => {
+    const response = await POST(buildRequest(validBody));
+
+    expect(response.status).toBe(201);
+    const stored = createContactMock.mock.calls[0]?.[0];
+    expect(stored).toMatchObject(validBody);
+    expect(stored?.topic).toBeUndefined();
+    expect(stored?.company).toBeUndefined();
+    expect(stored?.source).toBeUndefined();
+    expect(sendContactConfirmationMock).toHaveBeenCalledTimes(1);
+    expect(
+      sendContactConfirmationMock.mock.calls[0]?.[0].source,
+    ).toBeUndefined();
+  });
+
+  test.each<[string, Partial<ContactInput>]>([
+    ["topic", { topic: "press" }],
+    ["company", { company: "c".repeat(120) }],
+    ["source", { source: "aznik" }],
+  ])("accepts a message with only a %s added", async (_case, extra) => {
+    const response = await POST(buildRequest({ ...validBody, ...extra }));
+
+    expect(response.status).toBe(201);
+    expect(createContactMock.mock.calls[0]?.[0]).toMatchObject(extra);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ["an unknown topic", { topic: "gossip" }],
+    ["an unknown source", { source: "portfolio" }],
+    ["a 121-character company", { company: "c".repeat(121) }],
+  ])("refuses %s and stores nothing", async (_case, extra) => {
+    const response = await POST(buildRequest({ ...aznikBody, ...extra }));
+
+    expect(response.status).toBe(400);
+    expect(createContactMock).not.toHaveBeenCalled();
+    expect(sendToSlackMock).not.toHaveBeenCalled();
+    expect(sendContactConfirmationMock).not.toHaveBeenCalled();
   });
 });

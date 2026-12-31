@@ -1,7 +1,8 @@
+import Link from "next/link";
 import type { CSSProperties } from "react";
 import { OneSecond } from "@/components/one-second";
 import { TileStage } from "@/components/tile-stage";
-import { CONTACT, RUNS, WEIGHT_READS } from "@/lib/facts";
+import { RUNS, WEIGHT_READS } from "@/lib/facts";
 
 const widest = Math.max(...WEIGHT_READS.map((row) => row.value));
 const fastest = Math.max(...RUNS.map((run) => run.rate));
@@ -99,9 +100,9 @@ export default function Home() {
           tile has the same shape, and together they make any picture. Our
           silicon does that with models.
         </p>
-        <a className="action" href={CONTACT}>
+        <Link className="action" href="/contact">
           Talk to us
-        </a>
+        </Link>
       </section>
     </>
   );

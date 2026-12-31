@@ -30,6 +30,7 @@ export async function POST(
       to: contact.email,
       ticketId: contact.ticketId,
       message: parsed.data.message,
+      source: contact.source,
     });
     if (!sent.ok) {
       return NextResponse.json(

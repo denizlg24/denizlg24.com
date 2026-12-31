@@ -1,16 +1,11 @@
 "use server";
 
-import { z } from "zod";
+import { contactInputSchema } from "@repo/schemas";
+import type { z } from "zod";
 import { adminSiteUrl } from "./site-origins";
 import { getAppTimeZone } from "./timezone";
 
-const contactFormSchema = z.object({
-  name: z.string().min(2),
-  email: z.email(),
-  message: z.string().min(10),
-});
-
-type ContactFormData = z.infer<typeof contactFormSchema> & {
+type ContactFormData = z.infer<typeof contactInputSchema> & {
   ticketId?: string;
 };
 
@@ -21,7 +16,7 @@ export async function sendToSlack(data: ContactFormData) {
     return { success: false, message: "Slack webhook URL is not configured" };
   }
 
-  const parsed = contactFormSchema.safeParse(data);
+  const parsed = contactInputSchema.safeParse(data);
   if (!parsed.success) {
     return { success: false, message: "Invalid form data" };
   }
@@ -37,12 +32,15 @@ export async function sendToSlack(data: ContactFormData) {
     timeZone: await getAppTimeZone(),
   });
 
+  const { topic, company } = parsed.data;
+  const site = parsed.data.source === "aznik" ? "Aznik" : "denizlg24.com";
+
   const blocks = [
     {
       type: "header",
       text: {
         type: "plain_text",
-        text: "New Contact Form Submission",
+        text: `New message from ${site}`,
         emoji: true,
       },
     },
@@ -69,6 +67,8 @@ export async function sendToSlack(data: ContactFormData) {
           type: "mrkdwn",
           text: `*Email*\n<mailto:${parsed.data.email}|${parsed.data.email}>`,
         },
+        ...(topic ? [{ type: "mrkdwn", text: `*Interest*\n${topic}` }] : []),
+        ...(company ? [{ type: "mrkdwn", text: `*Company*\n${company}` }] : []),
       ],
     },
     {
@@ -91,7 +91,7 @@ export async function sendToSlack(data: ContactFormData) {
             text: "Reply via Email",
             emoji: true,
           },
-          url: `mailto:${parsed.data.email}?subject=Re: Your message on denizgunes.com${data.ticketId ? ` [${data.ticketId}]` : ""}`,
+          url: `mailto:${parsed.data.email}?subject=Re: Your message on ${site}${data.ticketId ? ` [${data.ticketId}]` : ""}`,
           style: "primary",
         },
         ...(data.ticketId
@@ -115,7 +115,7 @@ export async function sendToSlack(data: ContactFormData) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      text: `New contact from ${parsed.data.name} (${parsed.data.email})`,
+      text: `${site}: ${parsed.data.name} (${parsed.data.email})`,
       blocks,
     }),
   });

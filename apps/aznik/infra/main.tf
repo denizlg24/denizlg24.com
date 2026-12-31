@@ -27,10 +27,21 @@ resource "deniz_site" "app" {
   }
 }
 
+# The admin API counts messages for each visitor only when this names them.
+resource "deniz_site_settings" "app" {
+  group = deniz_site.app.group
+  site  = deniz_site.app.name
+  values = {
+    ADMIN_ORIGIN      = "https://admin.denizlg24.com"
+    REVALIDATE_SECRET = "@vault(denizlg24-kv/revalidate-secret)"
+  }
+}
+
 resource "deniz_site_deployment" "app" {
   group      = deniz_site.app.group
   site       = deniz_site.app.name
   commit_sha = var.commit_sha
+  triggers   = { settings = deniz_site_settings.app.etag }
 
   lifecycle {
     create_before_destroy = true

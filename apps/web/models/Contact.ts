@@ -1,3 +1,9 @@
+import {
+  type ContactSource,
+  type ContactTopic,
+  contactSourceSchema,
+  contactTopicSchema,
+} from "@repo/schemas";
 import mongoose, { type Document, Schema } from "mongoose";
 
 export interface IContact extends Document {
@@ -5,6 +11,9 @@ export interface IContact extends Document {
   name: string;
   email: string;
   message: string;
+  source?: ContactSource;
+  topic?: ContactTopic;
+  company?: string;
   ipAddress: string;
   userAgent: string;
   status: "pending" | "read" | "responded" | "archived";
@@ -19,6 +28,9 @@ export interface ILeanContact {
   name: string;
   email: string;
   message: string;
+  source?: ContactSource;
+  topic?: ContactTopic;
+  company?: string;
   ipAddress: string;
   userAgent: string;
   status: "pending" | "read" | "responded" | "archived";
@@ -49,6 +61,9 @@ const ContactSchema = new Schema<IContact>(
       type: String,
       required: true,
     },
+    source: { type: String, enum: contactSourceSchema.options },
+    topic: { type: String, enum: contactTopicSchema.options },
+    company: { type: String, trim: true },
     ipAddress: {
       type: String,
       required: true,

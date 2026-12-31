@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { ChipView } from "@/components/chip-view";
-import { CONTACT } from "@/lib/facts";
 
 export const metadata: Metadata = {
   title: "Products",
@@ -68,9 +68,9 @@ export default function Products() {
       ))}
       <section className="close">
         <h2>Your model, on our silicon</h2>
-        <a className="action" href={CONTACT}>
-          Talk to us
-        </a>
+        <Link className="action" href="/contact?topic=early-access">
+          Ask for early access
+        </Link>
       </section>
     </>
   );
