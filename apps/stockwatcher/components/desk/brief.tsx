@@ -57,7 +57,7 @@ export function BriefWidget({ ctx }: WidgetProps<"brief">) {
   return ctx.aiEnabled ? <AiBrief {...ctx} /> : <MorningSummary {...ctx} />;
 }
 
-function AiBrief({ onOpenView }: WidgetProps<"brief">["ctx"]) {
+function AiBrief({ onOpenView, manualBrief }: WidgetProps<"brief">["ctx"]) {
   const date = useLocalDate();
   const key = date ? `/api/brief?date=${date}` : null;
   const { mutate: store } = useSWRConfig();
@@ -122,7 +122,13 @@ function AiBrief({ onOpenView }: WidgetProps<"brief">["ctx"]) {
     revalidateOnFocus: false,
     errorRetryCount: 1,
     onSuccess: (brief) => {
-      if (brief === null && date && !stream && claimAutoBrief(date))
+      if (
+        !manualBrief &&
+        brief === null &&
+        date &&
+        !stream &&
+        claimAutoBrief(date)
+      )
         void generate(date);
     },
   });

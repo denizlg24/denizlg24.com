@@ -31,6 +31,72 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    id: "2026-12-desk",
+    date: "2026-12-31",
+    title: "The economy, the Fed and AI, on your desk",
+    features: [
+      {
+        id: "economics",
+        title: "The US economy on one board",
+        body: "Thirty indicators, from ISM surveys and inflation to jobs, housing and loans, each with the change, the miss against forecasts and where it sits in its five-year range. Compare any two, or one with the S&P 500, and see which tends to move first. Surprises adds up whether data beat expectations.",
+        open: "monitor?fn=ECO",
+        media: {
+          file: "2026-12/economics",
+          kind: "clip",
+          alt: "Picking indicators on the Economics board and comparing one with the S&P 500",
+        },
+      },
+      {
+        id: "fed",
+        title: "What the market expects from the Fed",
+        body: "FED shows the odds of every target range after each meeting, how they moved over a week or months, and what the Kalshi betting market says. GDP follows the Atlanta Fed’s growth forecast through the quarter, with the releases that moved it.",
+        open: "monitor?fn=FED",
+        media: {
+          file: "2026-12/fed",
+          kind: "image",
+          alt: "A table of the chance of each Fed target range after every meeting",
+        },
+      },
+      {
+        id: "compute",
+        title: "AI compute",
+        body: "GPU rents by model, tokens used by lab, capital spending by the largest AI builders, data centre construction and TSMC’s sales, all in AIX. Follow rents and tokens on your desk.",
+        open: "monitor?fn=AIX",
+        media: {
+          file: "2026-12/compute",
+          kind: "image",
+          alt: "GPU rental prices and weekly token use by lab",
+        },
+      },
+      {
+        id: "groups",
+        title: "Compare whole markets",
+        body: "In Sectors, choose Whole market to rank every sector, industry, country or company size by returns, valuation or profitability, and to plot any two figures against each other.",
+        open: "markets?fn=SECT",
+        media: {
+          file: "2026-12/groups",
+          kind: "clip",
+          alt: "Ranking industries by valuation and plotting price against growth",
+        },
+      },
+      {
+        id: "setup",
+        title: "Start with a prompt",
+        body: "Describe what you watch, then move, resize or add widgets in a preview. Setup uses no credits, and you can keep your current layout.",
+        open: "desk",
+        media: {
+          file: "2026-12/setup",
+          kind: "clip",
+          alt: "Choosing a starter layout and rearranging widgets before saving",
+        },
+      },
+    ],
+    also: [
+      "Options flow opens with dealer gamma by strike for SPY, QQQ, IWM or DIA.",
+      "MKTC charts margin debt against the S&P 500, overdue loans, and which earnings estimates analysts are raising or cutting.",
+    ],
+  },
+  {
     id: "2026-12-talk",
     date: "2026-12-29",
     title: "What people are saying, and one universe everywhere",

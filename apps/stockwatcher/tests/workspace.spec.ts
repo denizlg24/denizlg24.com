@@ -54,6 +54,11 @@ async function signIn(page: Page, name: "Alice" | "Bob") {
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in", exact: true }).click();
   await page.getByRole("link", { name: `Continue as ${name}` }).click();
+  const keep = page.getByRole("button", { name: /Keep .* layout/ });
+  await expect(
+    keep.or(page.getByRole("heading", { name: "Desk", level: 1 })),
+  ).toBeVisible();
+  if (await keep.isVisible()) await keep.click();
   await expect(
     page.getByRole("heading", { name: "Desk", level: 1 }),
   ).toBeVisible();
@@ -127,7 +132,8 @@ test("OIDC with PKCE and signed ID token isolates workspaces and revokes the loc
   ).toBe(401);
   await signIn(page, "Alice");
   const restored = await (await page.request.get("/api/workspace")).json();
-  expect(restored.revision).toBe(2);
+  expect(restored.revision).toBe(alice.revision);
+  expect(restored.data.deskSetup).toBe(true);
 });
 
 test("workspace writes reject foreign origins, stale revisions, and oversold trades", async ({
@@ -336,6 +342,9 @@ test("requests build an empty dashboard in place, keep follow-up edits, and prod
   await linked.goto(`/${href}`);
   await linked.getByRole("link", { name: "Sign in", exact: true }).click();
   await linked.getByRole("link", { name: "Continue as Bob" }).click();
+  const keep = linked.getByRole("button", { name: /Keep .* layout/ });
+  await expect(keep.or(linked.locator(".chart-since"))).toBeVisible();
+  if (await keep.isVisible()) await keep.click();
   await expect(linked.locator(".chart-since")).toContainText(date);
   await expect(
     linked.getByRole("heading", { name: "Magnificent Seven" }),
@@ -359,7 +368,7 @@ test("the desk renders the default widgets and keeps added and removed widgets a
     await expect(
       desk.getByRole("heading", { name: label, exact: true, level: 2 }),
     ).toBeVisible();
-  await expect(desk.locator(".desk-cell")).toHaveCount(8);
+  await expect(desk.locator(".desk-cell")).toHaveCount(10);
   expect(
     (await (await page.request.get("/api/workspace")).json()).data.desk,
   ).toBeUndefined();
@@ -374,23 +383,23 @@ test("the desk renders the default widgets and keeps added and removed widgets a
     .fill("Capex cycle still early.");
   await dialog.getByRole("button", { name: "Add note" }).click();
   await expect(dialog).toBeHidden();
-  await expect(desk.locator(".desk-cell")).toHaveCount(9);
+  await expect(desk.locator(".desk-cell")).toHaveCount(11);
   await expect
     .poll(
       async () =>
         (await (await page.request.get("/api/workspace")).json()).data.desk
           ?.widgets.length,
     )
-    .toBe(9);
+    .toBe(11);
 
   await page.reload();
   await expect(desk.getByText("Capex cycle still early.")).toBeVisible();
-  await expect(desk.locator(".desk-cell")).toHaveCount(9);
+  await expect(desk.locator(".desk-cell")).toHaveCount(11);
 
   await page.getByRole("button", { name: "Edit desk" }).click();
   await page.getByRole("button", { name: "Remove Note" }).click();
   await page.getByRole("button", { name: "Remove Alerts" }).click();
-  await expect(desk.locator(".desk-cell")).toHaveCount(7);
+  await expect(desk.locator(".desk-cell")).toHaveCount(9);
   await page.getByRole("button", { name: "Done" }).click();
   await expect
     .poll(
@@ -398,9 +407,9 @@ test("the desk renders the default widgets and keeps added and removed widgets a
         (await (await page.request.get("/api/workspace")).json()).data.desk
           ?.widgets.length,
     )
-    .toBe(7);
+    .toBe(9);
   await page.reload();
-  await expect(desk.locator(".desk-cell")).toHaveCount(7);
+  await expect(desk.locator(".desk-cell")).toHaveCount(9);
   await expect(desk.getByText("Capex cycle still early.")).toHaveCount(0);
   await expect(
     desk.getByRole("heading", { name: "Alerts", exact: true }),

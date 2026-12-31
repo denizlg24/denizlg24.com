@@ -63,6 +63,58 @@ const ask = async (page: Page, text: string) => {
 };
 
 const scenes: Record<string, Scene> = {
+  economics: {
+    hash: "monitor?fn=ECO",
+    ready: ".macro-table .macro-range",
+    play: async (page) => {
+      await press(page, "Core CPI");
+      await pause(900);
+      await sweep(page, page.locator(".macro-detail .macro-chart"));
+      await press(page, "Compare");
+      await pause(1200);
+      await press(page, "Z-scores");
+      await pause(1100);
+    },
+  },
+  fed: { hash: "monitor?fn=FED", ready: ".fed-matrix td[data-top]" },
+  compute: { hash: "monitor?fn=AIX", ready: ".macro-gpus tbody tr" },
+  groups: {
+    hash: "markets?fn=SECT",
+    ready: ".mkt-source",
+    play: async (page) => {
+      await press(page, "Whole market");
+      await page.locator(".group-screen tbody tr").first().waitFor();
+      await pause(700);
+      await press(page, "Valuation");
+      await pause(900);
+      await page.locator(".group-map").scrollIntoViewIfNeeded();
+      await pause(500);
+      await sweep(page, page.locator(".group-map"));
+    },
+  },
+  setup: {
+    hash: "setup",
+    ready: ".setup-intro",
+    play: async (page) => {
+      await glide(page, page.locator(".setup-example").last());
+      await pause(650);
+      await press(page, "Preview layout");
+      await pause(1000);
+      await glide(
+        page,
+        page
+          .locator(".desk-cell")
+          .nth(1)
+          .getByRole("button", { name: /Move .* up/ }),
+      );
+      await pause(900);
+      await glide(
+        page,
+        page.getByRole("button", { name: "Save and open desk" }),
+        false,
+      );
+    },
+  },
   // Never film the posts: they are other people's, and this is public.
   stocktwits: {
     hash: "monitor?fn=STWT",

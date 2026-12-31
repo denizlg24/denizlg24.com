@@ -21,6 +21,7 @@ import type { OptionsSurface } from "@/lib/options-types";
 import { amount, compact } from "@/lib/utils";
 import { Choice } from "./chain";
 import { VolatilityBoard } from "./iv-board";
+import { MarketGamma } from "./market-gamma";
 import {
   CALL,
   CallPutBar,
@@ -396,6 +397,7 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
   });
   return (
     <div className="term-stack opt">
+      <MarketGamma />
       <div className="term-toolbar">
         <div className="opt-filters">
           <Segment

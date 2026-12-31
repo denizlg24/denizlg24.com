@@ -54,7 +54,7 @@ createServer(async (request, response) => {
     ) {
       return json({ error: "invalid_request" }, 400);
     }
-    const links = ["Alice", "Bob"].map((name) => {
+    const links = ["Alice", "Bob", "Casey"].map((name) => {
       const code = randomUUID();
       exchanges.set(code, { ...flow, name });
       return `<p><a href="${app}/auth/callback?code=${code}&amp;state=${encodeURIComponent(flow.state)}">Continue as ${name}</a></p>`;

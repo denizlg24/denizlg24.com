@@ -11,7 +11,7 @@ import type { Workspace } from "@/lib/models";
 import { ibkrMarketTab, type MarketTab, marketTabs } from "@/lib/terminal";
 import { ListedFunds } from "./funds-view";
 import { UniverseGate, UniverseSource } from "./provenance";
-import { SectorsView } from "./sectors-view";
+import { SectorSource, SectorsView } from "./sectors-view";
 import { StockList, type StockListProps, useListState } from "./universe-list";
 import { UniverseControl, useScope } from "./universe-scope";
 import type { SaveWorkspace } from "./use-universe";
@@ -83,7 +83,7 @@ function UniverseTab({
 }) {
   const { state, editor, rows } = useScope();
   const [view, setView] = useListState();
-  return (
+  const board = (
     <UniverseGate state={state}>
       {(data) => (
         <>
@@ -104,4 +104,5 @@ function UniverseTab({
       )}
     </UniverseGate>
   );
+  return tab === "SECT" ? <SectorSource>{board}</SectorSource> : board;
 }

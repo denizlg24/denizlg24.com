@@ -17,6 +17,7 @@ export type WidgetContext = {
   workspace: Workspace;
   refresh: boolean;
   aiEnabled: boolean;
+  manualBrief?: boolean;
   onOpenSymbol: (symbol: string) => void;
   onOpenView: (state: DashboardState) => void;
   update: (next: Widget) => Promise<void>;
