@@ -21,9 +21,20 @@ test("setup keeps an unfinished desk private and commits the edited layout once"
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator(".setup-example").last().click();
   if (process.env.STOCKWATCHER_E2E_AI_KEY) {
+    const billing = async () => {
+      const result = await page.request.get("/api/billing");
+      expect(result.ok()).toBe(true);
+      const { enabled, balance, ledger } = await result.json();
+      expect(enabled).toBe(true);
+      return { available: balance.available, held: balance.held, ledger };
+    };
+    const before = process.env.STOCKWATCHER_E2E_DATABASE_URL
+      ? await billing()
+      : null;
     const response = page.waitForResponse("**/api/desk-setup");
     await page.getByRole("button", { name: "Suggest with AI" }).click();
     expect((await response).status()).toBe(200);
+    if (before) expect(await billing()).toEqual(before);
     await expect(page.locator(".desk-cell").first()).toBeVisible();
     expect((await workspace()).desk).toBeUndefined();
     await page.getByRole("button", { name: "Back", exact: true }).click();

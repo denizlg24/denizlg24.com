@@ -68,7 +68,9 @@ export function localDesk(prompt: string, id: () => string) {
   if (/fear|sentiment/i.test(prompt)) picks.push({ kind: "fearGreed" });
   if (/s&p/i.test(prompt))
     picks.push({ kind: "chart", symbol: "^GSPC", wide: true });
-  for (const symbol of prompt.match(/\b[A-Z]{1,5}\b/g) ?? []) {
+  for (const symbol of prompt.match(
+    /(?<![\w.^=-])\^?[A-Z0-9]+(?:[.=-][A-Z0-9]+)*(?![\w^=-])/g,
+  ) ?? []) {
     if (
       ![
         "S",
@@ -83,6 +85,7 @@ export function localDesk(prompt: string, id: () => string) {
         "FED",
         "PMI",
       ].includes(symbol) &&
+      /[A-Z]/.test(symbol) &&
       symbolPattern.test(symbol)
     )
       picks.push({ kind: "chart", symbol });

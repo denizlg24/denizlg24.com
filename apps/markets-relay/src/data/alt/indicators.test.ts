@@ -54,6 +54,22 @@ test("rental median is per GPU and the ranking uses weekly prompt plus completio
       }),
     )[0]?.value,
   ).toBe(3);
+  const variants = ["a", "a:free"].map((variant_permaslug, i) => ({
+    ...data[0],
+    variant_permaslug,
+    total_completion_tokens: (1 - i) * 1e12,
+  }));
+  const ranked = tokens(
+    JSON.stringify({
+      data: variants,
+      dataUpdateCount: 1,
+      queryKey: ["rankings", "models", { view: "week" }],
+    }),
+  );
+  expect(ranked.map((r) => [r.label, r.value])).toEqual([
+    ["a", 2],
+    ["a:free", 1],
+  ]);
   expect(tokens("no rankings")).toEqual([]);
 });
 test("Finviz omits the header row closing tag", () => {

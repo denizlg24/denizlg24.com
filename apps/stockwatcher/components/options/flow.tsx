@@ -30,6 +30,7 @@ import {
   expiryLabel,
   type FlowRow,
   fixed,
+  HeaderSource,
   Legend,
   PUT,
   ratioLabel,
@@ -85,6 +86,7 @@ function Exposure({
       ) : (
         "Loading levels…"
       )}
+      {data && !surface && <HeaderSource header={data} />}
     </section>
   );
 }

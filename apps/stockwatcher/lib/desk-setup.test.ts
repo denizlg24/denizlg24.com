@@ -26,6 +26,21 @@ test("the model can only select safe widgets, never supply content, ids or billi
   expect(deskSchema.parse(draft)).toEqual(draft);
   expect(() => proposedDesk([{ kind: "chart" }], uuid)).toThrow();
 });
+test("fallback charts preserve complete exchange, class, index and FX symbols", () => {
+  const symbols = [
+    "BRK.B",
+    "SAP.DE",
+    "^GSPC",
+    "NVDA",
+    "BTC-USD",
+    "EURUSD=X",
+    "0700.HK",
+  ];
+  const desk = localDesk(`Track ${symbols.join(", ")} in 2026.`, uuid);
+  expect(
+    desk.widgets.map((w) => (w.kind === "chart" ? w.symbol : null)),
+  ).toEqual(symbols);
+});
 test("starter prompts provide distinct, editable layouts offline", () => {
   const layouts = starters.map((p) =>
     localDesk(p, uuid).widgets.map((w) => w.kind),

@@ -166,6 +166,7 @@ export function tokens(html: string): Sample[] {
       z.object({
         date: z.string(),
         model_permaslug: z.string(),
+        variant_permaslug: z.string().min(1).nullish(),
         total_prompt_tokens: z.number(),
         total_completion_tokens: z.number(),
       }),
@@ -173,7 +174,7 @@ export function tokens(html: string): Sample[] {
     .parse(JSON.parse(data.slice(start + 7, stop + 1)));
   return rows
     .map((r) => ({
-      label: r.model_permaslug,
+      label: r.variant_permaslug ?? r.model_permaslug,
       date: r.date.slice(0, 10),
       value: (r.total_prompt_tokens + r.total_completion_tokens) / 1e12,
     }))

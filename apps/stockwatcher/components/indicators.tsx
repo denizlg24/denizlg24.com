@@ -18,6 +18,7 @@ import {
   type SectorTable,
   transform,
 } from "@/lib/market-indicators";
+import { tone } from "@/lib/utils";
 import { Segment, useAlt } from "./alt/market";
 import { WidgetFrame } from "./desk/frame";
 
@@ -214,14 +215,17 @@ function MetricRow({ item }: { item: Metric }) {
         </b>
         <span>{prev ? number(prev.value) : "—"}</span>
       </button>
+      {data && (
+        <p className="meta">
+          {data.source} · fetched {new Date(data.fetchedAt).toLocaleString()}
+          {prev ? ` · Previous ${prev.date}` : ""}
+        </p>
+      )}
       {expanded && (
         <div className="indicator-block">
           <Plot points={points} unit={item.unit} />
           <div className="indicator-links">
-            <span>
-              {data?.source ?? "Data unavailable"}{" "}
-              {prev ? `· Previous ${prev.date}` : ""}
-            </span>
+            {!data && !isLoading && <span>Data unavailable</span>}
             {item.series && (
               <Link
                 url={`https://fred.stlouisfed.org/series/${item.series}`}
@@ -302,6 +306,18 @@ export function EconomicMonitor({ catalog }: { catalog: React.ReactNode }) {
     </div>
   );
 }
+function SectorValue({ header, value }: { header: string; value: string }) {
+  const signed =
+    /^(Change|Perf)\b/.test(header) && /^[+-]?\d+(?:\.\d+)?%$/.test(value);
+  if (!signed) return <td>{value}</td>;
+  const change = Number.parseFloat(value);
+  return (
+    <td className={tone(change)}>
+      {change > 0 && !value.startsWith("+") ? "+" : ""}
+      {value}
+    </td>
+  );
+}
 function Groups({ view }: { view: string }) {
   const { data, isLoading } = useAlt<SectorTable>(
     "market.sectors",
@@ -317,7 +333,7 @@ function Groups({ view }: { view: string }) {
           <thead>
             <tr>
               {data.data.headers.map((h) => (
-                <th key={h}>{h}</th>
+                <th key={h}>{h === "Market Cap" ? "Market Cap (USD)" : h}</th>
               ))}
             </tr>
           </thead>
@@ -325,7 +341,11 @@ function Groups({ view }: { view: string }) {
             {data.data.rows.map((r) => (
               <tr key={r[1]}>
                 {r.map((v, i) => (
-                  <td key={data.data.headers[i]}>{v}</td>
+                  <SectorValue
+                    key={data.data.headers[i]}
+                    header={data.data.headers[i]}
+                    value={v}
+                  />
                 ))}
               </tr>
             ))}
@@ -333,7 +353,7 @@ function Groups({ view }: { view: string }) {
         </table>
       </div>
       <p className="meta">
-        Finviz · fetched {new Date(data.fetchedAt).toLocaleString()}
+        Finviz · USD · fetched {new Date(data.fetchedAt).toLocaleString()}
         {data.stale ? " · stale" : ""}
       </p>
     </>
