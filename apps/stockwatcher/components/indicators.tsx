@@ -25,7 +25,7 @@ import { Segment, useAlt } from "./alt/market";
 import { WidgetFrame } from "./desk/frame";
 
 const number = (n: number) =>
-  n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  n.toLocaleString("en-US", { maximumFractionDigits: 3 });
 const hour = 3600000;
 function Link({ url, label }: { url: string; label: string }) {
   return (
@@ -81,6 +81,178 @@ function Plot({
     </div>
   );
 }
+function changeText(value: number, previous?: number, scale = 1) {
+  if (previous === undefined) return "—";
+  const delta = Number(((value - previous) * scale).toFixed(3));
+  return `${delta > 0 ? "+" : ""}${delta}`;
+}
+function ObservationHistory({
+  points,
+  label,
+  source,
+  unit,
+  scale = 1,
+  changeUnit = "",
+}: {
+  points: Point[];
+  label: string;
+  source: string;
+  unit: string;
+  scale?: number;
+  changeUnit?: string;
+}) {
+  if (!points.length) return null;
+  const rows = points.map(({ date, value }, i) => ({
+    date,
+    value,
+    change: changeText(value, points[i - 1]?.value, scale),
+    series: label,
+    source,
+    unit,
+    changeUnit: changeUnit || unit,
+  }));
+  return (
+    <details>
+      <summary>History · {rows.length} observations</summary>
+      <button
+        type="button"
+        className="desk-link"
+        onClick={() => downloadCsv(rows, label.replace(/[^a-z0-9]+/gi, "-"))}
+      >
+        Download CSV
+      </button>
+      <div className="infra-history">
+        <table className="indicator-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>{unit}</th>
+              <th>Change ({changeUnit || unit})</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.reverse().map((row) => (
+              <tr key={row.date}>
+                <td>{row.date}</td>
+                <td>
+                  {row.value.toLocaleString("en-US", {
+                    maximumFractionDigits: 4,
+                  })}
+                </td>
+                <td>{row.change}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+export function ForecastMonitor({ policy = false }: { policy?: boolean }) {
+  const [quarter, setQuarter] = useState("");
+  const [contract, setContract] = useState("1");
+  const { data, isLoading } = useAlt<Sample[]>(
+    "market.indicators",
+    { feed: policy ? `fedfunds${contract}` : "gdpnow" },
+    hour,
+  );
+  const rows = data?.data ?? [];
+  const labels = [...new Set(rows.map((r) => r.label))].reverse();
+  const selected = !policy && labels.includes(quarter) ? quarter : labels[0];
+  const points = rows.filter((r) => r.label === selected);
+  const last = points.at(-1),
+    prev = points.at(-2);
+  const scale = policy ? 100 : 1;
+  const changeUnit = policy ? "bp" : "pp";
+  const fmt = (n: number) => n.toFixed(policy ? 3 : 2);
+  const values = points.map((p) => p.value);
+  return (
+    <section className="indicator-block infra-series">
+      <div className="indicator-links">
+        <h2>{policy ? "Fed funds futures" : "Atlanta Fed GDPNow"}</h2>
+        {policy ? (
+          <Segment
+            label="Contract month"
+            value={contract}
+            onChange={setContract}
+            options={[
+              ["1", "+1 month"],
+              ["3", "+3 months"],
+              ["6", "+6 months"],
+            ]}
+          />
+        ) : (
+          <select
+            className="studio-select"
+            aria-label="Forecast quarter"
+            value={selected ?? ""}
+            onChange={(e) => setQuarter(e.target.value)}
+          >
+            {labels.map((label) => (
+              <option key={label}>{label}</option>
+            ))}
+          </select>
+        )}
+        <a className="indicator-link" href="#monitor?fn=ECO">
+          Economics →
+        </a>
+        <Link
+          url={policy ? links.fedWatch : links.gdpNow}
+          label={policy ? "CME FedWatch probabilities" : "Atlanta Fed"}
+        />
+      </div>
+      <p className="meta">
+        {policy
+          ? "The chart tracks one contract over time. 100 minus its price gives the implied average effective rate for that month. See CME FedWatch for meeting probabilities."
+          : "Annualized real GDP growth estimate. Each point is a forecast for the selected quarter. Changes are in percentage points."}
+      </p>
+      {last && data ? (
+        <>
+          <div className="infra-print">
+            <strong>{fmt(last.value)}%</strong> {last.label} · {last.date}
+            {prev && (
+              <span className={tone(last.value - prev.value)}>
+                {changeText(last.value, prev.value, scale)} {changeUnit} since{" "}
+                {prev.date}
+              </span>
+            )}
+          </div>
+          <Plot points={points} unit="%" height={280} />
+          <div className="infra-stats">
+            <span>
+              Low <b>{fmt(Math.min(...values))}%</b>
+            </span>
+            <span>
+              High <b>{fmt(Math.max(...values))}%</b>
+            </span>
+            <span>
+              Since first observation{" "}
+              <b>
+                {changeText(last.value, points[0]?.value, scale)} {changeUnit}
+              </b>
+            </span>
+          </div>
+          <p className="meta">
+            {data.source} · fetched {new Date(data.fetchedAt).toLocaleString()}
+            {data.stale ? " · stale" : ""}
+          </p>
+          <ObservationHistory
+            points={points}
+            label={`${policy ? "Fed funds" : "GDPNow"} ${selected}`}
+            source={data.source}
+            unit="%"
+            changeUnit={changeUnit}
+            scale={scale}
+          />
+        </>
+      ) : (
+        <p>{isLoading ? "Loading history…" : "History unavailable"}</p>
+      )}
+    </section>
+  );
+}
+
 function Economy() {
   const { data, isLoading } = useAlt<Sample[]>(
     "market.indicators",
@@ -88,26 +260,51 @@ function Economy() {
     hour,
   );
   const last = data?.data.at(-1);
+  const { data: rates } = useAlt<Sample[]>(
+    "market.indicators",
+    { feed: "fedfunds1" },
+    hour,
+  );
+  const rate = rates?.data.at(-1),
+    prior = rates?.data.at(-2);
+  const forecasts = data?.data.filter((p) => p.label === last?.label) ?? [];
+  const prev = forecasts.at(-2);
   return (
     <div className="indicator-block">
       <div className="indicator-links">
-        <Link url={links.gdpNow} label="Atlanta Fed GDPNow" />
+        <a className="indicator-link" href="#monitor?fn=GDPNOW">
+          GDPNow history →
+        </a>
+        <a className="indicator-link" href="#monitor?fn=FEDFUNDS">
+          Fed funds futures →
+        </a>
         <Link url={links.fedWatch} label="CME FedWatch" />
       </div>
       {last ? (
         <>
           <div className="indicator-value">
             <strong>{number(last.value)}%</strong> {last.label} · annualized ·{" "}
-            {last.date}
+            {last.date}{" "}
+            {prev && (
+              <span className={tone(last.value - prev.value)}>
+                {changeText(last.value, prev.value)} pp vs prior forecast
+              </span>
+            )}
             {data?.stale ? " · stale" : ""}
           </div>
-          <Plot
-            points={data?.data.filter((p) => p.label === last.label) ?? []}
-            unit="%"
-          />
+          <Plot points={forecasts} unit="%" />
         </>
       ) : (
         <p>{isLoading ? "Loading GDPNow…" : "GDPNow unavailable"}</p>
+      )}
+      {rate && (
+        <p className="meta">
+          Fed funds · {rate.label} implied average{" "}
+          <b>{rate.value.toFixed(3)}%</b>{" "}
+          {prior && `(${changeText(rate.value, prior.value, 100)} bp)`} ·{" "}
+          {rate.date}
+          {rates?.stale ? " · stale" : ""}
+        </p>
       )}
     </div>
   );
@@ -122,6 +319,8 @@ function Compute({ gpu }: { gpu: boolean }) {
   const rows = data?.data.filter((p) => p.date === data.asOf) ?? [];
   if (!gpu) rows.sort((a, b) => b.value - a.value);
   const active = rows.find((p) => p.label === selected) ?? rows[0];
+  const samples = data?.data.filter((p) => p.label === active?.label) ?? [];
+  const previous = samples.at(-2);
   return (
     <div className="indicator-block">
       <Link
@@ -153,10 +352,23 @@ function Compute({ gpu }: { gpu: boolean }) {
           <b>{number(p.value)}</b>
         </button>
       ))}
-      <Plot
-        points={data?.data.filter((p) => p.label === active?.label) ?? []}
-        unit={gpu ? "USD" : "T"}
-      />
+      {active && data && (
+        <>
+          <p className="meta">
+            {active.label} ·{" "}
+            {previous
+              ? `${changeText(active.value, previous.value)} ${gpu ? "USD / GPU-hour" : "T"} since ${previous.date}`
+              : "First observation"}
+          </p>
+          <Plot points={samples} unit={gpu ? "USD" : "T"} />
+          <ObservationHistory
+            points={samples}
+            label={active.label}
+            source={data.source}
+            unit={gpu ? "USD / GPU-hour" : "T"}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -377,7 +589,11 @@ export function IndicatorWidget({ kind }: { kind: "economy" | "compute" }) {
           <a className="desk-link" href="#monitor?fn=AIX">
             Monitor →
           </a>
-        ) : undefined
+        ) : (
+          <a className="desk-link" href="#monitor?fn=ECO">
+            Monitor →
+          </a>
+        )
       }
     >
       {kind === "economy" ? <Economy /> : <Infrastructure />}
@@ -428,7 +644,22 @@ function MetricRow({ item }: { item: Metric }) {
       )}
       {expanded && (
         <div className="indicator-block">
+          {last && prev && (
+            <p className="meta">
+              Change since {prev.date} · {changeText(last.value, prev.value)}{" "}
+              {item.unit === "%" ? "pp" : item.unit}
+            </p>
+          )}
           <Plot points={points} unit={item.unit} />
+          {data && (
+            <ObservationHistory
+              points={points}
+              unit={item.unit}
+              changeUnit={item.unit === "%" ? "pp" : item.unit}
+              source={data.source}
+              label={item.name}
+            />
+          )}
           <div className="indicator-links">
             {!data && !isLoading && <span>Data unavailable</span>}
             {item.series && (

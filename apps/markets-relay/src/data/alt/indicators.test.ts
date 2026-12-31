@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   atlanta,
+  fedContract,
   gpuHistory,
+  impliedRates,
   margin,
   releases,
   rentals,
@@ -101,4 +103,27 @@ test("GPU indices keep the cloud count and omit missing closes", () => {
     { date: "2026-12-30", count: 17, label: "H100 SXM", value: 3.99 },
   ]);
   expect(() => gpuHistory(JSON.stringify({ indexes, stale: true }))).toThrow();
+});
+
+test("Fed funds quotes follow contract months across years and keep the latest print per session", () => {
+  const contract = fedContract(1, new Date("2026-12-30T12:00Z"));
+  expect(contract).toEqual({ month: "2027-01", symbol: "ZQF27.CBT" });
+  expect(fedContract(6, new Date("2026-12-30T12:00Z")).symbol).toBe(
+    "ZQM27.CBT",
+  );
+  const day = Date.parse("2026-12-29T15:00Z") / 1000;
+  const text = JSON.stringify({
+    chart: {
+      result: [
+        {
+          meta: { symbol: contract.symbol },
+          timestamp: [day, day + 3600, day + 86400],
+          indicators: { quote: [{ close: [96, 96.125, null] }] },
+        },
+      ],
+    },
+  });
+  expect(impliedRates(text, contract)).toEqual([
+    { date: "2026-12-29", label: "2027-01", value: 3.875 },
+  ]);
 });

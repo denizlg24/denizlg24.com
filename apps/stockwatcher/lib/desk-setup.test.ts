@@ -87,3 +87,9 @@ test("infrastructure changes use calendar baselines and leave gaps empty", () =>
   });
   expect(parseCommand("AIX")).toEqual({ kind: "monitor", fn: "AIX" });
 });
+
+test("Forecast monitors are addressable without a dashboard", () => {
+  expect(parseCommand("GDPNOW")).toEqual({ kind: "monitor", fn: "GDPNOW" });
+  for (const cmd of ["FEDFUNDS", "FEDWATCH"])
+    expect(parseCommand(cmd)).toEqual({ kind: "monitor", fn: "FEDFUNDS" });
+});

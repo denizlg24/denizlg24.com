@@ -303,22 +303,71 @@ const feeds = new Map<string, Feed>([
   ],
   ["tokens", ["OpenRouter", "https://openrouter.ai/rankings", tokens]],
 ]);
+// CME quotes each contract as 100 minus the month's average effective rate.
+export function fedContract(monthsAhead: number, now = new Date()) {
+  const date = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsAhead, 1),
+  );
+  const month = date.toISOString().slice(0, 7);
+  const symbol = `ZQ${"FGHJKMNQUVXZ"[date.getUTCMonth()]}${month.slice(2, 4)}.CBT`;
+  return { month, symbol };
+}
+export function impliedRates(
+  text: string,
+  contract: ReturnType<typeof fedContract>,
+): Sample[] {
+  const chart = z.object({
+    meta: z.object({ symbol: z.literal(contract.symbol) }),
+    timestamp: z.array(z.number().int()),
+    indicators: z.object({
+      quote: z.array(z.object({ close: z.array(z.number().nullable()) })),
+    }),
+  });
+  const result = chart.parse(JSON.parse(text).chart?.result?.[0]);
+  const closes = result.indicators.quote[0]?.close;
+  const dates = new Map<string, Sample>();
+  const chicago = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "America/Chicago",
+  });
+  result.timestamp.forEach((time, i) => {
+    const close = closes?.[i];
+    if (close == null || close <= 0) return;
+    const date = chicago.format(time * 1000);
+    dates.set(date, {
+      date,
+      label: contract.month,
+      value: Number((100 - close).toFixed(3)),
+    });
+  });
+  return [...dates.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
 export async function indicators(params: URLSearchParams) {
   const key = params.get("feed") ?? "";
-  const feed = feeds.get(key);
+  const contract = /^fedfunds[136]$/.test(key)
+    ? fedContract(Number(key.at(-1)))
+    : null;
+  const feed: Feed | undefined = contract
+    ? [
+        `Yahoo Finance · CBOT ${contract.symbol}`,
+        `https://query1.finance.yahoo.com/v8/finance/chart/${contract.symbol}?interval=1d&range=6mo`,
+        (text) => impliedRates(text, contract),
+      ]
+    : feeds.get(key);
   if (!feed) throw new AltBadRequest("Unknown indicator.");
   const [source, url, parse] = feed;
-  const spec = { source: `market-indicators-${key}`, key, schema: series };
+  const spec = {
+    source: `market-indicators-${key}`,
+    key: contract?.symbol ?? (key === "gdpnow" ? "gdpnow-all" : key),
+    schema: series,
+  };
   const { value, fetchedAt, stale } = await cached({
     ...spec,
-    ttlMs: key === "gpu" || key === "gpuindex" ? 3600000 : 14400000,
+    ttlMs: contract || key === "gpu" || key === "gpuindex" ? 3600000 : 14400000,
     load: async () => {
       const fresh = parse(await altText(source, url, { maxBytes: 6000000 }));
       if (!fresh.length)
         throw new AltUnavailable(`${source} did not publish observations.`);
-      if (key === "margin") return fresh;
-      if (key === "gdpnow")
-        return fresh.filter((row) => row.label === fresh.at(-1)?.label);
+      if (contract || key === "margin" || key === "gdpnow") return fresh;
       const history = (await peekCached(spec.source, key, series)) ?? [];
       const merged = new Map(
         [
