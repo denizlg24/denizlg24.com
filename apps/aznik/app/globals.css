@@ -673,6 +673,34 @@ button.action:disabled {
   font-size: 14px;
 }
 
+/* Legal */
+
+.legal {
+  max-width: calc(760px + 2 * var(--gutter));
+  padding: clamp(120px, 12vw, 180px) var(--gutter) clamp(80px, 9vw, 140px);
+}
+
+.legal h1 {
+  margin-bottom: 24px;
+  font-size: clamp(56px, 8.4vw, 128px);
+}
+
+.legal h2 {
+  margin-top: 52px;
+  font-size: clamp(25px, 2.2vw, 32px);
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.legal p {
+  margin-top: 14px;
+  text-wrap: pretty;
+}
+
+.legal h1 + p {
+  color: var(--soft);
+}
+
 /* Foot */
 
 footer {

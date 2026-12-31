@@ -1,11 +1,14 @@
-import type { Metadata } from "next";
 import { ContactForm } from "@/components/contact-form";
+import { pageMetadata } from "@/lib/metadata";
 import { topicFrom } from "@/lib/topics";
 
-export const metadata: Metadata = {
+export const metadata = pageMetadata({
   title: "Contact",
-  description: "Invest in Aznik, work with us, or ask for early access.",
-};
+  description:
+    "Invest in Aznik, collaborate with us, or ask for early access to RW1.",
+  path: "/contact",
+  image: "/contact/opengraph-image.jpg",
+});
 
 export default async function Contact({ searchParams }: PageProps<"/contact">) {
   const { topic } = await searchParams;

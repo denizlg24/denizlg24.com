@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Host_Grotesk, Martian_Mono } from "next/font/google";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "@/lib/metadata";
 import "./globals.css";
 
 const sans = Host_Grotesk({
@@ -13,15 +14,29 @@ const mono = Martian_Mono({
   variable: "--mono",
 });
 
-const description =
-  "An AI accelerator with the whole language model in on-chip memory. Load new weights and the same chip runs a different model.";
-
 export const metadata: Metadata = {
-  metadataBase: new URL("https://aznik.denizlg24.com"),
-  title: { default: "Aznik, rewritable AI silicon", template: "%s | Aznik" },
-  description,
-  openGraph: { type: "website", siteName: "Aznik", description },
-  twitter: { card: "summary_large_image" },
+  metadataBase: new URL(SITE_URL),
+  title: { default: SITE_TITLE, template: "%s | Aznik" },
+  description: SITE_DESCRIPTION,
+  applicationName: "Aznik",
+  authors: [{ name: "Deniz Lopes Güneş", url: "https://denizlg24.com" }],
+  creator: "Deniz Lopes Güneş",
+  category: "technology",
+  formatDetection: { telephone: false },
+  openGraph: {
+    type: "website",
+    siteName: "Aznik",
+    locale: "en_US",
+    url: "/",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    creator: "@denizlg24",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
 };
 
 export const viewport: Viewport = { themeColor: "#cfd7d1" };
@@ -50,6 +65,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <nav>
             <Link href="/products">Products</Link>
             <Link href="/contact">Contact</Link>
+            <Link href="/privacy">Privacy</Link>
+            <Link href="/terms">Terms</Link>
             <a href="https://denizlg24.com">Deniz Lopes Güneş</a>
           </nav>
           <p>

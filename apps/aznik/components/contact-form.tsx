@@ -1,6 +1,7 @@
 "use client";
 
 import type { ContactTopic } from "@repo/schemas";
+import Link from "next/link";
 import {
   type CSSProperties,
   type FormEvent,
@@ -140,7 +141,7 @@ export function ContactForm({ topic }: { topic?: ContactTopic }) {
         >
           {state.kind === "sending" ? "Sending" : "Send"}
         </button>
-        <a href="https://denizlg24.com/privacy-policy">Privacy</a>
+        <Link href="/privacy">Privacy</Link>
       </div>
     </form>
   );

@@ -13,3 +13,7 @@ Read by investors and engineers.
   change: it drops the ones it does not know.
 - Tile photographs are CC0 from Wikimedia Commons; the footer links to them. The lighting is `studio_small_09` from
   Poly Haven, CC0. `second.txt` is 17,000 Llama 3.1 tokens of Babbage; recount if it changes.
+- `/privacy` states what is really stored, by whom and for how long. Change it with the contact fields, web's
+  notifications or the log retention in `infra/observability`.
+- `opengraph-image.jpg` beside each page is a screenshot of the running site at 1200 by 630. Retake them when the page's
+  look or wording changes.

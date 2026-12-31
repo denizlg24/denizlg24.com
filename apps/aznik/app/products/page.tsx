@@ -1,12 +1,14 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { ChipView } from "@/components/chip-view";
+import { pageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+export const metadata = pageMetadata({
   title: "Products",
   description:
-    "RW1, an 8B-class inference accelerator, and RW0, its prototype.",
-};
+    "RW1, an inference chip for 8B-class models with a target of 17,000 tokens per second for one user, and RW0, the FPGA prototype that runs four open models in simulation.",
+  path: "/products",
+  image: "/products/opengraph-image.jpg",
+});
 
 const PRODUCTS = [
   {

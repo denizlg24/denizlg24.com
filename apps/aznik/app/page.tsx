@@ -1,8 +1,37 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { OneSecond } from "@/components/one-second";
 import { TileStage } from "@/components/tile-stage";
 import { RUNS, WEIGHT_READS } from "@/lib/facts";
+import { SITE_DESCRIPTION, SITE_URL } from "@/lib/metadata";
+
+export const metadata: Metadata = { alternates: { canonical: "/" } };
+
+const organization = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "Aznik",
+      url: SITE_URL,
+      logo: `${SITE_URL}/apple-icon.png`,
+      description: SITE_DESCRIPTION,
+      founder: {
+        "@type": "Person",
+        name: "Deniz Lopes Güneş",
+        url: "https://denizlg24.com",
+      },
+    },
+    {
+      "@type": "WebSite",
+      name: "Aznik",
+      url: SITE_URL,
+      publisher: { "@id": `${SITE_URL}/#organization` },
+    },
+  ],
+};
 
 const widest = Math.max(...WEIGHT_READS.map((row) => row.value));
 const fastest = Math.max(...RUNS.map((run) => run.rate));
@@ -10,6 +39,10 @@ const fastest = Math.max(...RUNS.map((run) => run.rate));
 export default function Home() {
   return (
     <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(organization) }}
+      />
       <TileStage />
 
       <section className="wall">
