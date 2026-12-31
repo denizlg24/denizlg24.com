@@ -13,6 +13,7 @@ const SITES_BY_GROUP: Record<string, readonly string[]> = {
   platform: ["forge", "cloud", "storage", "auth", "mcp", "status"],
   denizlg24: [
     "denizlg24",
+    "aznik",
     "site",
     "sandbox",
     "browser",

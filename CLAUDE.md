@@ -22,7 +22,7 @@ self-hosted platform everything runs on, and a few products other people use.
 | `apps/storage`, `apps/print`, `apps/sobra*`, `apps/stream*` | Family. Owner-only detail (tier, checksum, ids) stays behind a superuser pane. The owner adds family devices to the tailnet, so never tell a family member to do it. Print is black and white only |
 | `apps/auth` | Family and tenants' users. See `apps/auth/PRODUCT.md` and `DESIGN.md` |
 | `apps/macros*`, `apps/stockwatcher`, `apps/latex`, `apps/envoy` | The public; multi-user. LaTeX keeps its copy short |
-| `apps/site`, `apps/status` | The public, read-only |
+| `apps/site`, `apps/aznik`, `apps/status` | The public, read-only |
 
 ## Working here
 
@@ -85,6 +85,7 @@ your area before changing it.** Files marked + index further files in subdirecto
 | Area | File |
 |---|---|
 | Public site and its chip | `apps/site` |
+| Aznik's website | `apps/aznik` |
 | Dashboard API: workspace, finance, markets, study, agent, memory, connectors, sprints | `apps/web` + |
 | Shared admin UI; the workspace editor | `packages/admin`, `packages/admin/src/workspace` |
 | Desktop shell | `apps/desktop` |

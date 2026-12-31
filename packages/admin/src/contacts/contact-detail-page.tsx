@@ -17,6 +17,7 @@ import {
 } from "@repo/ui/select";
 import { Skeleton } from "@repo/ui/skeleton";
 import {
+  Building2,
   CircleDot,
   Clock,
   Copy,
@@ -25,6 +26,7 @@ import {
   Mail,
   Monitor,
   Reply,
+  Tag,
   Trash2,
   User,
 } from "lucide-react";
@@ -33,7 +35,11 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { formatRelativeDate } from "../projects/document-editor";
 import { useAdmin } from "../provider";
-import { CONTACT_STATUS_BADGE, type ContactStatus } from "./contact-status";
+import {
+  CONTACT_STATUS_BADGE,
+  CONTACT_TOPIC_LABEL,
+  type ContactStatus,
+} from "./contact-status";
 
 const ICON = <User />;
 const STATUSES: ContactStatus[] = ["pending", "read", "responded", "archived"];
@@ -212,6 +218,7 @@ export function ContactDetailPage({ ticketId }: { ticketId: string }) {
         meta={
           <>
             <Badge variant={badge.variant}>{badge.label}</Badge>
+            {contact.source ? <Badge variant="outline">Aznik</Badge> : null}
             <span>{contact.email}</span>
             <span className="tabular-nums">
               {formatRelativeDate(contact.createdAt)}
@@ -259,6 +266,16 @@ export function ContactDetailPage({ ticketId }: { ticketId: string }) {
             </Button>
           </span>
         </Property>
+        {contact.topic ? (
+          <Property icon={<Tag />} label="Interest">
+            {CONTACT_TOPIC_LABEL[contact.topic]}
+          </Property>
+        ) : null}
+        {contact.company ? (
+          <Property icon={<Building2 />} label="Company">
+            {contact.company}
+          </Property>
+        ) : null}
         <Property icon={<Clock />} label="Received">
           <span className="tabular-nums">
             {formatFullDate(contact.createdAt)}

@@ -185,6 +185,26 @@
         "vite": "^8.4.6",
       },
     },
+    "apps/aznik": {
+      "name": "aznik",
+      "version": "0.1.0",
+      "dependencies": {
+        "@repo/schemas": "workspace:*",
+        "next": "16.5.3",
+        "react": "19.3.0",
+        "react-dom": "19.3.0",
+        "three": "^0.188.0",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.5.0",
+        "@types/node": "^26",
+        "@types/react": "^19",
+        "@types/react-dom": "^19",
+        "@types/three": "^0.188.0",
+        "babel-plugin-react-compiler": "^1.0.0",
+        "typescript": "^5.9.3",
+      },
+    },
     "apps/browser": {
       "name": "browser",
       "version": "0.1.0",
@@ -3607,6 +3627,8 @@
     "authenticator-extension": ["authenticator-extension@workspace:apps/authenticator-extension"],
 
     "aws-ssl-profiles": ["aws-ssl-profiles@1.1.2", "", {}, "sha512-NZKeq9AfyQvEeNlN0zSYAaWrmBffJh3IELMZfRpJVWgrpEbtEpnjvzqBPf+mxoI287JohRDoa+/nsfqqiZmF6g=="],
+
+    "aznik": ["aznik@workspace:apps/aznik"],
 
     "b4a": ["b4a@1.9.0", "", { "peerDependencies": { "react-native-b4a": "*" }, "optionalPeers": ["react-native-b4a"] }, "sha512-dpfcF9fDNR6++cthXR67iyhgqWy9CBouAvIWhIntzBG6cvK/cnIPiZQjBwi/ZqjjBEDGfoNDtmB0kTjroOJ3pQ=="],
 

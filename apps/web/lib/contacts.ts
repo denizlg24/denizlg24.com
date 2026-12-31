@@ -1,20 +1,20 @@
+import type { ContactInput } from "@repo/schemas";
 import { Contact, type ILeanContact } from "@/models/Contact";
 import { scheduleDashboardPush } from "./mobile-push";
 import { connectDB } from "./mongodb";
 
-export async function createContact(data: {
-  name: string;
-  email: string;
-  message: string;
-  ipAddress: string;
-  userAgent: string;
-}): Promise<ILeanContact> {
+export async function createContact(
+  data: ContactInput & { ipAddress: string; userAgent: string },
+): Promise<ILeanContact> {
   await connectDB();
 
   const contact = new Contact({
     name: data.name,
     email: data.email,
     message: data.message,
+    source: data.source,
+    topic: data.topic,
+    company: data.company || undefined,
     ipAddress: data.ipAddress,
     userAgent: data.userAgent,
     status: "pending",
@@ -25,8 +25,8 @@ export async function createContact(data: {
   const saved = contact.toObject() as ILeanContact;
   scheduleDashboardPush({
     kind: "contact_new",
-    title: data.name,
-    body: data.email,
+    title: data.source === "aznik" ? `Aznik: ${data.name}` : data.name,
+    body: [data.topic, data.company, data.email].filter(Boolean).join(", "),
     subject: saved.ticketId,
     url: `dashboard://inbox/contact/${saved.ticketId}`,
   });

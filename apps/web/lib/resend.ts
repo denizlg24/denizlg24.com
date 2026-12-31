@@ -1,3 +1,4 @@
+import type { ContactSource } from "@repo/schemas";
 import { Resend } from "resend";
 
 if (!process.env.RESEND_API_KEY) {
@@ -11,12 +12,16 @@ export async function sendContactConfirmation({
   name,
   ticketId,
   message,
+  source,
 }: {
   to: string;
   name: string;
   ticketId: string;
   message: string;
+  source?: ContactSource;
 }) {
+  if (source === "aznik")
+    return sendAznikConfirmation({ to, name, ticketId, message });
   try {
     const { data, error } = await resend.emails.send({
       from: "Portfolio Contact <denizgunes@oceaninformatix.com>",
@@ -95,20 +100,65 @@ export async function sendContactConfirmation({
   }
 }
 
+async function sendAznikConfirmation({
+  to,
+  name,
+  ticketId,
+  message,
+}: {
+  to: string;
+  name: string;
+  ticketId: string;
+  message: string;
+}) {
+  try {
+    const { data, error } = await resend.emails.send({
+      from: "Aznik <denizgunes@oceaninformatix.com>",
+      to: [to],
+      subject: `We received your message (${ticketId})`,
+      text: `Hello ${name},
+
+Thank you for writing to Aznik. We read every message and will reply to this address.
+
+Your message:
+
+${message}
+
+Reference: ${ticketId}
+
+Aznik
+https://aznik.denizlg24.com`,
+    });
+    if (error) {
+      console.error("Error sending email:", error);
+      return { success: false, error };
+    }
+    return { success: true, data };
+  } catch (error) {
+    console.error("Error sending email:", error);
+    return { success: false, error };
+  }
+}
+
 /** Plain-text reply to a contact-form ticket, sent from the owner's address. */
 export async function sendContactReply({
   to,
   ticketId,
   message,
+  source,
 }: {
   to: string;
   ticketId: string;
   message: string;
+  source?: ContactSource;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const response = await resend.emails.send({
     to,
     from: "Deniz Günes <denizgunes@oceaninformatix.com>",
-    subject: `Re: Deniz Günes Portfolio Contact - Ticket #${ticketId}`,
+    subject:
+      source === "aznik"
+        ? `Re: Your message to Aznik (${ticketId})`
+        : `Re: Deniz Günes Portfolio Contact - Ticket #${ticketId}`,
     text: message,
   });
   if (response.error) {

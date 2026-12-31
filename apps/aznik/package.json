@@ -1,0 +1,28 @@
+{
+  "name": "aznik",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3019",
+    "build": "next build",
+    "start": "next start -p 3019",
+    "typecheck": "bun ../../scripts/clean-next-dev-types.mjs && next typegen && tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@repo/schemas": "workspace:*",
+    "next": "16.5.3",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/three": "^0.188.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -42,7 +42,11 @@ import {
 import { toast } from "sonner";
 import { formatRelativeDate } from "../projects/document-editor";
 import { useAdmin } from "../provider";
-import { CONTACT_STATUS_BADGE, type ContactStatus } from "./contact-status";
+import {
+  CONTACT_STATUS_BADGE,
+  CONTACT_TOPIC_LABEL,
+  type ContactStatus,
+} from "./contact-status";
 
 type StatusFilter = ContactStatus | "all";
 
@@ -103,6 +107,7 @@ function matchesQuery(contact: IContact, query: string): boolean {
     contact.name.toLowerCase().includes(needle) ||
     contact.email.toLowerCase().includes(needle) ||
     contact.message.toLowerCase().includes(needle) ||
+    (contact.company?.toLowerCase().includes(needle) ?? false) ||
     contact.ticketId.toLowerCase().includes(needle)
   );
 }
@@ -253,6 +258,20 @@ export function ContactsPage() {
         cell: ({ row }) => (
           <span className="block max-w-56 truncate text-muted-foreground">
             {row.original.email}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "topic",
+        header: "Interest",
+        meta: { className: "hidden md:table-cell" },
+        cell: ({ row: { original } }) => (
+          <span className="block max-w-48 truncate text-muted-foreground">
+            {original.topic
+              ? [CONTACT_TOPIC_LABEL[original.topic], original.company]
+                  .filter(Boolean)
+                  .join(", ")
+              : "—"}
           </span>
         ),
       },

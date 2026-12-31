@@ -61,6 +61,7 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | Path | Description | For |
 | --- | --- | --- |
 | `apps/site` | Portfolio, blog and contact form at denizlg24.com | Public |
+| `apps/aznik` | Website of Aznik, the language-model chip | Public |
 | `apps/web` | Private dashboard, and the API its other clients use | Personal |
 | `apps/desktop` | The dashboard as a desktop app | Personal |
 | `apps/jarvis-mobile` | iPhone voice assistant with the dashboard and work hours built in | Personal |
