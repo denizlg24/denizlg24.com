@@ -451,6 +451,7 @@ export const workspaceSchema = z.object({
   routines: z.array(routineSchema).max(maxRoutines).default([]),
   dashboard: dashboardSchema.optional(),
   desk: deskSchema.optional(),
+  deskSetup: z.literal(true).optional(),
   overlays: z
     .array(
       z.object({

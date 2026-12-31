@@ -405,9 +405,13 @@
 
 /* Add widget dialog */
 .desk-add-dialog {
+  max-height: 90dvh;
+  overflow-y: auto;
   max-width: min(560px, calc(100vw - 32px));
 }
 .desk-kind-grid {
+  max-height: 36dvh;
+  overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid var(--rule);

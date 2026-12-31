@@ -35,11 +35,59 @@ import {
   ratioLabel,
   SideTag,
   stamp,
+  useSurface,
   vol,
 } from "./parts";
+import { GammaProfile, LevelsChart } from "./positioning";
 import { MarketTradesView } from "./trades";
 import { useTickerTrades } from "./trades-access";
 
+function Exposure({
+  symbol,
+  surface,
+}: {
+  symbol: string;
+  surface?: OptionsSurface;
+}) {
+  const [chart, setChart] = useState<"levels" | "gamma">("levels");
+  const state = useSurface(symbol, !surface);
+  const data = surface ?? state.data;
+  return (
+    <section className="term-block">
+      <div className="indicator-links">
+        <h3>{symbol} · estimated dealer gamma · long calls, short puts</h3>
+        <Segment
+          label="Exposure chart"
+          value={chart}
+          onChange={setChart}
+          options={[
+            ["levels", "Levels"],
+            ["gamma", "Gamma profile"],
+          ]}
+        />
+        <a
+          className="indicator-link"
+          href={`https://algoxflow.com/gex?t=${encodeURIComponent(symbol)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          AlgoX GEX ↗
+        </a>
+      </div>
+      {data ? (
+        chart === "levels" ? (
+          <LevelsChart surface={data} />
+        ) : (
+          <GammaProfile surface={data} />
+        )
+      ) : state.error ? (
+        "Levels unavailable"
+      ) : (
+        "Loading levels…"
+      )}
+    </section>
+  );
+}
 type Row = FlowRow & { symbol?: string; daysToExpiry?: number };
 const accessors = {
   symbol: (item: Row) => item.symbol,
@@ -250,6 +298,7 @@ export function TickerFlows({ surface }: { surface: OptionsSurface }) {
   );
   return (
     <div className="term-stack">
+      <Exposure symbol={surface.symbol} surface={surface} />
       <div className="term-toolbar">
         <div className="opt-filters">
           <Segment
@@ -396,6 +445,7 @@ export function MarketFlow({ select }: { select: (symbol: string) => void }) {
   });
   return (
     <div className="term-stack opt">
+      <Exposure symbol="SPY" />
       <div className="term-toolbar">
         <div className="opt-filters">
           <Segment

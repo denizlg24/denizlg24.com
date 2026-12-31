@@ -31,6 +31,28 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    id: "2026-12-desk",
+    date: "2026-12-31",
+    title: "A desk built around your day",
+    features: [
+      {
+        id: "setup",
+        title: "Start with a prompt",
+        body: "Describe what you watch, then move, resize or add widgets in a preview. Setup uses no credits. You can also keep your current layout.",
+        open: "desk",
+        media: {
+          file: "2026-12/setup",
+          kind: "clip",
+          alt: "Choosing a starter layout and rearranging widgets before saving",
+        },
+      },
+    ],
+    also: [
+      "Add GDPNow and AI infrastructure to your desk. Open Economics for US indicators, market charts and FedWatch.",
+      "Explore Finviz tables in Sectors and estimated gamma levels in Options Flow.",
+    ],
+  },
+  {
     id: "2026-12-talk",
     date: "2026-12-29",
     title: "What people are saying, and one universe everywhere",

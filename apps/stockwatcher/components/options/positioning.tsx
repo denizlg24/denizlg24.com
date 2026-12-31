@@ -232,7 +232,7 @@ export function LevelsChart({ surface }: { surface: OptionsSurface }) {
   );
 }
 
-function GammaProfile({ surface }: { surface: OptionsSurface }) {
+export function GammaProfile({ surface }: { surface: OptionsSurface }) {
   const { profile, flip } = surface.positioning;
   if (!profile.some((point) => point.gamma))
     return <Empty title="No open interest to profile" />;

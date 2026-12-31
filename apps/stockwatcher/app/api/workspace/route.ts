@@ -52,6 +52,7 @@ export async function PUT(request: Request) {
       },
       409,
     );
+  if (current.data.deskSetup) data.deskSetup = true;
   // Broker-synced books and their positions are server-owned.
   const priorBroker = new Map(
     current.data.books.flatMap((book) =>

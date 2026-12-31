@@ -45,6 +45,8 @@ const base = {
 };
 
 export const widgetSchema = z.discriminatedUnion("kind", [
+  z.object({ ...base, kind: z.literal("economy") }),
+  z.object({ ...base, kind: z.literal("compute") }),
   z.object({ ...base, kind: z.literal("brief") }),
   z.object({
     ...base,
@@ -128,6 +130,8 @@ export type Desk = z.infer<typeof deskSchema>;
 export function defaultDesk(newId: () => string): Desk {
   return {
     widgets: [
+      { id: newId(), span: 1, kind: "economy" },
+      { id: newId(), span: 1, kind: "compute" },
       { id: newId(), span: 2, kind: "brief" },
       { id: newId(), span: 1, kind: "holdings" },
       { id: newId(), span: 1, kind: "movers", source: "holdings" },

@@ -38,6 +38,16 @@ export const widgetCatalog: Record<
   WidgetKind,
   { label: string; description: string; span: 1 | 2 }
 > = {
+  economy: {
+    label: "US economy",
+    description: "GDPNow and CME FedWatch",
+    span: 1,
+  },
+  compute: {
+    label: "AI infrastructure",
+    description: "GPU rental prices and token usage",
+    span: 1,
+  },
   brief: {
     label: "Morning brief",
     description: "AI daily brief, or a computed summary when AI is off",
@@ -168,6 +178,8 @@ export function AddWidgetDialog({
   function draft() {
     const base = { id: crypto.randomUUID(), span };
     switch (kind) {
+      case "economy":
+      case "compute":
       case "brief":
       case "alerts":
       case "fearGreed":
@@ -263,7 +275,7 @@ export function AddWidgetDialog({
         <DialogHeader>
           <DialogTitle>Add a widget</DialogTitle>
           <DialogDescription>
-            It is added to the end of your desk and saved to your workspace.
+            Choose a widget to add to the end of your desk.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="form-stack">

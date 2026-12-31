@@ -13,6 +13,7 @@ import {
   sectorFunds,
   summarize,
 } from "@/lib/universe";
+import { SectorGroups } from "../indicators";
 import { GroupTable, PerformanceBars } from "./group-table";
 import { type ChartItem, PerformanceCharts } from "./performance-charts";
 import { CapTreemap } from "./treemap";
@@ -101,9 +102,12 @@ export function SectorsView({
     });
   if (!sectors.length)
     return (
-      <Empty title="No sectors to show">
-        This universe keeps no stock with a sector. Loosen its filters.
-      </Empty>
+      <>
+        <SectorGroups />
+        <Empty title="No sectors to show">
+          This universe keeps no stock with a sector. Loosen its filters.
+        </Empty>
+      </>
     );
   const unsorted = rows.filter((row) => !row.sector).length;
   const subject = industry ?? sector;
@@ -123,6 +127,7 @@ export function SectorsView({
   );
   return (
     <div className="mkt-sectors">
+      <SectorGroups />
       <section className="section mkt-groups">
         <header className="section-head">
           <div>

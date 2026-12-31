@@ -237,3 +237,25 @@ Connect to `/ws?token=<short-lived-token>`. The existing web endpoint `POST /api
 Send `{"type":"subscribe","tickers":["AAPL","BTC-USD"]}` or `{"type":"unsubscribe","tickers":["AAPL"]}`. The relay sends `ready` messages with connection status and batched `quotes` with provider timestamps. Send `{"type":"ping"}` periodically and expect a `pong`. The relay shares one upstream subscription across clients and disconnects from Yahoo when nobody is subscribed.
 
 Yahoo Finance describes its API as intended for personal use. Check the relevant terms and exchange data rights before distributing data to other users. [yfinance project documentation](https://github.com/ranaroussi/yfinance#readme)
+
+### Stockwatcher indicators
+
+`market.indicators?feed=…` serves dated observations. Atlanta Fed GDPNow
+(`gdpnow`) uses the current quarter's forecast revisions. Trading Economics
+public release tables provide `manufacturing`, `services`, `expectations`,
+`adp` and `nahb`. FINRA (`margin`) supplies monthly debit and free credit
+balances in millions of dollars. The relay reports debt in billions and the
+ratio of debt to combined free credits. Other macro history uses `fred.series`.
+
+`gpu` samples up to 100 verified, rentable Vast.ai offers and takes the
+median hourly asking price per GPU by model. `tokens` takes the five leading
+model variants from OpenRouter's public weekly rankings, counting prompt
+and completion tokens. Both retain dated samples on refresh. GPU offers
+refresh hourly, other indicators every four hours. Missing observations
+are omitted. Neither sample represents the whole market.
+
+`market.sectors?view=…` reads Finviz's US sector overview (110), valuation
+(120), performance (140) or financial (160) table every 15 minutes on demand.
+These feeds require no additional keys. Public page formats can change.
+Publisher terms still apply to redistribution. No MacroMicro, CME or AlgoX
+account data is fetched.

@@ -19,6 +19,7 @@ import type { DashboardState } from "@/lib/assistant-types";
 import { defaultDesk, type Widget } from "@/lib/desk";
 import type { Workspace } from "@/lib/models";
 import { cn } from "@/lib/utils";
+import { IndicatorWidget } from "../indicators";
 import { AddWidgetDialog, widgetCatalog } from "./add-widget";
 import { CatalystsWidget, HoldingsWidget, MoversWidget } from "./book";
 import { BriefWidget } from "./brief";
@@ -36,6 +37,8 @@ import {
 } from "./markets";
 
 export type DeskProps = {
+  preview?: boolean;
+  manualBrief?: boolean;
   workspace: Workspace;
   save: Save;
   refresh: boolean;
@@ -47,6 +50,9 @@ export type DeskProps = {
 
 function WidgetView({ widget, ctx }: { widget: Widget; ctx: WidgetContext }) {
   switch (widget.kind) {
+    case "economy":
+    case "compute":
+      return <IndicatorWidget kind={widget.kind} />;
     case "brief":
       return <BriefWidget widget={widget} ctx={ctx} />;
     case "holdings":
@@ -90,6 +96,8 @@ function move(widgets: Widget[], id: string, to: number) {
 }
 
 export function Desk({
+  preview = false,
+  manualBrief = false,
   workspace,
   save,
   refresh,
@@ -100,7 +108,7 @@ export function Desk({
 }: DeskProps) {
   const [fallback] = useState(() => defaultDesk(() => crypto.randomUUID()));
   const widgets = (workspace.desk ?? fallback).widgets;
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(preview);
   const [adding, setAdding] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -140,6 +148,7 @@ export function Desk({
             workspace,
             refresh,
             aiEnabled,
+            manualBrief,
             onOpenSymbol,
             onOpenView,
             update: (next: Widget) =>
@@ -151,7 +160,16 @@ export function Desk({
           } satisfies WidgetContext,
         ]),
       ),
-    [widgets, workspace, refresh, aiEnabled, onOpenSymbol, onOpenView, quietly],
+    [
+      widgets,
+      workspace,
+      refresh,
+      manualBrief,
+      aiEnabled,
+      onOpenSymbol,
+      onOpenView,
+      quietly,
+    ],
   );
 
   function controls(widget: Widget, index: number): ReactNode {
@@ -226,7 +244,9 @@ export function Desk({
       <div className="desk-toolbar">
         <span className="meta">
           {editing
-            ? "Drag or use the arrows to reorder · changes save immediately"
+            ? preview
+              ? "Drag or use the arrows to reorder · changes stay in the preview"
+              : "Drag or use the arrows to reorder · changes save immediately"
             : `${widgets.length} widget${widgets.length === 1 ? "" : "s"}${workspace.desk ? "" : " · default layout"}`}
         </span>
         <div className="row-actions">

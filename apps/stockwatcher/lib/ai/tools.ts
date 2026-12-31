@@ -74,6 +74,8 @@ import { workspaceTools } from "./workspace-tools";
 
 const omitId = { id: true } as const;
 const [
+  economy,
+  compute,
   brief,
   holdings,
   movers,
@@ -90,6 +92,8 @@ const [
   fearGreed,
 ] = widgetSchema.options;
 export const widgetInputSchema = z.discriminatedUnion("kind", [
+  economy.omit(omitId),
+  compute.omit(omitId),
   brief.omit(omitId),
   holdings.omit(omitId),
   movers.omit(omitId),

@@ -63,6 +63,29 @@ const ask = async (page: Page, text: string) => {
 };
 
 const scenes: Record<string, Scene> = {
+  setup: {
+    hash: "setup",
+    ready: ".setup-intro",
+    play: async (page) => {
+      await glide(page, page.locator(".setup-example").last());
+      await pause(650);
+      await press(page, "Preview layout");
+      await pause(1000);
+      await glide(
+        page,
+        page
+          .locator(".desk-cell")
+          .nth(1)
+          .getByRole("button", { name: /Move .* up/ }),
+      );
+      await pause(900);
+      await glide(
+        page,
+        page.getByRole("button", { name: "Save and open desk" }),
+        false,
+      );
+    },
+  },
   // Never film the posts: they are other people's, and this is public.
   stocktwits: {
     hash: "monitor?fn=STWT",

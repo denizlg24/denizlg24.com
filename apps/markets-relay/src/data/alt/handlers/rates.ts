@@ -2,6 +2,7 @@ import type { MacroObservation } from "../../fred";
 import { fredSeries } from "../../fred";
 import { curveHistory } from "../../treasury";
 import type { AltHandlers, AltWarmer } from "../handler-types";
+import { indicators, sectorGroups } from "../indicators";
 import { treasuryAuctions } from "../rates/auctions";
 import { cotBoard, cotHistory, isCotGroup } from "../rates/cot";
 import type { ParCurveHistory } from "../rates/types";
@@ -61,6 +62,8 @@ async function fred(
 
 export const handlers: AltHandlers = {
   "fred.series": fred,
+  "market.indicators": indicators,
+  "market.sectors": sectorGroups,
   "cot.board": (p) => cotBoard(group(p)),
   "cot.history": (p) => {
     const code = p.get("code")?.trim();
