@@ -16,7 +16,13 @@ COPY apps/stockwatcher apps/stockwatcher
 RUN --mount=type=cache,id=forge-next-stockwatcher,target=/workspace/apps/stockwatcher/.next/cache,sharing=locked \
   bun run --cwd apps/stockwatcher build
 
+# Preview only. Run the new relay datasets on loopback until the shared relay ships.
+COPY apps/markets-relay/src/data ./apps/stockwatcher/preview-relay
+RUN bun build apps/stockwatcher/preview-relay/preview.js --target=bun --outfile=/tmp/relay.js
+
 FROM node:24-alpine AS runtime
+COPY --from=build /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=build /tmp/relay.js /app/relay.js
 WORKDIR /app
 
 ENV NODE_ENV=production \
@@ -36,4 +42,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=8s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 
-CMD ["node", "apps/stockwatcher/server.js"]
+CMD ["sh", "-c", "bun /app/relay.js & exec node apps/stockwatcher/server.js"]

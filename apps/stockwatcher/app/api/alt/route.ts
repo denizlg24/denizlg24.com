@@ -16,7 +16,12 @@ export async function GET(request: Request) {
     return json({ error: "This data is not available to you." }, 403);
   params.delete("dataset");
   try {
-    const response = await relayDatasetResponse(dataset, params);
+    const response =
+      dataset === "market.indicators" || dataset === "market.sectors"
+        ? await fetch(`http://127.0.0.1:3124/${dataset}?${params}`, {
+            cache: "no-store",
+          })
+        : await relayDatasetResponse(dataset, params);
     const body: unknown = await response.json().catch(() => null);
     if (response.ok) return json(body);
     const detail =

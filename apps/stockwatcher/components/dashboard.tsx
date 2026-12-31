@@ -179,7 +179,7 @@ export function Dashboard({
   );
   const workspace = record.data;
   const hash = useHash();
-  const setup = !workspace.deskSetup && (!account.demo || hash === "setup");
+  const setup = !workspace.deskSetup;
   const [startedInSetup] = useState(setup);
   const view = viewFromHash(hash) ?? homeView(workspace.settings.home);
   const explicit = dashboardFromHash(hash);
