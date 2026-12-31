@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Segment } from "@/components/alt/market";
 import { Empty } from "@/components/shared";
 import {
@@ -13,7 +13,7 @@ import {
   sectorFunds,
   summarize,
 } from "@/lib/universe";
-import { SectorGroups } from "../indicators";
+import { GroupScreener } from "../macro/groups";
 import { GroupTable, PerformanceBars } from "./group-table";
 import { type ChartItem, PerformanceCharts } from "./performance-charts";
 import { CapTreemap } from "./treemap";
@@ -39,12 +39,32 @@ const windowOptions = performanceWindows.map(
   (window) => [window, window] as const,
 );
 
+type SectorsProps = StockListProps & { rows: StockRow[]; region: Region };
+const useSource = remembered<"universe" | "market">("universe");
+
+/** Finviz's groups cover the whole market, so they need no universe. */
+export function SectorSource({ children }: { children: ReactNode }) {
+  const [source, setSource] = useSource();
+  return (
+    <>
+      <div className="mkt-source">
+        <Segment
+          label="Stocks counted"
+          value={source}
+          onChange={setSource}
+          options={[
+            ["universe", "This universe"],
+            ["market", "Whole market"],
+          ]}
+        />
+      </div>
+      {source === "market" ? <GroupScreener /> : children}
+    </>
+  );
+}
+
 /** Sectors of the universe, and inside one its industries and stocks. */
-export function SectorsView({
-  rows,
-  region,
-  ...props
-}: StockListProps & { rows: StockRow[]; region: Region }) {
+export function SectorsView({ rows, region, ...props }: SectorsProps) {
   const european = region === "europe";
   const [place, setPlace] = usePlace();
   const [members, setMembers] = useMemberState();
@@ -102,12 +122,9 @@ export function SectorsView({
     });
   if (!sectors.length)
     return (
-      <>
-        <SectorGroups />
-        <Empty title="No sectors to show">
-          This universe keeps no stock with a sector. Loosen its filters.
-        </Empty>
-      </>
+      <Empty title="No sectors to show">
+        This universe keeps no stock with a sector. Loosen its filters.
+      </Empty>
     );
   const unsorted = rows.filter((row) => !row.sector).length;
   const subject = industry ?? sector;
@@ -127,7 +144,6 @@ export function SectorsView({
   );
   return (
     <div className="mkt-sectors">
-      <SectorGroups />
       <section className="section mkt-groups">
         <header className="section-head">
           <div>

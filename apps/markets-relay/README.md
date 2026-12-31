@@ -238,39 +238,32 @@ Send `{"type":"subscribe","tickers":["AAPL","BTC-USD"]}` or `{"type":"unsubscrib
 
 Yahoo Finance describes its API as intended for personal use. Check the relevant terms and exchange data rights before distributing data to other users. [yfinance project documentation](https://github.com/ranaroussi/yfinance#readme)
 
-### Stockwatcher indicators
+### Macro and AI compute
 
-`market.indicators?feed=…` serves dated observations. Atlanta Fed GDPNow
-(`gdpnow`) includes every published forecast revision, grouped by target quarter.
-`fedfunds1`, `fedfunds3` and `fedfunds6` use the CBOT contracts one, three
-and six months ahead. Each feed tracks a single contract over six months
-of Yahoo Finance daily prices. The implied monthly average effective rate
-is 100 minus the contract price. The cache key rolls with the delivery month.
-CME FedWatch meeting probabilities remain external.
+No dataset here needs a key of its own; FRED uses `FRED_API_KEY` where it is set.
 
-Trading Economics
-public release tables provide `manufacturing`, `services`, `expectations`,
-`adp` and `nahb`. FINRA (`margin`) supplies monthly debit and free credit
-balances in millions of dollars. The relay reports debt in billions and the
-ratio of debt to combined free credits. Other macro history uses `fred.series`.
+| Dataset | Serves | Built from |
+|---|---|---|
+| `macro.board` | 30 US series with recessions and economists' forecasts | FRED and the New York Fed; the Finviz calendar for ISM and every forecast |
+| `macro.surprises` | A growth and an inflation surprise index, and each release's miss | The Finviz calendar |
+| `fed.path` | The rate priced after each FOMC meeting, its odds, and how both moved | 30-day fed funds futures, checked against Kalshi |
+| `gdp.nowcast` | Every GDPNow forecast since 2014, its parts, the release that moved it, and the first official figure | Atlanta Fed |
+| `market.margin` | Margin debt, free credit and the S&P 500 | FINRA |
+| `market.revisions` | Raised and cut earnings estimates for the 100 largest US companies | Yahoo Finance |
+| `market.groups?by=` | `sector`, `industry`, `country` or `capitalization`, every Finviz view in one table | Finviz groups |
+| `ai.gpu` | GPU rent per hour by model | United Compute GPU Price Index (CC BY 4.0) |
+| `ai.tokens` | Weekly tokens by model and lab | OpenRouter rankings |
+| `ai.buildout` | Capital spending, data centre construction, TSMC revenue | SEC filings, Census Bureau, FinMind |
 
-`gpu` samples up to 100 verified, rentable Vast.ai offers and takes the
-median hourly asking price per GPU by model. `tokens` takes the five leading
-model variants from OpenRouter's public weekly rankings, counting prompt
-and completion tokens. Both retain dated samples on refresh. GPU offers
-refresh hourly, other indicators every four hours. Missing observations
-are omitted. Neither sample represents the whole market.
-
-The AI infrastructure monitor also reads `gpuindex` from the
-[United Compute GPU Price Index](https://unitedcompute.ai/gpu-price-index)
-(CC BY 4.0, USD per GPU-hour, daily with a provisional current day).
-`tokenhistory` sums all categories including Others in the public
-[OpenRouter rankings chart](https://openrouter.ai/rankings). Values are
-trillions of tokens per completed UTC week, dated by the starting Monday.
-These are independent of the live offers and top-five samples above.
-
-`market.sectors?view=…` reads Finviz's US sector overview (110), valuation
-(120), performance (140) or financial (160) table every 15 minutes on demand.
-These feeds require no additional keys. Public page formats can change.
-Publisher terms still apply to redistribution. No MacroMicro, CME or AlgoX
-account data is fetched.
+- **The calendar backfills itself.** `finviz.economic` weeks go back to January 2021,
+  40 weeks every 15 minutes, so a new relay takes about two hours to have every
+  forecast and the whole surprise index. Series without a forecast yet still show.
+- **ISM is not on FRED**, and free mirrors of it are stale. The calendar is the only
+  source, so its history starts in 2021.
+- **A surprise is scored only against that release's earlier misses.** Scoring with the
+  whole history would leak later data into past points. The largest tenth is left out
+  because 2020 and typing errors would swamp the rest.
+- **A futures month averages the days before and after a decision.** A month without a
+  meeting gives the rate directly; otherwise it is solved from the month's average.
+- `ai.gpu` and `market.revisions` keep their own history: neither publisher serves one
+  for long.

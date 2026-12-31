@@ -40,12 +40,12 @@ export const widgetCatalog: Record<
 > = {
   economy: {
     label: "US economy",
-    description: "GDPNow and CME FedWatch",
+    description: "GDPNow, odds of the next Fed decision and the latest data",
     span: 1,
   },
   compute: {
-    label: "AI infrastructure",
-    description: "GPU rental and token usage charts with changes",
+    label: "AI compute",
+    description: "GPU rents by model and weekly token use",
     span: 1,
   },
   brief: {

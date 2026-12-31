@@ -84,6 +84,10 @@ OIDC client, IBKR, alert channels, Stripe setup) `README.md`.
 - **A new board filters with `useScope` and ends with `ScopeNote`**
   (`components/markets/universe-scope.tsx`), and its function goes in `universeMonitors`.
   A board that hides rows silently reads as missing data.
+- Finviz's groups (`components/macro/groups.tsx`) cover the whole market and ignore the
+  universe on purpose; Sectors keeps the two apart with one switch.
+- A monitor code is one to five letters: `dashboardSchema` drops anything longer, so the
+  link and the assistant would open nothing. Give longer names as aliases.
 - Compare symbols through `tickerKey`: sources write a share class as BRK.B, BRK/B or
   BRK-B.
 - **ETFs have their own criteria**, `filter.etf` (`lib/fund-filter.ts`): the rest describe

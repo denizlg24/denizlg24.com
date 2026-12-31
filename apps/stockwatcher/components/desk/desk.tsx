@@ -19,7 +19,7 @@ import type { DashboardState } from "@/lib/assistant-types";
 import { defaultDesk, type Widget } from "@/lib/desk";
 import type { Workspace } from "@/lib/models";
 import { cn } from "@/lib/utils";
-import { IndicatorWidget } from "../indicators";
+import { ComputeWidget, EconomyWidget } from "../macro/widgets";
 import { AddWidgetDialog, widgetCatalog } from "./add-widget";
 import { CatalystsWidget, HoldingsWidget, MoversWidget } from "./book";
 import { BriefWidget } from "./brief";
@@ -51,8 +51,9 @@ export type DeskProps = {
 function WidgetView({ widget, ctx }: { widget: Widget; ctx: WidgetContext }) {
   switch (widget.kind) {
     case "economy":
+      return <EconomyWidget widget={widget} ctx={ctx} />;
     case "compute":
-      return <IndicatorWidget kind={widget.kind} />;
+      return <ComputeWidget widget={widget} ctx={ctx} />;
     case "brief":
       return <BriefWidget widget={widget} ctx={ctx} />;
     case "holdings":

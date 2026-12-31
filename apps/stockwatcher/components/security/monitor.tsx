@@ -36,11 +36,11 @@ import { relativeVolume, type StockRow, usdPrice } from "@/lib/universe";
 import { amount, compact, number, tone } from "@/lib/utils";
 import { Segment } from "../alt/market";
 import { AltMonitor } from "../alt/views";
-import {
-  EconomicMonitor,
-  ForecastMonitor,
-  InfrastructureMonitor,
-} from "../indicators";
+import { ComputeMonitor } from "../macro/compute";
+import { EconomicsMonitor } from "../macro/economics";
+import { FedMonitor } from "../macro/fed";
+import { GdpMonitor } from "../macro/gdp";
+import { MarketChartsMonitor } from "../macro/market-charts";
 import { UniverseGate, UniverseSource } from "../markets/provenance";
 import { ScopeNote, useScope } from "../markets/universe-scope";
 import { OptionsFlowBoard } from "../options/options-view";
@@ -517,10 +517,11 @@ export function Monitor({
       {fn === "OFLO" ? <OptionsFlowBoard select={select} /> : null}
       {fn === "MOST" ? <MostActive select={select} /> : null}
       {fn === "WEI" ? <WorldIndices select={select} refresh={refresh} /> : null}
-      {fn === "GDPNOW" ? <ForecastMonitor /> : null}
-      {fn === "FEDFUNDS" ? <ForecastMonitor policy /> : null}
-      {fn === "AIX" ? <InfrastructureMonitor /> : null}
-      {fn === "ECO" ? <EconomicMonitor catalog={<Economics />} /> : null}
+      {fn === "AIX" ? <ComputeMonitor /> : null}
+      {fn === "ECO" ? <EconomicsMonitor catalog={<Economics />} /> : null}
+      {fn === "FED" ? <FedMonitor /> : null}
+      {fn === "GDP" ? <GdpMonitor /> : null}
+      {fn === "MKTC" ? <MarketChartsMonitor select={select} /> : null}
       {fn === "GC" ? <YieldCurve /> : null}
       {fn === "FXC" ? <CrossRates select={select} /> : null}
       {fn === "CMDTY" ? (
