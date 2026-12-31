@@ -129,3 +129,34 @@ export const markets: Metric[] = [
   { name: "Debit balances", unit: "$bn", feed: "margin", url: links.margin },
   { name: "Debt / free credits", unit: "×", feed: "margin", url: links.margin },
 ];
+
+// Compare equal calendar periods, never substitute a nearby sample for a gap.
+export function infrastructureWindow(
+  points: Sample[],
+  days: number,
+  interval: number,
+) {
+  const last = points.at(-1);
+  if (!last) return null;
+  const ago = (n: number) =>
+    new Date(Date.parse(last.date) - n * 86400000).toISOString().slice(0, 10);
+  const previous = points.find((p) => p.date === ago(interval));
+  const delta = previous ? last.value - previous.value : null;
+  const start = days ? ago(days) : points[0].date;
+  const visible = points.filter((p) => p.date >= start);
+  const first = visible.find((p) => p.date === start);
+  const values = visible.map((p) => p.value);
+  return {
+    last,
+    previous,
+    delta,
+    change:
+      previous?.value && delta !== null ? (100 * delta) / previous.value : null,
+    periodChange: first?.value
+      ? (100 * (last.value - first.value)) / first.value
+      : null,
+    visible,
+    low: Math.min(...values),
+    high: Math.max(...values),
+  };
+}

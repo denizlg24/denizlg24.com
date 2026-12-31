@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { deskSchema } from "./desk";
 import { localDesk, proposal, proposedDesk, starters } from "./desk-setup";
-import { macro, transform } from "./market-indicators";
+import { infrastructureWindow, macro, transform } from "./market-indicators";
+import { parseCommand } from "./terminal";
 
 const uuid = () => crypto.randomUUID();
 
@@ -64,4 +65,25 @@ test("all 22 series have distinct chart destinations and missing months never sh
   expect(transform(series, "monthly")).toEqual([
     { date: "2026-02-01", value: -17 },
   ]);
+});
+
+test("infrastructure changes use calendar baselines and leave gaps empty", () => {
+  const series = [1, 3, 4].map((day) => ({
+    date: `2026-01-0${day}`,
+    value: day + 1,
+    label: "GPU",
+  }));
+  expect(infrastructureWindow(series, 3, 1)).toMatchObject({
+    delta: 1,
+    change: 25,
+    periodChange: 150,
+    high: 5,
+    low: 2,
+  });
+  expect(infrastructureWindow(series, 2, 7)).toMatchObject({
+    change: null,
+    periodChange: null,
+    low: 4,
+  });
+  expect(parseCommand("AIX")).toEqual({ kind: "monitor", fn: "AIX" });
 });

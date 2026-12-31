@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import {
   atlanta,
+  gpuHistory,
   margin,
   releases,
   rentals,
   sectorTable,
+  tokenHistory,
   tokens,
 } from "./indicators";
 
@@ -77,4 +79,26 @@ test("Finviz omits the header row closing tag", () => {
     `<thead><tr><th>No.</th><th>Name</th><th>Change</th></thead>${row("1", "Energy", "2%")}`,
   );
   expect(table.rows).toEqual([["1", "Energy", "2%"]]);
+});
+
+test("weekly throughput includes the residual bucket and excludes partial or incomplete weeks", () => {
+  const data = [
+    { x: "2026-12-14", ys: { a: 3e12 } },
+    { x: "2026-12-21", ys: { a: 2e12, Others: 1e12 } },
+    { x: "2026-12-28", ys: { a: 1e12, Others: 1e12 } },
+  ];
+  expect(
+    tokenHistory(JSON.stringify({ data: { data } }), Date.parse("2026-12-31")),
+  ).toEqual([{ label: "All models", date: "2026-12-21", value: 3 }]);
+});
+test("GPU indices keep the cloud count and omit missing closes", () => {
+  const daily = [
+    { date: "2026-12-30", clouds: 17, close: 3.99 },
+    { date: "2026-12-29", clouds: 4, close: null },
+  ];
+  const indexes = [{ gpu_name: "H100 SXM", daily }];
+  expect(gpuHistory(JSON.stringify({ indexes, stale: false }))).toEqual([
+    { date: "2026-12-30", count: 17, label: "H100 SXM", value: 3.99 },
+  ]);
+  expect(() => gpuHistory(JSON.stringify({ indexes, stale: true }))).toThrow();
 });

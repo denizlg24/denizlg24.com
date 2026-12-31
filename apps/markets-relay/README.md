@@ -254,6 +254,14 @@ and completion tokens. Both retain dated samples on refresh. GPU offers
 refresh hourly, other indicators every four hours. Missing observations
 are omitted. Neither sample represents the whole market.
 
+The AI infrastructure monitor also reads `gpuindex` from the
+[United Compute GPU Price Index](https://unitedcompute.ai/gpu-price-index)
+(CC BY 4.0, USD per GPU-hour, daily with a provisional current day).
+`tokenhistory` sums all categories including Others in the public
+[OpenRouter rankings chart](https://openrouter.ai/rankings). Values are
+trillions of tokens per completed UTC week, dated by the starting Monday.
+These are independent of the live offers and top-five samples above.
+
 `market.sectors?view=…` reads Finviz's US sector overview (110), valuation
 (120), performance (140) or financial (160) table every 15 minutes on demand.
 These feeds require no additional keys. Public page formats can change.

@@ -45,7 +45,7 @@ export const widgetCatalog: Record<
   },
   compute: {
     label: "AI infrastructure",
-    description: "GPU rental prices and token usage",
+    description: "GPU rental and token usage charts with changes",
     span: 1,
   },
   brief: {

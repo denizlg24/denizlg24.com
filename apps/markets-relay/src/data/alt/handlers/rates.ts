@@ -82,6 +82,11 @@ export const handlers: AltHandlers = {
 const minutes = (n: number) => n * 60_000;
 
 export const warmers: AltWarmer[] = [
+  ...["gpu", "tokens", "gpuindex", "tokenhistory"].map((feed) => ({
+    name: `ai-infrastructure-${feed}`,
+    everyMs: minutes(60),
+    run: () => indicators(new URLSearchParams({ feed })),
+  })),
   {
     name: "cftc-cot",
     everyMs: minutes(360),
