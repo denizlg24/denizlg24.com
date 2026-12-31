@@ -1,0 +1,13 @@
+# Aznik's website
+
+Read by investors and engineers.
+
+- **The chip's internals stay private**, here, in the pictures and in code comments. The pages already say all that may
+  be said; a new technical claim needs the owner's word first.
+- **Every figure says what it is**: a design target, or a cycle-accurate simulation. Nothing has been measured on
+  hardware. The figures live in `lib/facts.ts`.
+- **The chips are concept renders and say so.** The square code on the lids holds no data.
+- **Copy** is technical and short. Never explain the page or its animation.
+- The tiles are for the home page. Products show chips only.
+- Tile photographs are CC0 from Wikimedia Commons; the footer links to them. The lighting is `studio_small_09` from
+  Poly Haven, CC0. `second.txt` is 17,000 Llama 3.1 tokens of Babbage; recount if it changes.

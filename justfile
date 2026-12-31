@@ -21,6 +21,10 @@ web action="up":
       *) echo "usage: just web [up|down]" >&2; exit 2 ;;
     esac
 
+# Aznik's public site (:3019)
+aznik:
+    {{ turbo }} --filter=aznik
+
 # Public portfolio (:3011). Its content comes from `just web` when that runs
 site content="sample":
     SITE_CONTENT="{{ content }}" ADMIN_ORIGIN="${ADMIN_ORIGIN:-http://localhost:3000}" {{ turbo }} --filter=site
