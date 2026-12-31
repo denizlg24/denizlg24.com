@@ -116,8 +116,7 @@ export function isAdmin(identity: Identity) {
 
 export const currentUser = cache(async () => {
   const jar = await cookies();
-  const secure = process.env.APP_URL?.startsWith("https:") ?? false;
-  const token = jar.get(secure ? "__Host-stockwatcher" : "stockwatcher")?.value;
+  const token = jar.get("__Host-stockwatcher")?.value;
   const identity = await sessionIdentity(token);
   return identity && accountAllowed(identity) ? identity : null;
 });
