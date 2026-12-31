@@ -199,6 +199,16 @@ export const monitorFunctions = [
     label: "AI infrastructure",
     detail: "GPU rental indices and weekly token usage",
   },
+  {
+    code: "GDPNOW",
+    label: "GDPNow",
+    detail: "Atlanta Fed quarterly forecast revisions",
+  },
+  {
+    code: "FEDFUNDS",
+    label: "Fed funds",
+    detail: "Futures-implied rates and CME FedWatch",
+  },
   { code: "ECO", label: "Economics", detail: "Rates, inflation, jobs (FRED)" },
   {
     code: "GC",
@@ -637,6 +647,9 @@ const monitorCodes = new Map<string, MonitorFunction>([
   ["WEI", "WEI"],
   ["WI", "WEI"],
   ["AIX", "AIX"],
+  ["GDPNOW", "GDPNOW"],
+  ["FEDFUNDS", "FEDFUNDS"],
+  ["FEDWATCH", "FEDFUNDS"],
   ["ECO", "ECO"],
   ["ECST", "ECO"],
   ["MACRO", "ECO"],

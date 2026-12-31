@@ -241,7 +241,14 @@ Yahoo Finance describes its API as intended for personal use. Check the relevant
 ### Stockwatcher indicators
 
 `market.indicators?feed=…` serves dated observations. Atlanta Fed GDPNow
-(`gdpnow`) uses the current quarter's forecast revisions. Trading Economics
+(`gdpnow`) includes every published forecast revision, grouped by target quarter.
+`fedfunds1`, `fedfunds3` and `fedfunds6` use the CBOT contracts one, three
+and six months ahead. Each feed tracks a single contract over six months
+of Yahoo Finance daily prices. The implied monthly average effective rate
+is 100 minus the contract price. The cache key rolls with the delivery month.
+CME FedWatch meeting probabilities remain external.
+
+Trading Economics
 public release tables provide `manufacturing`, `services`, `expectations`,
 `adp` and `nahb`. FINRA (`margin`) supplies monthly debit and free credit
 balances in millions of dollars. The relay reports debt in billions and the

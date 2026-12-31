@@ -49,7 +49,7 @@ export const releases: Release[] = [
     ],
     also: [
       "Open AIX in Monitor for GPU rental history and weekly token consumption. Follow both on your desk.",
-      "Add GDPNow to your desk. Open Economics for US indicators, market charts and FedWatch.",
+      "Track Atlanta Fed revisions in GDPNOW and implied rates in FEDFUNDS. Export indicator history from Economics.",
       "Explore Finviz tables in Sectors and estimated gamma levels in Options Flow.",
     ],
   },
