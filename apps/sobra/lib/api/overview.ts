@@ -14,6 +14,7 @@ import { isBusy } from "@/lib/busy";
 import { perDay, sumSpent } from "@/lib/money/budgets";
 import { addDays, daysBetween } from "@/lib/money/dates";
 import { periodLength, previousPeriod, within } from "@/lib/money/periods";
+import { projection, spendingPlan } from "@/lib/money/plan";
 import { bankState } from "./accounts";
 import { toCheck } from "./payments";
 
@@ -41,6 +42,27 @@ export async function overview(member: MemberRow): Promise<SobraOverview> {
   const known = book.since !== null && book.since <= last.end;
   const elapsed = daysBetween(period.start, today);
 
+  const incomeMinor = book.entries.reduce(
+    (total, entry) =>
+      entry.income && within(period, entry.date)
+        ? total - entry.spentMinor
+        : total,
+    0,
+  );
+  const plan = spendingPlan(
+    sums,
+    budgeted,
+    incomeMinor,
+    book.expectedIncomeMinor,
+    monthBills(book).length,
+  );
+  const projected = projection(
+    today,
+    period.end,
+    sums.spentMinor,
+    plan.everydayMinor,
+    monthBills(book),
+  );
   const daily = new Map<string, number>();
   for (const spend of book.spends) {
     daily.set(spend.date, (daily.get(spend.date) ?? 0) + spend.spentMinor);
@@ -55,6 +77,7 @@ export async function overview(member: MemberRow): Promise<SobraOverview> {
     lastRunning += daily.get(lastDate) ?? 0;
     return {
       date,
+      projectedMinor: projected(date),
       spentMinor: date <= today && date <= period.end ? running : null,
       lastMinor: known && lastDate <= last.end ? lastRunning : null,
     };
@@ -64,16 +87,14 @@ export async function overview(member: MemberRow): Promise<SobraOverview> {
     .flatMap((bank) => (bank.syncedAt ? [bank.syncedAt] : []))
     .sort((left, right) => left.getTime() - right.getTime())[0];
   return {
+    plan,
     period: periodInfo(book),
     currency: member.currency,
     leftMinor: budgeted ? sums.leftMinor : null,
     perDayMinor: budgeted
       ? perDay({
           leftMinor: sums.leftMinor,
-          billsMinor: monthBills(book).reduce(
-            (total, bill) => total + bill.amountMinor,
-            0,
-          ),
+          billsMinor: sums.billsMinor,
           today,
           end: period.end,
         })
@@ -88,13 +109,7 @@ export async function overview(member: MemberRow): Promise<SobraOverview> {
       : null,
     forecastMinor: sums.forecastMinor,
     billsMinor: sums.billsMinor,
-    incomeMinor: book.entries.reduce(
-      (total, entry) =>
-        entry.income && within(period, entry.date)
-          ? total - entry.spentMinor
-          : total,
-      0,
-    ),
+    incomeMinor,
     line,
     toCheck: checks.payments.slice(0, SHOWN_CHECKS),
     toCheckCount: checks.count,

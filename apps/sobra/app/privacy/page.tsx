@@ -56,6 +56,17 @@ export default function PrivacyPage() {
         never sees the password of your bank.
       </p>
 
+      <h2>Nearby shop alerts</h2>
+      <p>
+        If you turn these on, your phone uses background location to find shops.
+        It sends a rounded map area and your IP address to the{" "}
+        <a href="https://overpass-api.de">Overpass API</a> for{" "}
+        <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>{" "}
+        data. The phone matches names locally and saves nearby shops. Sobra
+        receives requests for spending summaries without coordinates. Alerts can
+        show purchase and budget amounts on your lock screen. Turn them off in
+        Settings.
+      </p>
       <h2>Who in the family sees what</h2>
       <p>
         Nobody in the app sees your payments, budgets or accounts, the developer

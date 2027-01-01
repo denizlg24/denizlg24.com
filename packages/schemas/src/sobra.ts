@@ -169,6 +169,7 @@ export const sobraBudgetStatus = z.object({
   /** Bills this budget still has to pay this month. */
   billsMinor: minor,
   forecastMinor: minor,
+  afterBillsMinor: minor,
   rollover: sobraRollover,
   categories: z.array(z.object({ id, name: z.string() })),
   /** Oldest first, this month last. */
@@ -191,7 +192,10 @@ export const sobraBudgets = z.object({
   budgets: z.array(sobraBudgetStatus),
   /** Spending in categories no budget covers. */
   otherSpentMinor: minor,
+  unconverted: z.number().int(),
   total: z.object({
+    afterBillsMinor: minor,
+    billsMinor: minor,
     availableMinor: minor,
     spentMinor: minor,
     leftMinor: minor,
@@ -219,6 +223,8 @@ export const sobraBudgetSuggestion = z.object({
   name: z.string(),
   categoryIds: z.array(id),
   limitMinor: minor,
+  spentMinor: minor,
+  billsMinor: minor,
   /** The monthly average it is based on. */
   averageMinor: minor,
 });
@@ -272,7 +278,43 @@ export const sobraRecurring = z.object({
   accountId: id.nullable(),
 });
 
+export const sobraAndroidUpdate = z
+  .object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) })
+  .nullable();
+
+export const sobraShopBriefs = z.object({
+  subject: z.string(),
+  shops: z.array(
+    z.object({
+      name: z.string(),
+      body: z.string(),
+      href: z.string(),
+    }),
+  ),
+});
+
 export const sobraRecurringList = z.object({
+  endsOn: sobraDate,
+  dueOutMinor: minor,
+  dueInMinor: minor,
+  schedule: z.array(
+    z.object({
+      id,
+      date: sobraDate,
+      paymentId: id.nullable(),
+      amountMinor: minor,
+      status: z.enum([
+        "paid",
+        "received",
+        "late",
+        "due",
+        "expected",
+        "unmatched",
+      ]),
+    }),
+  ),
+  through: sobraDate,
+  unconverted: z.number().int(),
   items: z.array(sobraRecurring),
   /** Active bills rolled up to one month. */
   monthlyOutMinor: minor,
@@ -294,6 +336,13 @@ export const sobraUpcoming = z.object({
 // --- Overview --------------------------------------------------------------
 
 export const sobraOverview = z.object({
+  plan: z.object({
+    afterBillsMinor: minor.nullable(),
+    expectedIncomeMinor: minor,
+    everydayMinor: minor,
+    projectedNetMinor: minor,
+    billCount: z.number().int(),
+  }),
   period: sobraPeriod,
   currency: sobraCurrency,
   /** Null until there is a budget. */
@@ -313,6 +362,7 @@ export const sobraOverview = z.object({
       date: sobraDate,
       spentMinor: minor.nullable(),
       lastMinor: minor.nullable(),
+      projectedMinor: minor.nullable(),
     }),
   ),
   toCheck: z.array(sobraPayment),

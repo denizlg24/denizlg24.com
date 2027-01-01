@@ -7,8 +7,10 @@ import { and, eq, isNull, max, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { categories, type MemberRow, payments, recurring } from "@/db/schema";
 import { forgetAlerts } from "@/lib/alerts";
+import { monthBills, openBook } from "@/lib/book";
 import { todaysConverter } from "@/lib/ledger/rates";
-import { todayIn } from "@/lib/money/dates";
+import { addDays, todayIn } from "@/lib/money/dates";
+import { schedule } from "@/lib/money/plan";
 import { nextDate, TIMES_A_YEAR } from "@/lib/money/recurring";
 import { Refusal } from "@/lib/session";
 import { ownAccount, ownCategory } from "./payments";
@@ -17,7 +19,7 @@ export async function listRecurring(
   member: MemberRow,
 ): Promise<SobraRecurringList> {
   const today = todayIn(member.timezone);
-  const [rows, paid, convert] = await Promise.all([
+  const [rows, paid, convert, book] = await Promise.all([
     db
       .select({ rule: recurring, category: categories })
       .from(recurring)
@@ -36,7 +38,14 @@ export async function listRecurring(
       )
       .groupBy(payments.recurringId),
     todaysConverter(member.subject, today),
+    openBook(member, 90),
   ]);
+  const calendar = schedule(book.occurrences, book.period.start, today);
+  const nextOpen = new Map<string, string>();
+  for (const slot of calendar) {
+    if (slot.date > today && !slot.paymentId && !nextOpen.has(slot.id))
+      nextOpen.set(slot.id, slot.date);
+  }
   const lastPaid = new Map(paid.map((row) => [row.id, row.date]));
   const items = rows
     .flatMap(({ rule, category }) =>
@@ -58,7 +67,11 @@ export async function listRecurring(
               cadence: rule.cadence,
               anchorDate: rule.anchorDate,
               endDate: rule.endDate,
-              nextDate: rule.status === "active" ? nextDate(rule, today) : null,
+              nextDate:
+                rule.status === "active"
+                  ? (nextOpen.get(rule.id) ??
+                    nextDate(rule, addDays(today, 90)))
+                  : null,
               lastPaidDate: lastPaid.get(rule.id) ?? null,
               status: rule.status,
               found: rule.found,
@@ -79,7 +92,9 @@ export async function listRecurring(
     Math.round(
       items.reduce(
         (total, item) =>
-          item.status === "active" && item.direction === direction
+          item.status === "active" &&
+          (!item.endDate || item.endDate >= today) &&
+          item.direction === direction
             ? total + ((item.baseMinor ?? 0) * TIMES_A_YEAR[item.cadence]) / 12
             : total,
         0,
@@ -87,6 +102,14 @@ export async function listRecurring(
     );
   return {
     items,
+    through: addDays(today, 90),
+    schedule: calendar,
+    endsOn: book.period.end,
+    dueOutMinor: monthBills(book).reduce((sum, b) => sum + b.amountMinor, 0),
+    dueInMinor: book.expectedIncomeMinor,
+    unconverted: items.filter(
+      (item) => item.status === "active" && item.baseMinor === null,
+    ).length,
     monthlyOutMinor: monthly("out"),
     monthlyInMinor: monthly("in"),
   };

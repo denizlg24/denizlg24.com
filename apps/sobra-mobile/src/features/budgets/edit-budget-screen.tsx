@@ -8,10 +8,11 @@ import {
   useCategories,
   useDeleteBudget,
   useEditBudget,
+  useSuggestions,
 } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
 import { alertError, describeError } from "@/lib/describe-error";
-import { currencySign, editable, parseMoney } from "@/lib/money";
+import { currencySign, editable, money, parseMoney } from "@/lib/money";
 import {
   Button,
   Chip,
@@ -71,6 +72,9 @@ function Form({
   const [chosen, setChosen] = useState<readonly string[]>(
     budget?.categories.map(({ id }) => id) ?? [],
   );
+  const usual = (useSuggestions().data ?? [])
+    .filter((row) => row.categoryIds.every((id) => chosen.includes(id)))
+    .reduce((sum, row) => sum + row.averageMinor, 0);
   const limitMinor = parseMoney(limit, currency);
   const free = categories.filter(
     ({ kind, budgetId }) =>
@@ -83,7 +87,20 @@ function Form({
     setChosen(
       on ? chosen.filter((id) => id !== category.id) : [...chosen, category.id],
     );
-    if (!on && chosen.length === 0 && !name.trim()) setName(category.name);
+    if (
+      !name.trim() ||
+      name === free.find((item) => item.id === chosen[0])?.name
+    ) {
+      const remaining = on
+        ? chosen.filter((id) => id !== category.id)
+        : [...chosen, category.id];
+      setName(
+        remaining
+          .map((id) => free.find((item) => item.id === id)?.name)
+          .join(", ")
+          .slice(0, 60),
+      );
+    }
   };
   const submit = () => {
     if (!limitMinor) return;
@@ -149,6 +166,12 @@ function Form({
         placeholder="0"
         error={limit.trim() && !limitMinor ? "Not an amount" : null}
       />
+      {usual > 0 ? (
+        <TextAction
+          label={`Use average · ${money(usual, currency, true)}`}
+          onPress={() => setLimit(editable(usual, currency))}
+        />
+      ) : null}
       <View>
         <Label>Next month</Label>
         <ChipGroup

@@ -24,12 +24,18 @@ export function Suggestions({
   preselected: boolean;
 }) {
   const { data } = useSuggestions();
+  const [combine, setCombine] = useState(false);
+  const [name, setName] = useState("");
   const [changed, setChanged] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, string>>({});
   const add = useMutation({
     mutationFn: (budgets: SobraBudgetInput[]) =>
       write("budgets", "POST", budgets),
-    onSuccess: () => setChanged({}),
+    onSuccess: () => {
+      setChanged({});
+      setName("");
+      setCombine(false);
+    },
   });
   if (!data) return null;
   if (data.length === 0) return fallback;
@@ -61,6 +67,12 @@ export function Suggestions({
   );
   const total = budgets.reduce((sum, budget) => sum + budget.limitMinor, 0);
 
+  const grouped = combine && chosen.length > 1;
+  const disabled =
+    chosen.length === 0 ||
+    chosen.length > 40 ||
+    budgets.length !== chosen.length ||
+    (grouped && !name.trim());
   return (
     <section className="max-w-3xl">
       <SectionHead title={title}>
@@ -74,7 +86,19 @@ export function Suggestions({
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (budgets.length === chosen.length) add.mutate(budgets);
+          if (!disabled)
+            add.mutate(
+              grouped
+                ? [
+                    {
+                      name: name.trim(),
+                      limitMinor: total,
+                      rollover: "none",
+                      categoryIds: budgets.flatMap((b) => b.categoryIds),
+                    },
+                  ]
+                : budgets,
+            );
         }}
       >
         <ul>
@@ -94,7 +118,11 @@ export function Suggestions({
                 <span className="flex flex-1 flex-wrap justify-between gap-x-4">
                   <span className="font-semibold">{row.name}</span>
                   <span className="text-sm text-muted sm:text-base">
-                    {euros(row.averageMinor, currency)} on average
+                    {euros(row.averageMinor, currency)} average ·{" "}
+                    {euros(row.spentMinor, currency)} spent
+                    {row.billsMinor
+                      ? ` · ${euros(row.billsMinor, currency)} due`
+                      : ""}
                   </span>
                 </span>
               </label>
@@ -112,18 +140,42 @@ export function Suggestions({
             </li>
           ))}
         </ul>
+        {chosen.length > 1 ? (
+          <div className="flex flex-wrap items-center gap-3 my-4">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={combine}
+                onChange={(event) => setCombine(event.target.checked)}
+              />
+              Share one limit
+            </label>
+            {grouped ? (
+              <input
+                className="control"
+                aria-label="Budget name"
+                placeholder="Budget name"
+                maxLength={60}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {chosen.length > 40 ? (
+          <p className="text-over">Choose up to 40 categories</p>
+        ) : null}
         <div className="flex flex-wrap items-center gap-4 border-t border-line pt-4">
           <Button
             type="submit"
             kind="primary"
-            disabled={
-              add.isPending ||
-              chosen.length === 0 ||
-              budgets.length !== chosen.length
-            }
+            disabled={add.isPending || disabled}
           >
-            Add {chosen.length === 0 ? "" : `${chosen.length} `}
-            {chosen.length === 1 ? "budget" : "budgets"}
+            {grouped
+              ? "Add one budget"
+              : chosen.length === 1
+                ? "Add 1 budget"
+                : `Add ${chosen.length} budgets`}
           </Button>
           <Failure error={add.error} />
         </div>

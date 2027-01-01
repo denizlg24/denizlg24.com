@@ -122,6 +122,7 @@ export async function rulesOf(subject: string): Promise<Rule[]> {
   return db
     .select({
       id: recurring.id,
+      accountId: recurring.accountId,
       name: recurring.name,
       direction: recurring.direction,
       amountMinor: recurring.amountMinor,

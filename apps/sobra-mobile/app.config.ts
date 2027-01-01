@@ -46,6 +46,21 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   plugins: [
     "expo-router",
+    [
+      "expo-location",
+      {
+        locationWhenInUsePermission:
+          "Find nearby shops where you have spent money.",
+        locationAlwaysAndWhenInUsePermission:
+          "Show your budget when you arrive at a familiar shop, even when Sobra is closed.",
+        locationAlwaysPermission: false,
+        motionUsagePermission: false,
+        isIosBackgroundLocationEnabled: true,
+        isAndroidBackgroundLocationEnabled: true,
+        isAndroidForegroundServiceEnabled: false,
+        isAndroidMotionActivityEnabled: false,
+      },
+    ],
     ["expo-font", { fonts }],
     ["expo-secure-store", { faceIDPermission: false }],
     [

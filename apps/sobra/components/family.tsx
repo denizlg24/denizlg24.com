@@ -145,7 +145,10 @@ function Person({ person }: { person: SobraFamily["people"][number] }) {
         <span>
           {euros(budget.spentMinor, currency)} spent of{" "}
           {euros(budget.availableMinor, currency)}
-          <span className="text-muted">, until {longDate(budget.endsOn)}</span>
+          <span className="text-muted">
+            {" "}
+            · before upcoming bills · until {longDate(budget.endsOn)}
+          </span>
         </span>
         <span className={forecast.over ? "text-over" : "text-muted"}>
           {forecastLine(forecast.text)}

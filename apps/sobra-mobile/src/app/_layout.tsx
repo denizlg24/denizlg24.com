@@ -12,7 +12,7 @@ import * as SystemUI from "expo-system-ui";
 import { useEffect } from "react";
 import { AppState, useColorScheme, useWindowDimensions } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { MemberGate } from "@/features/shell/member";
+import { MemberGate, useMember } from "@/features/shell/member";
 import { SignIn } from "@/features/shell/sign-in";
 import {
   filterStore,
@@ -22,6 +22,8 @@ import {
 import { session, useSession } from "@/lib/auth";
 import { refreshPush, useNotificationLinks } from "@/lib/push";
 import { queryClient, wireFocus } from "@/lib/query";
+import { resumeShops, stopShops } from "@/lib/shop-alerts";
+import { checkUpdate } from "@/lib/update";
 import { useColors } from "@/ui";
 
 void SplashScreen.preventAutoHideAsync();
@@ -33,6 +35,7 @@ let before = session.getState().status;
 session.subscribe(() => {
   const { status } = session.getState();
   if (before === "signed-in" && status === "signed-out") {
+    void stopShops();
     queryClient.clear();
     filterStore.set(noFilters);
     searchStore.set("");
@@ -93,13 +96,19 @@ const task = { presentation: "modal" } as const;
 
 function Screens() {
   useNotificationLinks();
+  const { subject } = useMember();
   useEffect(() => {
-    void refreshPush();
+    const refresh = () => {
+      void refreshPush();
+      void resumeShops(subject);
+      void checkUpdate();
+    };
+    refresh();
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void refreshPush();
+      if (state === "active") refresh();
     });
     return () => subscription.remove();
-  }, []);
+  }, [subject]);
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(tabs)" />

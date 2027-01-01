@@ -63,15 +63,15 @@ function Detail({ data }: { data: SobraBudgetDetail }) {
     <>
       <Text
         size="hero"
-        tone={budget.leftMinor < 0 ? "over" : "ink"}
+        tone={budget.afterBillsMinor < 0 ? "over" : "ink"}
         numberOfLines={1}
         adjustsFontSizeToFit
         style={styles.hero}
       >
-        {show(Math.abs(budget.leftMinor))}
+        {show(Math.abs(budget.afterBillsMinor))}
       </Text>
       <Text size="lead">
-        {`${budget.leftMinor < 0 ? "over" : "left of"} ${show(budget.availableMinor)}, `}
+        {`${budget.afterBillsMinor < 0 ? "short after bills on" : "after bills from"} ${show(budget.availableMinor)}, `}
         <Text size="lead" tone={ahead > 0 ? "over" : "ink"}>
           {ahead > 0
             ? `forecast ${show(ahead)} over`

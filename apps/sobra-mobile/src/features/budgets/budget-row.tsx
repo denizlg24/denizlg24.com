@@ -6,11 +6,11 @@ import { Meter, Row } from "@/ui";
 export const progress = (period: SobraPeriod) => period.day / period.days;
 
 /** "€252 left" or "€13 over", and with cents when that is all there is. */
-export function leftText(leftMinor: number, currency: string): string {
-  const cents = leftMinor !== 0 && Math.abs(leftMinor) < 100;
-  return leftMinor < 0
-    ? `${money(-leftMinor, currency, cents)} over`
-    : `${money(leftMinor, currency, cents)} left`;
+export function leftText(afterBillsMinor: number, currency: string): string {
+  const cents = afterBillsMinor !== 0 && Math.abs(afterBillsMinor) < 100;
+  return afterBillsMinor < 0
+    ? `${money(-afterBillsMinor, currency, cents)} over`
+    : `${money(afterBillsMinor, currency, cents)} left`;
 }
 
 export function BudgetRow({
@@ -30,15 +30,21 @@ export function BudgetRow({
   return (
     <Row
       title={budget.name}
-      value={leftText(budget.leftMinor, currency)}
-      valueTone={budget.leftMinor < 0 ? "over" : "ink"}
-      detail={detailed ? spent : null}
+      value={leftText(budget.afterBillsMinor, currency)}
+      valueTone={budget.afterBillsMinor < 0 ? "over" : "ink"}
+      detail={
+        budget.billsMinor
+          ? `${spent}, ${money(budget.billsMinor, currency)} due`
+          : detailed
+            ? spent
+            : null
+      }
       valueDetail={
-        detailed && budget.leftMinor >= 0 && over > 0
+        detailed && budget.afterBillsMinor >= 0 && over > 0
           ? `forecast ${money(over, currency)} over`
           : null
       }
-      label={`${budget.name}, ${leftText(budget.leftMinor, currency)}, ${spent}`}
+      label={`${budget.name}, ${leftText(budget.afterBillsMinor, currency)} after bills, ${spent}`}
       onPress={onPress}
     >
       <Meter

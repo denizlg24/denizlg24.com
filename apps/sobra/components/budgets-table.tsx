@@ -12,7 +12,7 @@ import { Meter, MonthBars } from "./meter";
 interface Sums {
   availableMinor: number;
   spentMinor: number;
-  leftMinor: number;
+  afterBillsMinor: number;
   forecastMinor: number;
 }
 
@@ -47,6 +47,7 @@ export function BudgetsTable({
     if (!detailed) return null;
     const names = budget.categories.map((category) => category.name).join(", ");
     return [
+      budget.billsMinor ? `${show(budget.billsMinor)} due` : null,
       names === budget.name ? null : names,
       budget.carryMinor === 0
         ? null
@@ -65,9 +66,9 @@ export function BudgetsTable({
             <Head className="w-[18%] pl-0 text-left">Budget</Head>
             <Head className="w-[24%] text-left">Used</Head>
             <Head className="w-[10%]">Spent</Head>
-            <Head className="w-[10%]">Of</Head>
-            <Head className="w-[11%]">Left</Head>
-            <Head className="w-[13%] max-lg:pr-0">Forecast</Head>
+            <Head className="w-[10%]">Limit</Head>
+            <Head className="w-[11%]">After bills</Head>
+            <Head className="w-[13%] max-lg:pr-0">Projected gap</Head>
             <Head className="w-[14%] pr-0 max-lg:hidden">Six months</Head>
           </tr>
         </thead>
@@ -106,9 +107,9 @@ export function BudgetsTable({
                   <Figures>{show(budget.availableMinor)}</Figures>
                 </td>
                 <td
-                  className={`${number} font-bold ${isOver(budget.leftMinor) ? "text-over" : ""}`}
+                  className={`${number} font-bold ${isOver(budget.afterBillsMinor) ? "text-over" : ""}`}
                 >
-                  <Figures>{show(budget.leftMinor)}</Figures>
+                  <Figures>{show(budget.afterBillsMinor)}</Figures>
                 </td>
                 <td
                   className={`${number} font-medium max-lg:pr-0 ${forecast.over ? "text-over" : ""}`}
@@ -157,9 +158,9 @@ export function BudgetsTable({
               <Figures>{show(total.availableMinor)}</Figures>
             </td>
             <td
-              className={`px-3 text-right ${isOver(total.leftMinor) ? "text-over" : ""}`}
+              className={`px-3 text-right ${isOver(total.afterBillsMinor) ? "text-over" : ""}`}
             >
-              <Figures>{show(total.leftMinor)}</Figures>
+              <Figures>{show(total.afterBillsMinor)}</Figures>
             </td>
             <td
               className={`px-3 text-right max-lg:pr-0 ${all.over ? "text-over" : ""}`}
@@ -173,7 +174,7 @@ export function BudgetsTable({
 
       <ul className="md:hidden">
         {budgets.map((budget) => {
-          const over = isOver(budget.leftMinor);
+          const over = isOver(budget.afterBillsMinor);
           const forecast = against(
             budget.forecastMinor,
             budget.availableMinor,
@@ -189,7 +190,8 @@ export function BudgetsTable({
                 <span className="mb-[9px] flex justify-between gap-3">
                   <span className="font-semibold">{budget.name}</span>
                   <b className={`shrink-0 ${over ? "text-over" : ""}`}>
-                    {show(Math.abs(budget.leftMinor))} {over ? "over" : "left"}
+                    {show(Math.abs(budget.afterBillsMinor))}{" "}
+                    {over ? "over" : "left"}
                   </b>
                 </span>
                 <Meter
@@ -228,10 +230,10 @@ export function BudgetsTable({
         )}
         <li className="border-t border-line pt-[11px]">
           <span className="mb-[9px] flex justify-between gap-3 font-bold">
-            <span>Total</span>
-            <span className={isOver(total.leftMinor) ? "text-over" : ""}>
-              {show(Math.abs(total.leftMinor))}{" "}
-              {isOver(total.leftMinor) ? "over" : "left"}
+            <span>Total after bills</span>
+            <span className={isOver(total.afterBillsMinor) ? "text-over" : ""}>
+              {show(Math.abs(total.afterBillsMinor))}{" "}
+              {isOver(total.afterBillsMinor) ? "over" : "left"}
             </span>
           </span>
           <Meter {...total} today={today} />

@@ -1,5 +1,6 @@
 import type { SobraRecurring } from "@repo/schemas/sobra";
 import { router } from "expo-router";
+import { useState } from "react";
 import { Alert, StyleSheet, View } from "react-native";
 import { useEditRecurring, useFindRecurring, useRecurring } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
@@ -22,6 +23,7 @@ const newBill = () => router.push("/edit-bill");
 
 export function BillsScreen() {
   const { currency } = useMember();
+  const [calendar, setCalendar] = useState(false);
   const recurring = useRecurring();
   return (
     <PushedScreen
@@ -29,7 +31,18 @@ export function BillsScreen() {
       right={<TextAction label="Add" hint="Add a bill" onPress={newBill} />}
     >
       <Loaded query={recurring}>
-        {({ items, monthlyInMinor, monthlyOutMinor }) => {
+        {({
+          items,
+          monthlyInMinor,
+          monthlyOutMinor,
+          dueOutMinor,
+          dueInMinor,
+          endsOn,
+          schedule,
+          through,
+          unconverted,
+        }) => {
+          const byId = new Map(items.map((item) => [item.id, item]));
           const active = items.filter(({ status }) => status === "active");
           const groups = [
             {
@@ -63,6 +76,49 @@ export function BillsScreen() {
                 <Total label="Bills" minor={monthlyOutMinor} />
                 <Total label="Money in" minor={monthlyInMinor} />
               </View>
+              <Row
+                title={`Still due by ${shortDay(endsOn)}`}
+                value={money(dueOutMinor, currency, true)}
+              />
+              <Row
+                title="Income expected"
+                value={money(dueInMinor, currency, true)}
+              />
+              {unconverted ? (
+                <Text tone="over">
+                  {unconverted} omitted pending exchange rates
+                </Text>
+              ) : null}
+              {schedule.length ? (
+                <Row
+                  title="Payment calendar"
+                  detail={`Through ${shortDay(through)}`}
+                  value={calendar ? "Hide" : "Show"}
+                  onPress={() => setCalendar(!calendar)}
+                />
+              ) : null}
+              {calendar
+                ? schedule.map((slot) => {
+                    const item = byId.get(slot.id);
+                    if (!item) return null;
+                    return (
+                      <Row
+                        key={slot.id + slot.date}
+                        title={item.name}
+                        detail={`${shortDay(slot.date)}, ${slot.status}`}
+                        valueTone={slot.status === "late" ? "over" : "ink"}
+                        value={`${item.direction === "in" ? "+" : "−"}${money(slot.amountMinor, item.currency, true)}`}
+                        onPress={() =>
+                          router.push(
+                            slot.paymentId
+                              ? `/payments/${slot.paymentId}`
+                              : `/edit-bill?id=${slot.id}`,
+                          )
+                        }
+                      />
+                    );
+                  })
+                : null}
               <FindBills />
               {found.length > 0 ? <Heading title="Found" /> : null}
               {found.map((item) => (
@@ -116,7 +172,7 @@ function Total({ label, minor }: { label: string; minor: number }) {
       <Text size="figure" numberOfLines={1} adjustsFontSizeToFit>
         {money(minor, currency)}
       </Text>
-      <Text size="tiny">a month</Text>
+      <Text size="tiny">monthly average</Text>
     </View>
   );
 }

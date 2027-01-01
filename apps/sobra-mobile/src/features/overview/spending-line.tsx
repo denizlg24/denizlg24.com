@@ -70,12 +70,9 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
   );
   const over = availableMinor !== null && forecastMinor > availableMinor;
   const forecastColor = over ? colors.over : colors.primary;
-  const forecastAt = (index: number) =>
-    end === now
-      ? forecastMinor
-      : spentNow +
-        ((forecastMinor - spentNow) * (Math.min(index, end) - now)) /
-          (end - now);
+  const projected = line.flatMap(({ projectedMinor }, index) =>
+    projectedMinor === null ? [] : [[x(index), y(projectedMinor)] as const],
+  );
 
   const touch = (at: number) => {
     const index = Math.round(((at - 2) / Math.max(1, width - 8)) * lastDay);
@@ -108,7 +105,7 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
     ? future
       ? touched > end
         ? null
-        : forecastAt(touched)
+        : day.projectedMinor
       : day.spentMinor
     : null;
 
@@ -226,11 +223,9 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
                 />
               )}
               {end > now ? (
-                <Line
-                  x1={nowX}
-                  y1={y(spentNow)}
-                  x2={x(end)}
-                  y2={y(forecastMinor)}
+                <Path
+                  d={path(projected)}
+                  fill="none"
                   stroke={forecastColor}
                   strokeWidth={2.5}
                   strokeDasharray="3 5"

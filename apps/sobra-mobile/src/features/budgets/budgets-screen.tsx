@@ -32,7 +32,7 @@ export function BudgetsScreen() {
         ) : null}
       </TopLine>
       <Loaded query={budgets}>
-        {({ budgets: list, total, period, otherSpentMinor }) => (
+        {({ budgets: list, total, period, otherSpentMinor, unconverted }) => (
           <>
             {list.length > 0 ? (
               <>
@@ -40,12 +40,12 @@ export function BudgetsScreen() {
                   size="total"
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  tone={total.leftMinor < 0 ? "over" : "ink"}
+                  tone={total.afterBillsMinor < 0 ? "over" : "ink"}
                 >
-                  {show(Math.abs(total.leftMinor))}
+                  {show(Math.abs(total.afterBillsMinor))}
                 </Text>
                 <Text size="lead">
-                  {`${total.leftMinor < 0 ? "over" : "left of"} ${show(total.availableMinor)}, until ${longDay(period.end)}`}
+                  {`${total.afterBillsMinor < 0 ? "short after bills on" : "after bills from"} ${show(total.availableMinor)}, until ${longDay(period.end)}`}
                 </Text>
                 <Meter
                   spent={total.spentMinor}
@@ -58,6 +58,12 @@ export function BudgetsScreen() {
                 No budgets yet
               </Text>
             )}
+            {unconverted ? (
+              <Text tone="over">
+                {unconverted} omitted pending exchange rates
+              </Text>
+            ) : null}
+            {list.length > 0 ? <Heading title="After bills" /> : null}
             <View style={styles.list}>
               {list.map((budget) => (
                 <BudgetRow
@@ -68,7 +74,7 @@ export function BudgetsScreen() {
                   onPress={() => router.push(`/budgets/${budget.id}`)}
                 />
               ))}
-              {list.length > 0 && otherSpentMinor > 0 ? (
+              {list.length > 0 && otherSpentMinor !== 0 ? (
                 <Row
                   title="No budget"
                   value={`${show(otherSpentMinor)} spent`}

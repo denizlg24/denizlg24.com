@@ -45,9 +45,6 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
       )
       .join(" ");
   const spent = points(line.map((day) => day.spentMinor));
-  const projected = (index: number) =>
-    spentMinor +
-    ((forecastMinor - spentMinor) * (index - today)) / Math.max(1, end - today);
 
   const dates = line
     .map((day, index) => ({ date: day.date, index }))
@@ -90,7 +87,7 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
         ? null
         : day.spentMinor !== null
           ? { name: now, minor: day.spentMinor }
-          : { name: "Forecast", minor: projected(index) },
+          : { name: "Forecast", minor: day.projectedMinor ?? forecastMinor },
       day.lastMinor === null ? null : { name: before, minor: day.lastMinor },
     ].filter((row) => row !== null);
   };
@@ -190,8 +187,8 @@ export function SpendingLine({ overview }: { overview: SobraOverview }) {
               vectorEffect="non-scaling-stroke"
             />
             {ahead ? (
-              <path
-                d={`M${x(today)} ${y(spentMinor)}L${x(end)} ${y(forecastMinor)}`}
+              <polyline
+                points={points(line.map((day) => day.projectedMinor))}
                 className={over ? "stroke-over" : "stroke-primary"}
                 strokeWidth="2.5"
                 strokeDasharray="3 6"

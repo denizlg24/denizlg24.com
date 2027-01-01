@@ -35,7 +35,10 @@ export async function listBudgets(member: MemberRow): Promise<SobraBudgets> {
     period: periodInfo(book),
     budgets: statuses,
     otherSpentMinor: sums.otherSpentMinor,
+    unconverted: book.unconverted,
     total: {
+      afterBillsMinor: sums.leftMinor - sums.billsMinor,
+      billsMinor: sums.billsMinor,
       availableMinor: sums.availableMinor,
       spentMinor: sums.spentMinor,
       leftMinor: sums.leftMinor,
@@ -214,13 +217,20 @@ export async function suggestBudgets(
         spans.reduce((total, span) => total + sumSpent(spends, span), 0) /
           spans.length,
       );
-      return averageMinor < WORTH_MINOR
+      const spentMinor = sumSpent(spends, book.period);
+      const billsMinor = monthBills(book)
+        .filter((b) => b.categoryId === category.id)
+        .reduce((sum, b) => sum + b.amountMinor, 0);
+      const target = Math.max(averageMinor, spentMinor + billsMinor);
+      return target < WORTH_MINOR
         ? []
         : [
             {
               name: category.name,
               categoryIds: [category.id],
-              limitMinor: roundLimit(averageMinor),
+              limitMinor: roundLimit(target),
+              spentMinor,
+              billsMinor,
               averageMinor,
             },
           ];

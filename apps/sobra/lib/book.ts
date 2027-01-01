@@ -74,6 +74,7 @@ export interface Book {
   spends: Entry[];
   /** Unpaid, from the late ones to a month ahead. */
   bills: OpenBill[];
+  expectedIncomeMinor: number;
   occurrences: Occurrence[];
   budgets: {
     row: typeof budgets.$inferSelect;
@@ -84,7 +85,10 @@ export interface Book {
 }
 
 /** Everything the totals are worked out from, read once. */
-export async function openBook(member: MemberRow): Promise<Book> {
+export async function openBook(
+  member: MemberRow,
+  daysAhead = 31,
+): Promise<Book> {
   const { subject } = member;
   const today = todayIn(member.timezone);
   const month = await monthRule(member);
@@ -166,7 +170,8 @@ export async function openBook(member: MemberRow): Promise<Book> {
   );
 
   const categoryOf = new Map(ruleRows.map((row) => [row.id, row.categoryId]));
-  const horizon = [period.end, addDays(today, 31)].sort()[1] ?? period.end;
+  const horizon =
+    [period.end, addDays(today, daysAhead)].sort()[1] ?? period.end;
   const occurrences = matchOccurrences({
     rules,
     payments: counted,
@@ -174,8 +179,10 @@ export async function openBook(member: MemberRow): Promise<Book> {
     to: horizon,
   });
   const unpriced = new Set<string>();
+  let expectedIncomeMinor = 0;
   const bills = occurrences.flatMap((slot): OpenBill[] => {
-    if (slot.paid || slot.rule.direction !== "out") return [];
+    if (slot.paid || (slot.rule.direction === "in" && slot.date > period.end))
+      return [];
     if (slot.date < addDays(today, -graceDays(slot.rule.cadence))) return [];
     const { rule } = slot;
     const amountMinor = convert(
@@ -186,6 +193,10 @@ export async function openBook(member: MemberRow): Promise<Book> {
     );
     if (amountMinor === null) {
       unpriced.add(rule.id);
+      return [];
+    }
+    if (rule.direction === "in") {
+      expectedIncomeMinor += amountMinor;
       return [];
     }
     return [
@@ -209,6 +220,7 @@ export async function openBook(member: MemberRow): Promise<Book> {
     entries,
     spends: entries.filter((entry) => !entry.income),
     bills,
+    expectedIncomeMinor,
     occurrences,
     budgets: budgetRows.map((row) => ({
       row,
@@ -243,20 +255,22 @@ export function budgetStatuses(book: Book): SobraBudgetStatus[] {
     const spends = book.spends.filter(
       (spend) => spend.categoryId !== null && ids.has(spend.categoryId),
     );
+    const result = budgetResult({
+      budget: { ...row, categoryIds: [...ids] },
+      spends,
+      bills,
+      month: book.month,
+      today: book.today,
+      since: book.since,
+    });
     return {
       id: row.id,
       name: row.name,
       limitMinor: row.limitMinor,
       rollover: row.rollover,
       categories: mine,
-      ...budgetResult({
-        budget: { ...row, categoryIds: [...ids] },
-        spends,
-        bills,
-        month: book.month,
-        today: book.today,
-        since: book.since,
-      }),
+      ...result,
+      afterBillsMinor: result.leftMinor - result.billsMinor,
       months: months.map((period) => ({
         ...period,
         spentMinor: sumSpent(spends, period),

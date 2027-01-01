@@ -1,6 +1,7 @@
 import type { SobraOverview } from "@repo/schemas/sobra";
 import { router } from "expo-router";
 import { Bell } from "lucide-react-native";
+import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useOverview } from "@/api/sobra";
 import { BudgetRow } from "@/features/budgets/budget-row";
@@ -91,7 +92,9 @@ function Head({ overview }: { overview: SobraOverview | undefined }) {
 }
 
 function Overview({ data }: { data: SobraOverview }) {
-  const { currency, period, leftMinor, perDayMinor, accounts } = data;
+  const { currency, period, plan, perDayMinor, accounts } = data;
+  const leftMinor = plan.afterBillsMinor;
+  const [expanded, setExpanded] = useState(false);
   const show = (minor: number) => money(minor, currency);
 
   if (accounts.count === 0) {
@@ -129,8 +132,8 @@ function Overview({ data }: { data: SobraOverview }) {
         {leftMinor === null
           ? `spent in ${periodName(period)}`
           : leftMinor < 0
-            ? `over, until ${until}`
-            : `left, ${show(perDayMinor ?? 0)} a day until ${until}`}
+            ? `short after bills until ${until}`
+            : `after bills, ${money(perDayMinor ?? 0, currency, true)} a day until ${until}`}
       </Text>
 
       {accounts.needsRenewal > 0 ? (
@@ -155,7 +158,7 @@ function Overview({ data }: { data: SobraOverview }) {
           }
         />
         <Figure
-          label="Forecast"
+          label="Projected"
           value={show(data.forecastMinor)}
           note={
             over === null
@@ -167,10 +170,61 @@ function Overview({ data }: { data: SobraOverview }) {
         <Figure
           label="Bills"
           value={show(data.billsMinor)}
-          note={data.billsMinor > 0 ? "to come" : "all paid"}
+          note={data.billsMinor > 0 ? "to come" : "none due"}
         />
       </View>
 
+      <Row
+        title="Month-end forecast"
+        value={expanded ? "Hide" : "Details"}
+        onPress={() => setExpanded(!expanded)}
+      />
+      {expanded ? (
+        <>
+          {data.availableMinor !== null ? (
+            <Row
+              title="Budget with carryover"
+              value={money(data.availableMinor, currency, true)}
+            />
+          ) : null}
+          <Row
+            title="Spent so far"
+            value={money(data.spentMinor, currency, true)}
+          />
+          <Row
+            title="Bills still due"
+            value={money(data.billsMinor, currency, true)}
+            onPress={() => router.push("/budgets/bills")}
+          />
+          {leftMinor !== null ? (
+            <Row
+              title="Budget after bills"
+              value={money(leftMinor, currency, true)}
+            />
+          ) : null}
+          <Row
+            title="More everyday spending"
+            value={money(plan.everydayMinor, currency, true)}
+          />
+          <Row
+            title="Projected spending"
+            value={money(data.forecastMinor, currency, true)}
+          />
+          <Row
+            title="Income received"
+            value={money(data.incomeMinor, currency, true)}
+          />
+          <Row
+            title="Income still due"
+            value={money(plan.expectedIncomeMinor, currency, true)}
+          />
+          <Row
+            title="Projected income less spending"
+            value={money(plan.projectedNetMinor, currency, true)}
+            valueTone={plan.projectedNetMinor < 0 ? "over" : "ink"}
+          />
+        </>
+      ) : null}
       <SpendingLine overview={data} />
 
       {data.unconverted > 0 ? (
@@ -237,7 +291,7 @@ function Overview({ data }: { data: SobraOverview }) {
           onPress={() => router.push("/suggested-budgets")}
           style={styles.set}
         />
-      ) : data.otherSpentMinor > 0 ? (
+      ) : data.otherSpentMinor !== 0 ? (
         <Row title="No budget" value={`${show(data.otherSpentMinor)} spent`} />
       ) : null}
 

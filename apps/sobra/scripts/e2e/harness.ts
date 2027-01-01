@@ -473,15 +473,19 @@ export function spentOf(
   incomeId: string,
   period?: { start: string; end: string },
 ): number {
-  return -sum(
-    payments
-      .filter(
-        (item) =>
-          !item.transfer &&
-          !item.excluded &&
-          item.category?.id !== incomeId &&
-          (!period || (item.date >= period.start && item.date <= period.end)),
-      )
-      .map((item) => item.baseMinor ?? 0),
+  // JSON encodes an empty sum as zero. Unary negation would create -0.
+  return (
+    0 -
+    sum(
+      payments
+        .filter(
+          (item) =>
+            !item.transfer &&
+            !item.excluded &&
+            item.category?.id !== incomeId &&
+            (!period || (item.date >= period.start && item.date <= period.end)),
+        )
+        .map((item) => item.baseMinor ?? 0),
+    )
   );
 }

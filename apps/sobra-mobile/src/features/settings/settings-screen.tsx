@@ -3,12 +3,15 @@ import Constants from "expo-constants";
 import * as Linking from "expo-linking";
 import { router } from "expo-router";
 import { useState } from "react";
-import { Alert, StyleSheet, View } from "react-native";
+import { Alert, Platform, StyleSheet, View } from "react-native";
 import { useEditMe } from "@/api/sobra";
 import { useMember } from "@/features/shell/member";
 import { session } from "@/lib/auth";
 import { alertError } from "@/lib/describe-error";
 import { askForPush, forgetPush, usePushPermission } from "@/lib/push";
+import { enableShops, shopState, stopShops } from "@/lib/shop-alerts";
+import { useStore } from "@/lib/store";
+import { checkUpdate, updateState } from "@/lib/update";
 import { openWebsite } from "@/lib/website";
 import {
   Button,
@@ -31,6 +34,8 @@ const NOTIFICATIONS = [
 
 export function SettingsScreen() {
   const me = useMember();
+  const shops = useStore(shopState);
+  const update = useStore(updateState);
   const edit = useEditMe();
   const permission = usePushPermission();
   const [name, setName] = useState(me.name);
@@ -113,6 +118,21 @@ export function SettingsScreen() {
         />
       ))}
 
+      <SwitchRow
+        title="Nearby shop alerts"
+        value={shops.enabled}
+        detail={shops.detail}
+        onChange={(on) => (on ? enableShops(me.subject) : void stopShops())}
+      />
+      {shops.enabled ? (
+        <Row
+          title="Map data"
+          value="OpenStreetMap"
+          onPress={() =>
+            void Linking.openURL("https://www.openstreetmap.org/copyright")
+          }
+        />
+      ) : null}
       <Heading title="More" />
       <Row
         title="Alerts"
@@ -130,6 +150,13 @@ export function SettingsScreen() {
       <Row title="Privacy" onPress={() => openWebsite("/privacy")} />
       <Row title="Terms" onPress={() => openWebsite("/terms")} />
       <Row title="Version" value={Constants.expoConfig?.version ?? null} />
+      {Platform.OS === "android" ? (
+        <Row
+          title="App updates"
+          value={update}
+          onPress={() => void checkUpdate(true)}
+        />
+      ) : null}
       <Button
         label="Sign out"
         kind="outline"

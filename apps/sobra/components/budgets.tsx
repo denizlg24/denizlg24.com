@@ -31,6 +31,11 @@ export function Budgets() {
             {has ? <Headline data={data} currency={currency} /> : null}
             {me ? <MonthStartField me={me} className="w-full md:w-52" /> : null}
           </div>
+          {data.unconverted ? (
+            <p className="text-over">
+              {data.unconverted} omitted pending exchange rates
+            </p>
+          ) : null}
           {has ? (
             <BudgetsTable
               budgets={data.budgets}
@@ -65,7 +70,11 @@ function Headline({
   data: NonNullable<ReturnType<typeof useBudgets>["data"]>;
   currency: string;
 }) {
-  const { leftMinor, availableMinor, forecastMinor } = data.total;
+  const {
+    afterBillsMinor: leftMinor,
+    availableMinor,
+    forecastMinor,
+  } = data.total;
   const forecast = against(forecastMinor, availableMinor, currency);
   const over = isOver(leftMinor);
   return (
@@ -76,7 +85,7 @@ function Headline({
         {euros(Math.abs(leftMinor), currency)}
       </p>
       <p className="mt-2 text-[17px] font-medium">
-        {over ? "over" : "left of"}{" "}
+        {over ? "short after bills" : "after bills from"}{" "}
         {over ? "" : euros(availableMinor, currency)} until{" "}
         {longDate(data.period.end)},{" "}
         <span className={forecast.over ? "text-over" : ""}>
