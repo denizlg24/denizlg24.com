@@ -39,6 +39,22 @@ const generic = new Set([
   "bakery",
   "farmacia",
   "unknown",
+  "green",
+  "central",
+  "centro",
+  "lisboa",
+  "porto",
+  "express",
+  "local",
+  "city",
+  "shopping",
+  "online",
+  "outlet",
+  "loja",
+  "santa",
+  "saint",
+  "hotel",
+  "pizza",
   "supermercado",
   "restaurante",
   "pastelaria",
@@ -70,7 +86,7 @@ function lookup(merchants: string[]) {
     const name = words(place);
     return (
       phrases.get(name.join(" ")) ??
-      name.map((word) => tokens.get(word)).find(Boolean)
+      (name.length === 1 && name[0] ? tokens.get(name[0]) : undefined)
     );
   };
 }
@@ -104,7 +120,10 @@ export async function discover(center: Center, merchants: string[]) {
   const query = `[out:json][timeout:12];(nwr["shop"]["name"]${area};nwr["amenity"~"^(cafe|restaurant|fast_food|pharmacy|fuel)$"]["name"]${area};);out body center;`;
   const response = await fetch("https://overpass-api.de/api/interpreter", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: {
+      "User-Agent": "Sobra/0.2 (https://sobra.denizlg24.com)",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
     body: `data=${encodeURIComponent(query)}`,
     signal: AbortSignal.timeout(16000),
   });

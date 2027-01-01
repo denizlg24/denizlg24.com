@@ -127,12 +127,12 @@ async function refresh(owner: string, force: boolean) {
   });
 }
 
-export function resumeShops(subject: string) {
+export function resumeShops(subject: string, force = false) {
   return serialize(async () => {
     const owner = await storage.get(OWNER);
     if (!owner) return;
     if (owner !== subject) return clear();
-    await refresh(owner, false);
+    await refresh(owner, force);
   });
 }
 export function enableShops(subject: string) {

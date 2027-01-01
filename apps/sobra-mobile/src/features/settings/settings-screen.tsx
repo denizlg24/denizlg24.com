@@ -9,7 +9,12 @@ import { useMember } from "@/features/shell/member";
 import { session } from "@/lib/auth";
 import { alertError } from "@/lib/describe-error";
 import { askForPush, forgetPush, usePushPermission } from "@/lib/push";
-import { enableShops, shopState, stopShops } from "@/lib/shop-alerts";
+import {
+  enableShops,
+  resumeShops,
+  shopState,
+  stopShops,
+} from "@/lib/shop-alerts";
 import { useStore } from "@/lib/store";
 import { checkUpdate, updateState } from "@/lib/update";
 import { openWebsite } from "@/lib/website";
@@ -125,13 +130,19 @@ export function SettingsScreen() {
         onChange={(on) => (on ? enableShops(me.subject) : void stopShops())}
       />
       {shops.enabled ? (
-        <Row
-          title="Map data"
-          value="OpenStreetMap"
-          onPress={() =>
-            void Linking.openURL("https://www.openstreetmap.org/copyright")
-          }
-        />
+        <>
+          <Row
+            title="Refresh nearby shops"
+            onPress={() => void resumeShops(me.subject, true)}
+          />
+          <Row
+            title="Map data"
+            value="OpenStreetMap"
+            onPress={() =>
+              void Linking.openURL("https://www.openstreetmap.org/copyright")
+            }
+          />
+        </>
       ) : null}
       <Heading title="More" />
       <Row

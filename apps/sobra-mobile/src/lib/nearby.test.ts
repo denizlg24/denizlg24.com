@@ -6,6 +6,9 @@ test("matches familiar names across accents and rejects incidental generic words
   expect(matches("MERCADÃO CENTRO", "Mercadao")).toBe(true);
   expect(matches("Main Market", "Corner Market")).toBe(false);
   expect(matches("Atlas", "Atlasia")).toBe(false);
+  expect(matches("Green Market", "Green House")).toBe(false);
+  expect(matches("Green Market", "Green Market")).toBe(true);
+  expect(matches("Shop Lisbon", "Other Lisbon")).toBe(false);
 });
 test("nearest matched shops leave room for the area fence", () => {
   const elements = Array.from({ length: 30 }, (_, i) => ({
