@@ -79,7 +79,7 @@
     "katex": "^0.19.0",
     "libbase64": "^1.4.1",
     "libmime": "^5.6.4",
-    "libqp": "^2.1.1",
+    "libqp": "^3.0.2",
     "lucide-react": "^1.96.0",
     "mailparser": "^3.15.9",
     "mongodb": "^7.6.0",
