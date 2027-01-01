@@ -92,7 +92,7 @@
     "otpauth": "^9.6.0",
     "pbf": "5.2.1",
     "pdfjs-dist": "6.3.289",
-    "puppeteer-core": "^25.19.0",
+    "puppeteer-core": "^26.3.0",
     "radix-ui": "^1.9.1",
     "react": "19.3.0",
     "react-day-picker": "^10.0.3",
