@@ -15,8 +15,42 @@ import { SpendingLine } from "./spending-line";
 import { Suggestions } from "./suggestions";
 import { Button, Empty, SectionHead, Waiting } from "./ui";
 
-/** The API sends no more bills to come than this. */
-const BILLS_SENT = 6;
+function Plan({ data }: { data: SobraOverview }) {
+  const { plan, currency } = data;
+  const rows: [string, number | null][] = [
+    ["Budget with carryover", data.availableMinor],
+    ["Spent so far", data.spentMinor],
+    ["Bills still due", data.billsMinor],
+    ["Budget after bills", plan.afterBillsMinor],
+    ["More everyday spending", plan.everydayMinor],
+    ["Projected spending", data.forecastMinor],
+    ["Income received", data.incomeMinor],
+    ["Income still due", plan.expectedIncomeMinor],
+    ["Projected income less spending", plan.projectedNetMinor],
+  ];
+  return (
+    <details>
+      <summary className="cursor-pointer font-semibold">
+        Month-end forecast · {longDate(data.period.end)}
+      </summary>
+      <dl className="mt-3 max-w-xl">
+        {rows.map(([label, value]) =>
+          value === null ? null : (
+            <div
+              key={label}
+              className="flex justify-between gap-3 border-t border-line py-2"
+            >
+              <dt>{label}</dt>
+              <dd className="shrink-0 whitespace-nowrap font-medium tabular-nums">
+                {euros(value, currency, { cents: true })}
+              </dd>
+            </div>
+          ),
+        )}
+      </dl>
+    </details>
+  );
+}
 
 export function Overview({ canConnect }: { canConnect: boolean }) {
   const { data, error, refetch } = useOverview();
@@ -63,6 +97,7 @@ export function Overview({ canConnect }: { canConnect: boolean }) {
     <div className="flex flex-col gap-7 md:gap-[38px]">
       <h1 className="sr-only">Overview</h1>
       <KeyFigures overview={data} />
+      <Plan data={data} />
       <div className="flex flex-col gap-x-14 gap-y-7 lg:flex-row">
         <div className="lg:flex-[2.4]">
           <SpendingLine overview={data} />
@@ -128,16 +163,11 @@ function KeyFigures({ overview }: { overview: SobraOverview }) {
     availableMinor === null
       ? null
       : against(overview.forecastMinor, availableMinor, currency);
-  const due = overview.upcoming.filter(
-    (bill) => bill.date <= period.end,
-  ).length;
-  const bills =
-    due === 0
-      ? "None this month"
-      : `${due}${due === BILLS_SENT ? " or more" : ""} to come`;
+  const due = overview.plan.billCount;
+  const bills = due === 0 ? "None this month" : `${due} to come`;
   const until = longDate(period.end);
   const budgeted = leftMinor !== null;
-  const hero = leftMinor ?? overview.spentMinor;
+  const hero = overview.plan.afterBillsMinor ?? overview.spentMinor;
   const over = budgeted && isOver(hero);
 
   return (
@@ -147,7 +177,7 @@ function KeyFigures({ overview }: { overview: SobraOverview }) {
     >
       <div className="md:flex-[1.5]">
         <span className="hidden text-[15px] text-muted md:block">
-          {budgeted ? "Left to spend" : "Spent"}
+          {budgeted ? "Budget after bills" : "Spent"}
         </span>
         <span
           className={`-ml-0.5 block text-[clamp(56px,19.5vw,76px)] leading-[0.95] font-semibold tracking-[-0.04em] md:mt-1.5 md:mb-2 md:text-[clamp(60px,6.9vw,88px)] md:leading-none ${over ? "text-over" : ""}`}
@@ -158,10 +188,12 @@ function KeyFigures({ overview }: { overview: SobraOverview }) {
         <p className="mt-2 text-[17px] font-medium md:mt-0 md:min-h-5 md:text-[15px]">
           {budgeted ? (
             <>
-              <span className="md:hidden">{over ? "over, " : "left, "}</span>
+              <span className="md:hidden">
+                {over ? "short after bills, " : "after bills, "}
+              </span>
               {over || perDayMinor === null
                 ? `until ${until}`
-                : `${show(perDayMinor)} a day until ${until}`}
+                : `${euros(perDayMinor, currency, { cents: true })} a day until ${until}`}
             </>
           ) : (
             <>
@@ -188,7 +220,7 @@ function KeyFigures({ overview }: { overview: SobraOverview }) {
           />
         )}
         <Figure
-          label="Forecast"
+          label="Projected"
           value={show(overview.forecastMinor)}
           note={
             forecast ? (
@@ -205,7 +237,7 @@ function KeyFigures({ overview }: { overview: SobraOverview }) {
           over={forecast?.over}
         />
         <Figure
-          label="Bills to come"
+          label="Bills due"
           value={show(overview.billsMinor)}
           note={bills}
         />
@@ -335,7 +367,7 @@ function Budgets({ overview }: { overview: SobraOverview }) {
         otherSpentMinor={overview.otherSpentMinor}
         total={{
           availableMinor,
-          leftMinor,
+          afterBillsMinor: overview.plan.afterBillsMinor ?? leftMinor,
           spentMinor: overview.spentMinor,
           forecastMinor: overview.forecastMinor,
         }}

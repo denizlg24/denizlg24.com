@@ -22,9 +22,9 @@ import { ManyPickerField } from "./picker";
 import { Button, Chip, Confirm, Failure, Field, Group } from "./ui";
 
 const ROLLOVERS: { value: SobraRollover; label: string }[] = [
-  { value: "none", label: "Nothing" },
+  { value: "none", label: "Start fresh" },
   { value: "surplus", label: "What is left" },
-  { value: "both", label: "What is left or over" },
+  { value: "both", label: "Savings and overspending" },
 ];
 
 export function BudgetForm({
@@ -167,7 +167,7 @@ export function BudgetForm({
             />
           </Field>
           <Field
-            label="A month"
+            label="Monthly limit"
             error={tried ? wrong.limit : null}
             hint={
               usual > 0 ? `${euros(usual, currency)} on average` : undefined
@@ -182,6 +182,14 @@ export function BudgetForm({
             />
           </Field>
         </div>
+        {usual > 0 ? (
+          <Button
+            type="button"
+            onClick={() => setLimit(typed(usual, currency))}
+          >
+            Use average · {euros(usual, currency, { cents: true })}
+          </Button>
+        ) : null}
         <Group legend="Carry over to next month">
           {ROLLOVERS.map(({ value, label }) => (
             <Chip

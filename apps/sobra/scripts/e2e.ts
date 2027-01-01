@@ -12,6 +12,7 @@ import {
   sobraMe,
   sobraPayment,
   sobraRecurringList,
+  sobraShopBriefs,
 } from "@repo/schemas/sobra";
 import { z } from "zod";
 import {
@@ -52,6 +53,7 @@ async function access(t: Section) {
     "budgets/suggestions",
     "categories",
     "family",
+    "shops",
     "overview",
     "payments",
     "recurring",
@@ -329,6 +331,7 @@ async function isolation(t: Section) {
       "budgets",
       "categories",
       "overview",
+      "shops",
       "recurring",
       "payments?period=all&flow=all&limit=200",
     ];
@@ -1015,6 +1018,16 @@ async function recurring(t: Section) {
       billsMinor,
     };
   };
+  const snapshot = await person.overview();
+  t.same(
+    "projection ends on the forecast",
+    snapshot.line.find((row) => row.date === period.end)?.projectedMinor,
+    period.end === period.today ? snapshot.spentMinor : snapshot.forecastMinor,
+  );
+  t.check(
+    "calendar includes the due date",
+    added.schedule.some((row) => row.id === piano.id && row.date === due),
+  );
   const active = await upcoming();
   t.check("and is upcoming", active.listed);
   await person.patch(sobraRecurringList, `recurring/${piano.id}`, {
@@ -1135,6 +1148,16 @@ async function agree(t: Section, person: Person, when: string) {
     [...budgets, total].map((item) => item.leftMinor),
     [...budgets, total].map((item) => item.availableMinor - item.spentMinor),
   );
+  t.same(
+    `unpaid bills reduce the remaining limit once ${when}`,
+    [...budgets, total].map((row) => row.afterBillsMinor),
+    [...budgets, total].map((row) => row.leftMinor - row.billsMinor),
+  );
+  t.same(
+    `the overview reserves the same bills ${when}`,
+    overview.plan.afterBillsMinor,
+    total.afterBillsMinor,
+  );
   for (const budget of budgets) {
     const listed = await person.payments({ budget: budget.id });
     const mine = payments.filter((item) => item.budget?.id === budget.id);
@@ -1240,6 +1263,16 @@ async function budgets(t: Section) {
   );
 
   const start = await agree(t, person, "at first");
+  const briefs = await person.get(sobraShopBriefs, "shops");
+  t.same(
+    "shop summaries belong to the signed-in member",
+    briefs.subject,
+    person.subject,
+  );
+  t.check(
+    "grocery arrivals link to Food",
+    briefs.shops.some((s) => s.href === `/budgets/${food.id}`),
+  );
   const foodSpent = (state: typeof start) =>
     state.budgets.find((item) => item.id === food.id)?.spentMinor ?? 0;
   const detail = await person.get(sobraBudgetDetail, `budgets/${food.id}`);

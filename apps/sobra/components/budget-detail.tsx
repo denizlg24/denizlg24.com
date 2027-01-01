@@ -29,7 +29,7 @@ export function BudgetDetail({ id }: { id: string }) {
     budget.availableMinor,
     currency,
   );
-  const over = isOver(budget.leftMinor);
+  const over = isOver(budget.afterBillsMinor);
   const covers = budget.categories.map((category) => category.name).join(", ");
   const cell = "border-b border-line py-[11px]";
 
@@ -54,10 +54,10 @@ export function BudgetDetail({ id }: { id: string }) {
             <p
               className={`text-[clamp(56px,17vw,68px)] leading-none font-semibold tracking-[-0.04em] ${over ? "text-over" : ""}`}
             >
-              {show(Math.abs(budget.leftMinor))}
+              {show(Math.abs(budget.afterBillsMinor))}
             </p>
             <p className="mt-2 mb-4 text-[17px] font-medium">
-              {over ? "over a budget of" : "left of"}{" "}
+              {over ? "short after bills on" : "after bills from"}{" "}
               {show(budget.availableMinor)},{" "}
               <span className={forecast.over ? "text-over" : ""}>
                 forecast {forecast.text}

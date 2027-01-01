@@ -6,6 +6,7 @@ import { addMonths, daysBetween } from "./dates";
 import { sameParty } from "./identity";
 
 export interface Rule {
+  accountId?: string | null;
   id: string;
   name: string;
   direction: "out" | "in";
@@ -90,6 +91,7 @@ export interface Occurrence {
 }
 
 function pays(rule: Rule, payment: PaymentLike): boolean {
+  if (rule.accountId && rule.accountId !== payment.accountId) return false;
   if (payment.amountMinor < 0 !== (rule.direction === "out")) return false;
   if (payment.currency !== rule.currency) return false;
   // What a rule expects moves with its payments, and must not unpay them.

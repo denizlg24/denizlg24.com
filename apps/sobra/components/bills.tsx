@@ -7,6 +7,7 @@ import {
   sobraRecurringFound,
 } from "@repo/schemas/sobra";
 import { useMutation } from "@tanstack/react-query";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 
@@ -66,6 +67,7 @@ export function Bills({ today }: { today: string }) {
     );
   }
 
+  const byId = new Map(data.items.map((item) => [item.id, item]));
   const suggested = data.items.filter((item) => item.status === "suggested");
   const kept = data.items.filter(
     (item) => item.status !== "suggested" && item.direction === direction,
@@ -131,7 +133,18 @@ export function Bills({ today }: { today: string }) {
               {euros(total, currency)}
             </p>
             <p className="mt-2 text-[17px] font-medium">
-              {direction === "out" ? "a month in bills" : "a month coming in"}
+              {direction === "out"
+                ? "monthly average in bills"
+                : "monthly average coming in"}
+            </p>
+            <p className="mt-1 text-muted">
+              {euros(
+                direction === "out" ? data.dueOutMinor : data.dueInMinor,
+                currency,
+                { cents: true },
+              )}{" "}
+              still {direction === "out" ? "due" : "expected"} by{" "}
+              {shortAndYear(data.endsOn, today)}
             </p>
             <p role="status" className="mt-2 text-muted empty:hidden">
               {find.isPending
@@ -147,6 +160,72 @@ export function Bills({ today }: { today: string }) {
           </Button>
         </div>
 
+        {data.unconverted ? (
+          <p className="text-over">
+            {data.unconverted} omitted pending exchange rates
+          </p>
+        ) : null}
+        {data.schedule.length > 0 ? (
+          <details>
+            <summary className="cursor-pointer font-semibold">
+              Payment calendar through {shortAndYear(data.through, today)}
+            </summary>
+            <ul className="mt-3">
+              {data.schedule.map((slot) => {
+                const item = byId.get(slot.id);
+                if (!item) return null;
+                const content = (
+                  <>
+                    <span className="text-muted">
+                      {shortAndYear(slot.date, today)}
+                    </span>
+                    <span className="flex-1">
+                      {item.name}
+                      <span
+                        className={
+                          slot.status === "late"
+                            ? "block text-over"
+                            : "block text-muted"
+                        }
+                      >
+                        {slot.status}
+                      </span>
+                    </span>
+                    <Figures>
+                      {(item.direction === "in" ? "+" : "−") +
+                        euros(slot.amountMinor, item.currency, { cents: true })}
+                    </Figures>
+                  </>
+                );
+                const style =
+                  "flex items-center gap-4 py-2 w-full text-left hover:underline";
+                return (
+                  <li
+                    key={slot.id + slot.date}
+                    className="border-t border-line"
+                  >
+                    {slot.paymentId ? (
+                      <Link
+                        className={style}
+                        href={`/spending?payment=${slot.paymentId}`}
+                      >
+                        {content}
+                      </Link>
+                    ) : (
+                      <button
+                        className={style}
+                        type="button"
+                        onClick={() => setOpen(item)}
+                      >
+                        {content}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        ) : null}
         {suggested.length === 0 ? null : (
           <section>
             <SectionHead title="Found in your payments" />

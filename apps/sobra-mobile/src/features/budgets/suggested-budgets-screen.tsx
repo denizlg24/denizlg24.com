@@ -13,6 +13,7 @@ import {
   goBack,
   HAIRLINE,
   Loaded,
+  SwitchRow,
   Text,
   useColors,
 } from "@/ui";
@@ -46,6 +47,8 @@ function Form({ suggestions }: { suggestions: SobraBudgetSuggestion[] }) {
   const { currency } = useMember();
   const colors = useColors();
   const add = useAddBudgets();
+  const [combine, setCombine] = useState(false);
+  const [name, setName] = useState("");
   const [off, setOff] = useState<readonly string[]>([]);
   const [limits, setLimits] = useState<Record<string, string>>({});
 
@@ -61,35 +64,74 @@ function Form({ suggestions }: { suggestions: SobraBudgetSuggestion[] }) {
     };
   });
   const chosen = rows.filter((row) => row.on);
+  const grouped = combine && chosen.length > 1;
   const total = chosen.reduce((sum, row) => sum + (row.minor ?? 0), 0);
   return (
     <FormScreen
       title="Suggested budgets"
       submit={
-        chosen.length === 1 ? "Add 1 budget" : `Add ${chosen.length} budgets`
+        grouped
+          ? "Add one budget"
+          : chosen.length === 1
+            ? "Add 1 budget"
+            : `Add ${chosen.length} budgets`
       }
-      disabled={chosen.length === 0 || chosen.some((row) => !row.minor)}
+      disabled={
+        (grouped && !name.trim()) ||
+        chosen.length > 40 ||
+        chosen.length === 0 ||
+        chosen.some((row) => !row.minor)
+      }
       busy={add.isPending}
       error={add.error ? describeError(add.error) : null}
       onSubmit={() =>
         add.mutate(
-          chosen.flatMap(({ suggestion, minor }) =>
-            minor
-              ? [
-                  {
-                    name: suggestion.name,
-                    categoryIds: suggestion.categoryIds,
-                    limitMinor: minor,
-                    rollover: "none" as const,
-                  },
-                ]
-              : [],
-          ),
+          grouped
+            ? [
+                {
+                  name: name.trim(),
+                  limitMinor: total,
+                  rollover: "none",
+                  categoryIds: chosen.flatMap(
+                    (row) => row.suggestion.categoryIds,
+                  ),
+                },
+              ]
+            : chosen.flatMap(({ suggestion, minor }) =>
+                minor
+                  ? [
+                      {
+                        name: suggestion.name,
+                        categoryIds: suggestion.categoryIds,
+                        limitMinor: minor,
+                        rollover: "none" as const,
+                      },
+                    ]
+                  : [],
+              ),
           { onSuccess: goBack },
         )
       }
     >
       <Text size="lead">{`${money(total, currency)} a month`}</Text>
+      {chosen.length > 40 ? (
+        <Text tone="over">Choose up to 40 categories</Text>
+      ) : null}
+      {chosen.length > 1 ? (
+        <SwitchRow
+          title="Share one limit"
+          value={combine}
+          onChange={setCombine}
+        />
+      ) : null}
+      {grouped ? (
+        <Field
+          label="Budget name"
+          maxLength={60}
+          value={name}
+          onChangeText={setName}
+        />
+      ) : null}
       <View>
         {rows.map(({ key, suggestion, text, minor, on }) => (
           <View
@@ -113,7 +155,7 @@ function Form({ suggestions }: { suggestions: SobraBudgetSuggestion[] }) {
                 {suggestion.name}
               </Text>
               <Text size="small" tone="muted">
-                {`${money(suggestion.averageMinor, currency)} on average`}
+                {`${money(suggestion.averageMinor, currency)} average · ${money(suggestion.spentMinor, currency)} spent${suggestion.billsMinor ? ` · ${money(suggestion.billsMinor, currency)} due` : ""}`}
               </Text>
             </View>
             <Field

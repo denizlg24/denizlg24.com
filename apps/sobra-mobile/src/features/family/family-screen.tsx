@@ -78,7 +78,7 @@ function Person({ person }: { person: SobraFamily["people"][number] }) {
             />
             <View style={styles.head}>
               <Text size="small" tone="muted" style={styles.name}>
-                {`${money(budget.spentMinor, currency)} of ${money(budget.availableMinor, currency)}, until ${longDay(budget.endsOn)}`}
+                {`${money(budget.spentMinor, currency)} of ${money(budget.availableMinor, currency)} · before upcoming bills · until ${longDay(budget.endsOn)}`}
               </Text>
               {ahead > 0 && budget.leftMinor >= 0 ? (
                 <Text size="small" tone="over">

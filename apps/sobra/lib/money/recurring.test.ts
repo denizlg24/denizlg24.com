@@ -558,3 +558,14 @@ describe("usualAmount", () => {
     }
   });
 });
+
+test("the same merchant charging a different account leaves the bill open", () => {
+  const date = "2026-03-15";
+  const matched = matchOccurrences({
+    rules: [rule({ accountId: "other" })],
+    payments: [paid(date, -10000)],
+    from: date,
+    to: date,
+  });
+  expect(matched[0]?.paid).toBeNull();
+});
