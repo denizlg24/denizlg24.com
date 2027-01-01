@@ -60,6 +60,10 @@ async function refresh(owner: string, force: boolean) {
     });
     return;
   }
+  if (!(await Location.hasServicesEnabledAsync())) {
+    shopState.set({ enabled: true, detail: "Location services are off" });
+    return;
+  }
   const age = Date.now() - Number(await storage.get(UPDATED));
   if (
     !force &&
@@ -77,7 +81,10 @@ async function refresh(owner: string, force: boolean) {
   const { subject, shops: briefs } = await api("shops", sobraShopBriefs);
   if (subject !== owner) return clear();
   const { coords } = await Location.getCurrentPositionAsync({
-    accuracy: Location.Accuracy.Balanced,
+    // A settings dialog here brings the app back into focus on dismissal,
+    // starting another refresh even when the person chose “No thanks”.
+    mayShowUserSettingsDialog: false,
+    accuracy: Location.Accuracy.High,
   });
   if ((await storage.get(OWNER)) !== owner) return;
   const found = briefs.length
