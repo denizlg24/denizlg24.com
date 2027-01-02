@@ -37,7 +37,7 @@
     "better-auth": "1.7.32",
     "croner": "^10.0.1",
     "drizzle-orm": "^0.45.4",
-    "hono": "^5.0.5",
+    "hono": "^5.0.6",
     "jose": "^6.3.1",
     "mongodb": "^7.6.0",
     "redis": "^6.4.0",
@@ -45,7 +45,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1199.0",
     "@repo/typescript-config": "workspace:*",
     "@types/bun": "^1.5.0",
     "@types/ws": "^8.18.2",

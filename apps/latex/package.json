@@ -14,9 +14,9 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "4.0.181",
+    "@ai-sdk/gateway": "4.0.183",
     "@ai-sdk/openai-compatible": "3.0.112",
-    "@ai-sdk/react": "4.0.216",
+    "@ai-sdk/react": "4.0.219",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/language": "^6.13.1",
