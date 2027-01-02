@@ -197,3 +197,14 @@ export function useQuery<T>(
 
   return { ...state, reload };
 }
+
+/** `useQuery` with a refresh cadence that depends on the answer. */
+export function useLiveQuery<T>(
+  family: QueryFamily<T>,
+  key: string | null,
+  intervalMs: (data: T | undefined) => number,
+): QueryState<T> & { reload: () => Promise<void> } {
+  const query = useQuery(family, key);
+  useQuery(family, key, { intervalMs: intervalMs(query.data) });
+  return query;
+}

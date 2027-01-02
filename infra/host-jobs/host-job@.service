@@ -1,0 +1,54 @@
+[Unit]
+Description=Queued job %i
+After=network-online.target
+RequiresMountsFor=/mnt/build/host-jobs
+# A job that failed is the daemon's to report, not a failed unit of the host.
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+User=host-jobs-run
+Group=host-jobs-run
+Slice=hostjobs.slice
+ExecStart=/usr/local/lib/host-jobs/host-job run %i
+ExecStop=/usr/local/lib/host-jobs/host-job stopping %i
+ExecStopPost=/usr/local/lib/host-jobs/host-job ended %i
+StandardInput=null
+Environment=SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8
+Environment=PATH=/mnt/build/host-jobs/home/.local/bin:/mnt/build/host-jobs/home/.cargo/bin:/mnt/build/host-jobs/home/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# Workspaces belong to the daemon's user, which git otherwise refuses.
+Environment=GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=*
+UMask=0007
+Nice=10
+# The job's own shell decides what one process out of memory means.
+OOMPolicy=continue
+OOMScoreAdjust=500
+TimeoutStopSec=30
+TasksMax=8192
+LimitNOFILE=65536
+
+# The Internet, and nothing that trusts this host's address: not its own
+# services, the LAN or the tailnet. IPv6 has no private range that covers them.
+IPAddressDeny=::/0 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16
+# An allowed address is allowed on every port, so not even the host's resolver.
+BindReadOnlyPaths=/usr/local/lib/host-jobs/resolv.conf:/etc/resolv.conf
+# Sockets in the file system pass the filter above.
+InaccessiblePaths=-/run/dbus -/run/systemd/resolve/io.systemd.Resolve -/run/docker.sock -/run/containerd -/run/tailscale -/run/deniz-cloud -/run/postgresql -/run/libvirt -/run/user -/var/lib/docker
+InaccessiblePaths=-/etc/forge -/mnt/runtime -/mnt/ssd -/mnt/hdd -/mnt/disks -/mnt/offsite -/srv -/opt/deniz-cloud
+
+ProtectSystem=strict
+ReadWritePaths=/mnt/build/host-jobs/home /mnt/build/host-jobs/workspaces /mnt/build/host-jobs/trash
+ReadWritePaths=/mnt/build/host-jobs/jobs/%i/out /mnt/build/host-jobs/jobs/%i/log
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

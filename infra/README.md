@@ -21,6 +21,7 @@ Operating notes and private environment files live outside this repository.
 | [`dr/`](dr/README.md) | Backups and recovery |
 | [`observability/`](observability/README.md) | Metrics, logs and alerts |
 | [`llm/`](llm/README.md) | The local language model |
+| [`host-jobs/`](host-jobs/README.md) | Queue for long jobs: its units, sandbox and Mac command |
 | [`vivado/`](vivado/README.md) | Vivado: installing it, its licence, desktop and Mac command |
 | `samba/`, `posix-storage/` | Network drives and storage settings |
 | `platform/` | Resource groups and Terraform for platform resources |

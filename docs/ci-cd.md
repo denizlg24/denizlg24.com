@@ -53,6 +53,7 @@ the push changes what they ship.
 | `release-cloud-terminal.yml` | The web terminal and storage-metadata daemons |
 | `release-agent-runner.yml` | The coding-agent runner |
 | `release-vivado.yml` | The Vivado daemon and its console image |
+| `release-host-jobs.yml` | The job queue, its units and its polkit rule |
 | `install-vivado.yml` | A Vivado release from AMD, by hand; see `infra/vivado/README.md` |
 | `release-observability.yml` | Prometheus, Loki, Grafana and their rules |
 | `release-picron.yml`, `release-ssh-website.yml` | The cron scheduler and the SSH business card |

@@ -1,0 +1,10 @@
+#!/bin/bash
+# For forge-job: runs a command as the jobs' user with only the workspaces in
+# sight. Jobs see into every process of their user, and what runs outside a
+# sandbox would show them the host's files.
+exec systemd-run --quiet --pipe --wait --collect --slice=hostjobs.slice \
+  --uid=host-jobs-run --gid=host-jobs-run --working-directory=/ \
+  -p UMask=0007 -p NoNewPrivileges=yes -p PrivateDevices=yes \
+  -p PrivateNetwork=yes -p CapabilityBoundingSet= \
+  -p TemporaryFileSystem=/:ro -p "BindReadOnlyPaths=/usr /bin /lib -/lib64" \
+  -p BindPaths=/mnt/build/host-jobs/workspaces -- "$@"

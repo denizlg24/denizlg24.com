@@ -406,6 +406,7 @@
       "name": "forge",
       "version": "0.1.0",
       "dependencies": {
+        "@repo/agent-terminal": "workspace:*",
         "@repo/cloud-auth-client": "workspace:*",
         "@repo/cloud-ui": "workspace:*",
         "@repo/console": "workspace:*",
@@ -442,6 +443,20 @@
         "@repo/schemas": "workspace:*",
         "hono": "^5.0.5",
         "mongodb": "^7.6.0",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@repo/typescript-config": "workspace:*",
+        "@types/bun": "^1.5.0",
+        "typescript": "^5.9.3",
+      },
+    },
+    "apps/host-jobs": {
+      "name": "host-jobs",
+      "version": "0.0.0",
+      "dependencies": {
+        "@repo/schemas": "workspace:*",
+        "hono": "^5.0.5",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -4367,6 +4382,8 @@
     "hoist-non-react-statics": ["hoist-non-react-statics@3.3.2", "", { "dependencies": { "react-is": "^16.7.0" } }, "sha512-/gGivxi8JPKWNm/W0jSmzcMPpfpPLc3dY/6GxhX2hQ9iGj3aDfklV4ET7NjKpSinLpJ5vafa9iiGIEZg10SfBw=="],
 
     "hono": ["hono@5.0.5", "", {}, "sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw=="],
+
+    "host-jobs": ["host-jobs@workspace:apps/host-jobs"],
 
     "hosted-git-info": ["hosted-git-info@7.0.2", "", { "dependencies": { "lru-cache": "^10.0.1" } }, "sha512-puUZAUKT5m8Zzvs72XWy3HtvVbTWljRE66cP60bxJzAqf2DgICo7lYTY2IHUmLnNpjYvw5bvmoHvPc0QO2a62w=="],
 

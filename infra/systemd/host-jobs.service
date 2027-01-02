@@ -1,0 +1,42 @@
+[Unit]
+Description=Queue of long jobs
+After=network-online.target tailscaled.service polkit.service
+Wants=network-online.target
+RequiresMountsFor=/mnt/build/host-jobs
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=host-jobs
+Group=host-jobs
+SupplementaryGroups=host-jobs-run
+EnvironmentFile=/etc/forge/host-jobs.env
+ExecStartPre=/bin/bash -c 'case "$HOST_JOBS_HOST" in ""|127.*|::1) exit 0;; esac; for _ in $(seq 1 90); do ip -4 -o addr show | grep -qF " $HOST_JOBS_HOST/" && exit 0; sleep 1; done; echo "HOST_JOBS_HOST never appeared on any interface" >&2; exit 1'
+ExecStart=/usr/local/bin/host-jobs
+# Jobs are units of their own and outlast a restart.
+Restart=always
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/build/host-jobs
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0007
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

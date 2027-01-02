@@ -1,0 +1,23 @@
+{
+  "name": "host-jobs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run --watch src/index.ts",
+    "build": "bun build src/index.ts --outdir dist --target bun",
+    "build:host": "bun build src/index.ts --compile --target=bun-linux-x64 --outfile dist/host-jobs",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@repo/schemas": "workspace:*",
+    "hono": "^5.0.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/bun": "^1.5.0",
+    "typescript": "^5.9.3"
+  }
+}

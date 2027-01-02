@@ -1,0 +1,11 @@
+[Unit]
+Description=Queued jobs
+
+# Behind everything else Forge does. HOST_JOBS_CPUS and HOST_JOBS_MEMORY_GB of
+# the daemon share out the same amounts.
+[Slice]
+CPUWeight=5
+CPUQuota=900%
+IOWeight=5
+MemoryMax=26G
+MemorySwapMax=0

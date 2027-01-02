@@ -1115,6 +1115,12 @@ async function bootApi(
         DOCKER_HOST: "tcp://127.0.0.1:1",
         ...sentinel.env,
         ...terminalEnv,
+        ...(process.env.HOST_JOBS_URL
+          ? {
+              HOST_JOBS_URL: process.env.HOST_JOBS_URL,
+              HOST_JOBS_TOKEN: process.env.HOST_JOBS_TOKEN,
+            }
+          : {}),
         ...(process.env.VIVADO_URL
           ? {
               VIVADO_URL: process.env.VIVADO_URL,

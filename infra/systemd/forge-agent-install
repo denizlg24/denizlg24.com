@@ -388,6 +388,101 @@ install_vivado() {
   exit 1
 }
 
+install_host_jobs() {
+  local staged="$STAGING_DIR/host-jobs"
+  local assets="$STAGING_DIR/host-jobs-assets"
+  local target=/usr/local/bin/host-jobs
+  local backup=/var/lib/forge-agent/host-jobs.prev
+  [ -f "$staged" ] && [ -s "$staged" ] \
+    || { echo "nothing staged at $staged" >&2; exit 1; }
+  chmod 0755 "$staged"
+  "$staged" --version >/dev/null \
+    || { echo "staged host-jobs does not run on this host" >&2; exit 1; }
+
+  local files=(
+    "host-jobs.sysusers.conf /etc/sysusers.d/host-jobs.conf 0644"
+    "host-jobs.rules /etc/polkit-1/rules.d/50-host-jobs.rules 0644"
+    "hostjobs.slice /etc/systemd/system/hostjobs.slice 0644"
+    "host-job@.service /etc/systemd/system/host-job@.service 0644"
+    "host-jobs.service /etc/systemd/system/host-jobs.service 0644"
+    "host-job /usr/local/lib/host-jobs/host-job 0755"
+    "receive /usr/local/lib/host-jobs/receive 0755"
+    "resolv.conf /usr/local/lib/host-jobs/resolv.conf 0644"
+  )
+  local entry name destination mode
+  for entry in "${files[@]}"; do
+    read -r name destination mode <<<"$entry"
+    [ -f "$assets/$name" ] || { echo "$name is not staged" >&2; exit 1; }
+  done
+
+  # Kept together, so that a failed release goes back to what belonged together.
+  rm -rf "$backup"
+  mkdir -p "$backup"
+  [ ! -f "$target" ] || cp -f "$target" "$backup/binary"
+  for entry in "${files[@]}"; do
+    read -r name destination mode <<<"$entry"
+    [ ! -f "$destination" ] || cp -f "$destination" "$backup/$name"
+    install -D -m "$mode" -o root -g root "$assets/$name" "$destination"
+  done
+  rm -rf "$assets"
+  # The jobs of a release before this one keep the unit they started with.
+  install -m 0755 -o root -g root "$staged" "${target}.new"
+  mv -f "${target}.new" "$target"
+  rm -f "$staged"
+
+  systemd-sysusers /etc/sysusers.d/host-jobs.conf
+  local root=/mnt/build/host-jobs
+  install -d -m 0755 -o root -g root "$root"
+  install -d -m 0700 -o host-jobs -g host-jobs "$root/meta"
+  # Were workspaces/ writable for jobs, one could plant a link there as a workspace.
+  install -d -m 2750 -o host-jobs -g host-jobs-run \
+    "$root/jobs" "$root/workspaces" "$root/trash"
+  install -d -m 0700 -o host-jobs-run -g host-jobs-run "$root/home"
+  systemctl daemon-reload
+
+  if [ ! -f /etc/forge/host-jobs.env ]; then
+    echo "host-jobs installed; /etc/forge/host-jobs.env is missing, so not started"
+    return 0
+  fi
+  if ! systemctl is-enabled --quiet host-jobs.service; then
+    echo "host-jobs installed; not enabled, so not started"
+    return 0
+  fi
+
+  local host port
+  host="$(awk -F= '$1 == "HOST_JOBS_HOST" { print $2; exit }' /etc/forge/host-jobs.env)"
+  port="$(awk -F= '$1 == "HOST_JOBS_PORT" { print $2; exit }' /etc/forge/host-jobs.env)"
+  local url="http://${host:-127.0.0.1}:${port:-4015}/healthz"
+  if systemctl restart host-jobs.service; then
+    for _ in $(seq 1 30); do
+      if curl -sS --max-time 3 "$url" 2>/dev/null \
+        | grep -q '"service":"host-jobs"'; then
+        echo "host-jobs restarted"
+        return 0
+      fi
+      sleep 1
+    done
+  fi
+  echo "host-jobs did not answer /healthz; rolling back" >&2
+  if [ -f "$backup/binary" ]; then
+    for entry in "${files[@]}"; do
+      read -r name destination mode <<<"$entry"
+      [ ! -f "$backup/$name" ] \
+        || install -m "$mode" -o root -g root "$backup/$name" "$destination"
+    done
+    install -m 0755 -o root -g root "$backup/binary" "${target}.new"
+    mv -f "${target}.new" "$target"
+    systemctl daemon-reload
+    systemctl restart host-jobs.service || true
+  fi
+  exit 1
+}
+
+if [ "${1:-}" = "--install-host-jobs" ]; then
+  [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
+  install_host_jobs
+  exit 0
+fi
 if [ "${1:-}" = "--install-vivado" ]; then
   [ "$#" -eq 1 ] || { echo "unexpected arguments" >&2; exit 2; }
   install_vivado
