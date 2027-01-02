@@ -331,6 +331,8 @@ services:
       PROMETHEUS_URL: ${PROMETHEUS_URL-http://observability:9090}
       LOKI_URL: ${LOKI_URL-http://observability:3100}
       ALERTMANAGER_URL: ${ALERTMANAGER_URL-http://observability:9093}
+      HOST_JOBS_URL: ${HOST_JOBS_URL:-}
+      HOST_JOBS_TOKEN: ${HOST_JOBS_TOKEN:-}
       VIVADO_URL: ${VIVADO_URL:-}
       VIVADO_TOKEN: ${VIVADO_TOKEN:-}
       BACKUP_DIR: /backups

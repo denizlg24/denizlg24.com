@@ -1,0 +1,11 @@
+// host-jobs may drive the units of its jobs and no other. What those units may
+// do is fixed in host-job@.service, which it cannot change.
+polkit.addRule(function (action, subject) {
+  if (
+    action.id === "org.freedesktop.systemd1.manage-units" &&
+    subject.user === "host-jobs" &&
+    /^host-job@[0-9a-f]{32}\.service$/.test(action.lookup("unit"))
+  ) {
+    return polkit.Result.YES;
+  }
+});

@@ -3,6 +3,7 @@
 import { ThemeToggle } from "@repo/cloud-ui/theme";
 import type { NavSection, PaletteCommand } from "@repo/console/nav";
 import { ConsoleShell } from "@repo/console/shell";
+import { isHostJobActive } from "@repo/schemas/cloud";
 import { openTerminal } from "@repo/vivado-ui/terminals";
 import {
   Activity,
@@ -18,6 +19,7 @@ import {
   Gauge,
   HardDrive,
   HeartPulse,
+  Hourglass,
   Network,
   Play,
   Plus,
@@ -43,6 +45,8 @@ import {
   healthRowsFromChecks,
   healthRowsFromSnapshot,
 } from "@/lib/health";
+import { jobRoutes } from "@/lib/host-jobs";
+import { jobTitle } from "@/lib/job-format";
 import { networkFindings } from "@/lib/network";
 import { alertSeverity, isFiring, STARTER_QUERIES } from "@/lib/observability";
 import {
@@ -50,6 +54,9 @@ import {
   agentQuery,
   alertsQuery,
   checksQuery,
+  jobsKey,
+  jobsOverviewQuery,
+  jobsQuery,
   LIVE_MS,
   networkQuery,
   platformContainersQuery,
@@ -67,6 +74,7 @@ import {
   TASK_TYPE_META,
 } from "@/lib/tasks";
 import { vivadoClient, vivadoRoutes } from "@/lib/vivado";
+import { JOB_TONE } from "./jobs/marks";
 import { CHECK_TONE, CONDITION_TONE, Dot, RUN_TONE } from "./marks";
 
 function Badge({ count }: { count: number }) {
@@ -138,6 +146,21 @@ export function ForgeShell({ children }: { children: ReactNode }) {
   const vivadoProjects = useQuery(vivadoProjectsQuery, ALL, {
     intervalMs: SLOW_MS,
   });
+
+  const jobsOverview = useQuery(jobsOverviewQuery, ALL, {
+    intervalMs: LIVE_MS,
+  });
+  const jobs = useQuery(
+    jobsQuery,
+    jobsOverview.data &&
+      jobsOverview.data.running + jobsOverview.data.queued > 0
+      ? jobsKey()
+      : null,
+    { intervalMs: LIVE_MS },
+  );
+  const activeJobs = (jobs.data?.jobs ?? []).filter((job) =>
+    isHostJobActive(job.status),
+  );
 
   const containers = mergeContainers(
     agent.data?.agent?.containers ?? null,
@@ -235,6 +258,15 @@ export function ForgeShell({ children }: { children: ReactNode }) {
           keywords: ["scheduled", "cron", "backups", "runs", "jobs"],
         },
         {
+          href: jobRoutes.root,
+          label: "Jobs",
+          icon: Hourglass,
+          badge: jobsOverview.data?.running ? (
+            <Dot tone="info" pulse className="block" />
+          ) : null,
+          keywords: ["queue", "workspaces", "commands", "builds", "proofs"],
+        },
+        {
           href: "/operations/activity",
           label: "Activity",
           icon: Activity,
@@ -300,6 +332,23 @@ export function ForgeShell({ children }: { children: ReactNode }) {
       keywords: ["cloud", "resources", "groups", "sites", "deployments"],
       onSelect: () => window.location.assign(CLOUD_URL),
     },
+    {
+      id: "job:new",
+      label: "New job",
+      group: "Jobs",
+      icon: <Plus />,
+      keywords: ["new", "job", "run", "command", "bash"],
+      href: jobRoutes.new(),
+    },
+    ...activeJobs.map((job) => ({
+      id: `job:${job.id}`,
+      label: jobTitle(job),
+      group: "Jobs",
+      icon: <Dot tone={JOB_TONE[job.status]} />,
+      hint: job.workspaceId,
+      keywords: [jobTitle(job), job.workspaceId, job.id, job.status],
+      href: jobRoutes.job(job.id),
+    })),
     {
       id: "vivado:new",
       label: "New project",

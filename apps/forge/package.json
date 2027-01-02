@@ -10,6 +10,7 @@
     "typecheck": "bun ../../scripts/clean-next-dev-types.mjs && next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@repo/agent-terminal": "workspace:*",
     "@repo/cloud-auth-client": "workspace:*",
     "@repo/cloud-ui": "workspace:*",
     "@repo/console": "workspace:*",

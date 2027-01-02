@@ -4,6 +4,6 @@ self-hosted-runner:
     - xcode-27-xlarge
 paths:
   # actionlint 1.7.12 predates concurrency queues.
-  .github/workflows/{terraform,release-cloud,release-cloud-terminal,release-deploy-agent,release-forge-health,release-markets-relay,release-vivado}.yml:
+  .github/workflows/{terraform,release-cloud,release-cloud-terminal,release-deploy-agent,release-forge-health,release-host-jobs,release-markets-relay,release-vivado}.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

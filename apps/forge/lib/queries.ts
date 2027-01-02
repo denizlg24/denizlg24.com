@@ -5,6 +5,12 @@ import type {
   ForgeHealthSnapshotRead,
   ForgeNetworkOverview,
   ForgeOverview,
+  HostDirectory,
+  HostJob,
+  HostJobList,
+  HostJobsOverview,
+  HostTextFile,
+  HostWorkspaceList,
   LargestFile,
   MetricsResponse,
   MongoCollection,
@@ -35,6 +41,8 @@ import type {
 } from "@repo/schemas/cloud";
 import { activityQueryFromKey } from "./activity";
 import { api, type Paginated } from "./api";
+import { hostJobs } from "./host-jobs";
+import { JOB_PAGE, mergeJobPages } from "./job-list";
 import {
   formatStep,
   metricRange,
@@ -116,6 +124,57 @@ export const vivadoOverviewQuery = createQuery<VivadoOverview>(() =>
 export const vivadoProjectsQuery = createQuery<{ projects: VivadoProject[] }>(
   () => vivadoClient.get("projects"),
 );
+
+export const jobsOverviewQuery = createQuery<HostJobsOverview>(() =>
+  hostJobs.overview(),
+);
+
+export function jobsKey(pages = 1, workspaceId = ""): string {
+  return `${pages}\u0000${workspaceId}`;
+}
+
+/** Key: `jobsKey`. The first pages as one list, all of it read again each time. */
+export const jobsQuery = createQuery<HostJobList>(async (key) => {
+  const [pages = "1", workspaceId = ""] = key.split("\u0000");
+  const read: HostJobList[] = [];
+  for (let page = 0; page < Number(pages); page += 1) {
+    const answer = await hostJobs.jobs({
+      workspaceId: workspaceId || undefined,
+      limit: JOB_PAGE,
+      offset: page * JOB_PAGE,
+    });
+    read.push(answer);
+    if ((page + 1) * JOB_PAGE >= answer.total) break;
+  }
+  return mergeJobPages(read);
+});
+/** Key: the job id. */
+export const jobQuery = createQuery<HostJob>((id) => hostJobs.job(id));
+export const workspacesQuery = createQuery<HostWorkspaceList>(() =>
+  hostJobs.workspaces(),
+);
+
+export function workspacePathKey(workspaceId: string, path: string): string {
+  return `${workspaceId}\u0000${path}`;
+}
+
+/** Key: `workspacePathKey`. One directory. */
+export const directoryQuery = createQuery<HostDirectory>((key) => {
+  const [workspaceId = "", path = ""] = key.split("\u0000");
+  return hostJobs.directory(workspaceId, path);
+});
+/** Key: `workspacePathKey`. The end of a text file. */
+export const textFileQuery = createQuery<HostTextFile>((key) => {
+  const [workspaceId = "", path = ""] = key.split("\u0000");
+  return hostJobs.text(workspaceId, path);
+});
+
+/** After a write to any job, its queue or a workspace. */
+export function invalidateJobs(): void {
+  jobsOverviewQuery.invalidate();
+  jobsQuery.invalidate();
+  workspacesQuery.invalidate();
+}
 
 /** Background refresh cadence for live host pages. */
 export const LIVE_MS = 10_000;

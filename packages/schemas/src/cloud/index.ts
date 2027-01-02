@@ -13,6 +13,7 @@ export * from "./forge";
 export * from "./forge-hardware";
 export * from "./forge-health";
 export * from "./forge-network";
+export * from "./host-jobs";
 export * from "./metric-catalog";
 export * from "./notifications";
 export * from "./oauth";

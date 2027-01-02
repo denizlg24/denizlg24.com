@@ -51,6 +51,7 @@ export const DASHBOARD_NOTIFICATION_KINDS = [
   "forge_disk_low",
   "forge_deploy_failed",
   "synthesis_done",
+  "host_job_done",
   "metric_alert",
   "auth_failure_burst",
   "new_sign_in",
@@ -347,6 +348,13 @@ export const DASHBOARD_NOTIFICATIONS: Record<
     default: true,
     source: "server",
   },
+  host_job_done: {
+    group: "Infra",
+    label: "Forge job finished",
+    level: "active",
+    default: true,
+    source: "server",
+  },
   metric_alert: {
     group: "Infra",
     label: "Metric alert",
@@ -440,6 +448,8 @@ export const CLOUD_NOTIFICATION_KINDS: Record<
   job_recovered: { kind: "cloud_task_failed", level: "passive" },
   synthesis_finished: { kind: "synthesis_done" },
   synthesis_failed: { kind: "synthesis_done" },
+  host_job_finished: { kind: "host_job_done" },
+  host_job_failed: { kind: "host_job_done" },
   test: null,
 };
 

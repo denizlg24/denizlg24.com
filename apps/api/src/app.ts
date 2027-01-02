@@ -109,6 +109,11 @@ import type {
 import type { deployRoutes } from "./deploy/routes";
 import { authorizePreviewRequest } from "./forge/preview-auth";
 import type { forgeManagementRoutes } from "./forge/routes";
+import {
+  HOST_JOBS_MOUNT_PATH,
+  type hostJobsHookRoutes,
+  type hostJobsRoutes,
+} from "./host-jobs/routes";
 import type { alertmanagerRoutes } from "./ops/alertmanager";
 import {
   httpMetricsMiddleware,
@@ -250,6 +255,10 @@ export interface CloudApiOptions {
   };
   ops?: ReturnType<typeof opsRoutes>;
   alertmanager?: ReturnType<typeof alertmanagerRoutes>;
+  hostJobs?: {
+    hooks: ReturnType<typeof hostJobsHookRoutes>;
+    relay: ReturnType<typeof hostJobsRoutes>;
+  };
   vivado?: {
     hooks: ReturnType<typeof vivadoHookRoutes>;
     relay: ReturnType<typeof vivadoRoutes>;
@@ -1661,6 +1670,12 @@ export function createCloudApiApp(options: CloudApiOptions) {
   if (options.alertmanager) {
     // Authenticates by its own bearer token; must precede the superuser guard.
     app.route("/api/ops/alertmanager", options.alertmanager);
+  }
+
+  if (options.hostJobs) {
+    app.route(`${HOST_JOBS_MOUNT_PATH}/hooks`, options.hostJobs.hooks);
+    guardSuperuser(HOST_JOBS_MOUNT_PATH);
+    app.route(HOST_JOBS_MOUNT_PATH, options.hostJobs.relay);
   }
 
   if (options.vivado) {

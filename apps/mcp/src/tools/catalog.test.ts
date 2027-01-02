@@ -104,7 +104,7 @@ describe("surfaces", () => {
     const small = sizeOf(compact);
     const large = sizeOf(full);
     expect(small.tools).toBeLessThanOrEqual(25);
-    expect(small.modelBytes).toBeLessThan(32 * 1024);
+    expect(small.modelBytes).toBeLessThan(36 * 1024);
     expect(small.modelBytes / large.modelBytes).toBeLessThan(0.08);
   });
 

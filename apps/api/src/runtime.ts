@@ -92,6 +92,7 @@ import { ForgeHardwareMonitor } from "./forge/hardware";
 import { ForgeMonitor } from "./forge/monitor";
 import { ForgeNetworkService } from "./forge/network";
 import { forgeManagementRoutes } from "./forge/routes";
+import { hostJobsHookRoutes, hostJobsRoutes } from "./host-jobs/routes";
 import { alertmanagerRoutes } from "./ops/alertmanager";
 import { forgeHealthRoutes } from "./ops/forge-health-routes";
 import { listForgeHealthSites } from "./ops/forge-health-sites";
@@ -957,6 +958,10 @@ export async function createRuntimeApp() {
       sync.start();
       cleanupActions.push(async () => sync.stop());
     }
+    const hostJobs = serviceTarget(
+      process.env.HOST_JOBS_URL,
+      process.env.HOST_JOBS_TOKEN,
+    );
     const vivado = serviceTarget(
       process.env.VIVADO_URL,
       process.env.VIVADO_TOKEN,
@@ -1145,6 +1150,15 @@ export async function createRuntimeApp() {
         token: process.env.ALERTMANAGER_WEBHOOK_TOKEN || undefined,
         notifications,
       }),
+      hostJobs: {
+        hooks: hostJobsHookRoutes({
+          target: hostJobs,
+          consoleBaseUrl:
+            process.env.FORGE_URL ?? "https://forge.denizlg24.com",
+          notifications,
+        }),
+        relay: hostJobsRoutes({ target: hostJobs }),
+      },
       vivado: {
         hooks: vivadoHookRoutes({
           target: vivado,

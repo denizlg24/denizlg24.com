@@ -1,59 +1,15 @@
 "use client";
 
 import { ConsolePage, ConsoleTitle, Crumbs } from "@repo/console/page";
-import { cn } from "@repo/ui/utils";
 import {
   type FrameProps,
   type VivadoHost,
   VivadoHostProvider,
 } from "@repo/vivado-ui/host";
 import type { ReactNode } from "react";
+import { StateTabs } from "@/components/state-tabs";
+import { saveBlob } from "@/lib/download";
 import { vivadoClient, vivadoRoutes } from "@/lib/vivado";
-
-function Tabs({
-  tabs,
-  className,
-}: {
-  tabs: NonNullable<FrameProps["tabs"]>;
-  className?: string;
-}) {
-  return (
-    <div
-      role="tablist"
-      aria-label="Sections"
-      className={cn(
-        "flex h-10 shrink-0 items-stretch gap-5 overflow-x-auto border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-        className,
-      )}
-    >
-      {tabs.items.map((tab) => {
-        const active = tab.value === tabs.value;
-        return (
-          <button
-            key={tab.value}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => tabs.onChange(tab.value)}
-            className={cn(
-              "relative flex shrink-0 items-center gap-1.5 text-[13px] transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 focus-visible:text-accent-strong focus-visible:underline focus-visible:outline-none",
-              active
-                ? "font-medium text-accent-strong after:bg-accent-strong"
-                : "text-muted-foreground hover:text-accent-strong",
-            )}
-          >
-            {tab.label}
-            {tab.count !== undefined ? (
-              <span className="text-[11px] tabular-nums text-muted-foreground">
-                {tab.count}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /** Fills what is left of the window, whatever banner sits above it. */
 function BleedFrame({
@@ -80,7 +36,7 @@ function BleedFrame({
           </h1>
           <div className="flex shrink-0 items-center gap-1">{actions}</div>
         </header>
-        {tabs ? <Tabs tabs={tabs} className="px-4 md:px-6" /> : null}
+        {tabs ? <StateTabs tabs={tabs} className="px-4 md:px-6" /> : null}
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       </div>
     </div>
@@ -104,7 +60,7 @@ function VivadoFrame(props: FrameProps) {
         }
         actions={actions}
       />
-      {tabs ? <Tabs tabs={tabs} className="-mt-4" /> : null}
+      {tabs ? <StateTabs tabs={tabs} className="-mt-4" /> : null}
       {children}
     </ConsolePage>
   );
@@ -115,14 +71,7 @@ const HOST: VivadoHost = {
   routes: vivadoRoutes,
   Frame: VivadoFrame,
   copyText: (text) => navigator.clipboard.writeText(text),
-  downloadFile: async (filename, data) => {
-    const href = URL.createObjectURL(data);
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download = filename;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1_000);
-  },
+  downloadFile: async (filename, data) => saveBlob(filename, data),
   openExternal: (url) => {
     window.open(url, "_blank", "noopener,noreferrer");
   },

@@ -107,6 +107,7 @@ Go, Rust, Python, Swift and Kotlin are used where they fit better.
 | `apps/mcp` | MCP server for the whole infrastructure |
 | `apps/status` | [Public status page](https://status.denizlg24.com) with incident detection and triage |
 | `apps/forge-health` | Health sentinel that checks the host's services |
+| `apps/host-jobs` | Queue for long commands on Forge, each in a sandbox, with progress, logs and files |
 | `apps/vivado` | FPGA workstation: projects from git, synthesis queue and consoles for Vivado |
 | `apps/picron` | Cron scheduler |
 | `apps/storage-metadata`, `apps/terminal` | Host services for file metadata and tiering, and for the web terminal |

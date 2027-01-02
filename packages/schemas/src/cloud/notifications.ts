@@ -48,6 +48,9 @@ export const NOTIFICATION_TYPES = [
   // A Vivado job long enough that nobody was watching it.
   "synthesis_finished",
   "synthesis_failed",
+  // The same for a job of Forge's queue.
+  "host_job_finished",
+  "host_job_failed",
   "test",
 ] as const;
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
@@ -144,5 +147,7 @@ export const NOTIFICATION_COOLDOWN_MINUTES: Record<NotificationType, number> = {
   job_recovered: 0,
   synthesis_finished: 0,
   synthesis_failed: 0,
+  host_job_finished: 0,
+  host_job_failed: 0,
   test: 0,
 };

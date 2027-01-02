@@ -53,6 +53,18 @@ describe("dashboard notifications", () => {
     },
   );
 
+  test.each(["host_job_finished", "host_job_failed"] as const)(
+    "%s reaches the phone as an ended job",
+    (cloudType) => {
+      const input = mobileNotifyInputSchema.parse({
+        cloudType,
+        title: "Nightly regression",
+        dedupeKey: "k",
+      });
+      expect(resolveMobileNotify(input)?.kind).toBe("host_job_done");
+    },
+  );
+
   test("a request names a kind or a cloud type, and links stay in the app", () => {
     expect(
       mobileNotifyInputSchema.safeParse({ title: "x", dedupeKey: "k" }).success,

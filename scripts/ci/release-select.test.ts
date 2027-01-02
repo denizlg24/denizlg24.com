@@ -603,6 +603,7 @@ describe.each([
   "release-markets-relay",
   "release-cloud-terminal",
   "release-vivado",
+  "release-host-jobs",
 ])("%s.yml", (name) => {
   const text = readFileSync(
     join(import.meta.dir, "../../.github/workflows", `${name}.yml`),

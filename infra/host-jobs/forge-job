@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Runs a command on Forge, in a copy of this folder that stays there.
+#
+#   forge-job [-w workspace] [-l label] [-c cpus] [-m GB] [-t minutes]
+#             [-p 'layer {done}/{total}'] [-T total] [-r] [-i] [-d] [-n] <command>...
+#
+# -r queues it again after a reboot, -i gives it a terminal to type into from
+# the console, -d leaves without following the log, -n sends no files. The
+# workspace is named after the folder. With a .forgeignore (rsync patterns),
+# what it lists is neither sent nor touched there, and the rest is made equal;
+# without one, nothing is deleted and .git, build, target and node_modules stay.
+set -euo pipefail
+
+host=${FORGE_HOST:-forge}
+workspace=$(basename "$PWD") label="" cpus=4 memory=8 timeout=1440
+template="" total=null resume=false interactive=false detach="" send=1
+while getopts "w:l:c:m:t:p:T:ridn" option; do
+  case "$option" in
+    w) workspace=$OPTARG ;; l) label=$OPTARG ;; c) cpus=$OPTARG ;;
+    m) memory=$OPTARG ;; t) timeout=$OPTARG ;; p) template=$OPTARG ;;
+    T) total=$OPTARG ;; r) resume=true ;; i) interactive=true ;; d) detach=1 ;; n) send="" ;;
+    *) sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[[ $# -gt 0 ]] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $workspace =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { echo "Not a workspace name: $workspace" >&2; exit 2; }
+if [[ $PWD == "$HOME" || $PWD == / ]]; then
+  echo "Run this from a project's folder" >&2
+  exit 2
+fi
+# A single argument is a script; several are one command and its arguments.
+if [[ $# -eq 1 ]]; then command=$1; else command=$(printf '%q ' "$@"); fi
+
+# The token never leaves Forge, and is not in any process's arguments.
+api() { # <method> <path> [<body>]
+  ssh "$host" "sudo -n bash -c '
+    set -a; . /etc/forge/host-jobs.env
+    curl -sS -X $1 -K <(echo \"header = \\\"authorization: Bearer \$HOST_JOBS_TOKEN\\\"\") \
+      -H content-type:application/json ${3:+--data-binary @-} \
+      \"http://\${HOST_JOBS_HOST:-127.0.0.1}:\${HOST_JOBS_PORT:-4015}/$2\"'" <<<"${3:-}"
+}
+failed() { jq -r '.error.message? // empty' <<<"$1" 2>/dev/null; }
+
+created=$(api POST workspaces "$(jq -n --arg id "$workspace" '{$id}')")
+if [[ -n $(failed "$created") && $(jq -r .error.code <<<"$created") != EXISTS ]]; then
+  failed "$created" >&2
+  exit 1
+fi
+
+# Files that change under a running job are worse than having to say -n.
+if [[ -n $send ]]; then
+  active=$(api GET workspaces | jq --arg id "$workspace" '.workspaces[] | select(.id == $id) | .activeJobs')
+  [[ $active == 0 ]] || { echo "$workspace has ${active:-unknown} active jobs; -n queues without sending files" >&2; exit 1; }
+
+  ignore=(--exclude=.git --exclude=/build --exclude=target --exclude=node_modules)
+  [[ ! -f .forgeignore ]] || ignore=(--delete --exclude=.git --exclude-from=.forgeignore)
+  # No -p, since the workspace itself is the daemon's: files that are new there get
+  # the mode they have here, and the others keep theirs.
+  rsync -rlt --omit-dir-times "${ignore[@]}" \
+    --rsync-path="sudo -n /usr/local/lib/host-jobs/receive /usr/bin/rsync" \
+    ./ "$host:/mnt/build/host-jobs/workspaces/$workspace/"
+  # The console edits files as the daemon, which shares the group.
+  ssh "$host" "sudo -n /usr/local/lib/host-jobs/receive /usr/bin/find /mnt/build/host-jobs/workspaces/$workspace \
+    -mindepth 1 -user \$(id -u host-jobs-run) ! -type l ! -perm -g+w -exec chmod g+rwX {} +" </dev/null
+fi
+
+job=$(api POST jobs "$(jq -n \
+  --arg workspaceId "$workspace" --arg command "$command" --arg label "$label" \
+  --arg template "$template" --argjson total "$total" \
+  --argjson cpus "$cpus" --argjson memoryGb "$memory" --argjson timeoutMinutes "$timeout" \
+  --argjson resume "$resume" --argjson interactive "$interactive" \
+  '{$workspaceId, $command, $cpus, $memoryGb, $timeoutMinutes, $resume, $interactive}
+   + (if $label == "" then {} else {$label} end)
+   + (if $template == "" then {} else {progressRule: {$template, $total}} end)')")
+[[ -z $(failed "$job") ]] || { failed "$job" >&2; exit 1; }
+id=$(jq -r .id <<<"$job")
+echo "https://forge.denizlg24.com/jobs/$id" >&2
+[[ -z $detach ]] || exit 0
+
+after=0
+while true; do
+  page=$(api GET "jobs/$id/log?after=$after&wait=1")
+  [[ -z $(failed "$page") ]] || { failed "$page" >&2; exit 1; }
+  jq -j .data <<<"$page"
+  after=$(jq .cursor <<<"$page")
+  [[ $(jq .done <<<"$page") != true ]] || break
+done
+job=$(api GET "jobs/$id")
+[[ $(jq -r .status <<<"$job") == succeeded ]] && exit 0
+jq -r '.error // .status' <<<"$job" >&2
+exit "$(jq 'if (.exitCode // 0) == 0 then 1 else .exitCode end' <<<"$job")"

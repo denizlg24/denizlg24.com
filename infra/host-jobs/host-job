@@ -1,0 +1,34 @@
+#!/bin/bash
+# What host-job@.service runs, as the jobs' user. host-jobs wrote the job's
+# folder; of it, only out/ and the log are the job's to write.
+set -u
+dir=/mnt/build/host-jobs/jobs/$2
+case "$1" in
+  run)
+    # Not StandardOutput=append:, which root would open at a path of the daemon's.
+    exec >>"$dir/log" 2>&1
+    if [[ -p $dir/input ]]; then
+      # Opened both ways, so that it never ends while nobody types.
+      exec script -qefc "exec bash '$dir/start'" /dev/null <>"$dir/input"
+    fi
+    exec bash "$dir/start" </dev/null
+    ;;
+  stopping)
+    # Also called after the job has ended by itself, then without a MAINPID.
+    [[ -z ${MAINPID:-} ]] || touch "$dir/out/stopping"
+    ;;
+  ended)
+    stopped=no
+    [[ ! -e $dir/out/stopping ]] || stopped=yes
+    # The job may have left anything here, a pipe named "ended" included.
+    find "$dir/out" -mindepth 1 -type d -exec chmod u+rwx {} \;
+    find "$dir/out" -mindepth 1 -delete
+    # Still in the job's cgroup, whose counters are gone once this returns.
+    cgroup=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)
+    oom=$(awk '$1 == "oom_kill" { print $2 }' "$cgroup/memory.events")
+    usec=$(awk '$1 == "usage_usec" { print $2 }' "$cgroup/cpu.stat")
+    echo "$SERVICE_RESULT ${EXIT_CODE:-none} ${EXIT_STATUS:-none} ${oom:-0} ${usec:-0} $(cat "$cgroup/memory.peak" || echo 0) $stopped" \
+      >"$dir/out/ended"
+    ;;
+  *) exit 2 ;;
+esac
